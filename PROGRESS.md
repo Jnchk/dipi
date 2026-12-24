@@ -356,3 +356,14 @@ Manual/PTY smoke tests performed:
   Verified with unit tests and a live PTY + mock LLM `write`/`edit` run against
   `dipi serve` (shows `✎ 1 file modified`, including resumed history; no spurious
   `0 files modified` block after the final assistant text).
+
+- TUI scroll follow / jump-to-bottom: scrolling up with PgUp, mouse wheel, or a
+  drag-less scroll interaction now pins the viewport to its absolute transcript line
+  (`follow_bottom=false`), so new streamed output grows below without shifting the
+  visible rows; scrolling back to the bottom resumes follow. Added `Ctrl+G` /
+  `Ctrl+End` to jump to the latest output, plus a clickable `↓ Bottom (Ctrl+G)` footer
+  button shown only while scrolled up (the footer remains stable otherwise). Sending a
+  prompt, new session, resume, and `/clear` also reset follow to the bottom. Unit tests
+  cover pinned-viewport arithmetic and key parsing; PTY smoke with a long mock reply
+  verified PageUp pins the view and shows the footer button, and Ctrl+G returns to the
+  bottom/clears the button.

@@ -64,6 +64,7 @@ enum Key {
     Down,
     PageUp,
     PageDown,
+    JumpBottom,
     WheelUp { x: usize, y: usize },
     WheelDown { x: usize, y: usize },
     MouseDown { x: usize, y: usize },
@@ -75,6 +76,7 @@ enum Key {
     Esc,
     CtrlC,
     CtrlN,
+    CtrlG,
     CtrlO,
     CtrlP,
     CtrlQ,
@@ -233,6 +235,7 @@ fn spawn_input_thread(tx: mpsc::UnboundedSender<TuiMsg>) {
                     0x0a => Some(Key::Newline),
                     0x0e => Some(Key::CtrlN),
                     0x7f | 0x08 => Some(Key::Backspace),
+                    0x07 => Some(Key::CtrlG),
                     0x09 => Some(Key::Tab),
                     0x0f => Some(Key::CtrlO),
                     0x10 => Some(Key::CtrlP),
@@ -295,6 +298,9 @@ fn parse_csi_sequence(seq: &str) -> Option<Key> {
             32 if pressed => Some(Key::MouseDrag { x, y }),
             _ => None,
         };
+    }
+    if seq == "1;5F" || seq == "1;5~" {
+        return Some(Key::JumpBottom);
     }
     match seq {
         "A" => Some(Key::Up),
@@ -814,6 +820,10 @@ struct TuiApp {
     entries: Vec<Entry>,
     editor: Editor,
     scroll_from_bottom: usize,
+    follow_bottom: bool,
+    scroll_pin_top: Option<usize>,
+    last_view_top: usize,
+    bottom_button_hit: Option<(usize, usize)>,
     current_assistant: Option<usize>,
     streaming: bool,
     details_expanded: bool,
@@ -875,6 +885,10 @@ impl TuiApp {
             entries: Vec::new(),
             editor: Editor::new(),
             scroll_from_bottom: 0,
+            follow_bottom: true,
+            scroll_pin_top: None,
+            last_view_top: 0,
+            bottom_button_hit: None,
             current_assistant: None,
             streaming: false,
             details_expanded: false,
@@ -932,6 +946,41 @@ impl TuiApp {
 
     fn layout_widths(&self, cols: usize) -> (usize, usize) {
         layout_widths_with(cols, &self.layout_prefs)
+    }
+
+    fn jump_to_bottom(&mut self) {
+        self.follow_bottom = true;
+        self.scroll_pin_top = None;
+        self.scroll_from_bottom = 0;
+        self.dirty = true;
+    }
+
+    fn scroll_transcript(&mut self, delta: isize) {
+        let rows = terminal_size().1.max(1);
+        let transcript_h = transcript_height_for(rows, self.editor.lines.len());
+        let len = self.cached_rendered.len();
+        let max_top = len.saturating_sub(transcript_h);
+        let current_top = if self.follow_bottom {
+            self.last_view_top.min(max_top)
+        } else {
+            self.scroll_pin_top
+                .unwrap_or(self.last_view_top)
+                .min(max_top)
+        };
+        let new_top = if delta < 0 {
+            current_top.saturating_sub((-delta) as usize)
+        } else {
+            current_top.saturating_add(delta as usize)
+        };
+        if delta > 0 && new_top >= max_top {
+            self.jump_to_bottom();
+            return;
+        }
+        self.follow_bottom = false;
+        let pinned = new_top.min(max_top);
+        self.scroll_pin_top = Some(pinned);
+        self.scroll_from_bottom = scroll_offset_for_pinned_top(len, transcript_h, pinned);
+        self.dirty = true;
     }
 
     fn divider_hit(&self, x: usize, cols: usize) -> Option<ResizeHandle> {
@@ -1103,7 +1152,7 @@ impl TuiApp {
                 self.entries.clear();
                 self.current_assistant = None;
                 self.streaming = false;
-                self.scroll_from_bottom = 0;
+                self.jump_to_bottom();
                 self.fold_overrides.clear();
                 self.tool_overrides.clear();
                 self.selection = None;
@@ -1155,6 +1204,7 @@ impl TuiApp {
         self.selection = None;
         self.current_assistant = None;
         self.streaming = false;
+        self.jump_to_bottom();
         let (messages, live) = match self.request("get_messages", Value::Null).await {
             Ok(data) => {
                 let messages = crate::backend::parse_messages(data.get("messages"));
@@ -1597,7 +1647,7 @@ impl TuiApp {
             "/clear" => {
                 self.entries.clear();
                 self.current_assistant = None;
-                self.scroll_from_bottom = 0;
+                self.jump_to_bottom();
                 self.fold_overrides.clear();
                 self.tool_overrides.clear();
                 self.selection = None;
@@ -2385,6 +2435,10 @@ impl TuiApp {
                 self.editor.set_text("/name ");
                 self.status_message = "Enter a session name and press Enter".into();
             }
+            Key::CtrlG | Key::JumpBottom => {
+                self.jump_to_bottom();
+                self.status_message = "Jumped to latest output".into();
+            }
             Key::ShiftTab => {
                 self.pending_slash = Some("/thinking".into());
                 self.status_message = "Cycling thinking level…".into();
@@ -2490,7 +2544,7 @@ impl TuiApp {
                 if text.trim_start().starts_with('/') {
                     self.pending_slash = Some(text);
                 } else {
-                    self.scroll_from_bottom = 0;
+                    self.jump_to_bottom();
                     self.spawn_prompt(text);
                 }
             }
@@ -2518,10 +2572,10 @@ impl TuiApp {
                 return;
             }
             Key::PageUp => {
-                self.scroll_from_bottom = self.scroll_from_bottom.saturating_add(10);
+                self.scroll_transcript(-10);
             }
             Key::PageDown => {
-                self.scroll_from_bottom = self.scroll_from_bottom.saturating_sub(10);
+                self.scroll_transcript(10);
             }
             Key::WheelUp { x, y } => {
                 let cols = terminal_size().0.max(20);
@@ -2530,7 +2584,7 @@ impl TuiApp {
                     let _ = y;
                     self.session_scroll = self.session_scroll.saturating_sub(3);
                 } else {
-                    self.scroll_from_bottom = self.scroll_from_bottom.saturating_add(3);
+                    self.scroll_transcript(-3);
                 }
             }
             Key::WheelDown { x, y } => {
@@ -2540,7 +2594,7 @@ impl TuiApp {
                     let _ = y;
                     self.session_scroll = self.session_scroll.saturating_add(3);
                 } else {
-                    self.scroll_from_bottom = self.scroll_from_bottom.saturating_sub(3);
+                    self.scroll_transcript(3);
                 }
             }
             Key::Home => self.editor.home(),
@@ -2554,6 +2608,16 @@ impl TuiApp {
     }
 
     fn handle_click(&mut self, x: usize, y: usize) {
+        if !self.follow_bottom
+            && y == terminal_size().1
+            && let Some((start, end)) = self.bottom_button_hit
+            && x >= start
+            && x <= end
+        {
+            self.jump_to_bottom();
+            self.status_message = "Jumped to latest output".into();
+            return;
+        }
         if let Some(idx) = self.autocomplete_hit_rows.get(&y).copied() {
             if idx < self.autocomplete_items.len() {
                 self.autocomplete_selected = idx;
@@ -2636,11 +2700,9 @@ impl TuiApp {
         }
         let header_h = 1usize;
         let editor_h = (self.editor.lines.len() + 2).clamp(3, 7);
-        let footer_h = 1usize;
-        let base_transcript_h = rows.saturating_sub(header_h + editor_h + footer_h).max(1);
+        let transcript_h = transcript_height_for(rows, self.editor.lines.len());
         // The autocomplete menu overlays the bottom of the transcript instead of
         // shrinking it, so opening `/` or `@` never shifts history rows.
-        let transcript_h = base_transcript_h;
         let body_h = rows.saturating_sub(2);
         let mut frame: Vec<String> = vec![String::new(); rows];
         // Build the left sidebar (sessions only).
@@ -2740,16 +2802,24 @@ impl TuiApp {
         let mut tool_fold_hit_rows: HashMap<usize, usize> = HashMap::new();
         let mut sticky_h = 0usize;
         {
-            let max_scroll = self.cached_rendered.len().saturating_sub(transcript_h);
-            if self.scroll_from_bottom > max_scroll {
-                self.scroll_from_bottom = max_scroll;
-            }
+            let len = self.cached_rendered.len();
+            let max_scroll = len.saturating_sub(transcript_h);
+            let scroll_from_bottom = if self.follow_bottom {
+                self.scroll_pin_top = None;
+                0
+            } else {
+                let top = self.scroll_pin_top.unwrap_or(max_scroll).min(max_scroll);
+                self.scroll_pin_top = Some(top);
+                scroll_offset_for_pinned_top(len, transcript_h, top)
+            };
+            self.scroll_from_bottom = scroll_from_bottom;
             let (view_start, view_end, sticky) = layout_viewport(
-                self.cached_rendered.len(),
+                len,
                 &self.cached_fold_blocks,
                 transcript_h,
-                self.scroll_from_bottom,
+                scroll_from_bottom,
             );
+            self.last_view_top = view_end.saturating_sub(transcript_h);
             if let Some(sticky_fold) = &sticky {
                 sticky_h = 1 + sticky_fold.summary_len;
                 if header_h < rows {
@@ -2918,7 +2988,15 @@ impl TuiApp {
         }
         // Footer status row.
         if rows > 0 {
-            let status = footer_text(self.streaming);
+            let mut status = footer_text(self.streaming);
+            if !self.follow_bottom {
+                let button = " ↓ Bottom (Ctrl+G)";
+                let button_w = display_width(button);
+                status = format!("{button} ·{status}");
+                self.bottom_button_hit = Some((1, button_w));
+            } else {
+                self.bottom_button_hit = None;
+            }
             frame[rows - 1] = styled_line(DIM, &status, width);
         }
         if let Some(selection) = self
@@ -3142,6 +3220,22 @@ fn frame_row_updates(prev_frame: &mut [String], frame: &[String]) -> String {
         }
     }
     updates
+}
+
+fn transcript_height_for(rows: usize, editor_lines: usize) -> usize {
+    let rows = rows.max(1);
+    let header_h = 1usize;
+    let editor_h = (editor_lines + 2).clamp(3, 7);
+    let footer_h = 1usize;
+    rows.saturating_sub(header_h + editor_h + footer_h).max(1)
+}
+
+fn scroll_offset_for_pinned_top(
+    total_lines: usize,
+    transcript_h: usize,
+    pinned_top: usize,
+) -> usize {
+    total_lines.saturating_sub(pinned_top.saturating_add(transcript_h))
 }
 
 fn footer_text(streaming: bool) -> String {
@@ -7412,5 +7506,29 @@ mod tests {
             normalize_modified_path("\\tmp\\x\\..\\y.txt").as_deref(),
             Some("/tmp/y.txt")
         );
+    }
+
+    #[test]
+    fn pinned_scroll_stays_fixed_when_new_output_arrives_and_jump_bottom_resumes_follow() {
+        let transcript_h = 20;
+        let len = 100usize;
+        let pinned_top = 50usize;
+        let scroll = scroll_offset_for_pinned_top(len, transcript_h, pinned_top);
+        let (view_start, view_end, _) = layout_viewport(len, &[], transcript_h, scroll);
+        assert_eq!(view_start, pinned_top);
+        assert_eq!(view_end - view_start, transcript_h);
+
+        // New streamed output grows the transcript, but the viewport stays anchored.
+        let grown = 130usize;
+        let scroll_after = scroll_offset_for_pinned_top(grown, transcript_h, pinned_top);
+        let (view_start2, _, _) = layout_viewport(grown, &[], transcript_h, scroll_after);
+        assert_eq!(view_start2, pinned_top);
+
+        // Explicit jump-to-bottom uses zero offset and follows new lines.
+        let (bottom_start, bottom_end, _) = layout_viewport(grown, &[], transcript_h, 0);
+        assert_eq!(bottom_start, grown - transcript_h);
+        assert_eq!(bottom_end, grown);
+        assert_eq!(transcript_height_for(40, 1), 40 - 1 - 3 - 1);
+        assert!(matches!(parse_csi_sequence("1;5F"), Some(Key::JumpBottom)));
     }
 }
