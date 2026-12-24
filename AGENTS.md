@@ -75,6 +75,13 @@ changes in this repository unless the user explicitly overrides them.
   tables as aligned box-drawing tables with display-width-aware columns, alignment
   (`:---`, `---:`, `:---:`), auto-shrink to terminal width, and narrow-width fallback.
   Inline/block markup must not leak raw markers like `**`, backticks, or `|---|`.
+- **Model questions (`ask_user`)**: provide a built-in `ask_user` tool so the model can
+  ask for confirmation or missing information. TUI/Web UI must show a modal/popup with
+  the question and selectable options; the **last option is always the user's own
+  free-text input**. Support keyboard selection (Up/Down, Enter, Esc cancel), typing a
+  custom answer, and mouse clicks; persist the pending question in `LiveState` so
+  reload/attach reopens it; answer via the `answer_question` RPC and return the answer
+  as the tool result.
 - **Mouse text selection and copy**: support left-button drag selection over rendered
   screen rows (SGR button-event tracking `1000` + `1002` + `1006`), confined to either
   the sidebar pane (left of the sidebar separator) or the main content pane (between

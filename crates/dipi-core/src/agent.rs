@@ -86,10 +86,30 @@ pub struct LiveToolState {
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct LiveQuestion {
+    pub question_id: String,
+    pub question: String,
+    pub options: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct LiveState {
     pub streaming: bool,
     pub assistant: Option<AssistantMessage>,
     pub tools: Vec<LiveToolState>,
+    #[serde(default)]
+    pub question: Option<LiveQuestion>,
+}
+
+#[derive(Debug)]
+enum QuestionReply {
+    Answer(String),
+    Cancelled,
+}
+
+struct PendingQuestion {
+    question_id: String,
+    sender: tokio::sync::oneshot::Sender<QuestionReply>,
 }
 
 pub struct AgentSessionConfig {
@@ -124,6 +144,7 @@ pub struct AgentSession {
     pub mcp: Arc<McpManager>,
     pub events: StdMutex<EventBus>,
     pub live: StdMutex<LiveState>,
+    pending_question: StdMutex<Option<PendingQuestion>>,
     pub is_streaming: AtomicBool,
     pub is_compacting: AtomicBool,
     pub abort_slot: StdMutex<Option<dipi_ai::CancelToken>>,
@@ -164,6 +185,7 @@ impl AgentSession {
             mcp: config.mcp,
             events: StdMutex::new(config.events),
             live: StdMutex::new(LiveState::default()),
+            pending_question: StdMutex::new(None),
             is_streaming: AtomicBool::new(false),
             is_compacting: AtomicBool::new(false),
             abort_slot: StdMutex::new(None),
@@ -275,6 +297,26 @@ impl AgentSession {
                     .find(|t| t.tool_call_id == *tool_call_id)
                 {
                     tool.output = partial_result.clone();
+                }
+            }
+            SessionEvent::QuestionAsked {
+                question_id,
+                question,
+                options,
+            } => {
+                live.question = Some(LiveQuestion {
+                    question_id: question_id.clone(),
+                    question: question.clone(),
+                    options: options.clone(),
+                });
+            }
+            SessionEvent::QuestionAnswered { question_id, .. } => {
+                if live
+                    .question
+                    .as_ref()
+                    .is_some_and(|q| q.question_id == *question_id)
+                {
+                    live.question = None;
                 }
             }
             SessionEvent::ToolExecutionEnd {
@@ -595,6 +637,123 @@ impl AgentSession {
             cwd: normalized.to_string_lossy().to_string(),
         });
         Ok(normalized)
+    }
+
+    async fn execute_ask_user_tool(
+        &self,
+        tool_call_id: &str,
+        args: Value,
+        cancel: dipi_ai::CancelToken,
+    ) -> ToolResult {
+        let Some(question) = args
+            .get("question")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|q| !q.is_empty())
+        else {
+            return ToolResult::error("Validation failed: question is required");
+        };
+        let mut options = Vec::new();
+        if let Some(arr) = args.get("options").and_then(|v| v.as_array()) {
+            for item in arr.iter().take(8) {
+                let label = item
+                    .as_str()
+                    .or_else(|| item.get("label").and_then(|v| v.as_str()))
+                    .or_else(|| item.get("text").and_then(|v| v.as_str()))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(label) = label {
+                    options.push(label.to_string());
+                }
+            }
+        }
+        let question = question.to_string();
+        let question_id = tool_call_id.to_string();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        {
+            let mut pending = self.pending_question.lock().unwrap();
+            if pending.is_some() {
+                return ToolResult::error(
+                    "Another question is already waiting for the user; wait for its answer or abort first",
+                );
+            }
+            *pending = Some(PendingQuestion {
+                question_id: question_id.clone(),
+                sender: tx,
+            });
+        }
+        self.emit(SessionEvent::QuestionAsked {
+            question_id: question_id.clone(),
+            question: question.clone(),
+            options: options.clone(),
+        });
+        let answer_fut = std::pin::pin!(rx);
+        let cancel_fut = std::pin::pin!(cancel.cancelled());
+        let reply = match futures_util::future::select(answer_fut, cancel_fut).await {
+            futures_util::future::Either::Left((reply, _)) => match reply {
+                Ok(reply) => reply,
+                Err(_) => QuestionReply::Cancelled,
+            },
+            futures_util::future::Either::Right(_) => QuestionReply::Cancelled,
+        };
+        {
+            let mut pending = self.pending_question.lock().unwrap();
+            if pending
+                .as_ref()
+                .is_some_and(|p| p.question_id == question_id)
+            {
+                *pending = None;
+            }
+        }
+        match reply {
+            QuestionReply::Answer(answer) => {
+                self.emit(SessionEvent::QuestionAnswered {
+                    question_id,
+                    answer: Some(answer.clone()),
+                    cancelled: false,
+                });
+                ToolResult::text(format!("User answered: {answer}"))
+            }
+            QuestionReply::Cancelled => {
+                self.emit(SessionEvent::QuestionAnswered {
+                    question_id,
+                    answer: None,
+                    cancelled: true,
+                });
+                ToolResult::error("Question cancelled by user")
+            }
+        }
+    }
+
+    pub async fn answer_question(
+        &self,
+        question_id: Option<&str>,
+        answer: Option<&str>,
+        cancelled: bool,
+    ) -> Result<(), String> {
+        let trimmed = answer.map(str::trim).filter(|s| !s.is_empty());
+        if !cancelled && trimmed.is_none() {
+            return Err("answer_question requires a non-empty answer or cancelled=true".into());
+        }
+        let reply = if cancelled {
+            QuestionReply::Cancelled
+        } else {
+            QuestionReply::Answer(trimmed.unwrap().to_string())
+        };
+        let mut pending = self.pending_question.lock().unwrap();
+        let Some(current) = pending.as_ref() else {
+            return Err("No question is currently waiting for an answer".into());
+        };
+        if let Some(id) = question_id.filter(|id| !id.trim().is_empty())
+            && current.question_id != id
+        {
+            return Err(format!("Question id mismatch: {id}"));
+        }
+        let pending = pending.take().expect("checked above");
+        pending
+            .sender
+            .send(reply)
+            .map_err(|_| "Question is no longer active".to_string())
     }
 
     async fn execute_cd_tool(&self, args: Value) -> ToolResult {
@@ -1059,7 +1218,15 @@ impl AgentSession {
                             partial_result: partial_json,
                         });
                     });
-                    let outcome = if name == "cd" {
+                    let outcome = if name == "ask_user" {
+                        if cancel.is_cancelled() {
+                            ToolResult::error("Operation aborted")
+                        } else {
+                            let call_id = id.clone();
+                            this.execute_ask_user_tool(&call_id, args, cancel.clone())
+                                .await
+                        }
+                    } else if name == "cd" {
                         if cancel.is_cancelled() {
                             ToolResult::error("Operation aborted")
                         } else {

@@ -726,6 +726,22 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
                 Err(e) => Err(err(e)),
             }
         }
+        "answer_question" => {
+            let question_id =
+                as_string(&value, "questionId").or_else(|| as_string(&value, "question_id"));
+            let answer = as_string(&value, "answer");
+            let cancelled = value
+                .get("cancelled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            match session
+                .answer_question(question_id.as_deref(), answer.as_deref(), cancelled)
+                .await
+            {
+                Ok(()) => Ok(response_success(id, "answer_question", None)),
+                Err(e) => Err(err(e)),
+            }
+        }
         "set_auto_compaction" => {
             let enabled = value
                 .get("enabled")

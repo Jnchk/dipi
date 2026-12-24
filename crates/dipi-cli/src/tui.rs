@@ -815,6 +815,23 @@ enum SidebarAction {
     NewSession,
 }
 
+#[derive(Debug, Clone)]
+struct QuestionModal {
+    question_id: String,
+    question: String,
+    options: Vec<String>,
+    selected: usize,
+    input_mode: bool,
+    input: String,
+}
+
+#[derive(Debug, Clone)]
+struct QuestionAction {
+    question_id: String,
+    answer: Option<String>,
+    cancelled: bool,
+}
+
 struct TuiApp {
     backend: SessionBackend,
     entries: Vec<Entry>,
@@ -876,6 +893,9 @@ struct TuiApp {
     last_size: (usize, usize),
     layout_prefs: TuiLayoutPrefs,
     resize_drag: Option<ResizeHandle>,
+    question_modal: Option<QuestionModal>,
+    question_hit_rows: HashMap<usize, usize>,
+    pending_question_answer: Option<QuestionAction>,
 }
 
 impl TuiApp {
@@ -941,6 +961,9 @@ impl TuiApp {
             last_size: (0, 0),
             layout_prefs: load_layout_prefs(),
             resize_drag: None,
+            question_modal: None,
+            question_hit_rows: HashMap::new(),
+            pending_question_answer: None,
         }
     }
 
@@ -1234,6 +1257,18 @@ impl TuiApp {
         }
         // Restore an in-progress turn (streaming assistant message and active
         // tools) that has not been persisted to the session history yet.
+        if let Some(q) = live.question.clone() {
+            self.question_modal = Some(QuestionModal {
+                question_id: q.question_id,
+                question: q.question,
+                options: q.options,
+                selected: 0,
+                input_mode: false,
+                input: String::new(),
+            });
+        } else {
+            self.question_modal = None;
+        }
         let live_streaming = live.streaming || live.assistant.is_some() || !live.tools.is_empty();
         if let Some(assistant) = live.assistant {
             let blocks = assistant.content.clone();
@@ -1604,6 +1639,44 @@ impl TuiApp {
                     steering.len(),
                     follow_up.len()
                 );
+            }
+            SessionEvent::QuestionAsked {
+                question_id,
+                question,
+                options,
+            } => {
+                self.autocomplete_items.clear();
+                self.question_modal = Some(QuestionModal {
+                    question_id,
+                    question,
+                    options,
+                    selected: 0,
+                    input_mode: false,
+                    input: String::new(),
+                });
+                self.status_message = "Waiting for your answer".into();
+                self.dirty = true;
+            }
+            SessionEvent::QuestionAnswered {
+                question_id,
+                answer,
+                cancelled,
+            } => {
+                if self
+                    .question_modal
+                    .as_ref()
+                    .is_some_and(|m| m.question_id == question_id)
+                {
+                    self.question_modal = None;
+                    self.question_hit_rows.clear();
+                }
+                self.pending_question_answer = None;
+                if cancelled {
+                    self.status_message = "Question cancelled".into();
+                } else if let Some(answer) = answer {
+                    self.status_message = format!("Answered: {answer}");
+                }
+                self.dirty = true;
             }
             _ => {}
         }
@@ -2354,11 +2427,21 @@ impl TuiApp {
 
     fn handle_key(&mut self, key: Key) {
         self.dirty = true;
+        if self.question_modal.is_some()
+            && !matches!(
+                key,
+                Key::MouseDown { .. } | Key::MouseDrag { .. } | Key::MouseUp { .. }
+            )
+        {
+            self.handle_question_key(key);
+            return;
+        }
         if !matches!(
             key,
             Key::MouseDown { .. } | Key::MouseDrag { .. } | Key::MouseUp { .. }
         ) {
             self.selection = None;
+            self.resize_drag = None;
         }
         if !self.autocomplete_items.is_empty() {
             match &key {
@@ -2607,7 +2690,128 @@ impl TuiApp {
         self.update_autocomplete();
     }
 
+    fn queue_question_answer(&mut self, answer: Option<String>, cancelled: bool) {
+        let Some(modal) = &self.question_modal else {
+            return;
+        };
+        if answer.is_none() && !cancelled {
+            return;
+        }
+        self.pending_question_answer = Some(QuestionAction {
+            question_id: modal.question_id.clone(),
+            answer,
+            cancelled,
+        });
+        self.status_message = "Submitting answer…".into();
+        self.dirty = true;
+    }
+
+    fn handle_question_key(&mut self, key: Key) {
+        if self.pending_question_answer.is_some() {
+            return;
+        }
+        let mut submit: Option<(Option<String>, bool)> = None;
+        if let Some(modal) = self.question_modal.as_mut() {
+            let custom_index = modal.options.len();
+            match key {
+                Key::Up => {
+                    modal.selected = modal.selected.saturating_sub(1);
+                    if modal.selected < custom_index {
+                        modal.input_mode = false;
+                    }
+                }
+                Key::Down => {
+                    modal.selected = (modal.selected + 1).min(custom_index);
+                    if modal.selected < custom_index {
+                        modal.input_mode = false;
+                    }
+                }
+                Key::Enter => {
+                    if modal.input_mode {
+                        let answer = modal.input.trim();
+                        if !answer.is_empty() {
+                            submit = Some((Some(answer.to_string()), false));
+                        }
+                    } else if modal.selected < modal.options.len() {
+                        submit = Some((Some(modal.options[modal.selected].clone()), false));
+                    } else {
+                        modal.input_mode = true;
+                    }
+                }
+                Key::Esc => {
+                    if modal.input_mode {
+                        modal.input_mode = false;
+                        modal.input.clear();
+                    } else {
+                        submit = Some((None, true));
+                    }
+                }
+                Key::CtrlC => {
+                    submit = Some((None, true));
+                }
+                Key::Backspace => {
+                    if modal.input_mode {
+                        modal.input.pop();
+                    }
+                }
+                Key::Char(c) => {
+                    modal.selected = custom_index;
+                    modal.input_mode = true;
+                    modal.input.push(c);
+                }
+                Key::Paste(text) if !text.is_empty() => {
+                    modal.selected = custom_index;
+                    modal.input_mode = true;
+                    modal.input.push_str(&text);
+                }
+                _ => {}
+            }
+        }
+        if let Some((answer, cancelled)) = submit {
+            self.queue_question_answer(answer, cancelled);
+        }
+    }
+
+    async fn send_question_answer(&mut self, action: QuestionAction) {
+        let mut args = json!({
+            "questionId": action.question_id,
+            "cancelled": action.cancelled,
+        });
+        if let Some(answer) = action.answer {
+            args["answer"] = json!(answer);
+        }
+        match self.request("answer_question", args).await {
+            Ok(_) => {
+                if !action.cancelled {
+                    self.status_message = "Answer sent".into();
+                } else {
+                    self.status_message = "Cancelling question…".into();
+                }
+            }
+            Err(e) => {
+                self.pending_question_answer = None;
+                self.status_message = format!("Answer failed: {e}");
+                self.info(format!("Answer failed: {e}"), "error");
+            }
+        }
+        self.dirty = true;
+    }
+
     fn handle_click(&mut self, x: usize, y: usize) {
+        if self.question_modal.is_some() {
+            if let Some(idx) = self.question_hit_rows.get(&y).copied()
+                && let Some(modal) = self.question_modal.as_mut()
+            {
+                if idx < modal.options.len() {
+                    let answer = modal.options[idx].clone();
+                    self.queue_question_answer(Some(answer), false);
+                } else {
+                    modal.selected = modal.options.len();
+                    modal.input_mode = true;
+                }
+            }
+            return;
+        }
         if !self.follow_bottom
             && y == terminal_size().1
             && let Some((start, end)) = self.bottom_button_hit
@@ -3022,6 +3226,23 @@ impl TuiApp {
                 *line = highlight_ansi_range(line, start_col, end_col);
             }
         }
+        let mut question_hit_rows: HashMap<usize, usize> = HashMap::new();
+        if let Some(modal) = &self.question_modal {
+            let modal_rows = build_question_modal_rows(modal, main_w);
+            let max_h = transcript_h.saturating_sub(1).max(1);
+            let shown = modal_rows.len().min(max_h);
+            let start = header_h + transcript_h.saturating_sub(shown) / 2;
+            for (offset, (text, style, hit)) in modal_rows.into_iter().take(shown).enumerate() {
+                let row = start + offset;
+                if row >= header_h + transcript_h {
+                    break;
+                }
+                put_main(&mut frame, row, styled_line(style, &text, main_w));
+                if let Some(idx) = hit {
+                    question_hit_rows.insert(row + 1, idx);
+                }
+            }
+        }
         let cursor_row_1 = cursor_row.min(rows.saturating_sub(1)) + 1;
         let cursor_col_1 = cursor_col.min(cols.max(1));
 
@@ -3061,6 +3282,7 @@ impl TuiApp {
         self.session_hit_rows = session_hit_rows;
         self.new_session_hit_row = new_session_hit_row;
         self.autocomplete_hit_rows = autocomplete_hit_rows;
+        self.question_hit_rows = question_hit_rows;
     }
 }
 
@@ -3220,6 +3442,64 @@ fn frame_row_updates(prev_frame: &mut [String], frame: &[String]) -> String {
         }
     }
     updates
+}
+
+fn build_question_modal_rows(
+    modal: &QuestionModal,
+    main_w: usize,
+) -> Vec<(String, &'static str, Option<usize>)> {
+    let box_w = main_w.saturating_sub(2).clamp(20, 78);
+    let inner = box_w.saturating_sub(2);
+    let mut rows: Vec<(String, &'static str, Option<usize>)> = Vec::new();
+    rows.push((format!(" ┌{}┐", "─".repeat(inner)), CYAN, None));
+    let box_row = |content: String| format!(" │{}│", pad_display(&content, inner));
+    for part in wrap_text(&modal.question, inner.saturating_sub(3).max(1)) {
+        rows.push((box_row(format!(" {}", part)), BOLD, None));
+    }
+    rows.push((box_row(String::new()), "", None));
+    for (idx, option) in modal.options.iter().enumerate() {
+        let selected = modal.selected == idx && !modal.input_mode;
+        let marker = if selected { "▸" } else { " " };
+        let content = format!(" {marker} {}. {}", idx + 1, option);
+        rows.push((
+            box_row(content),
+            if selected { REVERSE } else { "" },
+            Some(idx),
+        ));
+    }
+    let custom_index = modal.options.len();
+    let custom_selected = modal.selected == custom_index && !modal.input_mode;
+    let marker = if custom_selected { "▸" } else { " " };
+    let custom_text = if modal.input_mode && !modal.input.is_empty() {
+        format!(" {marker} ✎ Other: {}", modal.input)
+    } else {
+        format!(" {marker} ✎ Other (type your own answer)")
+    };
+    rows.push((
+        box_row(custom_text),
+        if custom_selected { REVERSE } else { "" },
+        Some(custom_index),
+    ));
+    if modal.input_mode {
+        rows.push((
+            box_row(format!(" ✎ > {}█", modal.input)),
+            CYAN,
+            Some(custom_index),
+        ));
+    }
+    rows.push((box_row(String::new()), "", None));
+    rows.push((
+        truncate_chars(
+            &format!(
+                " └{}┘  ↑↓ select · Enter confirm · Esc cancel",
+                "─".repeat(inner)
+            ),
+            main_w,
+        ),
+        CYAN,
+        None,
+    ));
+    rows
 }
 
 fn transcript_height_for(rows: usize, editor_lines: usize) -> usize {
@@ -5416,6 +5696,9 @@ pub async fn run_tui(backend: SessionBackend, plan: PromptPlan) -> i32 {
             }
             app.sidebar_dirty = true;
         }
+        if let Some(action) = app.pending_question_answer.take() {
+            app.send_question_answer(action).await;
+        }
         if session_changed {
             discard_queued_session_events(&mut rx, &mut app);
             app.context_dirty = false;
@@ -7530,5 +7813,50 @@ mod tests {
         assert_eq!(bottom_end, grown);
         assert_eq!(transcript_height_for(40, 1), 40 - 1 - 3 - 1);
         assert!(matches!(parse_csi_sequence("1;5F"), Some(Key::JumpBottom)));
+    }
+
+    #[test]
+    fn question_modal_rows_always_end_with_custom_input_option() {
+        let mut modal = QuestionModal {
+            question_id: "q1".into(),
+            question: "Which option should I use?".into(),
+            options: vec!["Option A".into(), "Option B".into()],
+            selected: 0,
+            input_mode: false,
+            input: String::new(),
+        };
+        let rows = build_question_modal_rows(&modal, 80);
+        let text: Vec<String> = rows.iter().map(|(t, _, _)| t.clone()).collect();
+        assert!(
+            text.iter()
+                .any(|t| t.contains("Which option should I use?"))
+        );
+        assert!(text.iter().any(|t| t.contains("Option A")));
+        assert!(text.iter().any(|t| t.contains("Option B")));
+        assert!(
+            text.iter()
+                .any(|t| t.contains("✎ Other (type your own answer)"))
+        );
+        // Option rows are clickable; last clickable row is the custom option.
+        let clickable: Vec<usize> = rows.iter().filter_map(|(_, _, hit)| *hit).collect();
+        assert_eq!(clickable, vec![0, 1, 2]);
+        assert_eq!(
+            rows.iter()
+                .find(|(t, _, _)| t.contains("✎ Other"))
+                .and_then(|(_, _, hit)| *hit),
+            Some(2)
+        );
+        // Selecting the custom row and entering input shows the typed answer.
+        modal.selected = 2;
+        modal.input_mode = true;
+        modal.input = "我的答案".into();
+        let rows = build_question_modal_rows(&modal, 80);
+        let text: Vec<String> = rows.iter().map(|(t, _, _)| t.clone()).collect();
+        assert!(text.iter().any(|t| t.contains("✎ Other: 我的答案")));
+        assert!(text.iter().any(|t| t.contains("✎ > 我的答案█")));
+        // Narrow widths still render without overflow.
+        for (line, _, _) in build_question_modal_rows(&modal, 24) {
+            assert!(display_width(&line) <= 24, "{line:?}");
+        }
     }
 }

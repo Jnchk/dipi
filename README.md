@@ -73,13 +73,6 @@ loaded unless `--no-approve` is passed.
 | File | Purpose |
 |---|---|
 | `settings.json` | Default model/provider/thinking level, `defaultTools`, compaction/retry settings, `sessionDir`, shell path/prefix, skills/prompts paths, `httpIdleTimeoutMs` |
-
-Auto-compaction (`compaction.enabled`, default true) triggers before the next model
-request when the projected context exceeds the safety reserve or reaches
-`compaction.thresholdPercent` (default `90`, also overridable per model in
-`compaction.modelOverrides`). It keeps recent context per `keepRecentTokens` and
-records read/modified file operations in the checkpoint; manual `/compact` ignores
-the threshold and retains its original always-compact behavior.
 | `models.json` | Providers (`baseUrl`, `api`, `apiKey`, `headers`, `compat`), chat model definitions, `modelOverrides` |
 | `auth.json` | Provider API keys / OAuth access tokens (simple static keys; browser login flows are out of scope) |
 | `mcp.json` | `mcpServers` stdio/Streamable HTTP server definitions |
@@ -87,6 +80,20 @@ the threshold and retains its original always-compact behavior.
 | `prompts/` | Markdown prompt templates with optional frontmatter |
 | `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md` | Context instructions loaded for the agent dir, cwd, and ancestors |
 | `SYSTEM.md`, `APPEND_SYSTEM.md` | Default system prompt replacement/append (project `.pi/` takes precedence) |
+
+Auto-compaction (`compaction.enabled`, default true) triggers before the next model
+request when the projected context exceeds the safety reserve or reaches
+`compaction.thresholdPercent` (default `90`, also overridable per model in
+`compaction.modelOverrides`). It keeps recent context per `keepRecentTokens` and
+records read/modified file operations in the checkpoint; manual `/compact` ignores
+the threshold and retains its original always-compact behavior.
+
+The built-in `ask_user` tool lets the model ask a clarifying/confirmation question
+with optional choices. The TUI shows a selectable popup (Up/Down, Enter, mouse, Esc
+to cancel) with `✎ Other (type your own answer)` always as the last choice; the Web
+UI shows a modal with the same always-available custom answer input. Answers are
+returned to the model as the tool result via `QuestionAsked`/`QuestionAnswered`
+events and the `answer_question` RPC command.
 
 API keys resolve in order: `--api-key` > `auth.json` > `models.json` `apiKey` >
 provider environment variables (e.g. `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,

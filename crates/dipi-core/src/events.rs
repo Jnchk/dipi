@@ -100,6 +100,16 @@ pub enum SessionEvent {
     CwdChanged {
         cwd: String,
     },
+    QuestionAsked {
+        question_id: String,
+        question: String,
+        options: Vec<String>,
+    },
+    QuestionAnswered {
+        question_id: String,
+        answer: Option<String>,
+        cancelled: bool,
+    },
 }
 
 fn stop_reason_str(reason: StopReason) -> &'static str {
@@ -410,6 +420,26 @@ impl SessionEvent {
             SessionEvent::CwdChanged { cwd } => {
                 json!({"type": "cwd_changed", "cwd": cwd})
             }
+            SessionEvent::QuestionAsked {
+                question_id,
+                question,
+                options,
+            } => json!({
+                "type": "question_asked",
+                "questionId": question_id,
+                "question": question,
+                "options": options
+            }),
+            SessionEvent::QuestionAnswered {
+                question_id,
+                answer,
+                cancelled,
+            } => json!({
+                "type": "question_answered",
+                "questionId": question_id,
+                "answer": answer,
+                "cancelled": cancelled
+            }),
         }
     }
 }

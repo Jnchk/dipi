@@ -2230,6 +2230,93 @@ fn auto_compaction_triggers_at_percent_threshold_and_keeps_recent_context() {
 }
 
 #[test]
+fn rpc_ask_user_question_popup_flow_and_custom_answer() {
+    run_async(async {
+        let env = TestEnv::new("ask_user");
+        let mock = MockLlm::start(vec![
+            Scenario::tool_calls(vec![MockToolCall {
+                id: "q1".into(),
+                name: "ask_user".into(),
+                args: json!({
+                    "question": "Which deployment should I use?",
+                    "options": ["Staging", "Production"]
+                }),
+            }]),
+            Scenario::text("Deployed to Production"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let mut rpc = RpcClient::start(&env, &["--no-session"]).await;
+        let _ = rpc
+            .send_without_wait("p1", json!({"type": "prompt", "message": "deploy it"}))
+            .await;
+        let mut asked = None;
+        for _ in 0..100 {
+            let msg = rpc.recv().await;
+            if msg["type"] == "question_asked" {
+                asked = Some(msg);
+                break;
+            }
+        }
+        let asked = asked.expect("question_asked event");
+        assert_eq!(asked["questionId"], "q1");
+        assert_eq!(asked["question"], "Which deployment should I use?");
+        assert_eq!(asked["options"], json!(["Staging", "Production"]));
+        // Live snapshot exposes the pending question for reload/attach.
+        let (gm, _) = rpc.command("gm", json!({"type": "get_messages"})).await;
+        assert_eq!(
+            gm["data"]["liveState"]["question"]["question_id"], "q1",
+            "{gm}"
+        );
+        let (resp, _) = rpc
+            .command(
+                "a1",
+                json!({
+                    "type": "answer_question",
+                    "questionId": "q1",
+                    "answer": "Production"
+                }),
+            )
+            .await;
+        assert_eq!(resp["success"], true, "{resp}");
+        let events = rpc.wait_until_settled().await;
+        assert!(
+            events.iter().any(|e| {
+                e["type"] == "question_answered"
+                    && e["questionId"] == "q1"
+                    && e["answer"] == "Production"
+                    && e["cancelled"] == false
+            }),
+            "{events:?}"
+        );
+        assert!(
+            events.iter().any(|e| {
+                e["type"] == "message_end"
+                    && e["message"]["content"]
+                        .to_string()
+                        .contains("Deployed to Production")
+            }),
+            "{events:?}"
+        );
+        let reqs = mock.requests();
+        assert_eq!(reqs.len(), 2);
+        assert!(
+            reqs[1].1.to_string().contains("User answered: Production"),
+            "tool result missing answer: {}",
+            reqs[1].1
+        );
+        // Answering again must fail cleanly after the question is consumed.
+        let (late, _) = rpc
+            .command("a2", json!({"type": "answer_question", "answer": "late"}))
+            .await;
+        assert_eq!(late["success"], false, "{late}");
+        let code = rpc.close().await;
+        assert_eq!(code, 0);
+    });
+}
+
+#[test]
 fn rpc_queues_follow_up_and_clear_queue() {
     run_async(async {
         let env = TestEnv::new("rpc_queues");

@@ -380,3 +380,15 @@ Manual/PTY smoke tests performed:
   RPC integration test with mock LLM verifies threshold auto compaction, summary +
   final reply requests, compaction checkpoint injected into context, and manual
   `/compact` still issuing its own summary request.
+
+- Model-initiated question/choice popups: added the built-in `ask_user` tool (included
+  in default tools, with question + optional options schema and guidance) and
+  `AgentSession` interaction loop (`QuestionAsked`/`QuestionAnswered` events,
+  `LiveState.question`, `answer_question` RPC, abort/cancel handling). The TUI renders a
+  centered selectable popup over the transcript with Up/Down, Enter, Esc cancel,
+  typing/custom answer mode, and mouse row clicks; the custom `✎ Other (type your own
+  answer)` row is always present last. The Web UI adds a matching modal with option
+  buttons, always-present custom answer input, send/cancel, and Esc handling. Added
+  unit test for modal rows/custom input/narrow width, RPC integration test for
+  ask_user → question_asked → live snapshot → answer_question → model receives answer,
+  and PTY smoke against mock LLM selecting both an option and a typed custom answer.

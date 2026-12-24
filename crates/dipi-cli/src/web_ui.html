@@ -126,6 +126,14 @@
   .info.error { color: var(--red); }
   .info.success { color: var(--green); }
   .streaming-row { color: var(--yellow); padding: 2px 0 12px; }
+  #questionModal { position: fixed; inset: 0; background: rgba(5,8,12,.72); display: flex; align-items: center; justify-content: center; z-index: 30; }
+  .question-card { width: min(620px, 92vw); max-height: 86vh; overflow-y: auto; background: var(--panel); border: 1px solid var(--accent); border-radius: 10px; padding: 16px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 12px 40px rgba(0,0,0,.5); }
+  .question-title { color: var(--accent); font-weight: 700; }
+  .question-text { color: var(--text); white-space: pre-wrap; word-break: break-word; line-height: 1.45; }
+  .question-options { display: flex; flex-direction: column; gap: 6px; }
+  .question-option { width: 100%; text-align: left; white-space: pre-wrap; word-break: break-word; }
+  .question-custom { display: flex; gap: 6px; align-items: center; border-top: 1px solid var(--border); padding-top: 10px; }
+  .question-custom input { flex: 1 1 auto; min-width: 0; }
   #login { position: fixed; inset: 0; background: rgba(5,8,12,.94); display: flex; align-items: center; justify-content: center; z-index: 20; }
   .login-card { width: min(520px, 92vw); background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 20px; display: flex; flex-direction: column; gap: 12px; }
   .login-card h1 { font-size: 20px; margin: 0; color: var(--accent); }
@@ -207,6 +215,18 @@
     </div>
   </div>
 </div>
+<div id="questionModal" class="hidden">
+  <div class="question-card">
+    <div class="question-title">Question from model</div>
+    <div id="questionText" class="question-text"></div>
+    <div id="questionOptions" class="question-options"></div>
+    <div class="question-custom">
+      <input id="questionInput" type="text" placeholder="Other — type your own answer…" autocomplete="off">
+      <button id="questionSubmit">Send answer</button>
+    </div>
+    <div class="row"><span class="spacer"></span><button id="questionCancel">Cancel</button></div>
+  </div>
+</div>
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
@@ -251,6 +271,8 @@
   let lastSessionId = '';
   let detailsExpanded = false;
   const phaseOpen = new Map();
+  let pendingQuestion = null;
+  let questionSubmitting = false;
 
   function escapeHtml(s) {
     return String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -537,6 +559,25 @@
       case 'AutoRetryEnd':
         entries.push({kind: 'info', text: data?.success ? `Retry succeeded on attempt ${data?.attempt}` : `Retry failed after attempt ${data?.attempt}: ${data?.final_error ?? data?.finalError ?? ''}`, level: data?.success ? 'success' : 'error'});
         break;
+      case 'QuestionAsked': {
+        pendingQuestion = {
+          questionId: data?.question_id ?? data?.questionId ?? '',
+          question: data?.question ?? '',
+          options: Array.isArray(data?.options) ? data.options : [],
+        };
+        questionSubmitting = false;
+        renderQuestion();
+        break;
+      }
+      case 'QuestionAnswered': {
+        const id = data?.question_id ?? data?.questionId ?? '';
+        if (pendingQuestion && (!id || pendingQuestion.questionId === id)) {
+          pendingQuestion = null;
+          questionSubmitting = false;
+          renderQuestion();
+        }
+        break;
+      }
       case 'SessionInfoChanged':
         if (sessionState) sessionState.sessionName = data?.name;
         refreshSessions();
@@ -785,6 +826,60 @@
       return `<div class="msg info ${escapeHtml(e.level || 'info')}">${escapeHtml(e.text || '')}</div>`;
     }
     return '';
+  }
+
+  function renderQuestion() {
+    const modal = $('questionModal');
+    const optsEl = $('questionOptions');
+    if (!pendingQuestion) {
+      modal.classList.add('hidden');
+      optsEl.innerHTML = '';
+      return;
+    }
+    modal.classList.remove('hidden');
+    $('questionText').textContent = pendingQuestion.question || '';
+    optsEl.innerHTML = '';
+    pendingQuestion.options.forEach((opt, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'question-option';
+      btn.textContent = `${idx + 1}. ${opt}`;
+      btn.disabled = questionSubmitting;
+      btn.addEventListener('click', () => submitQuestionAnswer(opt));
+      optsEl.appendChild(btn);
+    });
+    $('questionInput').disabled = questionSubmitting;
+    $('questionSubmit').disabled = questionSubmitting;
+    $('questionCancel').disabled = questionSubmitting;
+  }
+
+  async function submitQuestionAnswer(answer) {
+    if (!pendingQuestion || questionSubmitting) return;
+    const text = String(answer ?? '').trim();
+    if (!text) return;
+    questionSubmitting = true;
+    renderQuestion();
+    try {
+      await rpc('answer_question', {questionId: pendingQuestion.questionId, answer: text});
+    } catch (e) {
+      questionSubmitting = false;
+      entries.push({kind: 'info', text: 'Answer failed: ' + e.message, level: 'error'});
+      renderQuestion();
+      scheduleRender();
+    }
+  }
+
+  async function cancelQuestion() {
+    if (!pendingQuestion || questionSubmitting) return;
+    questionSubmitting = true;
+    renderQuestion();
+    try {
+      await rpc('answer_question', {questionId: pendingQuestion.questionId, cancelled: true});
+    } catch (e) {
+      questionSubmitting = false;
+      entries.push({kind: 'info', text: 'Cancel failed: ' + e.message, level: 'error'});
+      renderQuestion();
+    }
   }
 
   function scheduleRender() {
@@ -1840,6 +1935,23 @@
   $('reloadBtn').addEventListener('click', async () => {
     try { await rpc('reload_resources', {}); entries.push({kind:'info', text:'Reloaded configuration and resources', level:'success'}); scheduleRender(); }
     catch (e) { entries.push({kind:'info', text:'Reload failed: ' + e.message, level:'error'}); scheduleRender(); }
+  });
+  $('questionSubmit').addEventListener('click', () => submitQuestionAnswer($('questionInput').value));
+  $('questionInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      submitQuestionAnswer($('questionInput').value);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      cancelQuestion();
+    }
+  });
+  $('questionCancel').addEventListener('click', cancelQuestion);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && pendingQuestion && !questionSubmitting) {
+      e.preventDefault();
+      cancelQuestion();
+    }
   });
   $('compactBtn').addEventListener('click', async () => {
     try { await rpc('compact', {}); } catch (e) { entries.push({kind:'info', text:'Compact failed: ' + e.message, level:'error'}); scheduleRender(); }

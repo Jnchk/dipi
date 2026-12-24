@@ -264,6 +264,7 @@ impl Settings {
                 "edit".into(),
                 "write".into(),
                 "cd".into(),
+                "ask_user".into(),
             ],
             self.default_tools.as_deref(),
         )

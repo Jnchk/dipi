@@ -1,3 +1,4 @@
+pub mod ask;
 pub mod bash;
 pub mod cd;
 pub mod edit;
@@ -37,7 +38,7 @@ pub trait Tool: Send + Sync {
     ) -> Result<ToolResult, String>;
 }
 
-pub const ALL_BUILTIN_TOOL_NAMES: [&str; 9] = [
+pub const ALL_BUILTIN_TOOL_NAMES: [&str; 10] = [
     "read",
     "bash",
     "powershell",
@@ -47,6 +48,7 @@ pub const ALL_BUILTIN_TOOL_NAMES: [&str; 9] = [
     "find",
     "ls",
     "cd",
+    "ask_user",
 ];
 
 pub fn all_builtin_tools() -> Vec<Box<dyn Tool>> {
@@ -60,6 +62,7 @@ pub fn all_builtin_tools() -> Vec<Box<dyn Tool>> {
         Box::new(search::FindTool),
         Box::new(search::LsTool),
         Box::new(cd::CdTool),
+        Box::new(ask::AskUserTool),
     ]
 }
 
