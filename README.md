@@ -73,6 +73,13 @@ loaded unless `--no-approve` is passed.
 | File | Purpose |
 |---|---|
 | `settings.json` | Default model/provider/thinking level, `defaultTools`, compaction/retry settings, `sessionDir`, shell path/prefix, skills/prompts paths, `httpIdleTimeoutMs` |
+
+Auto-compaction (`compaction.enabled`, default true) triggers before the next model
+request when the projected context exceeds the safety reserve or reaches
+`compaction.thresholdPercent` (default `90`, also overridable per model in
+`compaction.modelOverrides`). It keeps recent context per `keepRecentTokens` and
+records read/modified file operations in the checkpoint; manual `/compact` ignores
+the threshold and retains its original always-compact behavior.
 | `models.json` | Providers (`baseUrl`, `api`, `apiKey`, `headers`, `compat`), chat model definitions, `modelOverrides` |
 | `auth.json` | Provider API keys / OAuth access tokens (simple static keys; browser login flows are out of scope) |
 | `mcp.json` | `mcpServers` stdio/Streamable HTTP server definitions |

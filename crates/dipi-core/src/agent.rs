@@ -1,6 +1,6 @@
 use crate::compaction::{
     CompactionResult, compact as run_compact, estimate_context_tokens, prepare_compaction,
-    should_compact,
+    should_auto_compact,
 };
 use crate::config::{AppPaths, Settings};
 use crate::context::{ResourceLoader, SystemPromptInput, build_system_prompt};
@@ -751,11 +751,12 @@ impl AgentSession {
             }
 
             // Automatic compaction before the next assistant request.
-            if self.auto_compaction_enabled.load(Ordering::SeqCst)
-                && self.settings.compaction_enabled()
-            {
+            if self.auto_compaction_enabled.load(Ordering::SeqCst) {
                 let model = self.model.read().await.clone();
                 let reserve = self.settings.compaction_reserve(&model.provider, &model.id);
+                let threshold = self
+                    .settings
+                    .compaction_threshold_percent(&model.provider, &model.id);
                 let messages = self
                     .session
                     .lock()
@@ -763,7 +764,7 @@ impl AgentSession {
                     .build_session_context(None)
                     .messages;
                 let tokens = estimate_context_tokens(&messages);
-                if should_compact(tokens, model.context_window, reserve) {
+                if should_auto_compact(tokens, model.context_window, reserve, threshold) {
                     let _ = self.run_compaction_internal("threshold", None, false).await;
                 }
             }

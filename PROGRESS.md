@@ -367,3 +367,16 @@ Manual/PTY smoke tests performed:
   cover pinned-viewport arithmetic and key parsing; PTY smoke with a long mock reply
   verified PageUp pins the view and shows the footer button, and Ctrl+G returns to the
   bottom/clears the button.
+
+- Smart automatic context compaction: added `compaction.thresholdPercent` (default
+  90%, per-model override supported) and `should_auto_compact`, triggering before the
+  next model request when projected context reaches the configured percentage or the
+  existing reserve safety margin, whichever comes first. Automatic compaction keeps
+  recent context (`keepRecentTokens`) and carries read/modified file operations into
+  the checkpoint. Manual `/compact` remains unchanged (always runs with
+  `force_if_empty=true` and ignores the auto threshold). Also fixed
+  `set_auto_compaction(true)` being blocked by the initial settings flag: the runtime
+  atomic now fully controls auto compaction. Unit tests cover threshold/reserve math;
+  RPC integration test with mock LLM verifies threshold auto compaction, summary +
+  final reply requests, compaction checkpoint injected into context, and manual
+  `/compact` still issuing its own summary request.

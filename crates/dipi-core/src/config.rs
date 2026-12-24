@@ -112,6 +112,10 @@ pub struct CompactionSettings {
     pub reserve_tokens: Option<u64>,
     #[serde(default)]
     pub keep_recent_tokens: Option<u64>,
+    /// Auto-compaction trigger as a percentage of the model context window.
+    /// Manual `/compact` ignores this setting and always runs when requested.
+    #[serde(default)]
+    pub threshold_percent: Option<f64>,
     #[serde(default)]
     pub model_overrides: BTreeMap<String, CompactionModelOverride>,
 }
@@ -123,6 +127,8 @@ pub struct CompactionModelOverride {
     pub reserve_tokens: Option<u64>,
     #[serde(default)]
     pub keep_recent_tokens: Option<u64>,
+    #[serde(default)]
+    pub threshold_percent: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -283,6 +289,21 @@ impl Settings {
             }
         }
         16_384
+    }
+
+    pub fn compaction_threshold_percent(&self, provider: &str, model: &str) -> Option<f64> {
+        let key = format!("{provider}/{model}");
+        if let Some(settings) = &self.compaction {
+            if let Some(over) = settings.model_overrides.get(&key)
+                && let Some(v) = over.threshold_percent
+            {
+                return Some(v);
+            }
+            if let Some(v) = settings.threshold_percent {
+                return Some(v);
+            }
+        }
+        Some(90.0)
     }
 
     pub fn compaction_keep_recent(&self, provider: &str, model: &str) -> u64 {

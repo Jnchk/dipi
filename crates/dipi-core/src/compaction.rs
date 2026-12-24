@@ -143,6 +143,28 @@ pub fn should_compact(context_tokens: u64, context_window: u64, reserve_tokens: 
     context_window > 0 && context_tokens > context_window.saturating_sub(reserve_tokens)
 }
 
+/// Automatic (smart) compaction trigger: either the safety reserve is about to be
+/// exceeded or the configured percentage threshold of the context window has been
+/// reached. Manual `/compact` does not use this helper and keeps its original behavior.
+pub fn should_auto_compact(
+    context_tokens: u64,
+    context_window: u64,
+    reserve_tokens: u64,
+    threshold_percent: Option<f64>,
+) -> bool {
+    if context_window == 0 {
+        return false;
+    }
+    if should_compact(context_tokens, context_window, reserve_tokens) {
+        return true;
+    }
+    let Some(percent) = threshold_percent.filter(|p| *p > 0.0) else {
+        return false;
+    };
+    let threshold_tokens = (context_window as f64 * percent / 100.0).ceil() as u64;
+    context_tokens >= threshold_tokens
+}
+
 fn is_cut_point_message(message: &AgentMessage) -> bool {
     matches!(
         message.role(),
@@ -578,4 +600,23 @@ pub fn compaction_meta_value(preparation: &CompactionPreparation) -> Value {
         json!(preparation.messages_to_summarize.len()),
     );
     Value::Object(map)
+}
+
+#[cfg(test)]
+mod auto_compact_tests {
+    use super::*;
+
+    #[test]
+    fn auto_compaction_threshold_percent_and_reserve() {
+        // 128k window, 90% threshold => 115200 tokens.
+        assert!(!should_auto_compact(100_000, 128_000, 16_384, Some(90.0)));
+        assert!(should_auto_compact(115_200, 128_000, 16_384, Some(90.0)));
+        // Reserve safety triggers first: 128000 - 16384 = 111616.
+        assert!(should_auto_compact(111_617, 128_000, 16_384, Some(99.0)));
+        // Custom lower threshold triggers earlier while keeping recent context.
+        assert!(should_auto_compact(64_000, 128_000, 16_384, Some(50.0)));
+        assert!(!should_auto_compact(63_999, 128_000, 16_384, Some(50.0)));
+        // Unknown windows never auto-compact.
+        assert!(!should_auto_compact(10_000, 0, 0, Some(10.0)));
+    }
 }

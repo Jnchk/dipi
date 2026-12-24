@@ -2124,6 +2124,112 @@ fn rpc_session_management_fork_clone_compact_export() {
 }
 
 #[test]
+fn auto_compaction_triggers_at_percent_threshold_and_keeps_recent_context() {
+    run_async(async {
+        let env = TestEnv::new("auto_compact");
+        let mock = MockLlm::start(vec![
+            Scenario::text("first reply"),
+            Scenario::text("second reply"),
+            Scenario::text("## Goal\nauto summary of earlier work"),
+            Scenario::text("third reply after auto compact"),
+            Scenario::text("## Goal\nmanual summary"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.write_settings(json!({
+            "defaultProvider": "mock",
+            "defaultModel": "mock-model",
+            "compaction": {
+                "enabled": false,
+                "thresholdPercent": 0.01,
+                "keepRecentTokens": 1,
+                "reserveTokens": 100000
+            },
+            "retry": {"enabled": false}
+        }));
+        let mut rpc = RpcClient::start(&env, &["--no-session"]).await;
+        for (id, text) in [("p1", "first question"), ("p2", "second question")] {
+            let (resp, _) = rpc
+                .command(id, json!({"type": "prompt", "message": text}))
+                .await;
+            assert_eq!(resp["success"], true, "{resp}");
+            let _ = rpc.wait_until_settled().await;
+        }
+        assert_eq!(mock.requests().len(), 2);
+        // Enable auto-compaction: the next prompt sees >0.01% projected context.
+        let (resp, _) = rpc
+            .command(
+                "ac",
+                json!({"type": "set_auto_compaction", "enabled": true}),
+            )
+            .await;
+        assert_eq!(resp["success"], true, "{resp}");
+        let (resp, mut events) = rpc
+            .command("p3", json!({"type": "prompt", "message": "third question"}))
+            .await;
+        assert_eq!(resp["success"], true, "{resp}");
+        events.extend(rpc.wait_until_settled().await);
+        let types: Vec<&str> = events.iter().filter_map(|e| e["type"].as_str()).collect();
+        assert!(types.contains(&"compaction_start"), "{types:?}");
+        assert!(types.contains(&"compaction_end"), "{types:?}");
+        assert!(
+            events.iter().any(|e| {
+                e["type"] == "compaction_end"
+                    && e["reason"] == "threshold"
+                    && e["result"]["summary"]
+                        .as_str()
+                        .unwrap_or("")
+                        .contains("auto summary")
+            }),
+            "{events:?}"
+        );
+        // Summary request + final response both happened.
+        let reqs = mock.requests();
+        assert_eq!(reqs.len(), 4, "expected 2 replies + summary + final reply");
+        assert!(
+            reqs[2]
+                .1
+                .to_string()
+                .contains("structured context checkpoint"),
+            "third request should be compaction summary: {}",
+            reqs[2].1
+        );
+        let (msgs, _) = rpc.command("gm", json!({"type": "get_messages"})).await;
+        let messages = msgs["data"]["messages"].as_array().unwrap();
+        assert!(
+            messages
+                .iter()
+                .any(|m| m["role"] == "compactionSummary" || m["role"] == "compaction_summary"),
+            "compaction summary missing from context: {messages:?}"
+        );
+        assert!(
+            messages.iter().any(|m| {
+                m["role"] == "assistant"
+                    && m["content"]
+                        .to_string()
+                        .contains("third reply after auto compact")
+            }),
+            "final reply missing: {messages:?}"
+        );
+        // Manual compact remains available even after auto compaction.
+        let before = mock.requests().len();
+        let (resp, _) = rpc
+            .command(
+                "cp",
+                json!({"type": "compact", "customInstructions": "manual focus"}),
+            )
+            .await;
+        assert_eq!(resp["success"], true, "{resp}");
+        assert!(
+            mock.requests().len() == before + 1,
+            "manual compact should still issue its own summary request"
+        );
+        let code = rpc.close().await;
+        assert_eq!(code, 0);
+    });
+}
+
+#[test]
 fn rpc_queues_follow_up_and_clear_queue() {
     run_async(async {
         let env = TestEnv::new("rpc_queues");
