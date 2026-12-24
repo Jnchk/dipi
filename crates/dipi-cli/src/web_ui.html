@@ -653,7 +653,7 @@
     const flush = () => {
       const p = phase;
       phase = newPhase();
-      const emitFold = p.stats.hasAssistant && (phaseHasProcess(p) || p.stats.tokens > 0);
+      const emitFold = p.stats.hasAssistant && phaseHasProcess(p);
       const toolRunning = p.toolEntries.some(e => e.kind === 'tool' && e.status === 'running');
       if (!emitFold && p.texts.length === 0 && !p.errorMessage && !p.streaming && !toolRunning) return;
       nodes.push({kind: 'phase', phase: p, blockId: emitFold ? blockCounter++ : null, emitFold});

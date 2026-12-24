@@ -4074,14 +4074,36 @@ impl ContextUsage {
 }
 
 fn normalize_modified_path(raw: &str) -> Option<String> {
-    let mut path = raw.trim().replace('\\', "/");
-    while let Some(rest) = path.strip_prefix("./") {
-        path = rest.to_string();
+    let unified = raw.trim().replace('\\', "/");
+    if unified.is_empty() {
+        return None;
     }
-    while path.contains("//") && !path.starts_with("//") {
-        path = path.replace("//", "/");
+    let absolute = unified.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for part in unified.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                if let Some(last) = parts.last()
+                    && *last != ".."
+                {
+                    parts.pop();
+                } else if !absolute {
+                    parts.push("..");
+                }
+            }
+            other => parts.push(other),
+        }
     }
-    if path.is_empty() { None } else { Some(path) }
+    if parts.is_empty() {
+        return Some(if absolute { "/".into() } else { ".".into() });
+    }
+    let joined = parts.join("/");
+    Some(if absolute {
+        format!("/{joined}")
+    } else {
+        joined
+    })
 }
 
 fn tool_call_path(args: &Value) -> Option<String> {
@@ -4804,7 +4826,7 @@ fn flush_phase(
 ) {
     phase.apply_modified_files(entries);
     let has_process = phase.has_process();
-    let emit_fold = phase.stats.has_assistant && (has_process || phase.stats.tokens > 0);
+    let emit_fold = phase.stats.has_assistant && has_process;
     let tool_running = phase.tool_entry_indices.iter().any(
         |idx| matches!(entries.get(*idx), Some(Entry::Tool { status, .. }) if status == "running"),
     );
@@ -7308,5 +7330,87 @@ mod tests {
             (1, metrics.sidebar_w)
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn pure_text_phase_does_not_emit_misleading_zero_modified_summary() {
+        let entries = vec![
+            Entry::User {
+                text: "hello".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::text("plain answer")],
+                stop_reason: StopReason::Stop,
+                error_message: None,
+                streaming: false,
+                tokens: 42,
+            },
+        ];
+        let built = build_transcript(&entries, 100, false, &HashMap::new(), false);
+        let text: String = built
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("plain answer"), "{text}");
+        assert!(!text.contains("files modified"), "{text}");
+        assert!(built.fold_blocks.is_empty());
+
+        // A process phase still reports modified files and tokens.
+        let entries = vec![
+            Entry::User {
+                text: "write".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![
+                    ContentBlock::text("working"),
+                    ContentBlock::tool_call("c1", "write", json!({"path": "a/../b.txt"})),
+                ],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 10,
+            },
+            Entry::Tool {
+                id: "c1".into(),
+                name: "write".into(),
+                args: json!({"path": "b.txt"}),
+                status: "done".into(),
+                output: "ok".into(),
+                duration_ms: Some(1),
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::text("final")],
+                stop_reason: StopReason::Stop,
+                error_message: None,
+                streaming: false,
+                tokens: 5,
+            },
+        ];
+        let built = build_transcript(&entries, 120, false, &HashMap::new(), false);
+        let text: String = built
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("✎ 1 file modified"), "{text}");
+        assert!(text.contains("∑ 10 tokens"), "{text}");
+        assert!(!text.contains("0 files modified"), "{text}");
+        assert_eq!(
+            normalize_modified_path("./a//b/../c.txt").as_deref(),
+            Some("a/c.txt")
+        );
+        assert_eq!(
+            normalize_modified_path("a/./b.txt").as_deref(),
+            Some("a/b.txt")
+        );
+        assert_eq!(
+            normalize_modified_path("\\tmp\\x\\..\\y.txt").as_deref(),
+            Some("/tmp/y.txt")
+        );
     }
 }

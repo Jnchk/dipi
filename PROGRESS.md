@@ -347,3 +347,12 @@ Manual/PTY smoke tests performed:
   editor width, autocomplete overlay, divider hit-testing, wheel pane routing, and
   mouse selection bounds all use the resized layout. Unit tests cover default layout,
   divider hit-testing, clamping, selection bounds, and prefs save/load roundtrip.
+
+- Fixed misleading `✎ 0 files modified` summaries: phases with only assistant text
+  (no thinking/tool/command/MCP process) no longer emit an empty fold summary in TUI or
+  Web UI even when they carry token usage; modified-file counts therefore appear only
+  on the real process phase where successful `write`/`edit` calls ran. Path counting
+  now lexically normalizes `.`/`..`/duplicate/backslash separators before dedupe.
+  Verified with unit tests and a live PTY + mock LLM `write`/`edit` run against
+  `dipi serve` (shows `✎ 1 file modified`, including resumed history; no spurious
+  `0 files modified` block after the final assistant text).
