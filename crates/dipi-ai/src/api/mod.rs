@@ -1,0 +1,424 @@
+pub mod anthropic;
+pub mod google;
+pub mod openai_completions;
+pub mod openai_responses;
+pub mod sse;
+
+use crate::errors::ProviderError;
+use crate::types::CancelToken;
+use crate::types::{
+    AssistantMessage, AssistantStreamEvent, LlmMessage, Model, ThinkingLevel, ToolDefinition,
+};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use tokio::sync::mpsc::UnboundedSender;
+
+#[derive(Debug, Clone)]
+pub struct StreamRequest {
+    pub model: Model,
+    pub messages: Vec<LlmMessage>,
+    pub tools: Vec<ToolDefinition>,
+    pub thinking_level: ThinkingLevel,
+    pub thinking_budgets: BTreeMap<String, u64>,
+    pub api_key: Option<String>,
+    pub headers: BTreeMap<String, String>,
+    pub timeout_ms: Option<u64>,
+    pub max_tokens: Option<u64>,
+    pub sampling_params: Option<serde_json::Map<String, Value>>,
+    pub session_id: Option<String>,
+    pub signal: CancelToken,
+}
+
+impl StreamRequest {
+    pub fn new(model: Model, messages: Vec<LlmMessage>) -> Self {
+        Self {
+            model,
+            messages,
+            tools: Vec::new(),
+            thinking_level: ThinkingLevel::Off,
+            thinking_budgets: BTreeMap::new(),
+            api_key: None,
+            headers: BTreeMap::new(),
+            timeout_ms: Some(300_000),
+            max_tokens: None,
+            sampling_params: None,
+            session_id: None,
+            signal: CancelToken::new(),
+        }
+    }
+    pub fn effective_max_tokens(&self) -> u64 {
+        self.max_tokens
+            .unwrap_or(self.model.max_tokens)
+            .min(self.model.max_tokens.max(1))
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct EventSink {
+    tx: Option<UnboundedSender<AssistantStreamEvent>>,
+}
+
+impl EventSink {
+    pub fn new(tx: Option<UnboundedSender<AssistantStreamEvent>>) -> Self {
+        Self { tx }
+    }
+    pub fn send(&self, event: AssistantStreamEvent) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(event);
+        }
+    }
+}
+
+/// Dispatch a streaming request by `model.api`. Provider errors are normalized into an
+/// `AssistantMessage` with `stopReason: error` / `aborted` so callers share one contract.
+pub async fn stream_model(req: StreamRequest, sink: EventSink) -> AssistantMessage {
+    let api = req.model.api.clone();
+    let requested_thinking = req.thinking_level;
+    let result = match api.as_str() {
+        "openai-completions" => openai_completions::stream(req.clone(), sink.clone()).await,
+        "anthropic-messages" => anthropic::stream(req.clone(), sink.clone()).await,
+        "google-generative-ai" | "google-vertex" => google::stream(req.clone(), sink.clone()).await,
+        "openai-responses" | "azure-openai-responses" => {
+            openai_responses::stream(req.clone(), sink.clone()).await
+        }
+        other => Err(ProviderError::new(format!(
+            "Unsupported API type \"{other}\" for provider \"{}\"",
+            req.model.provider
+        ))),
+    };
+    match result {
+        Ok(message) => message,
+        Err(err) => {
+            let mut message = if err.aborted {
+                let mut m = AssistantMessage::empty(&req.model);
+                m.stop_reason = crate::types::StopReason::Aborted;
+                m.error_message = Some("Request was aborted".into());
+                m
+            } else {
+                AssistantMessage::error(&req.model, err.message)
+            };
+            message.thinking_level = Some(requested_thinking);
+            sink.send(AssistantStreamEvent::Error {
+                reason: if message.stop_reason == crate::types::StopReason::Aborted {
+                    "aborted".into()
+                } else {
+                    "error".into()
+                },
+                error: message.clone(),
+            });
+            message
+        }
+    }
+}
+
+pub async fn send_request(
+    builder: reqwest::RequestBuilder,
+    signal: &CancelToken,
+    timeout_ms: Option<u64>,
+) -> Result<reqwest::Response, ProviderError> {
+    let work = async {
+        let fut = builder.send();
+        if let Some(ms) = timeout_ms.filter(|ms| *ms > 0) {
+            match tokio::time::timeout(std::time::Duration::from_millis(ms), fut).await {
+                Ok(res) => res.map_err(|e| ProviderError::new(format!("Request failed: {e}"))),
+                Err(_) => Err(ProviderError::new(format!(
+                    "Request timed out after {ms}ms"
+                ))),
+            }
+        } else {
+            fut.await
+                .map_err(|e| ProviderError::new(format!("Request failed: {e}")))
+        }
+    };
+    let cancel = signal.cancelled();
+    futures_util::pin_mut!(work);
+    futures_util::pin_mut!(cancel);
+    let result = match futures_util::future::select(work, cancel).await {
+        futures_util::future::Either::Left((res, _)) => res?,
+        futures_util::future::Either::Right((_, _)) => return Err(ProviderError::aborted()),
+    };
+
+    let status = result.status();
+    if !status.is_success() {
+        let headers = result.headers().clone();
+        let body = result.text().await.unwrap_or_default();
+        let msg = sse::error_body_snippet(&body);
+        return Err(ProviderError::status(
+            status.as_u16(),
+            msg,
+            sse::header_retry_after(&headers),
+        ));
+    }
+    Ok(result)
+}
+
+pub fn to_lower_headers(headers: &BTreeMap<String, String>) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
+        .collect()
+}
+
+pub fn apply_headers(
+    mut builder: reqwest::RequestBuilder,
+    headers: &BTreeMap<String, String>,
+) -> reqwest::RequestBuilder {
+    for (k, v) in headers {
+        builder = builder.header(k.as_str(), v.as_str());
+    }
+    builder
+}
+
+pub fn messages_contain_images(messages: &[LlmMessage]) -> bool {
+    messages.iter().any(|m| match m {
+        LlmMessage::User { content, .. } => !content.images().is_empty(),
+        LlmMessage::ToolResult(r) => r.content.iter().any(|b| b.is_image()),
+        _ => false,
+    })
+}
+
+fn url_host(url: &str) -> Option<String> {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+}
+
+fn is_opencode_target(model: &Model) -> bool {
+    model.provider == "opencode"
+        || model.provider == "opencode-go"
+        || url_host(&model.base_url).as_deref() == Some("opencode.ai")
+}
+
+fn is_openrouter_target(model: &Model) -> bool {
+    model.provider == "openrouter" || url_host(&model.base_url).as_deref() == Some("openrouter.ai")
+}
+
+fn is_nvidia_target(model: &Model) -> bool {
+    model.provider == "nvidia"
+        || url_host(&model.base_url).as_deref() == Some("integrate.api.nvidia.com")
+}
+
+fn merge_case_insensitive(base: &mut BTreeMap<String, String>, key: &str, value: &str) {
+    base.retain(|existing, _| !existing.eq_ignore_ascii_case(key));
+    base.insert(key.to_string(), value.to_string());
+}
+
+pub fn identity_headers(model: &Model) -> BTreeMap<String, String> {
+    let mut headers = BTreeMap::new();
+    let user_agent = format!(
+        "pi/{} ({}; rust; {})",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    headers.insert("User-Agent".into(), user_agent);
+    if is_openrouter_target(model) {
+        headers.insert("HTTP-Referer".into(), "https://pi.dev".into());
+        headers.insert("X-OpenRouter-Title".into(), "pi".into());
+        headers.insert("X-OpenRouter-Categories".into(), "cli-agent".into());
+    }
+    if is_nvidia_target(model) {
+        headers.insert("X-BILLING-INVOKE-ORIGIN".into(), "Pi".into());
+    }
+    if is_opencode_target(model) {
+        headers.insert("x-opencode-client".into(), "pi".into());
+    }
+    headers
+}
+
+/// Assemble provider request headers in Pi's precedence order:
+/// identity headers -> OpenCode session header -> API session affinity -> configured/caller headers.
+pub fn request_headers(
+    model: &Model,
+    session_id: Option<&str>,
+    custom_headers: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut headers = identity_headers(model);
+    // OpenCode requires its session routing header for built-in and custom endpoints hosted on opencode.ai.
+    if let Some(sid) = session_id.filter(|s| !s.is_empty())
+        && is_opencode_target(model)
+    {
+        merge_case_insensitive(&mut headers, "x-opencode-session", sid);
+    }
+    if let Some(sid) = session_id.filter(|s| !s.is_empty()) {
+        match model.api.as_str() {
+            "openai-completions" => {
+                let openrouter = is_openrouter_target(model);
+                let send = model
+                    .compat_bool("sendSessionAffinityHeaders")
+                    .unwrap_or(openrouter);
+                let format = model
+                    .compat_str("sessionAffinityFormat")
+                    .unwrap_or_else(|| {
+                        if openrouter {
+                            "openrouter".into()
+                        } else {
+                            "openai".into()
+                        }
+                    });
+                if send {
+                    if format == "openrouter" {
+                        merge_case_insensitive(&mut headers, "x-session-id", sid);
+                    } else {
+                        if format == "openai" {
+                            merge_case_insensitive(&mut headers, "session_id", sid);
+                        }
+                        merge_case_insensitive(&mut headers, "x-client-request-id", sid);
+                        merge_case_insensitive(&mut headers, "x-session-affinity", sid);
+                    }
+                }
+            }
+            "openai-responses" | "azure-openai-responses" => {
+                let openrouter = is_openrouter_target(model);
+                let format = model
+                    .compat_str("sessionAffinityFormat")
+                    .unwrap_or_else(|| {
+                        if openrouter {
+                            "openrouter".into()
+                        } else {
+                            "openai".into()
+                        }
+                    });
+                if format == "openrouter" {
+                    merge_case_insensitive(&mut headers, "x-session-id", sid);
+                } else {
+                    if format == "openai" {
+                        merge_case_insensitive(&mut headers, "session-id", sid);
+                    }
+                    merge_case_insensitive(&mut headers, "x-client-request-id", sid);
+                }
+            }
+            "anthropic-messages" => {
+                let openrouter = is_openrouter_target(model);
+                let send = model
+                    .compat_bool("sendSessionAffinityHeaders")
+                    .unwrap_or(openrouter);
+                if send {
+                    let header = if model.compat_str("sessionAffinityFormat").as_deref()
+                        == Some("openrouter")
+                    {
+                        "x-session-id"
+                    } else {
+                        "x-session-affinity"
+                    };
+                    merge_case_insensitive(&mut headers, header, sid);
+                }
+            }
+            _ => {}
+        }
+    }
+    for (k, v) in custom_headers {
+        merge_case_insensitive(&mut headers, k, v);
+    }
+    headers
+}
+
+pub fn has_header_ci(headers: &BTreeMap<String, String>, name: &str) -> bool {
+    headers.keys().any(|k| k.eq_ignore_ascii_case(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{Model, ModelCost, ThinkingLevel};
+
+    fn custom_model(provider: &str, base_url: &str, api: &str) -> Model {
+        Model {
+            id: "test-model".into(),
+            name: "Test".into(),
+            api: api.into(),
+            provider: provider.into(),
+            base_url: base_url.into(),
+            reasoning: true,
+            input: vec!["text".into()],
+            context_window: 100_000,
+            max_tokens: 4096,
+            cost: ModelCost::default(),
+            headers: None,
+            compat: None,
+            input_limits: None,
+            thinking_level_map: None,
+            sampling_params: None,
+            sampling_params_by_thinking_level: None,
+            prompt_cache: None,
+            extra: Default::default(),
+        }
+    }
+
+    #[test]
+    fn opencode_session_and_identity_headers() {
+        let model = custom_model(
+            "custom opencode",
+            "https://opencode.ai/inference/go/openai/v1",
+            "openai-completions",
+        );
+        let headers = request_headers(&model, Some("session-123"), &BTreeMap::new());
+        assert_eq!(
+            headers.get("x-opencode-session").map(String::as_str),
+            Some("session-123")
+        );
+        assert_eq!(
+            headers.get("x-opencode-client").map(String::as_str),
+            Some("pi")
+        );
+        assert!(
+            headers
+                .get("User-Agent")
+                .is_some_and(|u| u.starts_with("pi/"))
+        );
+        // Custom configured header wins case-insensitively.
+        let custom = BTreeMap::from([("X-OpenCode-Session".to_string(), "configured".to_string())]);
+        let headers = request_headers(&model, Some("session-123"), &custom);
+        assert_eq!(
+            headers.get("X-OpenCode-Session").map(String::as_str),
+            Some("configured")
+        );
+        assert_eq!(headers.get("x-opencode-session"), None);
+        // No session id -> no fabricated header.
+        let headers = request_headers(&model, None, &BTreeMap::new());
+        assert!(
+            !headers
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case("x-opencode-session"))
+        );
+        // OpenRouter affinity defaults.
+        let or = custom_model(
+            "custom-router",
+            "https://openrouter.ai/api/v1",
+            "openai-completions",
+        );
+        let headers = request_headers(&or, Some("s1"), &BTreeMap::new());
+        assert_eq!(headers.get("x-session-id").map(String::as_str), Some("s1"));
+        assert_eq!(
+            headers.get("HTTP-Referer").map(String::as_str),
+            Some("https://pi.dev")
+        );
+    }
+
+    #[test]
+    fn thinking_clamp_matches_pi() {
+        let mut model = custom_model("mock", "http://localhost", "openai-completions");
+        let mut map = BTreeMap::new();
+        for level in ["off", "minimal", "medium", "xhigh"] {
+            map.insert(level.to_string(), None);
+        }
+        map.insert("low".into(), Some("low".into()));
+        map.insert("high".into(), Some("high".into()));
+        map.insert("max".into(), Some("max".into()));
+        model.thinking_level_map = Some(map);
+        let supported = ThinkingLevel::supported_for(true, model.thinking_level_map.as_ref());
+        assert_eq!(
+            supported,
+            vec![ThinkingLevel::Low, ThinkingLevel::High, ThinkingLevel::Max]
+        );
+        assert_eq!(
+            model.clamp_thinking(ThinkingLevel::Medium),
+            ThinkingLevel::High
+        );
+        assert_eq!(
+            model.clamp_thinking(ThinkingLevel::Minimal),
+            ThinkingLevel::Low
+        );
+        assert_eq!(model.clamp_thinking(ThinkingLevel::Max), ThinkingLevel::Max);
+    }
+}

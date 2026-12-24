@@ -1,0 +1,25 @@
+[package]
+name = "dipi-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "dipi"
+path = "src/main.rs"
+
+[dependencies]
+dipi-ai = { path = "../dipi-ai" }
+dipi-core = { path = "../dipi-core" }
+dipi-mcp = { path = "../dipi-mcp" }
+dipi-skills = { path = "../dipi-skills" }
+dipi-tools = { path = "../dipi-tools" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+base64.workspace = true
+libc.workspace = true
+unicode-width = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

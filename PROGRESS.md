@@ -1,0 +1,338 @@
+# Progress
+
+## Completed
+
+- Reference behavior read and documented in `PARITY.md`, `DECISIONS.md`, `TODO.md`,
+  and project-wide working agreements in `AGENTS.md`.
+- Full Rust workspace (`dipi-ai`, `dipi-core`, `dipi-tools`, `dipi-mcp`,
+  `dipi-skills`, `dipi-cli`) producing binary `dipi`.
+- Providers: OpenAI-compatible, Anthropic, Google, OpenAI Responses basic streaming SSE
+  with tool-call delta assembly, thinking/reasoning, images, usage/cost, cancellation,
+  timeout and retries. Mock HTTP LLM integration tests cover all.
+- Provider headers: centralized Pi-style identity/User-Agent, OpenRouter/NVIDIA
+  attribution and OpenCode/OpenCode Go routing headers (`x-opencode-session`,
+  `x-opencode-client: pi`) across all provider APIs including compaction requests and
+  custom `models.json` providers targeting `opencode.ai`; configured headers override
+  defaults case-insensitively. Thinking-level clamping matches Pi's upward-then-downward
+  nearest-supported search.
+- Core: config/settings/models/auth resolution, session JSONL v3 + v1/v2 migration,
+  Pi session fixtures, tree/projection/context edits, fork/clone/continue/export,
+  system prompt/context files/skills injection, compaction (short sessions use
+  retain-none), agent loop (multi-turn tools, parallel execution via `join_all`,
+  retries, abort, steering/follow-up queues).
+- Tools: read/write/edit/bash/grep/find/ls (+powershell stub) with truncation and temp
+  file behavior.
+- Skills: discovery incl. symlinks and `.agents`, frontmatter validation, collisions,
+  XML prompt injection, `/skill:name`, prompt templates + argument substitution.
+- MCP: stdio + Streamable HTTP, initialize/tools/resources/prompts, header/env/command
+  expansion, timeout, crash isolation, naming, 20KB truncation; mock stdio/HTTP tests.
+- CLI: help/version/list-models/export, print mode, JSONL event mode, RPC mode with all
+  core documented commands, `@file`/stdin/images, temp agent/session dirs.
+- Shared daemon split: `dipi` TUI is a client of `dipi serve` by default;
+  auto-spawns a detached UDS server with isolated socket directory, falls back to
+  embedded mode on failure. Serve hub owns sessions and broadcasts events to multiple
+  clients, supports live shared-session attach, snapshots, `list_live_sessions`,
+  `shutdown`, and TUI helper RPC commands. Player session JSONL is written only by serve.
+- Remote Web UI: manual `dipi serve --http <addr> --token ...` enables HTTP + Web
+  UI + RFC6455 WebSocket using the same JSON protocol; token auth (`--token`, env,
+  persisted 0600 token file), `/`, `/health`, `/ws`; built-in single-page Web UI
+  supports streaming transcript, Markdown, thinking/tool cards, prompt/stop, model and
+  thinking selectors, sessions/new/compact/reload, cwd input, reconnect/attach, and token
+  login. Works from Windows browsers against Linux serve; native Windows TUI/serve
+  intentionally deferred. TUI detaches without aborting shared remote sessions.
+- Shared left sidebar: Web UI shows sessions list on top and workspace file list below
+  (server `list_files`/`read_file` RPC commands constrained to the session cwd);
+  TUI now shows **Sessions only** with a clickable `+ New session` row (also `Ctrl+N`
+  or `/new`) — the TUI Files section and file viewer were removed. Web UI file viewer
+  uses Close button/Esc; file list refreshes as tools run.
+- Web UI parity with TUI fold blocks: consecutive thinking/tool/MCP process phases
+  collapse into fixed-order summaries (`✎ … · ⌘ … · ◎ … · ⚙ … · ◌ … · ∑ …`), expand
+  on click for chronological thinking/tool/result details with assistant text below,
+  and an Expand/Collapse details header toggle. Web layout puts the prompt input at
+  the same width as the transcript column with model and thinking selectors below it.
+- `list_files` / `read_file` RPC commands (embedded, UDS, HTTP WebSocket) browse direct
+  entries of workspace directories (`path`, `parent`, `dirs`, `files`; skipping
+  VCS/build/dependency dirs, capped) and safely read text files under the session cwd
+  (512KB truncation, binary/outside-path rejection).
+- Web UI session sidebar now supports inline rename (✎) and delete (×, with active-session
+  rollover to a new session) plus `rename_session` / `delete_session` RPC commands with
+  session-storage path validation and live-hub cleanup. Files sidebar supports directory
+  navigation (`../` + directory entries) in Web UI; TUI keeps `/delete` and `/rename`
+  aliases and session sidebar actions (`Ctrl+N` / click `+ New session` / `/new`). Model dropdown shows model names only (full provider/id kept in tooltip/value) with dynamic width sizing.
+- Attachments in both UIs: Web UI supports clipboard image paste, drag/drop, file picker,
+  removable attachment chips, image blocks sent via `prompt.images`, and text files inlined
+  as `<file name="...">` context (10MB image cap, 512KB text truncation, binary rejection).
+  TUI supports `/attach <path>` (alias `/file`), `/detach [n]`, and an attachment count
+  indicator in the header; attached images/text files are sent with the next prompt using
+  the same rules. Attachment state clears on send, new/switch session, and `/clear`.
+- `/` and `@` autocomplete in both TUI and Web UI: typing `/` at line start opens a fuzzy
+  command menu (built-ins + prompt templates/skills from `get_commands`); Up/Down select,
+  Tab completes with trailing space, Enter runs the selected slash command. Typing `@`
+  opens fuzzy workspace file/folder search (backed by new `search_files` RPC and cached
+  index), inserts plain paths without `@`, continues inside selected folders, and plain
+  path tokens (`src/...`, `./...`) complete by prefix. Web UI also executes client-side
+  slash commands (`/help`, `/clear`, `/new`, `/sessions`, `/compact`, `/name`, `/session`,
+  `/model`, `/thinking`, `/attach`, `/detach`, `/files`, `/reload`) while unknown
+  templates/skills fall through to backend prompt expansion. TUI popup renders above the
+  editor, supports mouse click selection, and standalone Esc now actually cancels/blocks
+  cleanly (ESC-timeout parse fix).
+- Tests all green; clippy clean; fmt check; release build succeeds.
+
+## Features / UX
+
+### TUI rendering and input
+
+- Raw ANSI/termios alternate-screen UI with row-level diff rendering, synchronized
+  output updates, cached transcript formatting, 8ms frame coalescing, and clear only on
+  startup/resize (no per-frame full redraw). Terminal state restored on exit.
+- Raw fd input parsing with ESC timeout (`PI_TUI_ESC_TIMEOUT`), SGR mouse tracking,
+  wheel scrolling (3 lines/notch), arrow/PgUp/PgDn scrolling, bracketed paste, multiline
+  editor, and left-click on fold summary rows.
+- CJK/IME correctness: all cursor columns, editor clipping/horizontal scroll, wrapping,
+  truncation and table widths use terminal display cells (`unicode-width`).
+- All TUI UI copy is English. Streaming/waiting markers are explicit: initial and
+  between-turn `⏳ Waiting for model…`, then `⏳ Thinking…`, `⏳ Calling tool…`,
+  `⏳ Executing tool…`, `⏳ Generating response…`. Footer key hints remain fixed;
+  transient status messages go to the header. Thinking uses readable 256-color 183
+  without DIM. Blank-line spacing separates distinct elements.
+- Markdown rendering: headings, bold/italic (nested), inline code, fenced code blocks
+  (verbatim), links (`text (url)`), strikethrough, bullet/numbered lists, blockquotes,
+  horizontal rules, and pipe tables as aligned box-drawing tables with `:---`/`---:`/
+  `:---:` alignment, CJK width-aware sizing, auto-shrink to terminal width, narrow
+  fallback.
+
+### TUI process folding
+
+- Consecutive thinking/tool/MCP process since the last user-facing assistant text forms
+  one phase/fold block; assistant text is shown below its fold block and later process
+  starts a new non-overlapping phase.
+- Default collapsed summary has fixed left-to-right order:
+  `✎ N file(s) modified · ⌘ N command(s) · ◎ N MCP request(s) · ⚙ N other tool(s) ·
+  ◌ N thinking block(s) · ∑ N tokens` (correct singular/plural; tokens always last).
+- `Ctrl+O` toggles all folds; left-click toggles individual summary rows (`▸`/`▾`).
+- Expanded details follow chronological `PhaseItem` order (thinking, tool calls, tool
+  executions/results interleaved as they occurred), with blank-line spacing.
+- Expanded tool/MCP call and result lines wrap to terminal display width without
+  `…` truncation, CJK-width aware. Output blocks are indented under their call:
+  `  ⚙/✓/✗ name(...)` then `    ↳ name result:` and `    │   output...`, with wrapped
+  output rows repeating `    │   ` so grouping/start/end are clear.
+- Historical parallel tool calls store/use `tool_call_id` on `Entry::ToolResult` and pair
+  each call with its matching result (call1 → result1 → call2 → result2). Orphan calls or
+  results without matching ids keep fallback rendering; live `Entry::Tool` still shows
+  call+status+output together.
+- If an expanded phase's summary scrolls above the viewport while still inside that
+  phase, the summary is pinned at the top of the transcript with one blank padding row
+  above it and stays clickable to collapse; the content viewport shrinks accordingly and
+  the pin disappears when the original summary is visible (no duplicate).
+- Initial prompt submission immediately shows `⏳ Waiting for model…` before any agent
+  event arrives; empty streaming assistant starts use the same marker until content
+  arrives, and finished tool execution waiting for the next model response shows it again.
+
+### CLI / core / providers
+
+- OpenCode routing headers work for built-in and custom `models.json` providers pointing
+  at `opencode.ai`, including compaction summaries; header override remains
+  case-insensitive.
+- Compaction on short sessions summarizes visible messages and writes a valid retain-none
+  checkpoint (`firstKeptEntryId` = compaction's own ID).
+
+## Verification
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --offline
+cargo test --workspace --offline
+cargo build --release --offline
+```
+
+Latest results: fmt clean, clippy warning-free, all tests pass.
+
+Test suites:
+- `dipi-ai`: 2 unit tests (OpenCode/identity/session headers, Pi thinking-level clamp).
+- `dipi-cli` binary: 24 unit tests (22 TUI tests covering editor/CJK cursor, CSI/mouse
+  parsing, row diff, markdown/tables, fold phases/timeline/indentation/wrapping/sticky
+  summaries, historical tool-call pairing, waiting markers, footer stability, sidebar
+  layout/file-view formatting, attachment loading, command/file autocomplete filters; plus
+  1 serve SHA1/RFC6455 accept-key test and 1 workspace file-list/safe-read test).
+- `dipi-cli` integration: 13 tests (mock LLM HTTP for OpenAI-compatible/Anthropic/
+  Google/Responses, streaming/tool assembly, session persistence/continue, skills+MCP
+  agent flow, retry/timeout/error, JSONL framing, RPC commands/abort/queue/fork/clone/
+  compact/export, image/stdin input, headers, and `serve` UDS/HTTP/WebSocket/shared
+  session integration).
+- `dipi-core`: 4 tests (Pi fixtures, session roundtrip/context edits/compaction,
+  context/skills).
+- `dipi-tools`: 4 tests; `dipi-mcp`: 4 integration tests (mock stdio + Streamable HTTP);
+  `dipi-skills`: 4 tests (includes read-only load of machine `~/.pi/agent/skills`).
+
+Manual/PTY smoke tests performed:
+- TUI startup, `/help`, Ctrl+Q, terminal restoration.
+- Streaming chunks + typing: single startup clear, row-diff updates, low output volume.
+- CJK cursor placement (`中文输入` cursor at column 11; adding `a` moves to 12).
+- Streaming mock responses with delayed headers: immediate `⏳ Waiting for model…` after
+  submit, switch to final response/summary when content arrives.
+- Long expanded tool output: pinned summary with blank padding and mouse click collapse.
+- Mouse wheel/arrow scrolling and SGR click hit testing on fold summaries.
+- Serve/TUI integration: auto-spawned UDS serve; TUI prompt/slash commands
+  (`/session`, `/name`, `/model`, `/thinking`, `/skills`, `/mcp`, `/reload`, `/new`,
+  `/sessions`); two TUIs attached to the same `--session-id` see shared history and live
+  broadcasts; disconnect/restart persistence retained.
+- Serve HTTP/WS: `/health`, `/` Web UI page, `/ws` bad-token 401, RFC6455 101 handshake +
+  masked ping frame round-trip, UDS create/prompt/get_messages/list/extras/attach/shutdown.
+- Web UI JavaScript tested with a Node fake-DOM/WebSocket functional harness (open new
+  session, send prompt, stream thinking/text/tool events, Markdown bold, model change,
+  stop/abort) plus `node --check` syntax validation and phase-fold summary/chronology/
+  live-tool-pairing checks and rendered HTML assertions; attachment prompt assembly checks
+  for inlined text files and image blocks; autocomplete filtering/application checks for
+  `/commands`, `@files`, and path continuation.
+- TUI PTY smoke (temp HOME/socket/cwd): sidebar renders Sessions + `+ New session`
+  without Files; `Ctrl+N` creates a new live session (verified new session file on the
+  server) and status shows `Started a new session`; `/help` lists Ctrl+N hint;
+  `/attach` / list / `/detach` work, `/mod` opens command popup + Tab completes
+  `/model`, `@main` popup inserts `src/main.rs`, `/help` + Enter executes, Ctrl+Q exits
+  cleanly with terminal restoration.
+
+
+- TUI status icon parity: streaming/waiting status uses fold summary categories
+  (`⏳ Waiting for model…`, `◌ Thinking…`, `⌘` command, `◎` MCP, `✎` edit, `⚙` other
+  tool, `●` generating response). Unit tests in `dipi-cli` TUI validate mappings.
+- TUI command/MCP output folding: inside expanded phase details, command
+  (`bash`/`powershell`) and MCP tool results are rendered as clickable fold rows
+  (`▸ ⌘ bash({"command":"…"}) [done] · N lines output` / `▸ ↳ mcp… result · N lines
+  output`) that are collapsed by default; clicking toggles that call's output, and
+  long commands are truncated in the folded summary while the expanded view wraps the
+  full command and output. Individual tool-fold hit rows use `ToolExecution`/result
+  entry indices; `Ctrl+O` still toggles phase folds. Updated TUI status icons:
+  `Waiting for model…` uses the hourglass `⏳`, `Thinking…` keeps `◌`, command/MCP/
+  edit/other tool activity uses `⌘`/`◎`/`✎`/`⚙`, and generating response uses `●`.
+- Modified-file count fix: `ProcessStats` no longer counts write/edit tool calls from
+  assistant blocks (streaming arguments are often partial JSON strings and yielded a
+  fake `(unknown)` file). `Phase::apply_modified_files` now runs during flush and
+  inserts unique normalized paths only from successful tool outcomes (`Entry::Tool`
+  status `done` or paired `ToolResult` with `is_error=false`), parsing both object
+  and JSON-string arguments and deduping `./`/backslash variants. Failed, cancelled,
+  incomplete, and still-running edits are excluded. Added unit test covering partial
+  args, duplicate write+edit, failed results, and pending calls.
+- Activity status accuracy fix: `Phase` now tracks the latest assistant blocks and
+  `phase_activity_status` determines streaming status from that current message
+  (reverse block scan: text -> Generating, thinking -> Thinking, tool call ->
+  Calling <category>) instead of accumulated `phase.tool_calls` from earlier turns;
+  running tool entries still take top priority. Fixes multi-turn thinking being
+  mislabeled `Calling command…` after an earlier tool call. Added unit test covering
+  old-toolcall + new thinking, thinking+text, MCP tool-call streaming, running tool,
+  and idle states.
+- Live session snapshot restoration on session switch: `AgentSession` now keeps a
+  `LiveState` snapshot updated from emitted events (streaming assistant partial,
+  running/updated/ended tool entries, streaming flag; cleared on `AgentSettled`).
+  `get_messages` returns `liveState` + `isStreaming`; TUI `load_history` reconstructs
+  the in-progress assistant/tool entries (deduplicating persisted results and the
+  persist/MessageEnd race) and restores `streaming`, so switching away/back during a
+  streaming tool call or running tool shows the fold summary (`0 files modified · …`)
+  and `Calling command…` / `Executing command…` instead of disappearing. Added RPC
+  live snapshot test + restored-phase rendering test; PTY smoke verified both
+  streaming tool-call and running-tool switch-back restoration.
+- Persisted session cwd: `/cd` and agent `cd` now update the session JSONL header
+  `cwd` and rewrite the session snapshot (including refreshed system-message `cwd`
+  section) when a persisted session has been flushed. `SessionManager::open` resumes
+  that header cwd, so `--session`/`-c` reopened sessions display and use the modified
+  directory instead of the directory dipi was launched from. Server switch resolution
+  also uses live state cwd. Added core reopen test and RPC persistence test covering
+  header/system-message content plus `--session` and `-c` reopen.
+- Dynamic session working directory: `AgentSession` now keeps a mutable cwd lock
+  updated by `set_cwd` (also updating SessionManager cwd/header, reloading
+  ResourceLoader context/skills/templates, refreshing the persisted system prompt
+  sections, and emitting `cwd_changed`). TUI `/cd <dir>` / `/cwd <dir>` calls the
+  `set_cwd` RPC in-place (no new session/restart; header and `/session` update),
+  `/new [dir]` supports starting a session in a chosen directory, and the built-in
+  default `cd` tool lets the agent change the working directory via conversation.
+  Server live-session metadata/new-session inheritance read dynamic `get_state().cwd`;
+  workspace RPC commands (`list_files`/`search_files`/`read_file`/resolve) use the
+  live cwd. Integration test covers agent `cd` tool + set_cwd error/success; PTY smoke
+  verified `/cd sub` and agent `cd inner` both update the header in the same session.
+- TUI content-width layout: added `layout_widths` with a capped right-side future-panel
+  area (`RIGHT_SPACE_MAX_WIDTH = 32`, shrinking to preserve at least 64 columns for
+  main content on narrow terminals); all remaining width goes to main content (no
+  fixed 100-column main cap). Transcript wrapping, editor, autocomplete overlay,
+  editor separator, cursor clamping, and main-pane selection bounds all use this width;
+  every body row gets a right-side `│` border immediately after the main content
+  column, with the capped right region blank. Added layout unit test and PTY smoke check
+  for 180-column terminal (separator 119 cols, right border at column 149).
+- TUI current working directory: header shows `cwd <path>` (home directory shortened
+  to `~`) from `get_state`/session cwd, updated on session switches; `/session` also
+  includes `Cwd:`. Unit test covers home shortening and PTY smoke verified the header.
+- TUI context-window usage: the header now shows live occupancy like
+  `ctx 10% 12.3k/128k` (or `ctx 12.3k tokens` when the model has no configured
+  window), refreshed from `get_session_stats` after startup, each message/tool
+  result, compaction, agent settle, and session/model slash commands. Added
+  `/context` for detailed tokens/window/remaining output and included the context
+  line in `/session`; `compute_stats` now emits `contextUsage` even when the model
+  context window is unknown (window 0). Verified by unit tests and a PTY smoke test
+  against a mock LLM showing header updates from 0 to nonzero after a reply and
+  `/context` output.
+- Windows x64 cross-build: cfg-gated cross-platform paths (`dipi-core::config` home
+  directory via `USERPROFILE`/`HOMEDRIVE`, `std::io::IsTerminal`, MCP process
+  termination via `taskkill`; Unix-only `backend`/`server`/`tui` modules gated).
+  Built release PE binary `target/x86_64-pc-windows-gnu/release/dipi.exe` and packaged
+  `dist/dipi-windows-x64.zip` (CLI print/JSON/RPC modes; no Windows `serve`/TUI yet).
+- TUI selection/history/autocomplete UX fixes: mouse drag selection is confined to the
+  pane containing the press point (sidebar <= sidebar width or main >= separator+2), so
+  copied text never includes `│` or mixes sidebar/main content; Up/Down move within
+  multiline input first and only cycle submitted history at the top/bottom editor line
+  (first Up shows newest, Down past newest restores the saved draft including empty);
+  `/` and `@` candidates increased to 50 matches with a 12-row overlay drawn over the
+  bottom transcript rows above the editor without shrinking/reflowing the transcript.
+  Unit tests + PTY screen-emulator smoke verified pane isolation, draft/history cycling,
+  and 12-row @ overlay with unchanged history rows.
+- TUI mouse text selection + clipboard: left-drag selects rendered screen text using
+  SGR button-event mouse reports (`1000` + `1002` + `1006`), highlights selection with
+  display-width-aware ANSI overlay (CJK-safe extraction), copies normalized selected
+  text via OSC 52 on mouse release, and displays a 3-second top-right
+  `已复制所选内容` notice. Plain clicks without drag still toggle folds/sidebar rows.
+  Unit tests cover mouse parser, CJK/multiline selection extraction, ANSI highlight,
+  OSC 52 payload, and notice rendering; PTY smoke verified OSC 52 + popup + expiry.
+- Session switch/new no longer abort the running session: server `SessionHub` stores
+  per-entry creation options/cwd and handles RPC `new_session` / `switch_session` by
+  creating a fresh `SessionEntry` (or attaching an existing live entry) and switching
+  only the requesting connection's broadcaster subscription; the old session keeps
+  streaming in the background with its own `AgentSession`. Hub dedupe/live lookup
+  canonicalizes paths. Added integration test proving Session A finishes cleanly after
+  `new_session` and Session B finishes cleanly after `switch_session` (no
+  `Request was aborted`).
+- TUI input history refinement: Up/Down only enter history at the top/bottom editor
+  line (otherwise move multiline cursor); entering history saves the current draft and
+  Down past the newest history restores it (empty draft returns empty input). Editor
+  unit tests cover wrap/draft/multiline behavior.
+- Session replacement isolation fix: `AgentSession::new_session`/`switch_session`/
+  `fork`/`clone_session` now abort any active stream/compaction and clear queued
+  prompts before replacing the session; the TUI discards queued stale events when the
+  session id changes and resets streaming state; the serve `EventBroadcaster`
+  deduplicates subscribers and `create_session`/`attach_session` unsubscribe the
+  connection from the previous entry. Fixes new sessions showing old session output.
+- Desktop GUI removed per user request (`crates/dipi-gui`, `dipi gui` subcommand,
+  GUI-only WebSocket client code, Windows `dipi-gui.exe`, and GUI docs/packaging);
+  TUI + Web UI remain.
+
+- TUI session controls: removed the "Resumed session …" info entries after `/resume`
+  and sidebar session switches (resumed history is shown directly). Added keyboard
+  shortcuts `Ctrl+R` (pre-fill `/name ` to rename the session), `Ctrl+P` (cycle model),
+  and `Shift+Tab` (cycle thinking level) alongside the existing `/name`, `/model`,
+  `/thinking` commands; `/help` lists the new shortcuts.
+
+- TUI shell-only + systemd user daemon: interactive `dipi` now only connects to an
+  existing `dipi serve` Unix socket (no auto-spawn, no embedded fallback) and exits
+  clearly when unavailable. Added `packaging/dipi-serve.service` (`ExecStart=%h/.me/bin/dipi
+  serve --socket %t/dipi/serve.sock`, UDS only, no `--http`/TCP). Rebuilt release binary.
+
+- Memory tuning: `dipi-serve.service` now sets `MALLOC_ARENA_MAX=2`,
+  `MALLOC_TRIM_THRESHOLD_=1048576`, and `MALLOC_MMAP_THRESHOLD_=1048576` (isolated
+  6-prompt replay on a copied 628K session: ~45.5 MB default -> ~29.4 MB; arena max 1
+  ~24 MB). Fixed `SessionHub::create_session` race with a Tokio create lock so
+  concurrent clients opening the same session file cannot create duplicate live
+  AgentSession entries (observed duplicate entry had doubled session memory). Added
+  `packaging/dipi-serve.service` updates.
+
+## Deferred / blocked
+
+- No unresolved environment blockers. Extension system, OAuth flows, codemode/
+  `tool_search`, full rg/fd parity, image resizing, and richer TUI markdown (images,
+  LaTeX, code syntax highlighting) remain out of scope or future work (`TODO.md` /
+  `DECISIONS.md`).

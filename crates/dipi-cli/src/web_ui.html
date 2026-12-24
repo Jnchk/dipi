@@ -1,0 +1,1966 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dipi</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0f14;
+    --panel: #111821;
+    --panel2: #0f151d;
+    --border: #223041;
+    --text: #e6edf3;
+    --muted: #8b98a5;
+    --accent: #7cc4ff;
+    --green: #7ee787;
+    --yellow: #e3b341;
+    --red: #ff7b72;
+    --purple: #d2a8ff;
+    --summary: #9fb4c8;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--mono); font-size: 14px; }
+  button, input, select, textarea { font: inherit; color: var(--text); }
+  button { background: #1a2634; border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; cursor: pointer; }
+  button:hover { background: #223246; }
+  button:disabled { opacity: .45; cursor: default; }
+  input, select, textarea { background: var(--panel2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; outline: none; }
+  input:focus, select:focus, textarea:focus { border-color: var(--accent); }
+  #app { display: flex; flex-direction: column; height: 100%; }
+  header { border-bottom: 1px solid var(--border); background: var(--panel); padding: 8px 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; flex: 0 0 auto; }
+  .brand { font-weight: 700; color: var(--accent); margin-right: 4px; }
+  .pill { border: 1px solid var(--border); border-radius: 999px; padding: 3px 9px; font-size: 12px; color: var(--muted); white-space: nowrap; max-width: 32vw; overflow: hidden; text-overflow: ellipsis; }
+  .pill.streaming { color: var(--yellow); border-color: #5c4a1c; }
+  .pill.disconnected { color: var(--red); border-color: #5c2727; }
+  .spacer { flex: 1 1 auto; }
+  .small { font-size: 12px; color: var(--muted); }
+  #mainLayout { flex: 1 1 auto; min-height: 0; display: flex; }
+  #sidebar { width: 260px; flex: 0 0 260px; border-right: 1px solid var(--border); background: var(--panel2); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  .sidebar-section { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  #sessionsSection { flex: 0 1 38%; min-height: 150px; border-bottom: 1px solid var(--border); }
+  #filesSection { flex: 1 1 auto; min-height: 0; }
+  .sidebar-head { display: flex; gap: 6px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--border); flex: 0 0 auto; }
+  .sidebar-title { font-weight: 700; color: var(--accent); font-size: 13px; }
+  .sidebar-head button { padding: 3px 7px; font-size: 12px; }
+  #cwdInput { margin: 8px 10px 4px; min-width: 0; font-size: 12px; }
+  .sidebar-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 4px 6px 8px; }
+  .sidebar-empty { padding: 6px 8px; font-size: 12px; color: var(--muted); }
+  .sidebar-item { display: block; width: 100%; text-align: left; background: transparent; border: 1px solid transparent; border-radius: 5px; padding: 5px 7px; margin: 2px 0; color: var(--text); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+  .sidebar-item:hover { background: #182434; }
+  .sidebar-item.active { background: #172433; border-color: var(--accent); color: var(--accent); }
+  .sidebar-item .meta { display: block; color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+  .sidebar-item.active .meta { color: var(--accent); opacity: .8; }
+  .session-row { display: flex; align-items: center; gap: 2px; margin: 2px 0; }
+  .session-row .session-item { flex: 1 1 auto; min-width: 0; margin: 0; }
+  .session-actions { display: flex; gap: 2px; flex: 0 0 auto; opacity: .65; }
+  .session-row:hover .session-actions { opacity: 1; }
+  .session-actions .icon-btn { padding: 2px 5px; font-size: 11px; background: transparent; border-color: transparent; color: var(--muted); }
+  .session-actions .icon-btn:hover { background: #223246; color: var(--text); }
+  .session-row .rename-input { flex: 1 1 auto; min-width: 0; padding: 3px 5px; font-size: 12px; }
+  .file-item.dir { color: var(--accent); }
+  .filename-badge { color: var(--muted); }
+  .sidebar-cwd { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 110px; }
+  #main { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+  #transcript { flex: 1 1 auto; overflow-y: auto; padding: 16px max(12px, calc((100% - 1080px) / 2)); }
+  #fileViewer { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 16px max(12px, calc((100% - 1080px) / 2)); }
+  .file-viewer-head { display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 10px; }
+  .file-viewer-title { flex: 1 1 auto; min-width: 0; color: var(--accent); font-weight: 700; overflow-wrap: anywhere; }
+  #fileViewerContent { margin: 0; white-space: pre-wrap; word-break: break-word; line-height: 1.45; color: #c9d1d9; font-family: var(--mono); font-size: 13px; }
+  #composer { flex: 0 0 auto; border-top: 1px solid var(--border); background: var(--panel); padding: 10px max(12px, calc((100% - 1080px) / 2)); display: flex; flex-direction: column; gap: 8px; }
+  #prompt { width: 100%; min-height: 44px; max-height: 220px; resize: vertical; display: block; }
+  #composer.dragover { outline: 1px dashed var(--accent); outline-offset: -6px; }
+  .autocomplete-menu { border: 1px solid var(--border); border-radius: 6px; background: var(--panel2); max-height: 220px; overflow-y: auto; padding: 4px; }
+  .autocomplete-item { display: flex; align-items: baseline; gap: 10px; padding: 5px 8px; border-radius: 4px; cursor: pointer; font-size: 12px; }
+  .autocomplete-item:hover, .autocomplete-item.selected { background: #172433; }
+  .autocomplete-item .ac-label { color: var(--accent); white-space: nowrap; }
+  .autocomplete-item .ac-desc { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .attachments { display: flex; flex-wrap: wrap; gap: 6px; }
+  .attachment-chip { display: flex; align-items: center; gap: 6px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel2); padding: 3px 6px 3px 9px; font-size: 12px; max-width: 100%; }
+  .attachment-chip .att-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
+  .attachment-chip .att-meta { color: var(--muted); font-size: 11px; white-space: nowrap; }
+  .attachment-chip button { padding: 0 4px; border: none; background: transparent; color: var(--muted); font-size: 12px; }
+  .attachment-chip button:hover { color: var(--red); background: transparent; }
+  .composer-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .composer-controls select { max-width: 240px; min-width: 90px; }
+  #modelSelect { width: 300px; min-width: 220px; max-width: 640px; flex: 0 1 auto; }
+  #thinkingSelect { min-width: 90px; max-width: 180px; flex: 0 0 auto; }
+  .composer-controls label { white-space: nowrap; }
+  .msg { margin: 0 0 16px 0; line-height: 1.5; }
+  .user-msg { border-left: 3px solid var(--accent); background: #0d1823; padding: 8px 12px; border-radius: 0 8px 8px 0; white-space: pre-wrap; word-break: break-word; }
+  .user-msg:before { content: "> "; color: var(--accent); }
+  .assistant-text { color: var(--green); word-break: break-word; margin: 0 0 10px 0; }
+  .assistant-text:before { content: "● "; color: var(--green); }
+  .assistant-text > :first-child { display: inline; }
+  .assistant-text p { margin: 0 0 8px 0; }
+  .assistant-text h1, .assistant-text h2, .assistant-text h3, .assistant-text h4, .assistant-text h5, .assistant-text h6 { margin: 12px 0 6px; color: var(--green); }
+  .assistant-text pre { background: #0a1017; border: 1px solid var(--border); border-radius: 6px; padding: 10px; overflow-x: auto; margin: 8px 0; color: #c9d1d9; }
+  .assistant-text code { background: #13202c; border-radius: 4px; padding: 1px 4px; }
+  .assistant-text pre code { background: transparent; padding: 0; }
+  .assistant-text ul, .assistant-text ol { margin: 4px 0 8px; padding-left: 24px; }
+  .assistant-text blockquote { border-left: 3px solid var(--border); margin: 6px 0; padding-left: 10px; color: var(--muted); }
+  .assistant-text a { color: var(--accent); }
+  .assistant-text table { border-collapse: collapse; margin: 8px 0; }
+  .assistant-text th, .assistant-text td { border: 1px solid var(--border); padding: 4px 8px; }
+  .phase-group { margin: 0 0 16px 0; }
+  .phase-fold { border: 1px solid var(--border); border-radius: 6px; background: #0e151d; margin: 0 0 10px 0; }
+  .phase-fold > summary { cursor: pointer; padding: 7px 10px; color: var(--summary); list-style: none; user-select: none; overflow-wrap: anywhere; }
+  .phase-fold > summary::-webkit-details-marker { display: none; }
+  .phase-fold > summary::before { content: "▸ "; color: var(--muted); }
+  .phase-fold[open] > summary::before { content: "▾ "; }
+  .phase-details { padding: 2px 10px 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+  .thinking-block { border-left: 2px solid #5a4b7a; padding: 5px 9px; color: var(--purple); background: #120f1b; border-radius: 4px; }
+  .thinking-label { font-size: 12px; margin-bottom: 3px; }
+  .thinking-body { white-space: pre-wrap; word-break: break-word; margin: 0; font-family: var(--mono); }
+  .tool-card { border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px; background: #0a1017; }
+  .tool-head { color: var(--yellow); white-space: pre-wrap; word-break: break-word; }
+  .tool-card.done .tool-head { color: var(--green); }
+  .tool-card.error .tool-head { color: var(--red); }
+  .tool-output { margin: 6px 0 0 0; padding: 6px 8px; border-left: 2px solid #3d4c5c; background: #080d13; white-space: pre-wrap; word-break: break-word; color: #b7c3cf; max-height: 420px; overflow: auto; font-family: var(--mono); }
+  .tool-result-card { border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px; background: #0e151d; color: var(--muted); }
+  .tool-result-head { white-space: pre-wrap; word-break: break-word; }
+  .tool-result-card .tool-output { margin-top: 4px; }
+  .info { color: var(--muted); padding: 2px 0; white-space: pre-wrap; }
+  .info.error { color: var(--red); }
+  .info.success { color: var(--green); }
+  .streaming-row { color: var(--yellow); padding: 2px 0 12px; }
+  #login { position: fixed; inset: 0; background: rgba(5,8,12,.94); display: flex; align-items: center; justify-content: center; z-index: 20; }
+  .login-card { width: min(520px, 92vw); background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+  .login-card h1 { font-size: 20px; margin: 0; color: var(--accent); }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .hidden { display: none !important; }
+  @media (max-width: 720px) {
+    #sidebar { width: 200px; flex-basis: 200px; }
+  }
+</style>
+</head>
+<body>
+<div id="login" class="hidden">
+  <form class="login-card" id="loginForm">
+    <h1>dipi remote</h1>
+    <div class="small">Enter the token printed by <code>dipi serve --http</code>.</div>
+    <input id="tokenInput" type="password" placeholder="access token" autocomplete="off">
+    <button type="submit">Connect</button>
+    <div class="small" id="loginError"></div>
+  </form>
+</div>
+<div id="app">
+  <header>
+    <span class="brand">∞ dipi</span>
+    <span class="pill" id="statusPill">connecting</span>
+    <span class="pill" id="sessionPill">no session</span>
+    <span class="pill" id="modelPill">-</span>
+    <span class="spacer"></span>
+    <button id="expandAllBtn" title="Expand or collapse all fold details">Expand details</button>
+    <button id="compactBtn" title="Compact conversation context">Compact</button>
+    <button id="reloadBtn" title="Reload skills/MCP/config">Reload</button>
+  </header>
+  <div id="mainLayout">
+    <aside id="sidebar">
+      <section id="sessionsSection" class="sidebar-section">
+        <div class="sidebar-head">
+          <span class="sidebar-title">Sessions</span>
+          <span class="spacer"></span>
+          <button id="newBtn" title="Start a new session">+ New</button>
+          <button id="refreshSessionsBtn" title="Refresh session list">⟳</button>
+        </div>
+        <input id="cwdInput" type="text" placeholder="working directory (server default)" title="Working directory for new sessions">
+        <div id="sessionList" class="sidebar-list"></div>
+      </section>
+      <section id="filesSection" class="sidebar-section">
+        <div class="sidebar-head">
+          <span class="sidebar-title">Files</span>
+          <span class="sidebar-cwd" id="filesCwd"></span>
+          <span class="spacer"></span>
+          <button id="refreshFilesBtn" title="Refresh file list">⟳</button>
+        </div>
+        <div id="fileList" class="sidebar-list"></div>
+      </section>
+    </aside>
+    <div id="main">
+      <main id="transcript"></main>
+      <section id="fileViewer" class="hidden">
+        <div class="file-viewer-head">
+          <span class="file-viewer-title" id="fileViewerTitle"></span>
+          <button id="closeFileBtn">Close</button>
+        </div>
+        <pre id="fileViewerContent"></pre>
+      </section>
+      <footer id="composer">
+        <div id="autocompleteMenu" class="autocomplete-menu hidden"></div>
+        <div id="attachments" class="attachments hidden"></div>
+        <textarea id="prompt" placeholder="Message dipi…  (Enter send, Ctrl+J newline; paste or drop files)"></textarea>
+        <input id="fileInput" type="file" multiple class="hidden">
+        <div class="composer-controls">
+          <button id="attachBtn" type="button" title="Attach images or text files">📎 Attach</button>
+          <label class="small" for="modelSelect">Model</label>
+          <select id="modelSelect" title="Model"></select>
+          <label class="small" for="thinkingSelect">Thinking</label>
+          <select id="thinkingSelect" title="Thinking level"></select>
+          <span class="spacer"></span>
+          <button id="sendBtn">Send</button>
+          <button id="stopBtn" disabled>Stop</button>
+        </div>
+      </footer>
+    </div>
+  </div>
+</div>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const transcriptEl = $('transcript');
+  const statusPill = $('statusPill');
+  const sessionPill = $('sessionPill');
+  const modelPill = $('modelPill');
+  const promptEl = $('prompt');
+  const sendBtn = $('sendBtn');
+  const stopBtn = $('stopBtn');
+
+  const params = new URLSearchParams(location.search);
+  let token = params.get('token') || localStorage.getItem('dipi_token') || '';
+  if (params.get('token')) localStorage.setItem('dipi_token', token);
+  const savedCwd = localStorage.getItem('dipi_cwd') || '';
+  $('cwdInput').value = savedCwd;
+  let ws = null;
+  let nextId = 1;
+  const pending = new Map();
+  let connected = false;
+  let streaming = false;
+  let entries = [];
+  let currentAssistant = null;
+  let sessionState = {};
+  let sessions = [];
+  let filesDirs = [];
+  let files = [];
+  let currentDir = '';
+  let currentParent = null;
+  let currentFile = null;
+  let attachments = [];
+  let commandChoices = [];
+  let workspaceDirs = [];
+  let workspaceFiles = [];
+  let autocomplete = {kind: null, items: [], selected: 0, start: 0, end: 0};
+  let models = [];
+  let thinkingLevels = [];
+  let reconnectTimer = null;
+  let manualClose = false;
+  let renderScheduled = false;
+  let lastSessionFile = '';
+  let lastSessionId = '';
+  let detailsExpanded = false;
+  const phaseOpen = new Map();
+
+  function escapeHtml(s) {
+    return String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
+  function inlineMd(escaped) {
+    const codes = [];
+    escaped = escaped.replace(/`([^`\n]+)`/g, (_, c) => {
+      codes.push('<code>' + c + '</code>');
+      return `\u0000${codes.length - 1}\u0000`;
+    });
+    escaped = escaped.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '$1');
+    escaped = escaped.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    escaped = escaped.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    escaped = escaped.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+    escaped = escaped.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+    escaped = escaped.replace(/(^|[^\w])_([^_\n]+)_/g, '$1<em>$2</em>');
+    escaped = escaped.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+    escaped = escaped.replace(/\u0000(\d+)\u0000/g, (_, i) => codes[Number(i)]);
+    return escaped;
+  }
+
+  function renderMarkdown(text) {
+    const blocks = [];
+    let src = escapeHtml(text || '').replace(/```([\w+-]*)\n?([\s\S]*?)```/g, (_, lang, code) => {
+      blocks.push('<pre><code>' + code.replace(/\n$/, '') + '</code></pre>');
+      return `\u0001BLOCK${blocks.length - 1}\u0001`;
+    });
+    src = src.replace(/(^|\n)(\|[^\n]+\|\n\|[ :|-]+\|\n(?:\|[^\n]+\|\n?)+)/g, (m, pre, table) => {
+      const rows = table.trim().split('\n').map(r => r.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim()));
+      if (rows.length < 2) return m;
+      let html = '<table><thead><tr>' + rows[0].map(c => `<th>${inlineMd(c)}</th>`).join('') + '</tr></thead><tbody>';
+      for (let i = 2; i < rows.length; i++) html += '<tr>' + rows[i].map(c => `<td>${inlineMd(c)}</td>`).join('') + '</tr>';
+      return pre + html + '</tbody></table>';
+    });
+    const lines = src.split('\n');
+    let html = '';
+    let listType = null;
+    const closeList = () => { if (listType) { html += `</${listType}>`; listType = null; } };
+    for (const line of lines) {
+      const blockMatch = line.match(/^\u0001BLOCK(\d+)\u0001$/);
+      if (blockMatch) { closeList(); html += blocks[Number(blockMatch[1])]; continue; }
+      if (!line.trim()) { closeList(); continue; }
+      const h = line.match(/^(#{1,6})\s+(.*)$/);
+      if (h) { closeList(); const n = h[1].length; html += `<h${n}>${inlineMd(h[2])}</h${n}>`; continue; }
+      if (/^(-{3,}|\*{3,}|_{3,})\s*$/.test(line.trim())) { closeList(); html += '<hr>'; continue; }
+      const q = line.match(/^&gt;\s?(.*)$/);
+      if (q) { closeList(); html += `<blockquote>${inlineMd(q[1])}</blockquote>`; continue; }
+      const ul = line.match(/^\s*[-*+]\s+(.*)$/);
+      if (ul) { if (listType !== 'ul') { closeList(); html += '<ul>'; listType = 'ul'; } html += `<li>${inlineMd(ul[1])}</li>`; continue; }
+      const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
+      if (ol) { if (listType !== 'ol') { closeList(); html += '<ol>'; listType = 'ol'; } html += `<li>${inlineMd(ol[1])}</li>`; continue; }
+      closeList();
+      html += `<p>${inlineMd(line)}</p>`;
+    }
+    closeList();
+    return html || '<p></p>';
+  }
+
+  function contentText(content) {
+    if (content == null) return '';
+    if (typeof content === 'string') return content;
+    if (Array.isArray(content)) {
+      return content.map(b => {
+        if (!b) return '';
+        if (b.type === 'text') return b.text || '';
+        if (b.type === 'thinking') return b.thinking || '';
+        if (b.type === 'image') return '[image]';
+        return '';
+      }).filter(Boolean).join('\n');
+    }
+    if (typeof content === 'object' && content.text) return content.text;
+    return JSON.stringify(content);
+  }
+
+  function resultText(result) {
+    if (result == null) return '';
+    if (typeof result === 'string') return result;
+    if (result.content) return contentText(result.content);
+    if (result.text) return String(result.text);
+    return JSON.stringify(result);
+  }
+
+  function usageTotal(u) {
+    if (!u || typeof u !== 'object') return 0;
+    const total = u.totalTokens ?? u.total_tokens ?? 0;
+    if (total > 0) return Number(total) || 0;
+    return (Number(u.input) || 0) + (Number(u.output) || 0) + (Number(u.cacheRead ?? u.cache_read) || 0) + (Number(u.cacheWrite ?? u.cache_write) || 0);
+  }
+
+  function formatTokens(n) {
+    const v = Number(n) || 0;
+    if (v >= 1000000) return (v / 1000000).toFixed(1) + 'M';
+    if (v >= 1000) return (v / 1000).toFixed(1) + 'k';
+    return String(v);
+  }
+
+  function normalizeBlocks(blocks) {
+    if (!Array.isArray(blocks)) return [];
+    return blocks.map(b => ({...b}));
+  }
+
+  function entriesFromMessages(messages) {
+    const out = [];
+    for (const m of (messages || [])) {
+      if (!m || !m.role) continue;
+      if (m.role === 'user') {
+        out.push({kind: 'user', text: contentText(m.content)});
+      } else if (m.role === 'assistant') {
+        out.push({
+          kind: 'assistant',
+          blocks: normalizeBlocks(m.content),
+          streaming: false,
+          error: m.errorMessage || '',
+          stopReason: m.stopReason || '',
+          tokens: usageTotal(m.usage),
+        });
+      } else if (m.role === 'toolResult') {
+        out.push({
+          kind: 'tool-result',
+          toolCallId: m.toolCallId || '',
+          name: m.toolName || 'tool',
+          content: contentText(m.content),
+          isError: !!(m.isError ?? m.is_error),
+          duration: m.durationMs ?? m.duration_ms ?? null,
+        });
+      } else if (m.role === 'compactionSummary') {
+        out.push({kind: 'info', text: 'Compacted context: ' + (m.summary || '').split('\n')[0], level: 'info'});
+      } else if (m.role === 'branchSummary') {
+        out.push({kind: 'info', text: 'Branch summary: ' + (m.summary || '').split('\n')[0], level: 'info'});
+      }
+    }
+    return out;
+  }
+
+  function eventName(ev) {
+    if (typeof ev === 'string') return {name: ev, data: null};
+    if (!ev || typeof ev !== 'object') return {name: '', data: null};
+    const keys = Object.keys(ev);
+    if (!keys.length) return {name: '', data: null};
+    return {name: keys[0], data: ev[keys[0]]};
+  }
+
+  function findTool(id) {
+    return [...entries].reverse().find(e => e.kind === 'tool' && e.id === id);
+  }
+
+  function applyToolResultMessage(m) {
+    const id = m.toolCallId || m.tool_call_id || '';
+    const tool = findTool(id);
+    const text = contentText(m.content);
+    if (tool) {
+      tool.status = (m.isError ?? m.is_error) ? 'error' : 'done';
+      tool.output = text;
+      tool.duration = m.durationMs ?? m.duration_ms ?? null;
+    } else {
+      entries.push({
+        kind: 'tool-result',
+        toolCallId: id,
+        name: m.toolName || m.tool_name || 'tool',
+        content: text,
+        isError: !!(m.isError ?? m.is_error),
+        duration: m.durationMs ?? m.duration_ms ?? null,
+      });
+    }
+  }
+
+  function handleEvent(rawEv) {
+    const {name, data} = eventName(rawEv);
+    switch (name) {
+      case 'AgentStart':
+      case 'TurnStart':
+        streaming = true;
+        break;
+      case 'AgentSettled':
+        streaming = false;
+        currentAssistant = null;
+        if (data && data.aborted) entries.push({kind: 'info', text: 'Generation aborted', level: 'info'});
+        refreshWorkspaceIndex();
+        break;
+      case 'MessageStart': {
+        const m = data?.message;
+        if (!m) break;
+        if (m.role === 'user') {
+          entries.push({kind: 'user', text: contentText(m.content)});
+        } else if (m.role === 'assistant') {
+          const entry = {
+            kind: 'assistant',
+            blocks: normalizeBlocks(m.content),
+            streaming: true,
+            error: m.errorMessage || '',
+            stopReason: m.stopReason || '',
+            tokens: usageTotal(m.usage),
+          };
+          entries.push(entry);
+          currentAssistant = entry;
+        } else if (m.role === 'toolResult') {
+          applyToolResultMessage(m);
+        }
+        break;
+      }
+      case 'MessageUpdate': {
+        const m = data?.message;
+        if (m && m.role === 'assistant' && currentAssistant) {
+          currentAssistant.blocks = normalizeBlocks(m.content);
+          currentAssistant.tokens = usageTotal(m.usage);
+          currentAssistant.streaming = true;
+        }
+        break;
+      }
+      case 'MessageEnd': {
+        const m = data?.message;
+        if (!m) break;
+        if (m.role === 'assistant') {
+          if (currentAssistant) {
+            currentAssistant.blocks = normalizeBlocks(m.content);
+            currentAssistant.streaming = false;
+            currentAssistant.error = m.errorMessage || '';
+            currentAssistant.stopReason = m.stopReason || '';
+            currentAssistant.tokens = usageTotal(m.usage);
+            currentAssistant = null;
+          } else {
+            entries.push({
+              kind: 'assistant',
+              blocks: normalizeBlocks(m.content),
+              streaming: false,
+              error: m.errorMessage || '',
+              stopReason: m.stopReason || '',
+              tokens: usageTotal(m.usage),
+            });
+          }
+        } else if (m.role === 'toolResult') {
+          applyToolResultMessage(m);
+        } else if (m.role === 'user') {
+          const lastUser = [...entries].reverse().find(e => e.kind === 'user');
+          if (lastUser) lastUser.text = contentText(m.content);
+        }
+        break;
+      }
+      case 'ToolExecutionStart': {
+        entries.push({
+          kind: 'tool',
+          id: data?.tool_call_id || data?.toolCallId || '',
+          name: data?.tool_name || data?.toolName || 'tool',
+          args: data?.args ?? {},
+          status: 'running',
+          output: '',
+          duration: null,
+        });
+        break;
+      }
+      case 'ToolExecutionUpdate': {
+        const id = data?.tool_call_id || data?.toolCallId;
+        const tool = findTool(id);
+        if (tool) tool.output = resultText(data?.partial_result ?? data?.partialResult);
+        break;
+      }
+      case 'ToolExecutionEnd': {
+        const id = data?.tool_call_id || data?.toolCallId;
+        const tool = findTool(id);
+        if (tool) {
+          tool.status = (data?.is_error ?? data?.isError) ? 'error' : 'done';
+          tool.output = resultText(data?.result);
+          tool.duration = data?.duration_ms ?? data?.durationMs ?? null;
+        }
+        refreshWorkspaceIndex();
+        break;
+      }
+      case 'CompactionStart':
+        entries.push({kind: 'info', text: 'Compaction started…', level: 'info'});
+        break;
+      case 'CompactionEnd':
+        if (data?.result) {
+          entries.push({kind: 'info', text: `Compaction complete: ${data.result.tokensBefore ?? 0} tokens before, ~${data.result.estimatedTokensAfter ?? 0} after`, level: 'success'});
+        } else if (data?.aborted) {
+          entries.push({kind: 'info', text: 'Compaction cancelled', level: 'info'});
+        } else {
+          entries.push({kind: 'info', text: data?.error_message || data?.errorMessage || 'Compaction failed', level: 'error'});
+        }
+        break;
+      case 'AutoRetryStart':
+        entries.push({kind: 'info', text: `Retrying ${data?.attempt}/${data?.max_attempts ?? data?.maxAttempts} in ${data?.delay_ms ?? data?.delayMs}ms: ${data?.error_message ?? data?.errorMessage ?? ''}`, level: 'info'});
+        break;
+      case 'AutoRetryEnd':
+        entries.push({kind: 'info', text: data?.success ? `Retry succeeded on attempt ${data?.attempt}` : `Retry failed after attempt ${data?.attempt}: ${data?.final_error ?? data?.finalError ?? ''}`, level: data?.success ? 'success' : 'error'});
+        break;
+      case 'SessionInfoChanged':
+        if (sessionState) sessionState.sessionName = data?.name;
+        refreshSessions();
+        break;
+      case 'BashExecutionUpdate':
+        if (entries.length && entries[entries.length - 1].kind === 'info') {
+          entries[entries.length - 1].text += (data?.delta || '');
+        } else {
+          entries.push({kind: 'info', text: data?.delta || '', level: 'info'});
+        }
+        break;
+      case 'QueueUpdate':
+        break;
+    }
+    scheduleRender();
+  }
+
+  function newPhase() {
+    return {
+      stats: {
+        modified: new Set(),
+        commands: 0,
+        mcpRequests: 0,
+        otherTools: 0,
+        thinkingBlocks: 0,
+        tokens: 0,
+        hasAssistant: false,
+      },
+      items: [],
+      toolEntries: [],
+      toolCalls: [],
+      texts: [],
+      errorMessage: '',
+      streaming: false,
+      waitingForToken: false,
+      stopReason: '',
+    };
+  }
+
+  function addAssistantToPhase(phase, entry) {
+    const blocks = entry.blocks || [];
+    phase.stats.hasAssistant = true;
+    phase.stats.tokens += Number(entry.tokens) || 0;
+    phase.stopReason = entry.stopReason || '';
+    phase.streaming = !!entry.streaming;
+    const hasVisible = blocks.some(b => {
+      if (!b) return false;
+      if (b.type === 'text') return !!(b.text || '');
+      if (b.type === 'thinking') return !!(b.thinking || '').trim();
+      return b.type === 'toolCall' || b.type === 'image';
+    });
+    phase.waitingForToken = !!entry.streaming && !hasVisible;
+    if (entry.error) phase.errorMessage = entry.error;
+    for (const b of blocks) {
+      if (!b) continue;
+      if (b.type === 'thinking') {
+        if ((b.thinking || '').trim()) {
+          phase.stats.thinkingBlocks++;
+          phase.items.push({type: 'thinking', text: b.thinking});
+        }
+      } else if (b.type === 'toolCall') {
+        const name = b.name || 'tool';
+        if (name.startsWith('mcp__') || ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'].includes(name)) {
+          phase.stats.mcpRequests++;
+        } else if (name === 'bash' || name === 'powershell') {
+          phase.stats.commands++;
+        } else if (name === 'write' || name === 'edit') {
+          const args = parseArgs(b.arguments);
+          const p = args && typeof args === 'object' && typeof args.path === 'string' ? args.path.trim() : '';
+          phase.stats.modified.add(p ? p.replace(/^\.\//, '') : '(unknown)');
+        } else {
+          phase.stats.otherTools++;
+        }
+        const call = {type: 'toolCall', id: b.id || '', name, args: b.arguments ?? {}};
+        phase.items.push(call);
+        phase.toolCalls.push({id: call.id, name, args: call.args});
+      } else if (b.type === 'text') {
+        if (b.text) phase.texts.push(b.text);
+      }
+    }
+  }
+
+  function parseArgs(args) {
+    if (typeof args === 'string') {
+      try { return JSON.parse(args); } catch { return {}; }
+    }
+    return args ?? {};
+  }
+
+  function phaseHasProcess(phase) {
+    const s = phase.stats;
+    return s.thinkingBlocks > 0 || s.modified.size > 0 || s.commands > 0 || s.mcpRequests > 0 || s.otherTools > 0 || phase.toolEntries.length > 0;
+  }
+
+  function summaryText(stats) {
+    if (!stats.hasAssistant) return null;
+    const plural = (n) => n === 1 ? '' : 's';
+    const files = stats.modified.size;
+    const parts = [
+      `✎ ${files} file${plural(files)} modified`,
+      `⌘ ${stats.commands} command${plural(stats.commands)}`,
+      `◎ ${stats.mcpRequests} MCP request${plural(stats.mcpRequests)}`,
+    ];
+    if (stats.otherTools > 0) parts.push(`⚙ ${stats.otherTools} other tool${plural(stats.otherTools)}`);
+    if (stats.thinkingBlocks > 0) parts.push(`◌ ${stats.thinkingBlocks} thinking block${plural(stats.thinkingBlocks)}`);
+    parts.push(`∑ ${formatTokens(stats.tokens)} tokens`);
+    return parts.join(' · ');
+  }
+
+  function buildPhases(items) {
+    const nodes = [];
+    let phase = newPhase();
+    let blockCounter = 0;
+    const flush = () => {
+      const p = phase;
+      phase = newPhase();
+      const emitFold = p.stats.hasAssistant && (phaseHasProcess(p) || p.stats.tokens > 0);
+      const toolRunning = p.toolEntries.some(e => e.kind === 'tool' && e.status === 'running');
+      if (!emitFold && p.texts.length === 0 && !p.errorMessage && !p.streaming && !toolRunning) return;
+      nodes.push({kind: 'phase', phase: p, blockId: emitFold ? blockCounter++ : null, emitFold});
+    };
+    let i = 0;
+    while (i < items.length) {
+      const e = items[i];
+      if (e.kind === 'user' || e.kind === 'info') {
+        flush();
+        nodes.push({kind: 'entry', entry: e});
+        i++;
+        continue;
+      }
+      if (e.kind === 'assistant') {
+        addAssistantToPhase(phase, e);
+        let j = i + 1;
+        while (j < items.length && (items[j].kind === 'tool' || items[j].kind === 'tool-result')) {
+          phase.toolEntries.push(items[j]);
+          phase.items.push({type: 'entry', entry: items[j]});
+          j++;
+        }
+        if (phase.texts.length > 0 || phase.errorMessage) flush();
+        i = j;
+        continue;
+      }
+      if (e.kind === 'tool' || e.kind === 'tool-result') {
+        phase.toolEntries.push(e);
+        phase.items.push({type: 'entry', entry: e});
+        i++;
+        continue;
+      }
+      flush();
+      nodes.push({kind: 'entry', entry: e});
+      i++;
+    }
+    flush();
+    return nodes;
+  }
+
+  function renderSyntheticToolCall(name, args) {
+    const argsObj = parseArgs(args);
+    let argsText;
+    try { argsText = typeof argsObj === 'string' ? argsObj : JSON.stringify(argsObj); } catch { argsText = String(argsObj); }
+    return `<div class="tool-card"><div class="tool-head">⚙ ${escapeHtml(name)}(${escapeHtml(argsText)}) [called]</div></div>`;
+  }
+
+  function renderToolEntry(e) {
+    if (e.kind === 'tool') {
+      const argsObj = parseArgs(e.args);
+      let argsText;
+      try { argsText = typeof argsObj === 'string' ? argsObj : JSON.stringify(argsObj); } catch { argsText = String(argsObj); }
+      const icon = e.status === 'done' ? '✓' : e.status === 'error' ? '✗' : '⚙';
+      const dur = e.duration != null ? ` (${e.duration}ms)` : '';
+      const statusLabel = e.status === 'called' ? 'called' : e.status;
+      const output = e.output ? `<pre class="tool-output">${escapeHtml(e.output)}</pre>` : '';
+      return `<div class="tool-card ${escapeHtml(e.status || '')}"><div class="tool-head">${icon} ${escapeHtml(e.name || 'tool')}(${escapeHtml(argsText)}) [${escapeHtml(statusLabel || '')}${dur}]</div>${output}</div>`;
+    }
+    if (e.kind === 'tool-result') {
+      const output = e.content ? `<pre class="tool-output">${escapeHtml(e.content)}</pre>` : '';
+      return `<div class="tool-result-card"><div class="tool-result-head">↳ ${escapeHtml(e.name || 'tool')} result:</div>${output}</div>`;
+    }
+    return '';
+  }
+
+  function renderPhaseDetails(phase) {
+    const liveToolIds = new Set();
+    const pairedResultIds = new Set();
+    for (const e of phase.toolEntries) {
+      if (!e) continue;
+      if (e.kind === 'tool' && e.id) liveToolIds.add(e.id);
+      if (e.kind === 'tool-result' && e.toolCallId) pairedResultIds.add(e.toolCallId);
+    }
+    let html = '';
+    for (const item of phase.items) {
+      if (item.type === 'thinking') {
+        html += `<div class="thinking-block"><div class="thinking-label">◌ Thinking</div><pre class="thinking-body">${escapeHtml(item.text)}</pre></div>`;
+      } else if (item.type === 'toolCall') {
+        if (liveToolIds.has(item.id) || pairedResultIds.has(item.id)) continue;
+        html += renderSyntheticToolCall(item.name, item.args);
+      } else if (item.type === 'entry') {
+        const e = item.entry;
+        if (!e) continue;
+        if (e.kind === 'tool-result' && e.toolCallId) {
+          const call = phase.toolCalls.find(c => c.id === e.toolCallId);
+          if (call) html += renderSyntheticToolCall(call.name, call.args);
+        }
+        html += renderToolEntry(e);
+      }
+    }
+    return html;
+  }
+
+  function renderPhaseNode(node) {
+    const p = node.phase;
+    let html = '<div class="phase-group">';
+    if (node.emitFold) {
+      const key = `phase-${node.blockId}`;
+      const expanded = phaseOpen.has(key) ? phaseOpen.get(key) : detailsExpanded;
+      const summary = summaryText(p.stats) || '';
+      html += `<details class="phase-fold" data-key="${key}"${expanded ? ' open' : ''}><summary>${escapeHtml(summary)}</summary><div class="phase-details">${renderPhaseDetails(p)}</div></details>`;
+    }
+    for (const text of p.texts) {
+      html += `<div class="assistant-text">${renderMarkdown(text)}</div>`;
+    }
+    if (p.errorMessage) {
+      html += `<div class="info error">✗ ${escapeHtml(p.errorMessage)}</div>`;
+    } else {
+      const toolRunning = p.toolEntries.some(e => e.kind === 'tool' && e.status === 'running');
+      if (p.streaming || toolRunning) {
+        let label = 'Generating response…';
+        if (toolRunning) label = 'Executing tool…';
+        else if (p.waitingForToken) label = 'Waiting for model…';
+        else if (p.toolCalls.length > 0 && p.texts.length === 0) label = 'Calling tool…';
+        else if (p.stats.thinkingBlocks > 0 && p.texts.length === 0) label = 'Thinking…';
+        html += `<div class="streaming-row">⏳ ${label}</div>`;
+      } else if (p.stopReason === 'length') {
+        html += `<div class="info" style="color:var(--yellow)">(response truncated at output token limit)</div>`;
+      }
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function renderEntry(e) {
+    if (e.kind === 'user') {
+      return `<div class="msg user-msg">${escapeHtml(e.text || '')}</div>`;
+    }
+    if (e.kind === 'info') {
+      return `<div class="msg info ${escapeHtml(e.level || 'info')}">${escapeHtml(e.text || '')}</div>`;
+    }
+    return '';
+  }
+
+  function scheduleRender() {
+    if (renderScheduled) return;
+    renderScheduled = true;
+    requestAnimationFrame(() => {
+      renderScheduled = false;
+      renderAll();
+    });
+  }
+
+  function updateStatus() {
+    statusPill.textContent = !connected ? 'disconnected' : (streaming ? 'streaming' : 'idle');
+    statusPill.className = 'pill ' + (!connected ? 'disconnected' : (streaming ? 'streaming' : ''));
+    stopBtn.disabled = !connected || !streaming;
+    sendBtn.disabled = !connected;
+    const name = sessionState.sessionName || (sessionState.sessionId || '').slice(0, 8) || 'no session';
+    sessionPill.textContent = name;
+    const m = sessionState.model || {};
+    modelPill.textContent = m.provider ? `${m.provider}/${m.id}` : '-';
+  }
+
+  const BUILTIN_COMMANDS = [
+    {name: 'help', description: 'Show available slash commands'},
+    {name: 'clear', description: 'Clear transcript and pending attachments'},
+    {name: 'new', description: 'Start a new session'},
+    {name: 'sessions', description: 'List saved sessions'},
+    {name: 'compact', description: 'Compact conversation context', argumentHint: '[instructions]'},
+    {name: 'name', description: 'Set session display name', argumentHint: '<name>'},
+    {name: 'session', description: 'Show current session info'},
+    {name: 'model', description: 'Set model by name or provider/id', argumentHint: '[query]'},
+    {name: 'thinking', description: 'Set thinking level', argumentHint: '<level>'},
+    {name: 'attach', description: 'Attach a workspace file', argumentHint: '<path>'},
+    {name: 'detach', description: 'Remove pending attachments', argumentHint: '[n]'},
+    {name: 'files', description: 'Refresh file browser'},
+    {name: 'reload', description: 'Reload skills/MCP/config'},
+  ];
+
+  function fuzzyScore(haystack, query) {
+    const h = String(haystack || '').toLowerCase();
+    const q = String(query || '').toLowerCase();
+    if (!q) return 0;
+    if (h === q) return 100;
+    if (h.startsWith(q)) return 80;
+    if (h.includes(q)) return 50;
+    let index = 0;
+    for (const ch of q) {
+      index = h.indexOf(ch, index);
+      if (index < 0) return -1;
+      index += 1;
+    }
+    return 20;
+  }
+
+  function filterCommands(prefix) {
+    const query = String(prefix || '').replace(/^\//, '');
+    const scored = [];
+    commandChoices.forEach((cmd, idx) => {
+      let score = fuzzyScore(cmd.name, query);
+      if (score < 0 && cmd.name.startsWith('skill:')) score = fuzzyScore(cmd.name.slice(6), query);
+      if (score < 0) return;
+      const hint = cmd.argumentHint ? cmd.argumentHint : '';
+      const description = [hint, cmd.description || ''].filter(Boolean).join(' — ');
+      scored.push({score, idx, item: {kind: 'slash', value: cmd.name, label: '/' + cmd.name, description}});
+    });
+    scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+    return scored.slice(0, 20).map(x => x.item);
+  }
+
+  function filterFiles(query, fuzzy) {
+    const q = String(query || '').replace(/^@/, '');
+    const scored = [];
+    const all = [
+      ...workspaceDirs.map(p => ({path: p, isDir: true})),
+      ...workspaceFiles.map(p => ({path: p, isDir: false})),
+    ];
+    for (const entry of all) {
+      if (!fuzzy && q && !entry.path.startsWith(q)) continue;
+      const base = basename(entry.path);
+      let score = 0;
+      if (q) {
+        const baseScore = fuzzyScore(base, q);
+        const pathScore = fuzzyScore(entry.path, q);
+        const best = Math.max(baseScore >= 0 ? baseScore : -100, pathScore >= 0 ? pathScore - 10 : -100);
+        if (best < 0) continue;
+        score = best;
+      }
+      if (entry.isDir) score += 10;
+      const depth = (entry.path.match(/\//g) || []).length;
+      const value = entry.isDir ? entry.path + '/' : entry.path;
+      scored.push({
+        score, depth, path: entry.path,
+        item: {
+          kind: 'file',
+          value,
+          label: base + (entry.isDir ? '/' : ''),
+          description: entry.path,
+          isDir: entry.isDir,
+        },
+      });
+    }
+    scored.sort((a, b) => b.score - a.score || a.depth - b.depth || a.path.length - b.path.length || a.path.localeCompare(b.path));
+    return scored.slice(0, 20).map(x => x.item);
+  }
+
+  function renderAutocomplete() {
+    const menu = $('autocompleteMenu');
+    if (!menu) return;
+    if (!autocomplete.items.length) {
+      menu.classList.add('hidden');
+      menu.innerHTML = '';
+      return;
+    }
+    menu.classList.remove('hidden');
+    const selected = Math.max(0, Math.min(autocomplete.selected, autocomplete.items.length - 1));
+    autocomplete.selected = selected;
+    let html = '';
+    autocomplete.items.forEach((item, idx) => {
+      const cls = idx === selected ? ' selected' : '';
+      html += `<div class="autocomplete-item${cls}" data-index="${idx}"><span class="ac-label">${escapeHtml(item.label)}</span><span class="ac-desc">${escapeHtml(item.description || '')}</span></div>`;
+    });
+    menu.innerHTML = html;
+    const active = menu.querySelector && menu.querySelector('.autocomplete-item.selected');
+    if (active && active.scrollIntoView) active.scrollIntoView({block: 'nearest'});
+  }
+
+  function closeAutocomplete() {
+    autocomplete = {kind: null, items: [], selected: 0, start: 0, end: 0};
+    renderAutocomplete();
+  }
+
+  function setAutocomplete(kind, items, start, end, query) {
+    if (!items.length) {
+      closeAutocomplete();
+      return;
+    }
+    let selected = items.findIndex(item => item.value === query);
+    if (selected < 0) selected = items.findIndex(item => item.value.replace(/\/$/, '') === String(query).replace(/\/$/, '') && item.value.startsWith(query));
+    if (selected < 0) selected = 0;
+    autocomplete = {kind, items, selected, start, end};
+    renderAutocomplete();
+  }
+
+  function updateAutocomplete() {
+    if (!promptEl) return;
+    const value = promptEl.value;
+    const pos = promptEl.selectionStart == null ? value.length : promptEl.selectionStart;
+    const before = value.slice(0, pos);
+    const lineStart = before.lastIndexOf('\n') + 1;
+    const lineBefore = before.slice(lineStart);
+    const trimmed = lineBefore.trimStart();
+    if (trimmed.startsWith('/') && !/\s/.test(trimmed)) {
+      const start = lineStart + (lineBefore.length - trimmed.length);
+      const prefix = trimmed.slice(1);
+      setAutocomplete('slash', filterCommands(prefix), start, pos, prefix);
+      return;
+    }
+    let tokenStart = pos;
+    while (tokenStart > 0 && !/\s/.test(value[tokenStart - 1])) tokenStart -= 1;
+    const token = value.slice(tokenStart, pos);
+    if (token.startsWith('@')) {
+      const query = token.slice(1);
+      setAutocomplete('file', filterFiles(query, true), tokenStart, pos, query);
+      return;
+    }
+    if (token && (token.includes('/') || token.startsWith('.'))) {
+      setAutocomplete('file', filterFiles(token, false), tokenStart, pos, token);
+      return;
+    }
+    closeAutocomplete();
+  }
+
+  function applyAutocomplete() {
+    if (!autocomplete.items.length) return false;
+    const item = autocomplete.items[autocomplete.selected];
+    if (!item) { closeAutocomplete(); return false; }
+    const state = autocomplete;
+    let replacement;
+    if (state.kind === 'slash') {
+      replacement = `/${item.value} `;
+    } else if (item.isDir) {
+      replacement = item.value;
+    } else {
+      replacement = item.value + ' ';
+    }
+    const value = promptEl.value;
+    const cursor = state.start + replacement.length;
+    promptEl.value = value.slice(0, state.start) + replacement + value.slice(state.end);
+    try { promptEl.setSelectionRange(cursor, cursor); } catch {}
+    closeAutocomplete();
+    if (state.kind === 'file' && item.isDir) updateAutocomplete();
+    return true;
+  }
+
+  async function refreshCommands() {
+    const merged = BUILTIN_COMMANDS.map(cmd => ({...cmd}));
+    try {
+      const data = await rpc('get_commands', {});
+      for (const cmd of (data?.commands || [])) {
+        if (!cmd?.name || merged.some(c => c.name === cmd.name)) continue;
+        merged.push({name: cmd.name, description: cmd.description || '', argumentHint: ''});
+      }
+    } catch {}
+    commandChoices = merged;
+  }
+
+  async function refreshWorkspaceIndex() {
+    try {
+      const data = await rpc('search_files', {});
+      workspaceDirs = data?.dirs || [];
+      workspaceFiles = data?.files || [];
+    } catch {}
+  }
+
+  function formatAttachmentsInfo() {
+    if (!attachments.length) return 'No attachments';
+    return attachments.map((att, idx) => `${idx + 1}. ${att.kind === 'image' ? '[image]' : '[file]'} ${att.name}`).join('\n');
+  }
+
+  async function handleSlashCommand(raw) {
+    const trimmed = String(raw || '').trim();
+    const space = trimmed.search(/\s/);
+    const head = space < 0 ? trimmed : trimmed.slice(0, space);
+    const cmd = head.slice(1);
+    const arg = space < 0 ? '' : trimmed.slice(space + 1).trim();
+    const pushInfo = (text, level = 'info') => {
+      entries.push({kind: 'info', text, level});
+      scheduleRender();
+    };
+    switch (cmd) {
+      case 'help':
+        pushInfo('Commands:\n' + commandChoices.map(c => `  /${c.name}${c.argumentHint ? ' ' + c.argumentHint : ''} - ${c.description || ''}`).join('\n'));
+        return true;
+      case 'clear':
+        entries = [];
+        currentAssistant = null;
+        phaseOpen.clear();
+        attachments = [];
+        renderAttachments();
+        scheduleRender();
+        return true;
+      case 'new':
+        await openNewSession();
+        return true;
+      case 'sessions': {
+        await refreshSessions();
+        pushInfo(sessions.length ? 'Sessions:\n' + sessions.map((s, i) => `  ${i + 1}. ${s.name || (s.firstMessage || '').slice(0, 40) || s.id.slice(0, 8)} [${s.id}]`).join('\n') : 'No sessions found');
+        return true;
+      }
+      case 'compact': {
+        const data = await rpc('compact', arg ? {customInstructions: arg} : {});
+        pushInfo(`Compacted: ${data?.tokensBefore ?? 0} tokens before, ~${data?.estimatedTokensAfter ?? 0} after`, 'success');
+        return true;
+      }
+      case 'name': {
+        if (!arg) {
+          pushInfo(`Session name: ${sessionState.sessionName || '(none)'}`);
+          return true;
+        }
+        if (sessionState.sessionFile) {
+          await rpc('rename_session', {sessionPath: sessionState.sessionFile, name: arg});
+        } else {
+          await rpc('set_session_name', {name: arg});
+        }
+        sessionState.sessionName = arg;
+        updateStatus();
+        await refreshSessions();
+        pushInfo(`Session named: ${arg}`, 'success');
+        return true;
+      }
+      case 'session': {
+        const state = await rpc('get_state', {});
+        applyState(state);
+        pushInfo(`Session ${state?.sessionId || '?'}\nFile: ${state?.sessionFile || '(in-memory)'}\nModel: ${state?.model?.provider || '?'}/${state?.model?.id || '?'} (thinking ${state?.thinkingLevel || 'off'})\nMessages: ${state?.messageCount ?? 0}`);
+        return true;
+      }
+      case 'model': {
+        if (!arg) {
+          pushInfo('Model: ' + ((sessionState.model?.provider ? `${sessionState.model.provider}/${sessionState.model.id}` : '?') ) + '\nAvailable:\n' + models.map(m => `  ${m.name || m.id} (${m.provider}/${m.id})`).join('\n'));
+          return true;
+        }
+        const q = arg.toLowerCase();
+        const found = models.find(m => {
+          const full = `${m.provider}/${m.id}`.toLowerCase();
+          return full === q || m.id.toLowerCase() === q || m.name?.toLowerCase() === q || full.includes(q) || (m.name || '').toLowerCase().includes(q);
+        });
+        if (!found) {
+          pushInfo(`Model not found: ${arg}`, 'error');
+          return true;
+        }
+        const model = await rpc('set_model', {provider: found.provider, modelId: found.id});
+        sessionState.model = model;
+        fitModelSelectWidth();
+        await refreshThinkingLevels();
+        await refreshSessionInfo();
+        updateStatus();
+        pushInfo(`Model set to ${found.name || found.id}`, 'success');
+        return true;
+      }
+      case 'thinking': {
+        if (!arg) {
+          pushInfo(`Thinking level: ${sessionState.thinkingLevel || 'off'}\nAvailable: ${thinkingLevels.join(', ')}`);
+          return true;
+        }
+        const data = await rpc('set_thinking_level', {level: arg});
+        if (data?.level) sessionState.thinkingLevel = data.level;
+        updateStatus();
+        pushInfo(`Thinking level: ${data?.level || arg}`, 'success');
+        return true;
+      }
+      case 'attach': {
+        if (!arg) {
+          pushInfo(formatAttachmentsInfo());
+          return true;
+        }
+        const data = await rpc('read_file', {path: arg});
+        const name = basename(data.path || arg);
+        attachments.push({kind: 'text', name, content: data.content || '', size: data.size ?? (data.content || '').length, truncated: !!data.truncated});
+        renderAttachments();
+        pushInfo(`Attached file ${name}${data.truncated ? ' (truncated)' : ''}`, 'success');
+        return true;
+      }
+      case 'detach': {
+        if (!arg) {
+          attachments = [];
+          renderAttachments();
+          pushInfo('Cleared attachments', 'success');
+          return true;
+        }
+        const n = Number(arg);
+        if (!Number.isInteger(n) || n < 1 || n > attachments.length) {
+          pushInfo(`Invalid attachment number: ${arg}`, 'error');
+        } else {
+          const removed = attachments.splice(n - 1, 1)[0];
+          renderAttachments();
+          pushInfo(`Removed attachment ${removed?.name || ''}`);
+        }
+        return true;
+      }
+      case 'files':
+        await refreshFiles(currentDir);
+        pushInfo('Files refreshed');
+        return true;
+      case 'reload':
+        await rpc('reload_resources', {});
+        await refreshCommands();
+        await refreshWorkspaceIndex();
+        pushInfo('Reloaded configuration and resources', 'success');
+        return true;
+      case 'quit':
+        pushInfo('Close the browser tab to exit the Web UI');
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+  const MAX_TEXT_BYTES = 512 * 1024;
+  const IMAGE_MIME_BY_EXT = {
+    png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
+    webp: 'image/webp', bmp: 'image/bmp',
+  };
+
+  function formatBytes(n) {
+    const v = Number(n) || 0;
+    if (v >= 1024 * 1024) return (v / (1024 * 1024)).toFixed(1) + ' MB';
+    if (v >= 1024) return (v / 1024).toFixed(1) + ' KB';
+    return v + ' B';
+  }
+
+  function attachmentKind(file) {
+    const type = String(file?.type || '').toLowerCase();
+    if (type.startsWith('image/')) {
+      return ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp'].includes(type) ? 'image' : 'unsupported';
+    }
+    const name = String(file?.name || '');
+    const ext = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
+    if (IMAGE_MIME_BY_EXT[ext]) return 'image';
+    if (type.startsWith('text/') || ['json','md','txt','log','csv','rs','ts','tsx','js','jsx','py','go','java','c','c','h','hpp','css','html','xml','yaml','yml','toml','sh','bash','zsh','sql','conf','ini'].includes(ext)) return 'text';
+    return 'text';
+  }
+
+  function renderAttachments() {
+    const tray = $('attachments');
+    if (!tray) return;
+    tray.innerHTML = '';
+    if (!attachments.length) {
+      tray.classList.add('hidden');
+      return;
+    }
+    tray.classList.remove('hidden');
+    attachments.forEach((att, idx) => {
+      const chip = document.createElement('div');
+      chip.className = 'attachment-chip';
+      const icon = document.createElement('span');
+      icon.textContent = att.kind === 'image' ? '🖼' : '📄';
+      const name = document.createElement('span');
+      name.className = 'att-name';
+      name.textContent = att.name;
+      name.title = att.name;
+      const meta = document.createElement('span');
+      meta.className = 'att-meta';
+      meta.textContent = formatBytes(att.size) + (att.truncated ? ' · truncated' : '');
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.dataset.index = String(idx);
+      remove.title = 'Remove attachment';
+      remove.textContent = '×';
+      chip.appendChild(icon);
+      chip.appendChild(name);
+      chip.appendChild(meta);
+      chip.appendChild(remove);
+      tray.appendChild(chip);
+    });
+  }
+
+  function readFileAsBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result || '');
+        const comma = result.indexOf(',');
+        resolve(comma >= 0 ? result.slice(comma + 1) : result);
+      };
+      reader.onerror = () => reject(new Error('Failed to read image'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function addAttachmentFile(file) {
+    if (!file) return;
+    const name = file.name || 'attachment';
+    const kind = attachmentKind(file);
+    if (kind === 'unsupported') {
+      entries.push({kind: 'info', text: `Unsupported image type: ${name}`, level: 'error'});
+      scheduleRender();
+      return;
+    }
+    try {
+      if (kind === 'image') {
+        if (file.size > MAX_IMAGE_BYTES) throw new Error(`Image too large (max ${formatBytes(MAX_IMAGE_BYTES)}): ${name}`);
+        const ext = name.includes('.') ? name.split('.').pop().toLowerCase() : '';
+        const mimeType = file.type || IMAGE_MIME_BY_EXT[ext] || 'image/png';
+        const data = await readFileAsBase64(file);
+        if (!data) throw new Error(`Empty image: ${name}`);
+        attachments.push({kind: 'image', name, mimeType, data, size: file.size});
+      } else {
+        const slice = file.slice(0, MAX_TEXT_BYTES + 1);
+        const buffer = await slice.arrayBuffer();
+        const bytes = new Uint8Array(buffer);
+        const truncated = bytes.length > MAX_TEXT_BYTES;
+        const use = truncated ? bytes.subarray(0, MAX_TEXT_BYTES) : bytes;
+        for (let i = 0; i < use.length; i++) {
+          if (use[i] === 0) throw new Error(`Binary file is not supported: ${name}`);
+        }
+        const content = new TextDecoder('utf-8', {fatal: false}).decode(use);
+        attachments.push({kind: 'text', name, content, size: file.size, truncated});
+      }
+      renderAttachments();
+    } catch (e) {
+      entries.push({kind: 'info', text: 'Attach failed: ' + e.message, level: 'error'});
+      scheduleRender();
+    }
+  }
+
+  function buildOutgoingPrompt(text, atts) {
+    let message = '';
+    const images = [];
+    for (const att of atts) {
+      if (att.kind === 'text') {
+        message += `<file name="${att.name}">\n${att.content}\n</file>\n`;
+      } else if (att.kind === 'image') {
+        images.push({data: att.data, mimeType: att.mimeType});
+      }
+    }
+    message += text;
+    return {message, images};
+  }
+
+  function renderFileViewer() {
+    if (!currentFile) {
+      $('fileViewer').classList.add('hidden');
+      transcriptEl.classList.remove('hidden');
+      return;
+    }
+    $('fileViewer').classList.remove('hidden');
+    transcriptEl.classList.add('hidden');
+    const suffix = currentFile.truncated ? ' (truncated)' : (currentFile.size != null ? ` (${currentFile.size} bytes)` : '');
+    $('fileViewerTitle').textContent = currentFile.path + suffix;
+    $('fileViewerContent').textContent = currentFile.content || '';
+  }
+
+  function renderAll() {
+    updateStatus();
+    renderFileViewer();
+    if (currentFile) return;
+    const nearBottom = transcriptEl.scrollHeight - transcriptEl.scrollTop - transcriptEl.clientHeight < 120;
+    let html = '';
+    const nodes = buildPhases(entries);
+    for (const node of nodes) {
+      if (node.kind === 'phase') html += renderPhaseNode(node);
+      else html += renderEntry(node.entry);
+    }
+    if (streaming) {
+      const lastRelevant = [...entries].reverse().find(e => e.kind !== 'info');
+      const waitingBefore = !lastRelevant || lastRelevant.kind === 'user';
+      const toolFinished = lastRelevant && (
+        (lastRelevant.kind === 'tool' && lastRelevant.status !== 'running') ||
+        lastRelevant.kind === 'tool-result'
+      );
+      if (waitingBefore || toolFinished) {
+        html += '<div class="streaming-row">⏳ Waiting for model…</div>';
+      }
+    }
+    transcriptEl.innerHTML = html;
+    if (nearBottom) transcriptEl.scrollTop = transcriptEl.scrollHeight;
+  }
+
+  function applyState(state) {
+    if (!state) return;
+    sessionState = state || {};
+    if (sessionState.sessionFile) lastSessionFile = sessionState.sessionFile;
+    if (sessionState.sessionId) lastSessionId = sessionState.sessionId;
+    const currentModel = sessionState.model || {};
+    if (models.length) {
+      const key = `${currentModel.provider}/${currentModel.id}`;
+      $('modelSelect').value = key;
+      fitModelSelectWidth();
+    }
+    if (sessionState.thinkingLevel) $('thinkingSelect').value = sessionState.thinkingLevel;
+    renderSessionList();
+    updateStatus();
+  }
+
+  async function refreshModels() {
+    try {
+      const data = await rpc('get_available_models', {});
+      models = data?.models || [];
+      const sel = $('modelSelect');
+      sel.innerHTML = '';
+      for (const m of models) {
+        const opt = document.createElement('option');
+        opt.value = `${m.provider}/${m.id}`;
+        const fullName = `${m.provider}/${m.id}`;
+        const displayName = m.name && m.name !== m.id ? m.name : fullName;
+        opt.textContent = displayName;
+        opt.title = m.name && m.name !== m.id ? `${m.name} (${fullName})` : fullName;
+        sel.appendChild(opt);
+      }
+      const cur = sessionState.model || {};
+      sel.value = `${cur.provider}/${cur.id}`;
+      fitModelSelectWidth();
+    } catch {}
+  }
+
+  async function refreshThinkingLevels() {
+    try {
+      const data = await rpc('get_available_thinking_levels', {});
+      thinkingLevels = data?.levels || [];
+      const sel = $('thinkingSelect');
+      sel.innerHTML = '';
+      for (const l of thinkingLevels) {
+        const opt = document.createElement('option');
+        opt.value = l;
+        opt.textContent = l;
+        sel.appendChild(opt);
+      }
+      if (sessionState.thinkingLevel) sel.value = sessionState.thinkingLevel;
+    } catch {}
+  }
+
+  function basename(path) {
+    const parts = String(path || '').split('/');
+    return parts[parts.length - 1] || path;
+  }
+
+  function fitModelSelectWidth() {
+    const sel = $('modelSelect');
+    if (!sel) return;
+    let text = '';
+    if (sel.options && sel.options.length && typeof sel.selectedIndex === 'number') {
+      const opt = sel.options[sel.selectedIndex];
+      if (opt) text = opt.textContent || '';
+    }
+    sel.title = text;
+    if (!text || !document.body) return;
+    try {
+      const probe = document.createElement('span');
+      probe.style.cssText = 'position:absolute;visibility:hidden;white-space:pre;font:inherit;padding:0;';
+      if (typeof getComputedStyle === 'function') {
+        const cs = getComputedStyle(sel);
+        if (cs) probe.style.font = cs.font || cs.fontSize;
+      }
+      probe.textContent = text;
+      document.body.appendChild(probe);
+      let width = probe.getBoundingClientRect ? probe.getBoundingClientRect().width : 0;
+      if (probe.remove) probe.remove();
+      else if (probe.parentNode) probe.parentNode.removeChild(probe);
+      if (width > 0) sel.style.width = Math.max(220, Math.min(640, Math.ceil(width) + 56)) + 'px';
+    } catch {}
+  }
+
+  async function renameSession(path, name) {
+    const trimmed = String(name || '').trim();
+    if (!path || !trimmed) return;
+    try {
+      await rpc('rename_session', {sessionPath: path, name: trimmed});
+      const item = sessions.find(s => s.path === path);
+      if (item) item.name = trimmed;
+      if (sessionState.sessionFile === path) sessionState.sessionName = trimmed;
+      await refreshSessions();
+      updateStatus();
+    } catch (e) {
+      entries.push({kind: 'info', text: 'Rename session failed: ' + e.message, level: 'error'});
+      scheduleRender();
+    }
+  }
+
+  function startRenameSession(path, row) {
+    const session = sessions.find(s => s.path === path);
+    if (!session || !row) return;
+    const input = document.createElement('input');
+    input.className = 'rename-input';
+    input.value = session.name || '';
+    input.placeholder = 'Session name';
+    row.innerHTML = '';
+    row.appendChild(input);
+    if (typeof input.focus === 'function') input.focus();
+    if (typeof input.select === 'function') input.select();
+    let finished = false;
+    const finish = async (save) => {
+      if (finished) return;
+      finished = true;
+      const value = input.value.trim();
+      if (save && value) await renameSession(path, value);
+      else renderSessionList();
+    };
+    input.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); finish(true); }
+      else if (ev.key === 'Escape') { ev.preventDefault(); finish(false); }
+    });
+    input.addEventListener('blur', () => { finish(true); });
+  }
+
+  async function deleteSession(path) {
+    if (!path) return;
+    const target = sessions.find(s => s.path === path);
+    const title = target?.name || (target?.firstMessage || '').slice(0, 40) || path;
+    if (typeof confirm === 'function' && !confirm(`Delete session "${title}"? This cannot be undone.`)) return;
+    const active = (sessionState.sessionFile === path)
+      || (target && sessionState.sessionId && target.id === sessionState.sessionId);
+    try {
+      if (active) {
+        await openNewSession();
+      }
+      await rpc('delete_session', {sessionPath: path});
+      entries.push({kind: 'info', text: 'Deleted session: ' + title, level: 'success'});
+      scheduleRender();
+      await refreshSessions();
+    } catch (e) {
+      entries.push({kind: 'info', text: 'Delete session failed: ' + e.message, level: 'error'});
+      scheduleRender();
+    }
+  }
+
+  function renderSessionList() {
+    const list = $('sessionList');
+    if (!list) return;
+    list.innerHTML = '';
+    if (!sessions.length) {
+      const empty = document.createElement('div');
+      empty.className = 'sidebar-empty';
+      empty.textContent = 'No sessions found';
+      list.appendChild(empty);
+      return;
+    }
+    const curId = sessionState.sessionId || '';
+    const curFile = sessionState.sessionFile || lastSessionFile || '';
+    for (const s of sessions) {
+      const row = document.createElement('div');
+      row.className = 'session-row';
+      const btn = document.createElement('button');
+      const active = (curId && s.id === curId) || (curFile && s.path === curFile);
+      btn.className = 'sidebar-item session-item' + (active ? ' active' : '');
+      btn.dataset.path = s.path;
+      btn.title = s.path;
+      const title = s.name || (s.firstMessage || '').slice(0, 40) || (s.id || '').slice(0, 8);
+      const titleSpan = document.createElement('span');
+      titleSpan.textContent = title;
+      const meta = document.createElement('span');
+      meta.className = 'meta';
+      const count = s.messageCount ?? s.message_count ?? 0;
+      meta.textContent = `${(s.id || '').slice(0, 8)} · ${count} msgs`;
+      btn.appendChild(titleSpan);
+      btn.appendChild(meta);
+      const actions = document.createElement('div');
+      actions.className = 'session-actions';
+      const renameBtn = document.createElement('button');
+      renameBtn.className = 'icon-btn';
+      renameBtn.textContent = '✎';
+      renameBtn.title = 'Rename session';
+      renameBtn.dataset.rename = s.path;
+      const deleteBtn = document.createElement('button');
+      deleteBtn.className = 'icon-btn';
+      deleteBtn.textContent = '×';
+      deleteBtn.title = 'Delete session';
+      deleteBtn.dataset.delete = s.path;
+      actions.appendChild(renameBtn);
+      actions.appendChild(deleteBtn);
+      row.appendChild(btn);
+      row.appendChild(actions);
+      list.appendChild(row);
+    }
+  }
+
+  async function refreshSessions() {
+    try {
+      const data = await rpc('list_sessions', {});
+      sessions = data?.sessions || [];
+      renderSessionList();
+    } catch {}
+  }
+
+  function renderFileList() {
+    const list = $('fileList');
+    if (!list) return;
+    list.innerHTML = '';
+    const total = filesDirs.length + files.length + (currentParent != null ? 1 : 0);
+    if (!total) {
+      const empty = document.createElement('div');
+      empty.className = 'sidebar-empty';
+      empty.textContent = 'Empty folder';
+      list.appendChild(empty);
+      return;
+    }
+    if (currentParent != null) {
+      const parentBtn = document.createElement('button');
+      parentBtn.className = 'sidebar-item file-item dir';
+      parentBtn.dataset.dir = currentParent;
+      parentBtn.title = currentParent ? currentParent : '/';
+      parentBtn.textContent = '↰ ../';
+      list.appendChild(parentBtn);
+    }
+    for (const dir of filesDirs) {
+      const btn = document.createElement('button');
+      btn.className = 'sidebar-item file-item dir';
+      btn.dataset.dir = dir;
+      btn.title = dir;
+      btn.textContent = `▸ ${basename(dir)}/`;
+      list.appendChild(btn);
+    }
+    for (const path of files) {
+      const btn = document.createElement('button');
+      btn.className = 'sidebar-item file-item' + (currentFile && currentFile.path === path ? ' active' : '');
+      btn.dataset.path = path;
+      btn.title = path;
+      btn.textContent = basename(path);
+      list.appendChild(btn);
+    }
+  }
+
+  async function refreshFiles(dir = currentDir) {
+    const requested = dir == null ? '' : String(dir);
+    try {
+      const data = await rpc('list_files', {path: requested});
+      filesDirs = data?.dirs || [];
+      files = data?.files || [];
+      currentDir = data?.path || '';
+      currentParent = data?.parent ?? null;
+      const cwdEl = $('filesCwd');
+      cwdEl.textContent = currentDir ? `/${currentDir}` : '/';
+      cwdEl.title = data?.cwd || '';
+      renderFileList();
+    } catch (e) {
+      if (requested) {
+        await refreshFiles('');
+      } else {
+        filesDirs = [];
+        files = [];
+        currentParent = null;
+        renderFileList();
+      }
+    }
+  }
+
+  async function refreshSessionInfo() {
+    await refreshModels();
+    await refreshThinkingLevels();
+    await refreshCommands();
+    await refreshWorkspaceIndex();
+    await refreshSessions();
+    await refreshFiles();
+  }
+
+  async function openFile(path) {
+    if (!path) return;
+    try {
+      const data = await rpc('read_file', {path});
+      currentFile = {
+        path: data?.path || path,
+        content: data?.content || '',
+        truncated: !!data?.truncated,
+        size: data?.size,
+      };
+      renderFileList();
+      scheduleRender();
+    } catch (e) {
+      entries.push({kind: 'info', text: 'Open file failed: ' + e.message, level: 'error'});
+      scheduleRender();
+    }
+  }
+
+  function closeFile() {
+    if (!currentFile) return;
+    currentFile = null;
+    renderFileList();
+    scheduleRender();
+  }
+
+  function loadMessages(messages) {
+    entries = entriesFromMessages(messages || []);
+    currentAssistant = null;
+    phaseOpen.clear();
+    scheduleRender();
+  }
+
+  function setConnected(value) {
+    connected = value;
+    if (!value) streaming = false;
+    updateStatus();
+  }
+
+  function rpc(command, args = {}) {
+    return new Promise((resolve, reject) => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        reject(new Error('not connected'));
+        return;
+      }
+      const id = nextId++;
+      pending.set(id, {resolve, reject});
+      ws.send(JSON.stringify({id, type: command, ...args}));
+    });
+  }
+
+  function showLogin(message = '') {
+    $('login').classList.remove('hidden');
+    $('loginError').textContent = message;
+    $('tokenInput').focus();
+  }
+
+  function hideLogin() { $('login').classList.add('hidden'); }
+
+  async function openNewSession() {
+    const cwd = $('cwdInput').value.trim();
+    localStorage.setItem('dipi_cwd', cwd);
+    try {
+      const data = await rpc('create_session', {options: {}, cwd});
+      currentFile = null;
+      currentDir = '';
+      closeAutocomplete();
+      attachments = [];
+      renderAttachments();
+      applyState(data.state);
+      loadMessages(data.messages);
+      await refreshSessionInfo();
+    } catch (e) {
+      entries.push({kind: 'info', text: 'Create session failed: ' + e.message, level: 'error'});
+      scheduleRender();
+    }
+  }
+
+  async function switchSession(path) {
+    if (!path) return;
+    try {
+      await rpc('switch_session', {sessionPath: path});
+      const msgs = await rpc('get_messages', {});
+      currentFile = null;
+      currentDir = '';
+      closeAutocomplete();
+      attachments = [];
+      renderAttachments();
+      loadMessages(msgs.messages);
+      const state = await rpc('get_state', {});
+      applyState(state);
+      await refreshSessionInfo();
+    } catch (e) {
+      entries.push({kind: 'info', text: 'Switch session failed: ' + e.message, level: 'error'});
+      scheduleRender();
+    }
+  }
+
+  function connectWs() {
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const url = `${proto}//${location.host}/ws?token=${encodeURIComponent(token)}`;
+    ws = new WebSocket(url);
+    statusPill.textContent = 'connecting';
+    statusPill.className = 'pill';
+    ws.onopen = async () => {
+      setConnected(true);
+      hideLogin();
+      if (lastSessionId || lastSessionFile) {
+        try {
+          const data = await rpc('attach_session', {sessionId: lastSessionId || lastSessionFile});
+          applyState(data.state);
+          loadMessages(data.messages);
+          await refreshSessionInfo();
+          return;
+        } catch {}
+      }
+      await openNewSession();
+    };
+    ws.onmessage = (event) => {
+      let frame;
+      try { frame = JSON.parse(event.data); } catch { return; }
+      if (frame.type === 'response') {
+        const p = pending.get(frame.id);
+        if (!p) return;
+        pending.delete(frame.id);
+        if (frame.success) p.resolve(frame.data);
+        else p.reject(new Error(frame.error || 'request failed'));
+      } else if (frame.type === 'event') {
+        handleEvent(frame.event);
+      }
+    };
+    ws.onerror = () => {};
+    ws.onclose = () => {
+      setConnected(false);
+      for (const [, p] of pending) p.reject(new Error('connection closed'));
+      pending.clear();
+      if (!manualClose) {
+        statusPill.textContent = 'reconnecting…';
+        statusPill.className = 'pill disconnected';
+        clearTimeout(reconnectTimer);
+        reconnectTimer = setTimeout(connectWs, 1500);
+      }
+    };
+  }
+
+  // Sidebar and composer interactions
+  $('loginForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    token = $('tokenInput').value.trim();
+    if (!token) return;
+    localStorage.setItem('dipi_token', token);
+    hideLogin();
+    connectWs();
+  });
+  $('newBtn').addEventListener('click', () => { openNewSession(); });
+  $('refreshSessionsBtn').addEventListener('click', () => { refreshSessions(); });
+  $('refreshFilesBtn').addEventListener('click', () => { refreshFiles(); });
+  $('sessionList').addEventListener('click', (e) => {
+    const renameBtn = e.target.closest('button[data-rename]');
+    if (renameBtn) {
+      startRenameSession(renameBtn.dataset.rename, renameBtn.closest('.session-row'));
+      return;
+    }
+    const deleteBtn = e.target.closest('button[data-delete]');
+    if (deleteBtn) {
+      deleteSession(deleteBtn.dataset.delete);
+      return;
+    }
+    const btn = e.target.closest('button[data-path]');
+    if (btn) switchSession(btn.dataset.path);
+  });
+  $('fileList').addEventListener('click', (e) => {
+    const dirBtn = e.target.closest('button[data-dir]');
+    if (dirBtn && Object.prototype.hasOwnProperty.call(dirBtn.dataset, 'dir')) {
+      refreshFiles(dirBtn.dataset.dir);
+      return;
+    }
+    const btn = e.target.closest('button[data-path]');
+    if (btn) openFile(btn.dataset.path);
+  });
+  $('closeFileBtn').addEventListener('click', closeFile);
+  $('attachBtn').addEventListener('click', () => $('fileInput').click());
+  $('fileInput').addEventListener('change', async () => {
+    const picked = [...($('fileInput').files || [])];
+    $('fileInput').value = '';
+    for (const file of picked) await addAttachmentFile(file);
+  });
+  $('attachments').addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-index]');
+    if (!btn) return;
+    const idx = Number(btn.dataset.index);
+    if (Number.isInteger(idx) && idx >= 0 && idx < attachments.length) {
+      attachments.splice(idx, 1);
+      renderAttachments();
+    }
+  });
+  promptEl.addEventListener('paste', async (e) => {
+    const cd = e.clipboardData;
+    if (!cd) return;
+    const files = [];
+    if (cd.files && cd.files.length) files.push(...cd.files);
+    else if (cd.items) {
+      for (const item of cd.items) {
+        if (item.kind === 'file') {
+          const file = item.getAsFile();
+          if (file) files.push(file);
+        }
+      }
+    }
+    if (files.length) {
+      e.preventDefault();
+      for (const file of files) await addAttachmentFile(file);
+    }
+  });
+  {
+    const composer = $('composer');
+    composer.addEventListener('dragover', (e) => {
+      const types = e.dataTransfer?.types;
+      const hasFiles = types && ((typeof types.includes === 'function' && types.includes('Files')) || (types.length && [...types].includes('Files')));
+      if (hasFiles) {
+        e.preventDefault();
+        composer.classList.add('dragover');
+      }
+    });
+    composer.addEventListener('dragleave', () => composer.classList.remove('dragover'));
+    composer.addEventListener('drop', async (e) => {
+      e.preventDefault();
+      composer.classList.remove('dragover');
+      const dropped = [...(e.dataTransfer?.files || [])];
+      for (const file of dropped) await addAttachmentFile(file);
+    });
+  }
+  $('expandAllBtn').addEventListener('click', () => {
+    detailsExpanded = !detailsExpanded;
+    phaseOpen.clear();
+    $('expandAllBtn').textContent = detailsExpanded ? 'Collapse details' : 'Expand details';
+    scheduleRender();
+  });
+  $('autocompleteMenu').addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    const item = e.target.closest ? e.target.closest('.autocomplete-item') : null;
+    if (!item) return;
+    const idx = Number(item.dataset.index);
+    if (Number.isInteger(idx) && idx >= 0 && idx < autocomplete.items.length) {
+      autocomplete.selected = idx;
+      applyAutocomplete();
+    }
+  });
+  promptEl.addEventListener('input', () => { updateAutocomplete(); });
+  promptEl.addEventListener('click', () => { closeAutocomplete(); });
+  transcriptEl.addEventListener('click', (e) => {
+    const summary = e.target.closest ? e.target.closest('details.phase-fold > summary') : null;
+    if (!summary) return;
+    const details = summary.parentElement;
+    const key = details?.dataset?.key;
+    if (key) phaseOpen.set(key, !details.open);
+  });
+  $('reloadBtn').addEventListener('click', async () => {
+    try { await rpc('reload_resources', {}); entries.push({kind:'info', text:'Reloaded configuration and resources', level:'success'}); scheduleRender(); }
+    catch (e) { entries.push({kind:'info', text:'Reload failed: ' + e.message, level:'error'}); scheduleRender(); }
+  });
+  $('compactBtn').addEventListener('click', async () => {
+    try { await rpc('compact', {}); } catch (e) { entries.push({kind:'info', text:'Compact failed: ' + e.message, level:'error'}); scheduleRender(); }
+  });
+  $('modelSelect').addEventListener('change', async () => {
+    const val = $('modelSelect').value;
+    const idx = val.indexOf('/');
+    if (idx < 0) return;
+    try {
+      const model = await rpc('set_model', {provider: val.slice(0, idx), modelId: val.slice(idx + 1)});
+      sessionState.model = model;
+      fitModelSelectWidth();
+      await refreshThinkingLevels();
+      await refreshSessionInfo();
+      updateStatus();
+    } catch (e) {
+      entries.push({kind:'info', text:'Set model failed: ' + e.message, level:'error'}); scheduleRender();
+    }
+  });
+  $('thinkingSelect').addEventListener('change', async () => {
+    try {
+      const data = await rpc('set_thinking_level', {level: $('thinkingSelect').value});
+      if (data?.level) sessionState.thinkingLevel = data.level;
+      updateStatus();
+    } catch (e) {
+      entries.push({kind:'info', text:'Set thinking failed: ' + e.message, level:'error'}); scheduleRender();
+    }
+  });
+  async function sendPrompt() {
+    const text = promptEl.value;
+    closeAutocomplete();
+    if (!connected) return;
+    if (text.trim().startsWith('/')) {
+      try {
+        const handled = await handleSlashCommand(text);
+        if (handled) {
+          promptEl.value = '';
+          return;
+        }
+      } catch (e) {
+        entries.push({kind:'info', text:'Command failed: ' + e.message, level:'error'});
+        scheduleRender();
+        return;
+      }
+    }
+    if (!text.trim() && !attachments.length) return;
+    const outgoing = buildOutgoingPrompt(text, attachments);
+    const savedAttachments = attachments.slice();
+    promptEl.value = '';
+    attachments = [];
+    renderAttachments();
+    if (currentFile) {
+      currentFile = null;
+      renderFileList();
+      scheduleRender();
+    }
+    try {
+      await rpc('prompt', {message: outgoing.message, images: outgoing.images, streamingBehavior: 'followUp'});
+    } catch (e) {
+      promptEl.value = text;
+      attachments = savedAttachments;
+      renderAttachments();
+      entries.push({kind:'info', text:'Prompt failed: ' + e.message, level:'error'}); scheduleRender();
+    }
+  }
+  sendBtn.addEventListener('click', sendPrompt);
+  stopBtn.addEventListener('click', async () => {
+    try { await rpc('abort', {}); } catch {}
+  });
+  promptEl.addEventListener('keydown', (e) => {
+    if (autocomplete.items.length) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        autocomplete.selected = (autocomplete.selected + 1) % autocomplete.items.length;
+        renderAutocomplete();
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        autocomplete.selected = (autocomplete.selected - 1 + autocomplete.items.length) % autocomplete.items.length;
+        renderAutocomplete();
+        return;
+      }
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        applyAutocomplete();
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeAutocomplete();
+        return;
+      }
+      if (e.key === 'Enter' && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+        if (e.isComposing) return;
+        e.preventDefault();
+        const wasSlash = autocomplete.kind === 'slash';
+        applyAutocomplete();
+        if (wasSlash) sendPrompt();
+        return;
+      }
+    }
+    if (e.key === 'Enter' && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+      if (e.isComposing) return;
+      e.preventDefault();
+      sendPrompt();
+    } else if ((e.key === 'Enter' && e.ctrlKey) || (e.key.toLowerCase() === 'j' && e.ctrlKey)) {
+      e.preventDefault();
+      const start = promptEl.selectionStart;
+      promptEl.value = promptEl.value.slice(0, start) + '\n' + promptEl.value.slice(promptEl.selectionEnd);
+      promptEl.selectionStart = promptEl.selectionEnd = start + 1;
+      updateAutocomplete();
+    }
+  });
+  promptEl.addEventListener('keyup', (e) => {
+    if (['Escape', 'Enter', 'Tab', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    updateAutocomplete();
+  });
+
+  if (!token) showLogin(); else connectWs();
+})();
+</script>
+</body>
+</html>

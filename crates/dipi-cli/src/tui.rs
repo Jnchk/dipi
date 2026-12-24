@@ -1,0 +1,7076 @@
+use crate::backend::SessionBackend;
+use crate::modes::PromptPlan;
+use base64::Engine;
+use dipi_ai::types::{AgentMessage, ContentBlock, StopReason};
+use dipi_core::events::SessionEvent;
+use serde_json::{Value, json};
+use std::collections::{BTreeSet, HashMap};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::sync::mpsc;
+use unicode_width::UnicodeWidthChar;
+
+const RESET: &str = "\x1b[0m";
+const BOLD: &str = "\x1b[1m";
+const DIM: &str = "\x1b[2m";
+const CYAN: &str = "\x1b[36m";
+const GREEN: &str = "\x1b[32m";
+const YELLOW: &str = "\x1b[33m";
+const RED: &str = "\x1b[31m";
+const MAGENTA: &str = "\x1b[38;5;183m"; // readable light lavender for thinking blocks
+const ITALIC: &str = "\x1b[3m";
+const UNDERLINE: &str = "\x1b[4m";
+const STRIKE: &str = "\x1b[9m";
+const GRAY: &str = "\x1b[90m";
+const SUMMARY_STYLE: &str = "\x1b[38;5;109m";
+const FOOTER_HINTS: &str = "Enter send · Ctrl+J newline · Ctrl+N new session · PgUp/PgDn scroll · Ctrl+O details · Esc abort · Ctrl+C cancel/quit · /help";
+const REVERSE: &str = "\x1b[7m";
+const SELECT_STYLE: &str = "\x1b[1;97;44m"; // bright white on blue
+const NOTICE_STYLE: &str = "\x1b[1;30;42m"; // black on green
+const COPIED_NOTICE: &str = "已复制所选内容";
+const AUTOCOMPLETE_MAX_ROWS: usize = 12;
+const MAIN_CONTENT_MIN_WIDTH: usize = 64;
+const RIGHT_SPACE_MAX_WIDTH: usize = 32;
+
+#[derive(Debug, Clone)]
+enum Key {
+    Char(char),
+    Paste(String),
+    Enter,
+    Newline,
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    WheelUp { x: usize, y: usize },
+    WheelDown { x: usize, y: usize },
+    MouseDown { x: usize, y: usize },
+    MouseDrag { x: usize, y: usize },
+    MouseUp { x: usize, y: usize },
+    Home,
+    End,
+    Tab,
+    Esc,
+    CtrlC,
+    CtrlN,
+    CtrlO,
+    CtrlP,
+    CtrlQ,
+    CtrlR,
+    ShiftTab,
+}
+
+#[allow(clippy::large_enum_variant)]
+enum TuiMsg {
+    Key(Key),
+    Event(SessionEvent),
+}
+
+struct TerminalGuard {
+    orig: libc::termios,
+}
+
+impl TerminalGuard {
+    fn enter() -> std::io::Result<Self> {
+        unsafe {
+            let mut term: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(libc::STDIN_FILENO, &mut term) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let orig = term;
+            term.c_lflag &= !(libc::ICANON | libc::ECHO | libc::ISIG | libc::IEXTEN);
+            term.c_iflag &= !(libc::IXON | libc::ICRNL | libc::BRKINT | libc::INPCK | libc::ISTRIP);
+            term.c_cc[libc::VMIN] = 1;
+            term.c_cc[libc::VTIME] = 0;
+            if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &term) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // Alternate screen, hide cursor, bracketed paste, and SGR mouse
+            // press/release/drag events (1000 + 1002).
+            print!("\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[?1000h\x1b[?1002h\x1b[?1006h");
+            let _ = std::io::stdout().flush();
+            Ok(Self { orig })
+        }
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        unsafe {
+            libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &self.orig);
+        }
+        print!("\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[0m\x1b[?25h\x1b[?1049l");
+        let _ = std::io::stdout().flush();
+    }
+}
+
+fn terminal_size() -> (usize, usize) {
+    unsafe {
+        let mut ws: libc::winsize = std::mem::zeroed();
+        if libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut ws) == 0
+            && ws.ws_col > 0
+            && ws.ws_row > 0
+        {
+            (ws.ws_col as usize, ws.ws_row as usize)
+        } else {
+            (80, 24)
+        }
+    }
+}
+
+fn read_byte_timeout(timeout_ms: i32) -> Option<u8> {
+    unsafe {
+        let mut fds = libc::pollfd {
+            fd: libc::STDIN_FILENO,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let r = libc::poll(&mut fds, 1, timeout_ms);
+        if r > 0 && (fds.revents & libc::POLLIN) != 0 {
+            let mut b = 0u8;
+            if libc::read(
+                libc::STDIN_FILENO,
+                &mut b as *mut u8 as *mut libc::c_void,
+                1,
+            ) == 1
+            {
+                return Some(b);
+            }
+        }
+        None
+    }
+}
+
+fn read_byte_blocking() -> Option<u8> {
+    // Read directly from the fd: mixing std::io::stdin()'s internal buffer with
+    // poll()/libc::read() in the escape parser would split sequences like ESC [ A
+    // and leak "[A" into the editor when the wheel/arrow key is used.
+    let mut b = 0u8;
+    loop {
+        let n = unsafe {
+            libc::read(
+                libc::STDIN_FILENO,
+                &mut b as *mut u8 as *mut libc::c_void,
+                1,
+            )
+        };
+        if n == 1 {
+            return Some(b);
+        }
+        if n == 0 {
+            return None;
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() == std::io::ErrorKind::Interrupted {
+            continue;
+        }
+        return None;
+    }
+}
+
+fn esc_timeout_ms() -> i32 {
+    std::env::var("PI_TUI_ESC_TIMEOUT")
+        .ok()
+        .and_then(|v| v.trim().parse::<i32>().ok())
+        .filter(|v| *v > 0)
+        .unwrap_or(60)
+}
+
+fn read_utf8_char(first: u8) -> char {
+    if first < 0x80 {
+        return first as char;
+    }
+    let len = if first & 0xe0 == 0xc0 {
+        2
+    } else if first & 0xf0 == 0xe0 {
+        3
+    } else {
+        4
+    };
+    let mut bytes = vec![first];
+    for _ in 1..len {
+        if let Some(b) = read_byte_blocking() {
+            bytes.push(b);
+        }
+    }
+    String::from_utf8_lossy(&bytes)
+        .chars()
+        .next()
+        .unwrap_or('?')
+}
+
+fn spawn_input_thread(tx: mpsc::UnboundedSender<TuiMsg>) {
+    std::thread::spawn(move || {
+        while let Some(first) = read_byte_blocking() {
+            let key = if first == 0x1b {
+                parse_escape()
+            } else {
+                match first {
+                    0x03 => Some(Key::CtrlC),
+                    0x0d => Some(Key::Enter),
+                    0x0a => Some(Key::Newline),
+                    0x0e => Some(Key::CtrlN),
+                    0x7f | 0x08 => Some(Key::Backspace),
+                    0x09 => Some(Key::Tab),
+                    0x0f => Some(Key::CtrlO),
+                    0x10 => Some(Key::CtrlP),
+                    0x11 => Some(Key::CtrlQ),
+                    0x12 => Some(Key::CtrlR),
+                    b if b < 0x20 => None,
+                    b => Some(Key::Char(read_utf8_char(b))),
+                }
+            };
+            if let Some(key) = key
+                && tx.send(TuiMsg::Key(key)).is_err()
+            {
+                break;
+            }
+        }
+    });
+}
+
+fn parse_escape() -> Option<Key> {
+    let timeout = esc_timeout_ms();
+    let Some(next) = read_byte_timeout(timeout) else {
+        return Some(Key::Esc);
+    };
+    if next == b'\r' || next == b'\n' {
+        return Some(Key::Newline);
+    }
+    if next != b'[' {
+        return Some(Key::Esc);
+    }
+    let mut seq = String::new();
+    loop {
+        let b = read_byte_timeout(timeout)?;
+        let c = b as char;
+        seq.push(c);
+        if b.is_ascii_alphabetic() || b == b'~' {
+            break;
+        }
+        if seq.len() > 32 {
+            return None;
+        }
+    }
+    parse_csi_sequence(&seq)
+}
+
+fn parse_csi_sequence(seq: &str) -> Option<Key> {
+    if let Some(body) = seq.strip_prefix('<') {
+        // SGR mouse report: <button;x;yM (press/wheel) or m (release).
+        let pressed = seq.ends_with('M');
+        let body = body.trim_end_matches(['M', 'm']);
+        let fields: Vec<&str> = body.split(';').collect();
+        let code = fields.first()?.parse::<u32>().ok()?;
+        let base = code & !(4 | 8 | 16); // strip Shift/Alt/Ctrl modifier bits
+        let x = fields.get(1)?.parse::<usize>().ok()?;
+        let y = fields.get(2)?.parse::<usize>().ok()?;
+        return match base {
+            64 => Some(Key::WheelUp { x, y }),
+            65 => Some(Key::WheelDown { x, y }),
+            0 if pressed => Some(Key::MouseDown { x, y }),
+            0 if !pressed => Some(Key::MouseUp { x, y }),
+            32 if pressed => Some(Key::MouseDrag { x, y }),
+            _ => None,
+        };
+    }
+    match seq {
+        "A" => Some(Key::Up),
+        "B" => Some(Key::Down),
+        "C" => Some(Key::Right),
+        "D" => Some(Key::Left),
+        "H" | "1~" => Some(Key::Home),
+        "F" | "4~" => Some(Key::End),
+        "3~" => Some(Key::Delete),
+        "5~" => Some(Key::PageUp),
+        "6~" => Some(Key::PageDown),
+        "Z" => Some(Key::ShiftTab),
+        "200~" => {
+            let mut bytes: Vec<u8> = Vec::new();
+            let marker = b"\x1b[201~";
+            while let Some(b) = read_byte_timeout(2000) {
+                bytes.push(b);
+                if bytes.ends_with(marker) {
+                    bytes.truncate(bytes.len() - marker.len());
+                    break;
+                }
+                if bytes.len() > 10 * 1024 * 1024 {
+                    break;
+                }
+            }
+            Some(Key::Paste(String::from_utf8_lossy(&bytes).into_owned()))
+        }
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Entry {
+    User {
+        text: String,
+        image_count: usize,
+    },
+    Assistant {
+        blocks: Vec<ContentBlock>,
+        stop_reason: StopReason,
+        error_message: Option<String>,
+        streaming: bool,
+        tokens: u64,
+    },
+    Tool {
+        id: String,
+        name: String,
+        args: Value,
+        status: String, // running, done, error
+        output: String,
+        duration_ms: Option<u64>,
+    },
+    ToolResult {
+        tool_call_id: String,
+        name: String,
+        content: String,
+        is_error: bool,
+    },
+    Info {
+        text: String,
+        level: &'static str, // info, error, success
+    },
+}
+
+struct Editor {
+    lines: Vec<Vec<char>>,
+    row: usize,
+    col: usize,
+    history: Vec<String>,
+    history_pos: Option<usize>,
+    history_draft: Option<String>,
+}
+
+impl Editor {
+    fn new() -> Self {
+        Self {
+            lines: vec![Vec::new()],
+            row: 0,
+            col: 0,
+            history: Vec::new(),
+            history_pos: None,
+            history_draft: None,
+        }
+    }
+    fn text(&self) -> String {
+        self.lines
+            .iter()
+            .map(|l| l.iter().collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+    fn is_empty(&self) -> bool {
+        self.lines.len() == 1 && self.lines[0].is_empty()
+    }
+    fn clear(&mut self) {
+        self.lines = vec![Vec::new()];
+        self.row = 0;
+        self.col = 0;
+        self.history_pos = None;
+        self.history_draft = None;
+    }
+    fn replace_content(&mut self, text: &str) {
+        self.lines = vec![Vec::new()];
+        self.row = 0;
+        self.col = 0;
+        self.insert_str(text);
+    }
+    fn history_prev(&mut self) {
+        if self.history.is_empty() {
+            return;
+        }
+        let next = match self.history_pos {
+            None => {
+                self.history_draft = Some(self.text());
+                self.history.len() - 1
+            }
+            Some(0) => self.history.len() - 1,
+            Some(pos) => pos - 1,
+        };
+        self.history_pos = Some(next);
+        let text = self.history[next].clone();
+        self.replace_content(&text);
+    }
+    fn history_next(&mut self) {
+        if self.history.is_empty() {
+            return;
+        }
+        match self.history_pos {
+            None => {}
+            Some(pos) if pos + 1 < self.history.len() => {
+                self.history_pos = Some(pos + 1);
+                let text = self.history[pos + 1].clone();
+                self.replace_content(&text);
+            }
+            Some(_) => {
+                let draft = self.history_draft.take().unwrap_or_default();
+                self.history_pos = None;
+                self.replace_content(&draft);
+            }
+        }
+    }
+    fn arrow_up(&mut self) {
+        if self.row > 0 {
+            self.move_up();
+        } else {
+            self.history_prev();
+        }
+    }
+    fn arrow_down(&mut self) {
+        if self.row + 1 < self.lines.len() {
+            self.move_down();
+        } else {
+            self.history_next();
+        }
+    }
+    fn set_text(&mut self, text: &str) {
+        self.clear();
+        self.insert_str(text);
+    }
+    fn insert_char(&mut self, c: char) {
+        self.lines[self.row].insert(self.col, c);
+        self.col += 1;
+    }
+    fn insert_str(&mut self, s: &str) {
+        let normalized = s.replace("\r\n", "\n").replace('\r', "\n");
+        for (i, part) in normalized.split('\n').enumerate() {
+            if i > 0 {
+                self.newline();
+            }
+            for c in part.chars() {
+                self.insert_char(c);
+            }
+        }
+    }
+    fn newline(&mut self) {
+        let rest: Vec<char> = self.lines[self.row].split_off(self.col);
+        self.lines.insert(self.row + 1, rest);
+        self.row += 1;
+        self.col = 0;
+    }
+    fn backspace(&mut self) {
+        if self.col > 0 {
+            self.col -= 1;
+            self.lines[self.row].remove(self.col);
+        } else if self.row > 0 {
+            let current = self.lines.remove(self.row);
+            self.row -= 1;
+            self.col = self.lines[self.row].len();
+            self.lines[self.row].extend(current);
+        }
+    }
+    fn delete(&mut self) {
+        if self.col < self.lines[self.row].len() {
+            self.lines[self.row].remove(self.col);
+        } else if self.row + 1 < self.lines.len() {
+            let next = self.lines.remove(self.row + 1);
+            self.lines[self.row].extend(next);
+        }
+    }
+    fn move_left(&mut self) {
+        if self.col > 0 {
+            self.col -= 1;
+        } else if self.row > 0 {
+            self.row -= 1;
+            self.col = self.lines[self.row].len();
+        }
+    }
+    fn move_right(&mut self) {
+        if self.col < self.lines[self.row].len() {
+            self.col += 1;
+        } else if self.row + 1 < self.lines.len() {
+            self.row += 1;
+            self.col = 0;
+        }
+    }
+    fn move_up(&mut self) {
+        if self.row > 0 {
+            self.row -= 1;
+            self.col = self.col.min(self.lines[self.row].len());
+        }
+    }
+    fn move_down(&mut self) {
+        if self.row + 1 < self.lines.len() {
+            self.row += 1;
+            self.col = self.col.min(self.lines[self.row].len());
+        }
+    }
+    fn home(&mut self) {
+        self.col = 0;
+    }
+    fn end(&mut self) {
+        self.col = self.lines[self.row].len();
+    }
+    fn take(&mut self) -> String {
+        let text = self.text();
+        if !text.trim().is_empty() {
+            self.history.push(text.clone());
+        }
+        self.clear();
+        text
+    }
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+struct SessionChoice {
+    path: std::path::PathBuf,
+    id: String,
+    #[serde(default)]
+    cwd: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default, alias = "messageCount")]
+    message_count: usize,
+    #[serde(default, alias = "firstMessage")]
+    first_message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AutocompleteKind {
+    Slash,
+    File,
+}
+
+#[derive(Debug, Clone)]
+struct AutocompleteItem {
+    value: String,
+    label: String,
+    description: String,
+    is_dir: bool,
+}
+
+fn builtin_commands() -> Vec<AutocompleteItem> {
+    let entries = [
+        ("help", "Show available slash commands and hints"),
+        ("clear", "Clear transcript and pending attachments"),
+        ("new", "Start a new session, optionally in a directory"),
+        ("cd", "Show cwd or start a new session in a directory"),
+        ("cwd", "Show or change the working directory"),
+        ("sessions", "List saved sessions"),
+        ("resume", "Resume a session by number, id, or path"),
+        ("delete", "Delete a saved session"),
+        ("model", "Switch model by query or cycle"),
+        ("models", "List available models"),
+        ("thinking", "Set or cycle thinking level"),
+        ("compact", "Compact conversation context"),
+        ("context", "Show context window usage"),
+        ("name", "Set session display name"),
+        ("attach", "Attach an image or text file from a path"),
+        ("detach", "Remove pending attachments"),
+        ("session", "Show current session info"),
+        ("skills", "List loaded skills"),
+        ("mcp", "Show MCP server status"),
+        ("reload", "Reload config, skills, and MCP resources"),
+        ("quit", "Quit dipi"),
+    ];
+    entries
+        .into_iter()
+        .map(|(name, description)| AutocompleteItem {
+            value: name.to_string(),
+            label: name.to_string(),
+            description: description.to_string(),
+            is_dir: false,
+        })
+        .collect()
+}
+
+fn fuzzy_score(haystack: &str, query: &str) -> Option<i32> {
+    if query.is_empty() {
+        return Some(0);
+    }
+    let haystack = haystack.to_lowercase();
+    let query = query.to_lowercase();
+    if haystack == query {
+        return Some(100);
+    }
+    if haystack.starts_with(&query) {
+        return Some(80);
+    }
+    if haystack.contains(&query) {
+        return Some(50);
+    }
+    let mut chars = haystack.chars();
+    for wanted in query.chars() {
+        if !chars.any(|c| c == wanted) {
+            return None;
+        }
+    }
+    Some(20)
+}
+
+fn filter_command_items(items: &[AutocompleteItem], prefix: &str) -> Vec<AutocompleteItem> {
+    let query = prefix.trim_start_matches('/');
+    let mut scored: Vec<(i32, usize, AutocompleteItem)> = Vec::new();
+    for (idx, item) in items.iter().enumerate() {
+        let score = fuzzy_score(&item.value, query).or_else(|| {
+            item.value
+                .strip_prefix("skill:")
+                .and_then(|bare| fuzzy_score(bare, query))
+        });
+        if let Some(score) = score {
+            scored.push((score, idx, item.clone()));
+        }
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    scored
+        .into_iter()
+        .take(50)
+        .map(|(_, _, item)| item)
+        .collect()
+}
+
+fn filter_file_items(
+    dirs: &[String],
+    files: &[String],
+    query: &str,
+    fuzzy: bool,
+) -> Vec<AutocompleteItem> {
+    let query = query.trim_start_matches('@');
+    let mut scored: Vec<(i32, usize, String, AutocompleteItem)> = Vec::new();
+    for (is_dir, path) in dirs
+        .iter()
+        .map(|p| (true, p))
+        .chain(files.iter().map(|p| (false, p)))
+    {
+        if !fuzzy && !query.is_empty() && !path.starts_with(query) {
+            continue;
+        }
+        let basename = path.rsplit('/').next().unwrap_or(path);
+        let score = if query.is_empty() {
+            0
+        } else {
+            let base_score = fuzzy_score(basename, query).unwrap_or(-100);
+            let path_score = fuzzy_score(path, query).map(|s| s - 10).unwrap_or(-100);
+            let score = base_score.max(path_score);
+            if score < 0 {
+                continue;
+            }
+            score
+        };
+        let score = score + if is_dir { 10 } else { 0 };
+        let depth = path.matches('/').count();
+        let value = if is_dir {
+            format!("{path}/")
+        } else {
+            path.clone()
+        };
+        let label = if is_dir {
+            format!("{basename}/")
+        } else {
+            basename.to_string()
+        };
+        scored.push((
+            score,
+            depth,
+            path.clone(),
+            AutocompleteItem {
+                value,
+                label,
+                description: path.clone(),
+                is_dir,
+            },
+        ));
+    }
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then(a.1.cmp(&b.1))
+            .then(a.2.len().cmp(&b.2.len()))
+            .then(a.2.cmp(&b.2))
+    });
+    scored
+        .into_iter()
+        .take(50)
+        .map(|(_, _, _, item)| item)
+        .collect()
+}
+
+struct PendingImage {
+    name: String,
+    mime_type: String,
+    data: String,
+    size: u64,
+}
+
+struct PendingTextFile {
+    name: String,
+    content: String,
+    size: u64,
+    truncated: bool,
+}
+
+enum LoadedAttachment {
+    Image(PendingImage),
+    Text(PendingTextFile),
+}
+
+fn image_mime_for_path(path: &Path) -> Option<&'static str> {
+    let ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("png") => Some("image/png"),
+        Some("jpg") | Some("jpeg") => Some("image/jpeg"),
+        Some("gif") => Some("image/gif"),
+        Some("webp") => Some("image/webp"),
+        Some("bmp") => Some("image/bmp"),
+        _ => None,
+    }
+}
+
+fn format_file_size(size: u64) -> String {
+    if size >= 1024 * 1024 {
+        format!("{:.1} MB", size as f64 / (1024.0 * 1024.0))
+    } else if size >= 1024 {
+        format!("{:.1} KB", size as f64 / 1024.0)
+    } else {
+        format!("{size} B")
+    }
+}
+
+fn load_attachment(path: &Path) -> Result<LoadedAttachment, String> {
+    let meta =
+        std::fs::metadata(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{} is not a file", path.display()));
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("attachment")
+        .to_string();
+    if let Some(mime_type) = image_mime_for_path(path) {
+        if meta.len() > 10 * 1024 * 1024 {
+            return Err(format!("Image too large (max 10 MB): {name}"));
+        }
+        let bytes =
+            std::fs::read(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+        let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        return Ok(LoadedAttachment::Image(PendingImage {
+            name,
+            mime_type: mime_type.to_string(),
+            data,
+            size: meta.len(),
+        }));
+    }
+    let mut file =
+        std::fs::File::open(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
+    let mut bytes = Vec::new();
+    let mut limited = (&mut file).take((512 * 1024 + 1) as u64);
+    limited
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    let truncated = bytes.len() > 512 * 1024;
+    if truncated {
+        bytes.truncate(512 * 1024);
+    }
+    if bytes.contains(&0) {
+        return Err(format!("Binary file is not supported: {name}"));
+    }
+    let content = String::from_utf8_lossy(&bytes).to_string();
+    Ok(LoadedAttachment::Text(PendingTextFile {
+        name,
+        content,
+        size: meta.len(),
+        truncated,
+    }))
+}
+
+#[derive(Debug, Clone)]
+enum SidebarAction {
+    SwitchSession(PathBuf),
+    NewSession,
+}
+
+struct TuiApp {
+    backend: SessionBackend,
+    entries: Vec<Entry>,
+    editor: Editor,
+    scroll_from_bottom: usize,
+    current_assistant: Option<usize>,
+    streaming: bool,
+    details_expanded: bool,
+    status_message: String,
+    session_choices: Vec<SessionChoice>,
+    should_quit: bool,
+    dirty: bool,
+    spinner_frame: usize,
+    pending_slash: Option<String>,
+    current_model_label: String,
+    current_thinking: String,
+    current_session_label: String,
+    current_session_id: String,
+    current_session_file: String,
+    context_usage: ContextUsage,
+    context_dirty: bool,
+    sidebar_sessions: Vec<SessionChoice>,
+    workspace_cwd: String,
+    session_scroll: usize,
+    sidebar_dirty: bool,
+    new_session_hit_row: Option<usize>,
+    pending_action: Option<SidebarAction>,
+    pending_images: Vec<PendingImage>,
+    pending_text_files: Vec<PendingTextFile>,
+    command_items: Vec<AutocompleteItem>,
+    workspace_dirs: Vec<String>,
+    workspace_files: Vec<String>,
+    autocomplete_items: Vec<AutocompleteItem>,
+    autocomplete_selected: usize,
+    autocomplete_kind: AutocompleteKind,
+    autocomplete_start: usize,
+    autocomplete_hit_rows: HashMap<usize, usize>,
+    session_hit_rows: HashMap<usize, PathBuf>,
+    transcript_dirty: bool,
+    cached_rendered: Vec<RenderedLine>,
+    cached_fold_lines: HashMap<usize, usize>,
+    cached_tool_fold_lines: HashMap<usize, usize>,
+    cached_fold_blocks: Vec<FoldBlockInfo>,
+    cached_width: usize,
+    cached_expanded: bool,
+    fold_overrides: HashMap<usize, bool>,
+    tool_overrides: HashMap<usize, bool>,
+    fold_hit_rows: HashMap<usize, usize>,
+    tool_fold_hit_rows: HashMap<usize, usize>,
+    selection: Option<TextSelection>,
+    pending_clipboard_escape: Option<String>,
+    copied_notice_until: Option<std::time::Instant>,
+    prev_frame: Vec<String>,
+    prev_cursor: Option<(usize, usize)>,
+    last_size: (usize, usize),
+}
+
+impl TuiApp {
+    fn new(backend: SessionBackend) -> Self {
+        Self {
+            backend,
+            entries: Vec::new(),
+            editor: Editor::new(),
+            scroll_from_bottom: 0,
+            current_assistant: None,
+            streaming: false,
+            details_expanded: false,
+            status_message: String::new(),
+            session_choices: Vec::new(),
+            should_quit: false,
+            dirty: true,
+            spinner_frame: 0,
+            pending_slash: None,
+            current_model_label: String::new(),
+            current_thinking: "off".into(),
+            current_session_label: String::new(),
+            current_session_id: String::new(),
+            current_session_file: String::new(),
+            context_usage: ContextUsage::default(),
+            context_dirty: false,
+            sidebar_sessions: Vec::new(),
+            workspace_cwd: String::new(),
+            session_scroll: 0,
+            sidebar_dirty: true,
+            new_session_hit_row: None,
+            pending_action: None,
+            pending_images: Vec::new(),
+            pending_text_files: Vec::new(),
+            command_items: builtin_commands(),
+            workspace_dirs: Vec::new(),
+            workspace_files: Vec::new(),
+            autocomplete_items: Vec::new(),
+            autocomplete_selected: 0,
+            autocomplete_kind: AutocompleteKind::Slash,
+            autocomplete_start: 0,
+            autocomplete_hit_rows: HashMap::new(),
+            session_hit_rows: HashMap::new(),
+            transcript_dirty: true,
+            cached_rendered: Vec::new(),
+            cached_fold_lines: HashMap::new(),
+            cached_tool_fold_lines: HashMap::new(),
+            cached_fold_blocks: Vec::new(),
+            cached_width: 0,
+            cached_expanded: false,
+            fold_overrides: HashMap::new(),
+            tool_overrides: HashMap::new(),
+            fold_hit_rows: HashMap::new(),
+            tool_fold_hit_rows: HashMap::new(),
+            selection: None,
+            pending_clipboard_escape: None,
+            copied_notice_until: None,
+            prev_frame: Vec::new(),
+            prev_cursor: None,
+            last_size: (0, 0),
+        }
+    }
+
+    async fn request(&self, command: &str, args: Value) -> Result<Value, String> {
+        self.backend.request(command, args).await
+    }
+
+    async fn refresh_cached_state(&mut self) {
+        let state = self
+            .request("get_state", Value::Null)
+            .await
+            .unwrap_or(Value::Null);
+        let provider = state
+            .get("model")
+            .and_then(|m| m.get("provider"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let model_id = state
+            .get("model")
+            .and_then(|m| m.get("id"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let thinking = state
+            .get("thinkingLevel")
+            .and_then(|v| v.as_str())
+            .unwrap_or("off");
+        let name = state
+            .get("sessionName")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let id = state
+            .get("sessionId")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        self.current_session_id = id.to_string();
+        self.current_session_file = state
+            .get("sessionFile")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if !provider.is_empty() || !model_id.is_empty() {
+            self.current_model_label = format!("{provider}/{model_id}");
+        }
+        self.current_thinking = thinking.to_string();
+        if let Some(cwd) = state.get("cwd").and_then(|v| v.as_str())
+            && !cwd.trim().is_empty()
+            && self.workspace_cwd != cwd
+        {
+            self.workspace_cwd = cwd.to_string();
+            self.dirty = true;
+        }
+        self.current_session_label = match name {
+            Some(n) => n,
+            None => id.chars().take(8).collect(),
+        };
+        self.refresh_context_usage().await;
+    }
+
+    async fn refresh_context_usage(&mut self) {
+        let Ok(stats) = self.request("get_session_stats", Value::Null).await else {
+            return;
+        };
+        let Some(usage) = ContextUsage::from_stats(&stats) else {
+            return;
+        };
+        if usage.tokens != self.context_usage.tokens
+            || usage.window != self.context_usage.window
+            || (usage.percent - self.context_usage.percent).abs() >= 0.5
+        {
+            self.context_usage = usage;
+            self.dirty = true;
+        }
+    }
+
+    async fn refresh_sidebar(&mut self) {
+        if let Ok(data) = self.request("list_sessions", Value::Null).await
+            && let Some(list) = data.get("sessions").cloned()
+            && let Ok(parsed) = serde_json::from_value::<Vec<SessionChoice>>(list)
+        {
+            self.sidebar_sessions = parsed;
+        }
+        let mut command_items = builtin_commands();
+        if let Ok(data) = self.request("get_commands", Value::Null).await
+            && let Some(list) = data.get("commands").and_then(|v| v.as_array())
+        {
+            for command in list {
+                let Some(name) = command.get("name").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                if command_items.iter().any(|item| item.value == name) {
+                    continue;
+                }
+                let description = command
+                    .get("description")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                command_items.push(AutocompleteItem {
+                    value: name.to_string(),
+                    label: name.to_string(),
+                    description,
+                    is_dir: false,
+                });
+            }
+        }
+        self.command_items = command_items;
+        if let Ok(data) = self.request("search_files", Value::Null).await {
+            if let Some(cwd) = data.get("cwd").and_then(|v| v.as_str()) {
+                self.workspace_cwd = cwd.to_string();
+            }
+            self.workspace_dirs = data
+                .get("dirs")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.workspace_files = data
+                .get("files")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+        }
+        self.update_autocomplete();
+        self.sidebar_dirty = false;
+        self.dirty = true;
+    }
+
+    async fn start_new_session(&mut self, cwd: Option<&str>) {
+        let args = match cwd {
+            Some(cwd) if !cwd.trim().is_empty() => json!({"cwd": cwd.trim()}),
+            _ => Value::Null,
+        };
+        match self.request("new_session", args).await {
+            Ok(_) => {
+                self.entries.clear();
+                self.current_assistant = None;
+                self.streaming = false;
+                self.scroll_from_bottom = 0;
+                self.fold_overrides.clear();
+                self.tool_overrides.clear();
+                self.selection = None;
+                self.pending_images.clear();
+                self.pending_text_files.clear();
+                self.status_message = "Started a new session".into();
+                self.transcript_dirty = true;
+                self.sidebar_dirty = true;
+                self.refresh_cached_state().await;
+            }
+            Err(e) => self.info(format!("New session failed: {e}"), "error"),
+        }
+    }
+
+    async fn run_sidebar_action(&mut self, action: SidebarAction) {
+        match action {
+            SidebarAction::SwitchSession(path) => {
+                match self
+                    .request(
+                        "switch_session",
+                        json!({"sessionPath": path.to_string_lossy()}),
+                    )
+                    .await
+                {
+                    Ok(_) => {
+                        self.load_history().await;
+                        self.sidebar_dirty = true;
+                    }
+                    Err(e) => self.info(format!("Resume failed: {e}"), "error"),
+                }
+            }
+            SidebarAction::NewSession => self.start_new_session(None).await,
+        }
+    }
+
+    fn info(&mut self, text: impl Into<String>, level: &'static str) {
+        self.entries.push(Entry::Info {
+            text: text.into(),
+            level,
+        });
+        self.transcript_dirty = true;
+        self.dirty = true;
+    }
+
+    async fn load_history(&mut self) {
+        self.entries.clear();
+        self.fold_overrides.clear();
+        self.tool_overrides.clear();
+        self.selection = None;
+        self.current_assistant = None;
+        self.streaming = false;
+        let (messages, live) = match self.request("get_messages", Value::Null).await {
+            Ok(data) => {
+                let messages = crate::backend::parse_messages(data.get("messages"));
+                let live = data
+                    .get("liveState")
+                    .cloned()
+                    .and_then(|value| {
+                        serde_json::from_value::<dipi_core::agent::LiveState>(value).ok()
+                    })
+                    .unwrap_or_default();
+                (messages, live)
+            }
+            Err(e) => {
+                self.info(format!("Failed to load messages: {e}"), "error");
+                (Vec::new(), dipi_core::agent::LiveState::default())
+            }
+        };
+        let completed_tools: BTreeSet<String> = messages
+            .iter()
+            .filter_map(|message| match message {
+                AgentMessage::ToolResult(result) => Some(result.tool_call_id.clone()),
+                _ => None,
+            })
+            .collect();
+        for msg in messages {
+            self.handle_message_history(msg);
+        }
+        // Restore an in-progress turn (streaming assistant message and active
+        // tools) that has not been persisted to the session history yet.
+        let live_streaming = live.streaming || live.assistant.is_some() || !live.tools.is_empty();
+        if let Some(assistant) = live.assistant {
+            let blocks = assistant.content.clone();
+            let stop_reason = assistant.stop_reason;
+            let error_message = assistant.error_message.clone();
+            let tokens = assistant.usage.total();
+            self.entries.push(Entry::Assistant {
+                blocks,
+                stop_reason,
+                error_message,
+                streaming: true,
+                tokens,
+            });
+            self.current_assistant = Some(self.entries.len() - 1);
+        }
+        let had_live_tools = !live.tools.is_empty();
+        for tool in live.tools {
+            if completed_tools.contains(&tool.tool_call_id) {
+                continue;
+            }
+            let output = result_content_text(&tool.output);
+            self.entries.push(Entry::Tool {
+                id: tool.tool_call_id,
+                name: tool.tool_name,
+                args: tool.args,
+                status: tool.status,
+                output,
+                duration_ms: tool.duration_ms,
+            });
+        }
+        if live_streaming
+            && self.current_assistant.is_none()
+            && !had_live_tools
+            && let Some(Entry::Assistant {
+                stop_reason,
+                streaming,
+                ..
+            }) = self.entries.iter_mut().rev().find(|entry| {
+                !matches!(
+                    entry,
+                    Entry::Info { .. } | Entry::Tool { .. } | Entry::ToolResult { .. }
+                )
+            })
+            && *stop_reason == StopReason::ToolUse
+        {
+            // History persisted the assistant tool-call message but the
+            // execution event has not arrived yet: keep the live phase status.
+            *streaming = true;
+        }
+        self.streaming = live_streaming;
+        self.transcript_dirty = true;
+        self.dirty = true;
+    }
+
+    fn handle_message_history(&mut self, msg: AgentMessage) {
+        match msg {
+            AgentMessage::User(u) => {
+                let images = match &u.content {
+                    dipi_ai::types::MessageContent::Blocks(b) => {
+                        b.iter().filter(|x| x.is_image()).count()
+                    }
+                    _ => 0,
+                };
+                self.entries.push(Entry::User {
+                    text: u.content.text(),
+                    image_count: images,
+                });
+            }
+            AgentMessage::Assistant(a) => {
+                self.entries.push(Entry::Assistant {
+                    blocks: a.content.clone(),
+                    stop_reason: a.stop_reason,
+                    error_message: a.error_message.clone(),
+                    streaming: false,
+                    tokens: a.usage.total(),
+                });
+            }
+            AgentMessage::ToolResult(r) => {
+                self.entries.push(Entry::ToolResult {
+                    tool_call_id: r.tool_call_id.clone(),
+                    name: r.tool_name.clone(),
+                    content: r.content_text(),
+                    is_error: r.is_error,
+                });
+            }
+            AgentMessage::System(_) => {}
+            AgentMessage::CompactionSummary(c) => {
+                self.info(
+                    format!(
+                        "Compacted context: {}",
+                        c.summary.lines().next().unwrap_or("")
+                    ),
+                    "info",
+                );
+            }
+            AgentMessage::BranchSummary(b) => {
+                self.info(
+                    format!("Branch summary: {}", b.summary.lines().next().unwrap_or("")),
+                    "info",
+                );
+            }
+            AgentMessage::Custom(c) => {
+                self.info(c.content.text(), "info");
+            }
+            AgentMessage::BashExecution(b) => {
+                self.info(format!("$ {}\n{}", b.command, b.output), "info");
+            }
+        }
+    }
+
+    fn handle_event(&mut self, event: SessionEvent) {
+        self.dirty = true;
+        self.transcript_dirty = true;
+        if matches!(
+            &event,
+            SessionEvent::MessageStart { .. }
+                | SessionEvent::MessageEnd { .. }
+                | SessionEvent::ToolExecutionEnd { .. }
+                | SessionEvent::AgentSettled { .. }
+                | SessionEvent::CompactionEnd { .. }
+                | SessionEvent::CwdChanged { .. }
+        ) {
+            self.context_dirty = true;
+        }
+        match event {
+            SessionEvent::AgentStart => {
+                self.streaming = true;
+            }
+            SessionEvent::AgentSettled { aborted } => {
+                self.streaming = false;
+                self.sidebar_dirty = true;
+                if aborted {
+                    self.info("Generation aborted", "info");
+                }
+            }
+            SessionEvent::TurnStart => {
+                self.streaming = true;
+            }
+            SessionEvent::MessageStart { message } => match message {
+                AgentMessage::User(u) => {
+                    let images = match &u.content {
+                        dipi_ai::types::MessageContent::Blocks(b) => {
+                            b.iter().filter(|x| x.is_image()).count()
+                        }
+                        _ => 0,
+                    };
+                    self.entries.push(Entry::User {
+                        text: u.content.text(),
+                        image_count: images,
+                    });
+                }
+                AgentMessage::Assistant(a) => {
+                    let tokens = a.usage.total();
+                    self.entries.push(Entry::Assistant {
+                        blocks: a.content,
+                        stop_reason: a.stop_reason,
+                        error_message: a.error_message,
+                        streaming: true,
+                        tokens,
+                    });
+                    self.current_assistant = Some(self.entries.len() - 1);
+                }
+                AgentMessage::ToolResult(r) => {
+                    self.update_tool_result(&r);
+                }
+                _ => {}
+            },
+            SessionEvent::MessageUpdate { message, .. } => {
+                if let Some(idx) = self.current_assistant
+                    && let Some(Entry::Assistant {
+                        blocks,
+                        streaming,
+                        tokens,
+                        ..
+                    }) = self.entries.get_mut(idx)
+                {
+                    *tokens = message.usage.total();
+                    *blocks = message.content;
+                    *streaming = true;
+                }
+            }
+            SessionEvent::MessageEnd { message } => match message {
+                AgentMessage::Assistant(a) => {
+                    if let Some(idx) = self.current_assistant.take() {
+                        if let Some(Entry::Assistant {
+                            blocks,
+                            stop_reason,
+                            error_message,
+                            streaming,
+                            tokens,
+                        }) = self.entries.get_mut(idx)
+                        {
+                            *blocks = a.content;
+                            *stop_reason = a.stop_reason;
+                            *error_message = a.error_message;
+                            *streaming = false;
+                            *tokens = a.usage.total();
+                        } else {
+                            self.entries.push(Entry::Assistant {
+                                blocks: a.content,
+                                stop_reason: a.stop_reason,
+                                error_message: a.error_message,
+                                streaming: false,
+                                tokens: a.usage.total(),
+                            });
+                        }
+                    } else {
+                        self.entries.push(Entry::Assistant {
+                            blocks: a.content,
+                            stop_reason: a.stop_reason,
+                            error_message: a.error_message,
+                            streaming: false,
+                            tokens: a.usage.total(),
+                        });
+                    }
+                }
+                AgentMessage::ToolResult(r) => {
+                    self.update_tool_result(&r);
+                }
+                AgentMessage::User(u) => {
+                    if let Some(Entry::User { text, .. }) = self
+                        .entries
+                        .iter_mut()
+                        .rev()
+                        .find(|e| matches!(e, Entry::User { .. }))
+                    {
+                        *text = u.content.text();
+                    }
+                }
+                _ => {}
+            },
+            SessionEvent::ToolExecutionStart {
+                tool_call_id,
+                tool_name,
+                args,
+            } => {
+                self.entries.push(Entry::Tool {
+                    id: tool_call_id,
+                    name: tool_name,
+                    args,
+                    status: "running".into(),
+                    output: String::new(),
+                    duration_ms: None,
+                });
+            }
+            SessionEvent::ToolExecutionUpdate {
+                tool_call_id,
+                partial_result,
+                ..
+            } => {
+                if let Some(Entry::Tool { output, .. }) =
+                    self.entries.iter_mut().rev().find(|e| match e {
+                        Entry::Tool { id, .. } => id == &tool_call_id,
+                        _ => false,
+                    })
+                {
+                    *output = result_content_text(&partial_result);
+                }
+            }
+            SessionEvent::ToolExecutionEnd {
+                tool_call_id,
+                result,
+                is_error,
+                duration_ms,
+                ..
+            } => {
+                if let Some(Entry::Tool {
+                    status,
+                    output,
+                    duration_ms: d,
+                    ..
+                }) = self.entries.iter_mut().rev().find(|e| match e {
+                    Entry::Tool { id, .. } => id == &tool_call_id,
+                    _ => false,
+                }) {
+                    *status = if is_error {
+                        "error".into()
+                    } else {
+                        "done".into()
+                    };
+                    *output = result_content_text(&result);
+                    *d = duration_ms;
+                }
+                self.sidebar_dirty = true;
+            }
+            SessionEvent::CompactionStart { reason } => {
+                self.info(format!("Compaction started ({reason})…"), "info");
+            }
+            SessionEvent::CompactionEnd {
+                result,
+                aborted,
+                error_message,
+                ..
+            } => {
+                if let Some(res) = result {
+                    self.info(
+                        format!(
+                            "Compaction complete: {} tokens before, ~{} after",
+                            res.tokens_before,
+                            res.estimated_tokens_after.unwrap_or(0)
+                        ),
+                        "success",
+                    );
+                } else if aborted {
+                    self.info("Compaction cancelled", "info");
+                } else {
+                    self.info(
+                        error_message.unwrap_or_else(|| "Compaction failed".into()),
+                        "error",
+                    );
+                }
+            }
+            SessionEvent::AutoRetryStart {
+                attempt,
+                max_attempts,
+                delay_ms,
+                error_message,
+            } => {
+                self.info(
+                    format!("Retrying {attempt}/{max_attempts} in {delay_ms}ms: {error_message}"),
+                    "info",
+                );
+            }
+            SessionEvent::AutoRetryEnd {
+                success,
+                attempt,
+                final_error,
+            } => {
+                if success {
+                    self.info(format!("Retry succeeded on attempt {attempt}"), "success");
+                } else {
+                    self.info(
+                        format!(
+                            "Retry failed after attempt {attempt}: {}",
+                            final_error.unwrap_or_default()
+                        ),
+                        "error",
+                    );
+                }
+            }
+            SessionEvent::CwdChanged { cwd } => {
+                self.workspace_cwd = cwd.clone();
+                self.sidebar_dirty = true;
+                self.dirty = true;
+                self.status_message = format!("Working directory: {}", display_cwd(&cwd));
+            }
+            SessionEvent::SessionInfoChanged { name } => {
+                self.sidebar_dirty = true;
+                if let Some(name) = name {
+                    self.status_message = format!("Session renamed to {name}");
+                } else {
+                    self.status_message = "Session name cleared".into();
+                }
+            }
+            SessionEvent::BashExecutionUpdate { delta, .. } => {
+                if let Some(Entry::Info { text, .. }) = self.entries.last_mut() {
+                    text.push_str(&delta);
+                } else {
+                    self.info(delta, "info");
+                }
+            }
+            SessionEvent::QueueUpdate {
+                steering,
+                follow_up,
+            } => {
+                self.status_message = format!(
+                    "Queued: {} steering, {} follow-up",
+                    steering.len(),
+                    follow_up.len()
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn update_tool_result(&mut self, r: &dipi_ai::types::ToolResultMessage) {
+        if let Some(Entry::Tool { status, output, .. }) =
+            self.entries.iter_mut().rev().find(|e| match e {
+                Entry::Tool { id, .. } => id == &r.tool_call_id,
+                _ => false,
+            })
+        {
+            *output = r.content_text();
+            *status = if r.is_error {
+                "error".into()
+            } else {
+                "done".into()
+            };
+            return;
+        }
+        self.entries.push(Entry::ToolResult {
+            tool_call_id: r.tool_call_id.clone(),
+            name: r.tool_name.clone(),
+            content: r.content_text(),
+            is_error: r.is_error,
+        });
+    }
+
+    async fn handle_slash_command(&mut self, text: &str) {
+        let trimmed = text.trim();
+        let mut parts = trimmed.splitn(2, char::is_whitespace);
+        let command = parts.next().unwrap_or("");
+        let arg = parts.next().unwrap_or("").trim();
+        match command {
+            "/help" => {
+                self.info(
+                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete <n|id|path> /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /attach <path> /detach [n] /session /skills /mcp /reload /quit\nHints: Enter send · Ctrl+J newline · Ctrl+N new session · Ctrl+R rename session · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle tool output · Ctrl+Q quit",
+                    "info",
+                );
+            }
+            "/clear" => {
+                self.entries.clear();
+                self.current_assistant = None;
+                self.scroll_from_bottom = 0;
+                self.fold_overrides.clear();
+                self.tool_overrides.clear();
+                self.selection = None;
+                self.pending_images.clear();
+                self.pending_text_files.clear();
+            }
+            "/new" => {
+                let dir = if arg.is_empty() { None } else { Some(arg) };
+                self.start_new_session(dir).await;
+            }
+            "/cd" | "/cwd" => {
+                if arg.is_empty() {
+                    let cwd = self
+                        .request("get_state", Value::Null)
+                        .await
+                        .ok()
+                        .and_then(|state| {
+                            state
+                                .get("cwd")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_string)
+                        })
+                        .unwrap_or_else(|| self.workspace_cwd.clone());
+                    self.info(format!("cwd {}", display_cwd(&cwd)), "info");
+                } else {
+                    match self.request("set_cwd", json!({"cwd": arg})).await {
+                        Ok(data) => {
+                            if let Some(cwd) = data.get("cwd").and_then(|v| v.as_str()) {
+                                self.workspace_cwd = cwd.to_string();
+                            }
+                            self.sidebar_dirty = true;
+                            self.info(
+                                format!("Working directory: {}", display_cwd(&self.workspace_cwd)),
+                                "success",
+                            );
+                        }
+                        Err(e) => self.info(format!("Change directory failed: {e}"), "error"),
+                    }
+                }
+            }
+            "/quit" | "/exit" => {
+                self.should_quit = true;
+            }
+            "/sessions" => match self.request("list_sessions", Value::Null).await {
+                Ok(data) => {
+                    let list: Vec<SessionChoice> = data
+                        .get("sessions")
+                        .cloned()
+                        .and_then(|v| serde_json::from_value(v).ok())
+                        .unwrap_or_default();
+                    self.session_choices = list.clone();
+                    if list.is_empty() {
+                        self.info("No sessions found", "info");
+                    } else {
+                        let mut msg = String::from("Sessions:\n");
+                        for (i, info) in list.iter().enumerate() {
+                            msg.push_str(&format!(
+                                "  {}. {} [{}] {} ({} msgs) {}\n",
+                                i + 1,
+                                info.name.clone().unwrap_or_else(|| info
+                                    .first_message
+                                    .chars()
+                                    .take(40)
+                                    .collect()),
+                                info.id,
+                                info.cwd,
+                                info.message_count,
+                                info.path.display()
+                            ));
+                        }
+                        msg.push_str("Use /resume <number|id|path>");
+                        self.info(msg, "info");
+                    }
+                }
+                Err(e) => self.info(format!("List sessions failed: {e}"), "error"),
+            },
+            "/resume" => {
+                let target: Option<std::path::PathBuf> = if arg.is_empty() {
+                    self.session_choices.first().map(|s| s.path.clone())
+                } else if let Ok(num) = arg.parse::<usize>() {
+                    self.session_choices
+                        .get(num.saturating_sub(1))
+                        .map(|s| s.path.clone())
+                } else if std::path::Path::new(arg).is_file() {
+                    Some(std::path::PathBuf::from(arg))
+                } else {
+                    match self.request("resolve_session", json!({"query": arg})).await {
+                        Ok(data) => data
+                            .get("path")
+                            .and_then(|v| v.as_str())
+                            .map(std::path::PathBuf::from),
+                        Err(_) => None,
+                    }
+                };
+                match target {
+                    Some(path) => match self
+                        .request(
+                            "switch_session",
+                            json!({"sessionPath": path.to_string_lossy()}),
+                        )
+                        .await
+                    {
+                        Ok(_) => {
+                            self.pending_images.clear();
+                            self.pending_text_files.clear();
+                            self.load_history().await;
+                        }
+                        Err(e) => self.info(format!("Resume failed: {e}"), "error"),
+                    },
+                    None => self.info(
+                        "No matching session. Run /sessions to list sessions.",
+                        "error",
+                    ),
+                }
+            }
+            "/attach" | "/file" => {
+                if arg.is_empty() {
+                    if self.attachment_count() == 0 {
+                        self.info("No attachments. Use /attach <path>", "info");
+                    } else {
+                        let mut msg = String::from("Attachments:\n");
+                        let mut idx = 1usize;
+                        for image in &self.pending_images {
+                            msg.push_str(&format!(
+                                "  {idx}. [image] {} ({}, {})\n",
+                                image.name,
+                                image.mime_type,
+                                format_file_size(image.size)
+                            ));
+                            idx += 1;
+                        }
+                        for file in &self.pending_text_files {
+                            msg.push_str(&format!(
+                                "  {idx}. [file] {}{} ({})\n",
+                                file.name,
+                                if file.truncated { " (truncated)" } else { "" },
+                                format_file_size(file.size)
+                            ));
+                            idx += 1;
+                        }
+                        msg.push_str("Use /detach [n] to remove attachments");
+                        self.info(msg, "info");
+                    }
+                } else {
+                    self.attach_file(arg);
+                }
+            }
+            "/detach" => {
+                let total = self.attachment_count();
+                if total == 0 {
+                    self.info("No attachments", "info");
+                } else if arg.is_empty() {
+                    self.pending_images.clear();
+                    self.pending_text_files.clear();
+                    self.status_message = "Cleared attachments".into();
+                } else if let Ok(n) = arg.parse::<usize>() {
+                    if n == 0 || n > total {
+                        self.info(format!("Invalid attachment number: {n}"), "error");
+                    } else if n <= self.pending_images.len() {
+                        let removed = self.pending_images.remove(n - 1);
+                        self.status_message = format!("Removed attachment {}", removed.name);
+                    } else {
+                        let removed = self
+                            .pending_text_files
+                            .remove(n - 1 - self.pending_images.len());
+                        self.status_message = format!("Removed attachment {}", removed.name);
+                    }
+                } else {
+                    self.info("Usage: /detach [n]", "error");
+                }
+            }
+            "/delete" => {
+                if arg.is_empty() {
+                    self.info("Usage: /delete <n|id|path>", "error");
+                } else {
+                    let mut target: Option<PathBuf> = if let Ok(num) = arg.parse::<usize>() {
+                        self.session_choices
+                            .get(num.saturating_sub(1))
+                            .map(|s| s.path.clone())
+                    } else if std::path::Path::new(arg).is_file() {
+                        Some(PathBuf::from(arg))
+                    } else {
+                        self.sidebar_sessions
+                            .iter()
+                            .chain(self.session_choices.iter())
+                            .find(|s| {
+                                s.id == arg
+                                    || (!arg.is_empty() && s.id.starts_with(arg))
+                                    || s.path.to_string_lossy() == arg
+                            })
+                            .map(|s| s.path.clone())
+                    };
+                    if target.is_none() {
+                        target = match self.request("resolve_session", json!({"query": arg})).await
+                        {
+                            Ok(data) => {
+                                data.get("path").and_then(|v| v.as_str()).map(PathBuf::from)
+                            }
+                            Err(_) => None,
+                        };
+                    }
+                    match target {
+                        Some(path) => match self
+                            .request(
+                                "delete_session",
+                                json!({"sessionPath": path.to_string_lossy()}),
+                            )
+                            .await
+                        {
+                            Ok(_) => {
+                                self.info(format!("Deleted session {}", path.display()), "success");
+                                self.sidebar_dirty = true;
+                            }
+                            Err(e) => self.info(format!("Delete session failed: {e}"), "error"),
+                        },
+                        None => self.info(format!("No session matching: {arg}"), "error"),
+                    }
+                }
+            }
+            "/models" => match self.request("get_available_models", Value::Null).await {
+                Ok(data) => {
+                    let models = data
+                        .get("models")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut msg = String::from("Available models:\n");
+                    for m in models.iter().take(40) {
+                        let provider = m.get("provider").and_then(|v| v.as_str()).unwrap_or("?");
+                        let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("?");
+                        let name = m.get("name").and_then(|v| v.as_str()).unwrap_or(id);
+                        msg.push_str(&format!("  {provider}/{id}  ({name})\n"));
+                    }
+                    if models.len() > 40 {
+                        msg.push_str(&format!("  … {} more\n", models.len() - 40));
+                    }
+                    self.info(msg, "info");
+                }
+                Err(e) => self.info(format!("List models failed: {e}"), "error"),
+            },
+            "/model" => {
+                if arg.is_empty() {
+                    match self.request("cycle_model", Value::Null).await {
+                        Ok(data) if !data.is_null() => {
+                            let model = data
+                                .get("model")
+                                .and_then(|m| m.get("id"))
+                                .and_then(|v| v.as_str())
+                                .or_else(|| data.get("model").and_then(|v| v.as_str()))
+                                .unwrap_or("?");
+                            self.info(format!("Switched model: {model}"), "success");
+                        }
+                        Ok(_) => self.info("Only one model is available", "info"),
+                        Err(e) => self.info(format!("Cycle model failed: {e}"), "error"),
+                    }
+                } else {
+                    let models = match self.request("get_available_models", Value::Null).await {
+                        Ok(data) => data
+                            .get("models")
+                            .and_then(|v| v.as_array())
+                            .cloned()
+                            .unwrap_or_default(),
+                        Err(e) => {
+                            self.info(format!("List models failed: {e}"), "error");
+                            Vec::new()
+                        }
+                    };
+                    let query = arg.to_lowercase();
+                    let found = models.iter().find(|m| {
+                        let provider = m.get("provider").and_then(|v| v.as_str()).unwrap_or("");
+                        let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                        let name = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                        format!("{provider}/{id}").to_lowercase() == query
+                            || id.to_lowercase() == query
+                            || id.to_lowercase().contains(&query)
+                            || name.to_lowercase().contains(&query)
+                    });
+                    match found {
+                        Some(model) => {
+                            let provider =
+                                model.get("provider").and_then(|v| v.as_str()).unwrap_or("");
+                            let model_id = model.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                            match self
+                                .request(
+                                    "set_model",
+                                    json!({"provider": provider, "modelId": model_id}),
+                                )
+                                .await
+                            {
+                                Ok(data) => {
+                                    let p = data
+                                        .get("provider")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or(provider);
+                                    let id =
+                                        data.get("id").and_then(|v| v.as_str()).unwrap_or(model_id);
+                                    self.info(format!("Model set to {p}/{id}"), "success");
+                                }
+                                Err(e) => self.info(format!("Set model failed: {e}"), "error"),
+                            }
+                        }
+                        None => self.info(format!("Model not found: {arg}"), "error"),
+                    }
+                }
+            }
+            "/thinking" => {
+                if arg.is_empty() {
+                    match self.request("cycle_thinking_level", Value::Null).await {
+                        Ok(data) if !data.is_null() => {
+                            let level = data.get("level").and_then(|v| v.as_str()).unwrap_or("off");
+                            self.info(format!("Thinking level: {level}"), "success");
+                        }
+                        Ok(_) => self.info("This model does not support thinking levels", "info"),
+                        Err(e) => self.info(format!("Cycle thinking failed: {e}"), "error"),
+                    }
+                } else {
+                    match dipi_ai::ThinkingLevel::parse(arg) {
+                        Some(_) => match self
+                            .request("set_thinking_level", json!({"level": arg}))
+                            .await
+                        {
+                            Ok(data) => {
+                                let clamped =
+                                    data.get("level").and_then(|v| v.as_str()).unwrap_or(arg);
+                                self.info(format!("Thinking level: {clamped}"), "success");
+                            }
+                            Err(e) => self.info(format!("Set thinking failed: {e}"), "error"),
+                        },
+                        None => self.info(format!("Invalid thinking level: {arg}"), "error"),
+                    }
+                }
+            }
+            "/context" => match self.request("get_session_stats", Value::Null).await {
+                Ok(stats) => {
+                    if let Some(usage) = ContextUsage::from_stats(&stats) {
+                        self.context_usage = usage;
+                        self.info(usage.detail_text(), "info");
+                    } else {
+                        self.info("Context usage unavailable", "info");
+                    }
+                }
+                Err(e) => self.info(format!("Context stats failed: {e}"), "error"),
+            },
+            "/compact" => {
+                let instructions = if arg.is_empty() { None } else { Some(arg) };
+                self.info("Compacting conversation context…", "info");
+                match self
+                    .request("compact", json!({"customInstructions": instructions}))
+                    .await
+                {
+                    Ok(data) => {
+                        let before = data
+                            .get("tokensBefore")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0);
+                        let after = data
+                            .get("estimatedTokensAfter")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0);
+                        self.info(
+                            format!("Compacted: {before} tokens before, ~{after} after"),
+                            "success",
+                        );
+                    }
+                    Err(e) => self.info(e, "error"),
+                }
+            }
+            "/name" | "/rename" => {
+                if arg.is_empty() {
+                    let name =
+                        self.request("get_state", Value::Null)
+                            .await
+                            .ok()
+                            .and_then(|state| {
+                                state
+                                    .get("sessionName")
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| s.to_string())
+                            });
+                    self.info(
+                        format!("Session name: {}", name.unwrap_or_else(|| "(none)".into())),
+                        "info",
+                    );
+                } else {
+                    match self.request("set_session_name", json!({"name": arg})).await {
+                        Ok(_) => self.info(format!("Session named: {arg}"), "success"),
+                        Err(e) => self.info(e, "error"),
+                    }
+                }
+            }
+            "/session" => {
+                let state = self
+                    .request("get_state", Value::Null)
+                    .await
+                    .unwrap_or(Value::Null);
+                let id = state
+                    .get("sessionId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let file = state
+                    .get("sessionFile")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("(in-memory)");
+                let model = state
+                    .get("model")
+                    .and_then(|m| m.get("id"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("?");
+                let provider = state
+                    .get("model")
+                    .and_then(|m| m.get("provider"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("?");
+                let level = state
+                    .get("thinkingLevel")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("off");
+                let count = state
+                    .get("messageCount")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let cwd = state
+                    .get("cwd")
+                    .and_then(|v| v.as_str())
+                    .map(display_cwd)
+                    .unwrap_or_else(|| display_cwd(&self.workspace_cwd));
+                self.info(
+                    format!("Session {id}\nCwd: {cwd}\nFile: {file}\nModel: {provider}/{model} (thinking {level})\nMessages: {count}\n{}", self.context_usage.detail_text()),
+                    "info",
+                );
+            }
+            "/skills" => match self.request("get_skills", Value::Null).await {
+                Ok(data) => {
+                    let skills = data
+                        .get("skills")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    if skills.is_empty() {
+                        self.info("No skills loaded", "info");
+                    } else {
+                        let mut msg = String::from("Skills:\n");
+                        for skill in &skills {
+                            let name = skill.get("name").and_then(|v| v.as_str()).unwrap_or("?");
+                            let desc = skill
+                                .get("description")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            let path = skill.get("filePath").and_then(|v| v.as_str()).unwrap_or("");
+                            msg.push_str(&format!("  - {name}: {desc}\n    {path}\n"));
+                        }
+                        self.info(msg, "info");
+                    }
+                }
+                Err(e) => self.info(format!("List skills failed: {e}"), "error"),
+            },
+            "/mcp" => match self.request("get_mcp", Value::Null).await {
+                Ok(data) => {
+                    let servers = data
+                        .get("servers")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    if servers.is_empty() {
+                        self.info("No MCP servers configured or connected", "info");
+                    } else {
+                        let mut msg = String::from("MCP servers:\n");
+                        for server in &servers {
+                            let name = server.get("name").and_then(|v| v.as_str()).unwrap_or("?");
+                            let transport = server
+                                .get("transport")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("?");
+                            let tool_count = server
+                                .get("toolCount")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0);
+                            let state = if server
+                                .get("connected")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false)
+                            {
+                                "connected".to_string()
+                            } else {
+                                format!(
+                                    "error: {}",
+                                    server.get("error").and_then(|v| v.as_str()).unwrap_or("")
+                                )
+                            };
+                            msg.push_str(&format!(
+                                "  - {name} [{transport}] {tool_count} tools ({state})\n"
+                            ));
+                        }
+                        self.info(msg, "info");
+                    }
+                }
+                Err(e) => self.info(format!("List MCP failed: {e}"), "error"),
+            },
+            "/reload" => match self.request("reload_resources", Value::Null).await {
+                Ok(_) => self.info("Reloaded configuration and resources", "success"),
+                Err(e) => self.info(format!("Reload failed: {e}"), "error"),
+            },
+            _ => {
+                self.spawn_prompt(text.to_string());
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn clear_autocomplete(&mut self) {
+        self.autocomplete_items.clear();
+        self.autocomplete_selected = 0;
+        self.autocomplete_start = 0;
+    }
+
+    fn set_autocomplete(
+        &mut self,
+        kind: AutocompleteKind,
+        start: usize,
+        query: &str,
+        items: Vec<AutocompleteItem>,
+    ) {
+        if items.is_empty() {
+            self.clear_autocomplete();
+            return;
+        }
+        let query = if kind == AutocompleteKind::Slash {
+            query.trim_start_matches('/')
+        } else {
+            query.trim_start_matches('@')
+        };
+        let selected = items
+            .iter()
+            .position(|item| item.value == query)
+            .or_else(|| {
+                items.iter().position(|item| {
+                    item.value.trim_end_matches('/') == query.trim_end_matches('/')
+                        && item.value.starts_with(query)
+                })
+            })
+            .unwrap_or(0);
+        self.autocomplete_kind = kind;
+        self.autocomplete_start = start;
+        self.autocomplete_selected = selected;
+        self.autocomplete_items = items;
+    }
+
+    fn update_autocomplete(&mut self) {
+        let row = self.editor.row;
+        let col = self.editor.col;
+        let line = self.editor.lines.get(row).cloned().unwrap_or_default();
+        let col = col.min(line.len());
+        let before: String = line[..col].iter().collect();
+        let trimmed = before.trim_start();
+        if trimmed.starts_with('/') && !trimmed.chars().any(char::is_whitespace) {
+            let leading = before
+                .chars()
+                .count()
+                .saturating_sub(trimmed.chars().count());
+            let prefix = trimmed[1..].to_string();
+            let items = filter_command_items(&self.command_items, &prefix);
+            self.set_autocomplete(AutocompleteKind::Slash, leading, &prefix, items);
+            return;
+        }
+        let chars: Vec<char> = before.chars().collect();
+        let mut start = chars.len();
+        while start > 0 && !chars[start - 1].is_whitespace() {
+            start -= 1;
+        }
+        let token: String = chars[start..].iter().collect();
+        if let Some(query) = token.strip_prefix('@') {
+            let items = filter_file_items(&self.workspace_dirs, &self.workspace_files, query, true);
+            self.set_autocomplete(AutocompleteKind::File, start, query, items);
+            return;
+        }
+        if !token.is_empty() && (token.contains('/') || token.starts_with('.')) {
+            let items =
+                filter_file_items(&self.workspace_dirs, &self.workspace_files, &token, false);
+            self.set_autocomplete(AutocompleteKind::File, start, &token, items);
+            return;
+        }
+        self.clear_autocomplete();
+    }
+
+    fn accept_autocomplete(&mut self) {
+        let Some(item) = self
+            .autocomplete_items
+            .get(self.autocomplete_selected)
+            .cloned()
+        else {
+            self.clear_autocomplete();
+            return;
+        };
+        let kind = self.autocomplete_kind;
+        let start = self.autocomplete_start;
+        let row = self.editor.row;
+        let line = &mut self.editor.lines[row];
+        let col = self.editor.col.min(line.len());
+        if start <= col {
+            let replacement = if kind == AutocompleteKind::Slash {
+                format!("/{} ", item.value)
+            } else if item.is_dir {
+                item.value.clone()
+            } else {
+                format!("{} ", item.value)
+            };
+            let replacement_chars: Vec<char> = replacement.chars().collect();
+            let new_col = start + replacement_chars.len();
+            line.splice(start..col, replacement_chars);
+            self.editor.col = new_col;
+        }
+        self.clear_autocomplete();
+        self.dirty = true;
+        if kind == AutocompleteKind::File && item.is_dir {
+            self.update_autocomplete();
+        }
+    }
+
+    fn attach_file(&mut self, raw: &str) {
+        let raw = raw.trim();
+        if raw.is_empty() {
+            return;
+        }
+        let cwd = if !self.workspace_cwd.is_empty() {
+            PathBuf::from(&self.workspace_cwd)
+        } else {
+            std::env::current_dir().unwrap_or_default()
+        };
+        let path = if Path::new(raw).is_absolute() {
+            PathBuf::from(raw)
+        } else {
+            cwd.join(raw)
+        };
+        match load_attachment(&path) {
+            Ok(LoadedAttachment::Image(image)) => {
+                let name = image.name.clone();
+                self.pending_images.push(image);
+                self.status_message = format!("Attached image {name}");
+            }
+            Ok(LoadedAttachment::Text(file)) => {
+                let name = file.name.clone();
+                let truncated = file.truncated;
+                self.pending_text_files.push(file);
+                self.status_message = if truncated {
+                    format!("Attached file {name} (truncated)")
+                } else {
+                    format!("Attached file {name}")
+                };
+            }
+            Err(e) => {
+                self.info(format!("Attach failed: {e}"), "error");
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn attachment_count(&self) -> usize {
+        self.pending_images.len() + self.pending_text_files.len()
+    }
+
+    fn spawn_prompt(&mut self, text: String) {
+        let has_text = !text.trim().is_empty();
+        let has_attachments = self.attachment_count() > 0;
+        if !has_text && !has_attachments {
+            return;
+        }
+        let mut message = String::new();
+        for file in self.pending_text_files.drain(..) {
+            message.push_str(&format!(
+                "<file name=\"{}\">\n{}\n</file>\n",
+                file.name, file.content
+            ));
+        }
+        message.push_str(&text);
+        let images: Vec<Value> = self
+            .pending_images
+            .drain(..)
+            .map(|image| {
+                json!({
+                    "data": image.data,
+                    "mimeType": image.mime_type,
+                })
+            })
+            .collect();
+        // Show the initial "Waiting for model…" placeholder immediately, before the
+        // backend emits its first event.
+        self.streaming = true;
+        self.dirty = true;
+        self.transcript_dirty = true;
+        let backend = self.backend.clone();
+        tokio::spawn(async move {
+            let _ = backend
+                .request(
+                    "prompt",
+                    json!({
+                        "message": message,
+                        "images": images,
+                        "streamingBehavior": "followUp"
+                    }),
+                )
+                .await;
+        });
+    }
+
+    fn handle_key(&mut self, key: Key) {
+        self.dirty = true;
+        if !matches!(
+            key,
+            Key::MouseDown { .. } | Key::MouseDrag { .. } | Key::MouseUp { .. }
+        ) {
+            self.selection = None;
+        }
+        if !self.autocomplete_items.is_empty() {
+            match &key {
+                Key::Up => {
+                    self.autocomplete_selected = self.autocomplete_selected.saturating_sub(1);
+                    return;
+                }
+                Key::Down => {
+                    if self.autocomplete_selected + 1 < self.autocomplete_items.len() {
+                        self.autocomplete_selected += 1;
+                    }
+                    return;
+                }
+                Key::Tab => {
+                    self.accept_autocomplete();
+                    return;
+                }
+                Key::Enter => {
+                    let submit_slash = self.autocomplete_kind == AutocompleteKind::Slash;
+                    self.accept_autocomplete();
+                    if submit_slash {
+                        let text = self.editor.take();
+                        if !text.trim().is_empty() {
+                            self.pending_slash = Some(text);
+                        }
+                    }
+                    return;
+                }
+                Key::Esc => {
+                    self.clear_autocomplete();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        match key {
+            Key::CtrlQ => {
+                self.should_quit = true;
+            }
+            Key::CtrlC => {
+                if self.streaming {
+                    let backend = self.backend.clone();
+                    tokio::spawn(async move {
+                        let _ = backend.request("abort", Value::Null).await;
+                    });
+                    self.status_message = "Cancelling generation…".into();
+                } else if !self.editor.is_empty() {
+                    self.editor.clear();
+                    self.status_message = "Input cleared".into();
+                } else {
+                    self.should_quit = true;
+                }
+            }
+            Key::Esc => {
+                if self.streaming {
+                    let backend = self.backend.clone();
+                    tokio::spawn(async move {
+                        let _ = backend.request("abort", Value::Null).await;
+                    });
+                    self.status_message = "Cancelling generation…".into();
+                } else {
+                    self.editor.clear();
+                }
+            }
+            Key::CtrlN => {
+                self.pending_action = Some(SidebarAction::NewSession);
+            }
+            Key::CtrlP => {
+                self.pending_slash = Some("/model".into());
+                self.status_message = "Cycling model…".into();
+            }
+            Key::CtrlR => {
+                self.clear_autocomplete();
+                self.editor.set_text("/name ");
+                self.status_message = "Enter a session name and press Enter".into();
+            }
+            Key::ShiftTab => {
+                self.pending_slash = Some("/thinking".into());
+                self.status_message = "Cycling thinking level…".into();
+            }
+            Key::CtrlO => {
+                self.details_expanded = !self.details_expanded;
+                self.fold_overrides.clear();
+                self.tool_overrides.clear();
+                self.transcript_dirty = true;
+                self.status_message = if self.details_expanded {
+                    "Details expanded (thinking, tools, outputs)".into()
+                } else {
+                    "Details collapsed (click a summary or Ctrl+O to expand)".into()
+                };
+            }
+            Key::MouseDown { x, y } => {
+                let raw = clamp_screen_pos(x, y);
+                let cols = terminal_size().0.max(20);
+                let (min_col, max_col) = selection_pane_bounds(raw.col, cols);
+                let anchor = ScreenPos {
+                    row: raw.row,
+                    col: raw.col.clamp(min_col, max_col),
+                };
+                self.selection = Some(TextSelection {
+                    anchor,
+                    focus: anchor,
+                    finished: false,
+                    min_col,
+                    max_col,
+                });
+            }
+            Key::MouseDrag { x, y } => {
+                let raw = clamp_screen_pos(x, y);
+                if let Some(selection) = &mut self.selection
+                    && !selection.finished
+                {
+                    selection.focus = ScreenPos {
+                        row: raw.row,
+                        col: raw.col.clamp(selection.min_col, selection.max_col),
+                    };
+                }
+            }
+            Key::MouseUp { x, y } => {
+                let raw = clamp_screen_pos(x, y);
+                let Some(mut selection) = self.selection.take() else {
+                    return;
+                };
+                if selection.finished {
+                    self.selection = Some(selection);
+                    return;
+                }
+                selection.focus = ScreenPos {
+                    row: raw.row,
+                    col: raw.col.clamp(selection.min_col, selection.max_col),
+                };
+                if selection.anchor == selection.focus {
+                    self.selection = None;
+                    self.handle_click(raw.col, raw.row);
+                } else {
+                    let text = extract_selected_text(&self.prev_frame, &selection);
+                    if text.is_empty() {
+                        self.selection = None;
+                    } else {
+                        selection.finished = true;
+                        self.selection = Some(selection);
+                        self.pending_clipboard_escape = Some(osc52_clipboard_sequence(&text));
+                        self.copied_notice_until =
+                            Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+                    }
+                }
+            }
+            Key::Enter => {
+                let text = self.editor.take();
+                if text.trim().is_empty() && self.attachment_count() == 0 {
+                    return;
+                }
+                if text.trim_start().starts_with('/') {
+                    self.pending_slash = Some(text);
+                } else {
+                    self.scroll_from_bottom = 0;
+                    self.spawn_prompt(text);
+                }
+            }
+            Key::Newline => self.editor.newline(),
+            Key::Char(c) => self.editor.insert_char(c),
+            Key::Paste(text) => {
+                if text.is_empty() {
+                    self.editor.clear();
+                } else {
+                    self.editor.insert_str(&text);
+                }
+            }
+            Key::Backspace => self.editor.backspace(),
+            Key::Delete => self.editor.delete(),
+            Key::Left => self.editor.move_left(),
+            Key::Right => self.editor.move_right(),
+            Key::Up => {
+                self.editor.arrow_up();
+                self.clear_autocomplete();
+                return;
+            }
+            Key::Down => {
+                self.editor.arrow_down();
+                self.clear_autocomplete();
+                return;
+            }
+            Key::PageUp => {
+                self.scroll_from_bottom = self.scroll_from_bottom.saturating_add(10);
+            }
+            Key::PageDown => {
+                self.scroll_from_bottom = self.scroll_from_bottom.saturating_sub(10);
+            }
+            Key::WheelUp { x, y } => {
+                let cols = terminal_size().0.max(20);
+                let sidebar_w = sidebar_width_for(cols);
+                if sidebar_w > 0 && x <= sidebar_w + 1 {
+                    let _ = y;
+                    self.session_scroll = self.session_scroll.saturating_sub(3);
+                } else {
+                    self.scroll_from_bottom = self.scroll_from_bottom.saturating_add(3);
+                }
+            }
+            Key::WheelDown { x, y } => {
+                let cols = terminal_size().0.max(20);
+                let sidebar_w = sidebar_width_for(cols);
+                if sidebar_w > 0 && x <= sidebar_w + 1 {
+                    let _ = y;
+                    self.session_scroll = self.session_scroll.saturating_add(3);
+                } else {
+                    self.scroll_from_bottom = self.scroll_from_bottom.saturating_sub(3);
+                }
+            }
+            Key::Home => self.editor.home(),
+            Key::End => self.editor.end(),
+            Key::Tab => {
+                self.editor.insert_char(' ');
+                self.editor.insert_char(' ');
+            }
+        }
+        self.update_autocomplete();
+    }
+
+    fn handle_click(&mut self, x: usize, y: usize) {
+        if let Some(idx) = self.autocomplete_hit_rows.get(&y).copied() {
+            if idx < self.autocomplete_items.len() {
+                self.autocomplete_selected = idx;
+                self.accept_autocomplete();
+            }
+            return;
+        }
+        let cols = terminal_size().0.max(20);
+        let sidebar_w = sidebar_width_for(cols);
+        if sidebar_w > 0 && x <= sidebar_w + 1 {
+            if self.new_session_hit_row == Some(y) {
+                self.pending_action = Some(SidebarAction::NewSession);
+                return;
+            }
+            if let Some(path) = self.session_hit_rows.get(&y).cloned() {
+                self.pending_action = Some(SidebarAction::SwitchSession(path));
+                return;
+            }
+        }
+        if let Some(block_id) = self.fold_hit_rows.get(&y).copied() {
+            let current = self
+                .fold_overrides
+                .get(&block_id)
+                .copied()
+                .unwrap_or(self.details_expanded);
+            self.fold_overrides.insert(block_id, !current);
+            self.transcript_dirty = true;
+            self.status_message = if !current {
+                "Fold block expanded (click to collapse)".into()
+            } else {
+                "Fold block collapsed (click to expand)".into()
+            };
+        } else if let Some(key) = self.tool_fold_hit_rows.get(&y).copied() {
+            let current = self.tool_overrides.get(&key).copied().unwrap_or(false);
+            self.tool_overrides.insert(key, !current);
+            self.transcript_dirty = true;
+            self.status_message = if current {
+                "Command/MCP output folded (click to expand)".into()
+            } else {
+                "Command/MCP output expanded (click to collapse)".into()
+            };
+        }
+    }
+
+    fn expire_copied_notice(&mut self) {
+        if let Some(until) = self.copied_notice_until
+            && std::time::Instant::now() >= until
+        {
+            self.copied_notice_until = None;
+            self.dirty = true;
+        }
+    }
+
+    fn render(&mut self, out: &mut String) {
+        let (cols, rows) = terminal_size();
+        let cols = cols.max(20);
+        let rows = rows.max(1);
+        let width = cols;
+        let (sidebar_w, main_w) = layout_widths(cols);
+        let main_x = if sidebar_w > 0 { sidebar_w + 1 } else { 0 };
+        if self.transcript_dirty
+            || self.cached_width != main_w
+            || self.cached_expanded != self.details_expanded
+        {
+            let built = build_transcript_with_tool_overrides(
+                &self.entries,
+                main_w,
+                self.details_expanded,
+                &self.fold_overrides,
+                &self.tool_overrides,
+                self.streaming,
+            );
+            self.cached_rendered = built.lines;
+            self.cached_fold_lines = built.fold_lines;
+            self.cached_tool_fold_lines = built.tool_fold_lines;
+            self.cached_fold_blocks = built.fold_blocks;
+            self.cached_width = main_w;
+            self.cached_expanded = self.details_expanded;
+            self.transcript_dirty = false;
+        }
+        let header_h = 1usize;
+        let editor_h = (self.editor.lines.len() + 2).clamp(3, 7);
+        let footer_h = 1usize;
+        let base_transcript_h = rows.saturating_sub(header_h + editor_h + footer_h).max(1);
+        // The autocomplete menu overlays the bottom of the transcript instead of
+        // shrinking it, so opening `/` or `@` never shifts history rows.
+        let transcript_h = base_transcript_h;
+        let body_h = rows.saturating_sub(2);
+        let mut frame: Vec<String> = vec![String::new(); rows];
+        // Build the left sidebar (sessions only).
+        let mut sidebar_lines: Vec<String> = vec![" ".repeat(sidebar_w); body_h];
+        let mut session_hit_rows: HashMap<usize, PathBuf> = HashMap::new();
+        let mut new_session_hit_row: Option<usize> = None;
+        if sidebar_w > 0 && body_h > 0 {
+            sidebar_lines[0] = fixed_style(BOLD, " Sessions", sidebar_w);
+            if body_h > 1 {
+                sidebar_lines[1] = fixed_style(CYAN, " + New session", sidebar_w);
+                new_session_hit_row = Some(3);
+            }
+            let sessions_top = 2usize.min(body_h);
+            let sessions_avail = body_h.saturating_sub(sessions_top);
+            let session_count = self.sidebar_sessions.len();
+            let shown_sessions = if session_count == 0 {
+                usize::from(sessions_avail > 0)
+            } else {
+                session_count.min(sessions_avail)
+            };
+            let max_session_scroll = session_count.saturating_sub(shown_sessions);
+            if self.session_scroll > max_session_scroll {
+                self.session_scroll = max_session_scroll;
+            }
+            if session_count == 0 {
+                if sessions_top < body_h {
+                    sidebar_lines[sessions_top] = fixed_style(DIM, "  (no sessions)", sidebar_w);
+                }
+            } else {
+                for slot in 0..shown_sessions {
+                    let line_idx = sessions_top + slot;
+                    if line_idx >= body_h {
+                        break;
+                    }
+                    let Some(session) = self.sidebar_sessions.get(self.session_scroll + slot)
+                    else {
+                        break;
+                    };
+                    let is_current = (!self.current_session_id.is_empty()
+                        && session.id == self.current_session_id)
+                        || (!self.current_session_file.is_empty()
+                            && session.path.to_string_lossy() == self.current_session_file);
+                    let raw_title = session
+                        .name
+                        .clone()
+                        .filter(|name| !name.trim().is_empty())
+                        .unwrap_or_else(|| session.first_message.chars().take(40).collect());
+                    let title = if raw_title.trim().is_empty() {
+                        session.id.chars().take(8).collect()
+                    } else {
+                        raw_title
+                    };
+                    let marker = if is_current { "●" } else { "○" };
+                    let text = format!(" {marker} {title}");
+                    let style = if is_current { REVERSE } else { "" };
+                    sidebar_lines[line_idx] = fixed_style(style, &text, sidebar_w);
+                    session_hit_rows.insert(line_idx + 2, session.path.clone());
+                }
+            }
+        }
+        // Initialize body rows with sidebar/left separator, padded main area, and
+        // the right vertical border (leaving the capped right space blank).
+        for (bi, line) in sidebar_lines.iter().enumerate().take(body_h) {
+            let row = bi + 1;
+            if row >= rows {
+                break;
+            }
+            let prefix = if sidebar_w > 0 {
+                format!("{line}{}", styled_line(GRAY, "│", 1))
+            } else {
+                String::new()
+            };
+            frame[row] = format!(
+                "{prefix}{}{}",
+                " ".repeat(main_w),
+                styled_line(GRAY, "│", 1)
+            );
+        }
+        let put_main = |frame: &mut Vec<String>, row: usize, main_line: String| {
+            if row >= rows {
+                return;
+            }
+            let prefix = if sidebar_w > 0 {
+                let line = sidebar_lines
+                    .get(row.saturating_sub(1))
+                    .cloned()
+                    .unwrap_or_else(|| " ".repeat(sidebar_w));
+                format!("{line}{}", styled_line(GRAY, "│", 1))
+            } else {
+                String::new()
+            };
+            let padded = pad_ansi_to_width(&main_line, main_w);
+            frame[row] = format!("{prefix}{padded}{}", styled_line(GRAY, "│", 1));
+        };
+
+        let mut fold_hit_rows: HashMap<usize, usize> = HashMap::new();
+        let mut tool_fold_hit_rows: HashMap<usize, usize> = HashMap::new();
+        let mut sticky_h = 0usize;
+        {
+            let max_scroll = self.cached_rendered.len().saturating_sub(transcript_h);
+            if self.scroll_from_bottom > max_scroll {
+                self.scroll_from_bottom = max_scroll;
+            }
+            let (view_start, view_end, sticky) = layout_viewport(
+                self.cached_rendered.len(),
+                &self.cached_fold_blocks,
+                transcript_h,
+                self.scroll_from_bottom,
+            );
+            if let Some(sticky_fold) = &sticky {
+                sticky_h = 1 + sticky_fold.summary_len;
+                if header_h < rows {
+                    put_main(&mut frame, header_h, String::new());
+                }
+                for (j, line) in self.cached_rendered
+                    [sticky_fold.summary_start..sticky_fold.summary_start + sticky_fold.summary_len]
+                    .iter()
+                    .enumerate()
+                {
+                    let row = header_h + 1 + j;
+                    if row < rows.saturating_sub(1) {
+                        put_main(&mut frame, row, line.to_ansi(main_w));
+                        fold_hit_rows.insert(row + 1, sticky_fold.block_id);
+                    }
+                }
+            }
+            let content_row_start = header_h + sticky_h;
+            let visible_end = view_end.min(self.cached_rendered.len());
+            if view_start < visible_end {
+                for (i, line) in self.cached_rendered[view_start..visible_end]
+                    .iter()
+                    .enumerate()
+                {
+                    let row = content_row_start + i;
+                    if row < header_h + transcript_h && row < rows.saturating_sub(1) {
+                        put_main(&mut frame, row, line.to_ansi(main_w));
+                        if let Some(block) = self.cached_fold_lines.get(&(view_start + i)) {
+                            fold_hit_rows.insert(row + 1, *block);
+                        }
+                        if let Some(key) = self.cached_tool_fold_lines.get(&(view_start + i)) {
+                            tool_fold_hit_rows.insert(row + 1, *key);
+                        }
+                    }
+                }
+            } else if rows > content_row_start {
+                put_main(
+                    &mut frame,
+                    content_row_start,
+                    styled_line(
+                        DIM,
+                        "  Start typing a message, or /help for commands.",
+                        main_w,
+                    ),
+                );
+            }
+        }
+        // Header row.
+        let spinning = if self.streaming {
+            const FRAMES: [&str; 4] = ["⠋", "⠙", "⠹", "⠸"];
+            FRAMES[self.spinner_frame % FRAMES.len()]
+        } else {
+            "●"
+        };
+        let transient = if self.status_message.is_empty() {
+            String::new()
+        } else {
+            format!(" | {}", self.status_message)
+        };
+        let attachment_count = self.attachment_count();
+        let attach_note = if attachment_count > 0 {
+            format!(
+                " | 📎 {} attachment{}",
+                attachment_count,
+                if attachment_count == 1 { "" } else { "s" }
+            )
+        } else {
+            String::new()
+        };
+        let cwd_note = if self.workspace_cwd.is_empty() {
+            String::new()
+        } else {
+            format!("cwd {} | ", display_cwd(&self.workspace_cwd))
+        };
+        let context_note = self
+            .context_usage
+            .header_label()
+            .map(|label| format!("{label} | "))
+            .unwrap_or_default();
+        let header = format!(
+            " dipi {} {spinning} {} | {}{}{} | thinking: {} | {}{}{}",
+            env!("CARGO_PKG_VERSION"),
+            if self.streaming { "streaming" } else { "idle" },
+            cwd_note,
+            context_note,
+            self.current_model_label,
+            self.current_thinking,
+            self.current_session_label,
+            transient,
+            attach_note
+        );
+        let notice = self
+            .copied_notice_until
+            .filter(|deadline| std::time::Instant::now() < *deadline)
+            .map(|_| COPIED_NOTICE);
+        frame[0] = render_header_line(&header, notice, width);
+        // Autocomplete popup overlays the bottom transcript rows above the editor.
+        let mut autocomplete_hit_rows: HashMap<usize, usize> = HashMap::new();
+        let (autocomplete_visible, autocomplete_offset) =
+            autocomplete_overlay_geometry(transcript_h, self.autocomplete_items.len());
+        if autocomplete_visible > 0 {
+            let selected = self
+                .autocomplete_selected
+                .min(self.autocomplete_items.len().saturating_sub(1));
+            let first = selected.saturating_sub(autocomplete_visible.saturating_sub(1));
+            let end = self
+                .autocomplete_items
+                .len()
+                .min(first + autocomplete_visible);
+            let base_row = header_h + autocomplete_offset;
+            for (slot, idx) in (first..end).enumerate() {
+                let row = base_row + slot;
+                if row >= header_h + transcript_h || row >= rows.saturating_sub(1) {
+                    break;
+                }
+                let item = &self.autocomplete_items[idx];
+                let marker = if idx == selected { "▸" } else { " " };
+                let text = format!(" {marker} {}  {}", item.label, item.description);
+                let style = if idx == selected { REVERSE } else { "" };
+                put_main(&mut frame, row, styled_line(style, &text, main_w));
+                autocomplete_hit_rows.insert(row + 1, idx);
+            }
+        }
+        // Editor separator and editor lines (same width as the transcript).
+        let sep_idx = header_h + transcript_h;
+        if sep_idx < rows {
+            put_main(
+                &mut frame,
+                sep_idx,
+                styled_line(GRAY, &"─".repeat(main_w), main_w),
+            );
+        }
+        let editor_start = sep_idx + 1;
+        let max_editor_lines = editor_h.saturating_sub(2).max(1);
+        let start_line = if self.editor.row >= max_editor_lines {
+            self.editor.row + 1 - max_editor_lines
+        } else {
+            0
+        };
+        let mut cursor_row = editor_start;
+        let mut cursor_col = main_x + 3;
+        if editor_start < rows.saturating_sub(1) {
+            for (offset, line_idx) in
+                (start_line..self.editor.lines.len().min(start_line + max_editor_lines)).enumerate()
+            {
+                let row = editor_start + offset;
+                if row >= rows - 1 {
+                    break;
+                }
+                let is_cursor_line = line_idx == self.editor.row;
+                let cursor_arg = if is_cursor_line {
+                    Some(self.editor.col)
+                } else {
+                    None
+                };
+                let (visible, cursor_cells) =
+                    editor_visible_slice(&self.editor.lines[line_idx], cursor_arg, main_w);
+                let prefix = if line_idx == 0 { "> " } else { "  " };
+                let text = format!("{prefix}{visible}");
+                put_main(&mut frame, row, styled_line(CYAN, &text, main_w));
+                if is_cursor_line {
+                    cursor_row = row;
+                    cursor_col = (main_x + 3 + cursor_cells).min(main_x + main_w).min(cols);
+                }
+            }
+        }
+        // Footer status row.
+        if rows > 0 {
+            let status = footer_text(self.streaming);
+            frame[rows - 1] = styled_line(DIM, &status, width);
+        }
+        if let Some(selection) = self
+            .selection
+            .filter(|selection| selection.finished || selection.anchor != selection.focus)
+        {
+            let (start, end) = selection.normalized();
+            for (idx, line) in frame.iter_mut().enumerate() {
+                let row = idx + 1;
+                if row < start.row || row > end.row {
+                    continue;
+                }
+                let start_col = if row == start.row {
+                    start.col
+                } else {
+                    selection.min_col
+                };
+                let end_col = if row == end.row {
+                    end.col
+                } else {
+                    selection.max_col
+                };
+                *line = highlight_ansi_range(line, start_col, end_col);
+            }
+        }
+        let cursor_row_1 = cursor_row.min(rows.saturating_sub(1)) + 1;
+        let cursor_col_1 = cursor_col.min(cols.max(1));
+
+        let size = (cols, rows);
+        let resized = self.last_size != size || self.prev_frame.len() != rows;
+        if resized {
+            self.prev_frame = vec![String::new(); rows];
+            self.last_size = size;
+            self.prev_cursor = None;
+        }
+        if let Some(escape) = self.pending_clipboard_escape.take() {
+            out.push_str(&escape);
+        }
+        let mut updates = String::new();
+        if resized {
+            // One clear on startup or terminal resize only.
+            updates.push_str("\x1b[2J");
+        }
+        updates.push_str(&frame_row_updates(&mut self.prev_frame, &frame));
+        let cursor_pos = (cursor_row_1, cursor_col_1);
+        let cursor_moved = self.prev_cursor != Some(cursor_pos);
+        let cursor_cmd = format!("\x1b[{};{}H\x1b[?25h", cursor_row_1, cursor_col_1);
+        if !updates.is_empty() {
+            // Synchronized update mode (ignored by terminals that do not support it).
+            out.push_str("\x1b[?2026h");
+            out.push_str(&updates);
+            out.push_str(&cursor_cmd);
+            out.push_str("\x1b[?2026l");
+        } else if cursor_moved {
+            out.push_str(&cursor_cmd);
+        }
+        if cursor_moved || !updates.is_empty() {
+            self.prev_cursor = Some(cursor_pos);
+        }
+        self.fold_hit_rows = fold_hit_rows;
+        self.tool_fold_hit_rows = tool_fold_hit_rows;
+        self.session_hit_rows = session_hit_rows;
+        self.new_session_hit_row = new_session_hit_row;
+        self.autocomplete_hit_rows = autocomplete_hit_rows;
+    }
+}
+
+fn shorten_cwd_with_home(cwd: &str, home: Option<&str>) -> String {
+    let cwd = cwd.trim();
+    if let Some(home) = home
+        .map(|h| h.trim_end_matches('/'))
+        .filter(|h| !h.is_empty())
+    {
+        if cwd == home {
+            return "~".into();
+        }
+        if let Some(rest) = cwd.strip_prefix(&format!("{home}/")) {
+            return format!("~/{rest}");
+        }
+    }
+    cwd.to_string()
+}
+
+fn display_cwd(cwd: &str) -> String {
+    let home = std::env::var("HOME").ok();
+    shorten_cwd_with_home(cwd, home.as_deref())
+}
+
+fn layout_widths(cols: usize) -> (usize, usize) {
+    let cols = cols.max(20);
+    let sidebar_w = sidebar_width_for(cols);
+    let main_x = if sidebar_w > 0 { sidebar_w + 1 } else { 0 };
+    let available = cols.saturating_sub(main_x).max(1);
+    // Reserve at most 32 columns on the right; the first reserved column is the
+    // vertical border separating main content from the future right panel.
+    let min_main = MAIN_CONTENT_MIN_WIDTH.min(available.saturating_sub(1));
+    let reserve = RIGHT_SPACE_MAX_WIDTH
+        .min(available.saturating_sub(min_main))
+        .max(1);
+    let main_w = available.saturating_sub(reserve).max(1);
+    (sidebar_w, main_w)
+}
+
+fn sidebar_width_for(cols: usize) -> usize {
+    if cols >= 100 {
+        28
+    } else if cols >= 78 {
+        24
+    } else if cols >= 62 {
+        20
+    } else {
+        0
+    }
+}
+
+fn pad_display(text: &str, width: usize) -> String {
+    let mut out = truncate_chars(text, width);
+    let used = display_width(&out);
+    if used < width {
+        out.push_str(&" ".repeat(width - used));
+    }
+    out
+}
+
+fn fixed_style(style: &str, text: &str, width: usize) -> String {
+    format!("{style}{}{RESET}", pad_display(text, width))
+}
+
+/// Produce row-level terminal updates for the changed rows of a frame.
+/// Only moves the cursor to changed rows; never clears the whole screen.
+fn frame_row_updates(prev_frame: &mut [String], frame: &[String]) -> String {
+    let mut updates = String::new();
+    for (idx, line) in frame.iter().enumerate() {
+        if prev_frame.get(idx) != Some(line) {
+            updates.push_str(&format!("\x1b[{};1H{}\x1b[0m\x1b[K", idx + 1, line));
+            if let Some(slot) = prev_frame.get_mut(idx) {
+                *slot = line.clone();
+            }
+        }
+    }
+    updates
+}
+
+fn footer_text(streaming: bool) -> String {
+    let suffix = if streaming {
+        "Ctrl+C abort"
+    } else {
+        "Ctrl+Q quit"
+    };
+    format!(" {FOOTER_HINTS} | {suffix}")
+}
+
+fn styled_line(style: &str, text: &str, width: usize) -> String {
+    format!("{style}{}{RESET}", truncate_chars(text, width))
+}
+
+fn char_display_width(c: char) -> usize {
+    if c == '\t' {
+        4
+    } else {
+        UnicodeWidthChar::width(c).unwrap_or(0)
+    }
+}
+
+fn display_width(text: &str) -> usize {
+    text.chars().map(char_display_width).sum()
+}
+
+fn pad_ansi_to_width(line: &str, width: usize) -> String {
+    let used = display_width(&strip_ansi_sequences(line));
+    if used >= width {
+        line.to_string()
+    } else {
+        format!("{line}{}", " ".repeat(width - used))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ScreenPos {
+    row: usize, // 1-based terminal row
+    col: usize, // 1-based terminal column
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TextSelection {
+    anchor: ScreenPos,
+    focus: ScreenPos,
+    finished: bool,
+    min_col: usize,
+    max_col: usize,
+}
+
+impl TextSelection {
+    fn normalized(&self) -> (ScreenPos, ScreenPos) {
+        let anchor = (self.anchor.row, self.anchor.col);
+        let focus = (self.focus.row, self.focus.col);
+        if anchor <= focus {
+            (self.anchor, self.focus)
+        } else {
+            (self.focus, self.anchor)
+        }
+    }
+}
+
+fn strip_ansi_sequences(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        match chars.peek().copied() {
+            Some('[') => {
+                chars.next();
+                for n in chars.by_ref() {
+                    if ('@'..='~').contains(&n) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                chars.next();
+                let mut esc = false;
+                for n in chars.by_ref() {
+                    if n == '\x07' || (esc && n == '\\') {
+                        break;
+                    }
+                    esc = n == '\x1b';
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn extract_selected_text(frame: &[String], selection: &TextSelection) -> String {
+    let (start, end) = selection.normalized();
+    let mut lines = Vec::new();
+    for row in start.row..=end.row {
+        let Some(line) = frame.get(row.saturating_sub(1)) else {
+            continue;
+        };
+        let plain = strip_ansi_sequences(line);
+        let start_col = if row == start.row {
+            start.col
+        } else {
+            selection.min_col
+        };
+        let end_col = if row == end.row {
+            end.col
+        } else {
+            selection.max_col
+        };
+        let mut row_text = String::new();
+        let mut col = 1usize;
+        for ch in plain.chars() {
+            let w = char_display_width(ch).max(1);
+            let cell_start = col;
+            let cell_end = col.saturating_add(w).saturating_sub(1);
+            if cell_end >= start_col && cell_start <= end_col {
+                row_text.push(ch);
+            }
+            col = col.saturating_add(w);
+        }
+        lines.push(row_text.trim_end().to_string());
+    }
+    while lines.last().is_some_and(|line| line.is_empty()) {
+        lines.pop();
+    }
+    lines.join("\n")
+}
+
+fn update_active_sgr(active: &mut String, seq: &str) {
+    let params = seq
+        .strip_prefix("\x1b[")
+        .and_then(|s| s.strip_suffix('m'))
+        .unwrap_or("");
+    let parts: Vec<&str> = params.split(';').filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() || parts.contains(&"0") {
+        active.clear();
+        if !parts.is_empty() && parts.iter().any(|p| *p != "0") {
+            active.push_str(seq);
+        }
+    } else {
+        active.push_str(seq);
+    }
+}
+
+/// Apply an SGR selection highlight to display columns `[start_col, end_col]`
+/// (1-based, inclusive) while preserving the line's existing ANSI styling.
+fn highlight_ansi_range(line: &str, start_col: usize, end_col: usize) -> String {
+    if start_col == 0 || end_col < start_col {
+        return line.to_string();
+    }
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::new();
+    let mut active_style = String::new();
+    let mut selection_active = false;
+    let mut col = 1usize;
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '\x1b' && i + 1 < chars.len() && chars[i + 1] == '[' {
+            let start = i;
+            i += 2;
+            let mut seq = String::from("\x1b[");
+            while i < chars.len() {
+                let c = chars[i];
+                i += 1;
+                seq.push(c);
+                if ('@'..='~').contains(&c) {
+                    break;
+                }
+            }
+            if seq.ends_with('m') {
+                update_active_sgr(&mut active_style, &seq);
+            }
+            out.push_str(&seq);
+            if selection_active && seq.ends_with('m') {
+                out.push_str(SELECT_STYLE);
+            }
+            let _ = start;
+            continue;
+        }
+        let c = chars[i];
+        i += 1;
+        let w = char_display_width(c).max(1);
+        let cell_start = col;
+        let cell_end = col.saturating_add(w).saturating_sub(1);
+        let selected = cell_end >= start_col && cell_start <= end_col;
+        if selected {
+            if !selection_active {
+                out.push_str(RESET);
+                out.push_str(SELECT_STYLE);
+                selection_active = true;
+            }
+            out.push(c);
+        } else {
+            if selection_active {
+                out.push_str(RESET);
+                out.push_str(&active_style);
+                selection_active = false;
+            }
+            out.push(c);
+        }
+        col = col.saturating_add(w);
+    }
+    if selection_active {
+        out.push_str(RESET);
+    }
+    out
+}
+
+fn render_header_line(header: &str, notice: Option<&str>, width: usize) -> String {
+    let Some(notice) = notice else {
+        return styled_line(REVERSE, header, width);
+    };
+    let badge = format!(" {notice} ");
+    let badge_width = display_width(&badge);
+    if badge_width >= width {
+        return format!("{NOTICE_STYLE}{}{RESET}", truncate_chars(&badge, width));
+    }
+    let base = truncate_chars(header, width.saturating_sub(badge_width));
+    let pad = width
+        .saturating_sub(display_width(&base))
+        .saturating_sub(badge_width);
+    format!(
+        "{REVERSE}{base}{}{NOTICE_STYLE}{badge}{RESET}",
+        " ".repeat(pad)
+    )
+}
+
+fn osc52_clipboard_sequence(text: &str) -> String {
+    let encoded = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+    format!("\x1b]52;c;{encoded}\x07")
+}
+
+fn autocomplete_overlay_geometry(transcript_h: usize, item_count: usize) -> (usize, usize) {
+    let visible = item_count.min(AUTOCOMPLETE_MAX_ROWS).min(transcript_h);
+    (visible, transcript_h.saturating_sub(visible))
+}
+
+fn selection_pane_bounds(x: usize, cols: usize) -> (usize, usize) {
+    let cols = cols.max(20);
+    let (sidebar_w, main_w) = layout_widths(cols);
+    if sidebar_w == 0 {
+        (1, main_w.min(cols))
+    } else if x <= sidebar_w {
+        (1, sidebar_w)
+    } else {
+        let start = sidebar_w + 2;
+        let end = (sidebar_w + 1 + main_w).min(cols).max(start);
+        (start, end)
+    }
+}
+
+fn clamp_screen_pos(x: usize, y: usize) -> ScreenPos {
+    let (cols, rows) = terminal_size();
+    ScreenPos {
+        row: y.clamp(1, rows.max(1)),
+        col: x.clamp(1, cols.max(20)),
+    }
+}
+
+/// Truncate a string to fit in `width` terminal cells, appending `…` when needed.
+fn truncate_chars(text: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    if display_width(text) <= width {
+        return text.to_string();
+    }
+    let budget = width.saturating_sub(1);
+    let mut out = String::new();
+    let mut used = 0usize;
+    for c in text.chars() {
+        let w = char_display_width(c);
+        if used + w > budget {
+            break;
+        }
+        out.push(c);
+        used += w;
+    }
+    out.push('…');
+    out
+}
+
+/// Clip a string to at most `width` terminal cells without adding an ellipsis.
+fn clip_display(text: &str, width: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0usize;
+    for c in text.chars() {
+        let w = char_display_width(c);
+        if used + w > width {
+            break;
+        }
+        out.push(c);
+        used += w;
+    }
+    out
+}
+
+fn wrap_text(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(8);
+    let mut lines = Vec::new();
+    for raw_line in text.split('\n') {
+        if raw_line.is_empty() {
+            lines.push(String::new());
+            continue;
+        }
+        let mut current = String::new();
+        let mut used = 0usize;
+        for c in raw_line.chars() {
+            let w = char_display_width(c);
+            if !current.is_empty() && used + w > width {
+                lines.push(std::mem::take(&mut current));
+                used = 0;
+            }
+            current.push(c);
+            used += w;
+        }
+        if !current.is_empty() {
+            lines.push(current);
+        }
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+/// Return the visible part of an editor line for a terminal of `width` cells,
+/// keeping the cursor (when present) in view, and the cursor's cell offset from
+/// the start of the visible content. Uses terminal display widths so CJK/wide
+/// characters and IME preedit text line up with the hardware cursor.
+fn editor_visible_slice(line: &[char], cursor_col: Option<usize>, width: usize) -> (String, usize) {
+    let avail = width.saturating_sub(2); // prompt prefix "> " or "  "
+    match cursor_col {
+        Some(col) => {
+            let col = col.min(line.len());
+            let max_before = width.saturating_sub(4); // leave cursor cell + one cell for IME preedit
+            let mut scroll = 0usize;
+            let mut before_width: usize = line[..col].iter().map(|c| char_display_width(*c)).sum();
+            while before_width > max_before && scroll < col {
+                before_width = before_width.saturating_sub(char_display_width(line[scroll]));
+                scroll += 1;
+            }
+            let visible = clip_display(&line[scroll..].iter().collect::<String>(), avail);
+            let cursor_cells = line[scroll..col]
+                .iter()
+                .map(|c| char_display_width(*c))
+                .sum::<usize>()
+                .min(width.saturating_sub(3));
+            (visible, cursor_cells)
+        }
+        None => (clip_display(&line.iter().collect::<String>(), avail), 0),
+    }
+}
+
+#[derive(Clone, Debug)]
+struct RenderedLine {
+    segments: Vec<(String, String)>,
+}
+
+impl RenderedLine {
+    fn plain(text: impl Into<String>, style: impl Into<String>) -> Self {
+        let text = text.into();
+        let style = style.into();
+        if text.is_empty() {
+            Self {
+                segments: Vec::new(),
+            }
+        } else {
+            Self {
+                segments: vec![(text, style)],
+            }
+        }
+    }
+    fn prepend(&mut self, text: &str, style: &str) {
+        if text.is_empty() {
+            return;
+        }
+        if let Some(first) = self.segments.first_mut()
+            && first.1 == style
+        {
+            first.0.insert_str(0, text);
+            return;
+        }
+        self.segments
+            .insert(0, (text.to_string(), style.to_string()));
+    }
+    #[cfg(test)]
+    fn plain_text(&self) -> String {
+        self.segments.iter().map(|(t, _)| t.as_str()).collect()
+    }
+
+    fn is_blank(&self) -> bool {
+        self.segments.iter().all(|(t, _)| t.trim().is_empty())
+    }
+    fn to_ansi(&self, width: usize) -> String {
+        let mut out = String::new();
+        let mut used = 0usize;
+        'segments: for (text, style) in &self.segments {
+            let mut chunk = String::new();
+            for c in text.chars() {
+                let w = char_display_width(c);
+                if used + w > width {
+                    if !chunk.is_empty() {
+                        out.push_str(style);
+                        out.push_str(&chunk);
+                        out.push_str(RESET);
+                    }
+                    break 'segments;
+                }
+                chunk.push(c);
+                used += w;
+            }
+            if !chunk.is_empty() {
+                out.push_str(style);
+                out.push_str(&chunk);
+                out.push_str(RESET);
+            }
+        }
+        out
+    }
+}
+
+fn push_rendered_span(target: &mut Vec<(String, String)>, text: &str, style: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(last) = target.last_mut()
+        && last.1 == style
+    {
+        last.0.push_str(text);
+    } else {
+        target.push((text.to_string(), style.to_string()));
+    }
+}
+
+fn flush_raw_span(target: &mut Vec<(String, String)>, buf: &mut String, style: &str) {
+    if !buf.is_empty() {
+        push_rendered_span(target, buf, style);
+        buf.clear();
+    }
+}
+
+fn starts_with_chars(chars: &[char], idx: usize, marker: &str) -> bool {
+    let marker_chars: Vec<char> = marker.chars().collect();
+    idx + marker_chars.len() <= chars.len()
+        && chars[idx..idx + marker_chars.len()] == marker_chars[..]
+}
+
+fn find_marker(chars: &[char], from: usize, marker: &str) -> Option<usize> {
+    let marker_chars: Vec<char> = marker.chars().collect();
+    if marker_chars.is_empty() || chars.len() < marker_chars.len() || from > chars.len() {
+        return None;
+    }
+    (from..=chars.len() - marker_chars.len())
+        .find(|&i| chars[i..i + marker_chars.len()] == marker_chars[..])
+}
+
+fn parse_inline_markdown(text: &str, base_style: &str) -> Vec<(String, String)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut buf = String::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i] == '`'
+            && let Some(end) = find_marker(&chars, i + 1, "`")
+        {
+            flush_raw_span(&mut out, &mut buf, base_style);
+            let inner: String = chars[i + 1..end].iter().collect();
+            push_rendered_span(&mut out, &inner, &format!("{base_style}{CYAN}"));
+            i = end + 1;
+            continue;
+        }
+        if chars[i] == '['
+            && let Some(label_end) = find_marker(&chars, i + 1, "](")
+            && let Some(url_end) = find_marker(&chars, label_end + 2, ")")
+        {
+            flush_raw_span(&mut out, &mut buf, base_style);
+            let label: String = chars[i + 1..label_end].iter().collect();
+            let url: String = chars[label_end + 2..url_end].iter().collect();
+            let mut inner =
+                parse_inline_markdown(&label, &format!("{base_style}{UNDERLINE}{CYAN}"));
+            out.append(&mut inner);
+            if !url.is_empty() && url != label {
+                push_rendered_span(&mut out, &format!(" ({url})"), base_style);
+            }
+            i = url_end + 1;
+            continue;
+        }
+        if starts_with_chars(&chars, i, "***")
+            && let Some(end) = find_marker(&chars, i + 3, "***")
+        {
+            flush_raw_span(&mut out, &mut buf, base_style);
+            let inner: String = chars[i + 3..end].iter().collect();
+            let mut spans = parse_inline_markdown(&inner, &format!("{base_style}{BOLD}{ITALIC}"));
+            out.append(&mut spans);
+            i = end + 3;
+            continue;
+        }
+        if (starts_with_chars(&chars, i, "**") || starts_with_chars(&chars, i, "__"))
+            && let Some(end) = find_marker(&chars, i + 2, if chars[i] == '*' { "**" } else { "__" })
+        {
+            flush_raw_span(&mut out, &mut buf, base_style);
+            let inner: String = chars[i + 2..end].iter().collect();
+            let mut spans = parse_inline_markdown(&inner, &format!("{base_style}{BOLD}"));
+            out.append(&mut spans);
+            i = end + 2;
+            continue;
+        }
+        if starts_with_chars(&chars, i, "~~")
+            && let Some(end) = find_marker(&chars, i + 2, "~~")
+        {
+            flush_raw_span(&mut out, &mut buf, base_style);
+            let inner: String = chars[i + 2..end].iter().collect();
+            let mut spans = parse_inline_markdown(&inner, &format!("{base_style}{STRIKE}"));
+            out.append(&mut spans);
+            i = end + 2;
+            continue;
+        }
+        if chars[i] == '*'
+            && let Some(end) = find_marker(&chars, i + 1, "*")
+            && end > i + 1
+        {
+            flush_raw_span(&mut out, &mut buf, base_style);
+            let inner: String = chars[i + 1..end].iter().collect();
+            let mut spans = parse_inline_markdown(&inner, &format!("{base_style}{ITALIC}"));
+            out.append(&mut spans);
+            i = end + 1;
+            continue;
+        }
+        if chars[i] == '_'
+            && (i == 0 || chars[i - 1].is_whitespace())
+            && let Some(end) = find_marker(&chars, i + 1, "_")
+            && end > i + 1
+            && (end + 1 == chars.len() || !chars[end + 1].is_alphanumeric())
+        {
+            flush_raw_span(&mut out, &mut buf, base_style);
+            let inner: String = chars[i + 1..end].iter().collect();
+            let mut spans = parse_inline_markdown(&inner, &format!("{base_style}{ITALIC}"));
+            out.append(&mut spans);
+            i = end + 1;
+            continue;
+        }
+        buf.push(chars[i]);
+        i += 1;
+    }
+    flush_raw_span(&mut out, &mut buf, base_style);
+    out
+}
+
+fn wrap_spans(spans: &[(String, String)], width: usize) -> Vec<RenderedLine> {
+    let width = width.max(4);
+    let mut lines: Vec<RenderedLine> = Vec::new();
+    let mut current: Vec<(String, String)> = Vec::new();
+    let mut used = 0usize;
+    for (text, style) in spans {
+        let mut chunk = String::new();
+        for c in text.chars() {
+            let w = char_display_width(c);
+            if used > 0 && used + w > width {
+                push_rendered_span(&mut current, &chunk, style);
+                chunk.clear();
+                lines.push(RenderedLine {
+                    segments: std::mem::take(&mut current),
+                });
+                used = 0;
+            }
+            chunk.push(c);
+            used += w;
+        }
+        push_rendered_span(&mut current, &chunk, style);
+    }
+    if !current.is_empty() || lines.is_empty() {
+        lines.push(RenderedLine { segments: current });
+    }
+    lines
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TableAlign {
+    Left,
+    Right,
+    Center,
+}
+
+fn split_table_row(line: &str) -> Vec<String> {
+    let trimmed = line.trim();
+    let trimmed = trimmed.strip_prefix('|').unwrap_or(trimmed);
+    let trimmed = trimmed.strip_suffix('|').unwrap_or(trimmed);
+    trimmed
+        .split('|')
+        .map(|cell| cell.trim().to_string())
+        .collect()
+}
+
+fn is_table_separator(line: &str) -> bool {
+    if !line.contains('-') {
+        return false;
+    }
+    let cells = split_table_row(line);
+    !cells.is_empty()
+        && cells.iter().all(|cell| {
+            !cell.is_empty()
+                && cell.contains('-')
+                && cell.chars().all(|c| c == '-' || c == ':' || c == ' ')
+        })
+}
+
+fn markdown_cell_plain(cell: &str) -> String {
+    parse_inline_markdown(cell, "")
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect()
+}
+
+fn fit_table_cell(text: &str, width: usize, align: TableAlign) -> String {
+    let clipped = truncate_chars(text, width);
+    let pad = width.saturating_sub(display_width(&clipped));
+    match align {
+        TableAlign::Left => format!("{clipped}{}", " ".repeat(pad)),
+        TableAlign::Right => format!("{}{clipped}", " ".repeat(pad)),
+        TableAlign::Center => {
+            let left = pad / 2;
+            let right = pad - left;
+            format!("{}{}{}", " ".repeat(left), clipped, " ".repeat(right))
+        }
+    }
+}
+
+fn render_markdown_table(
+    lines: &[&str],
+    start: usize,
+    width: usize,
+    base_style: &str,
+    out: &mut Vec<RenderedLine>,
+) -> usize {
+    let header = split_table_row(lines[start]);
+    let separators = split_table_row(lines[start + 1]);
+    let cols = header.len().max(separators.len()).max(1);
+    let aligns: Vec<TableAlign> = (0..cols)
+        .map(|i| {
+            let sep = separators.get(i).map(String::as_str).unwrap_or("---");
+            if sep.starts_with(':') && sep.ends_with(':') {
+                TableAlign::Center
+            } else if sep.ends_with(':') {
+                TableAlign::Right
+            } else {
+                TableAlign::Left
+            }
+        })
+        .collect();
+
+    let mut raw_rows: Vec<Vec<String>> = vec![header];
+    let mut idx = start + 2;
+    while idx < lines.len() {
+        let trimmed = lines[idx].trim();
+        if trimmed.is_empty() || !trimmed.contains('|') || trimmed.starts_with("```") {
+            break;
+        }
+        raw_rows.push(split_table_row(lines[idx]));
+        idx += 1;
+    }
+
+    let rows: Vec<Vec<String>> = raw_rows
+        .iter()
+        .map(|row| {
+            let mut cells: Vec<String> = row.iter().map(|c| markdown_cell_plain(c)).collect();
+            cells.resize(cols, String::new());
+            cells
+        })
+        .collect();
+
+    let mut natural = vec![1usize; cols];
+    for row in &rows {
+        for (i, cell) in row.iter().enumerate() {
+            natural[i] = natural[i].max(display_width(cell));
+        }
+    }
+
+    let max_width = width.saturating_sub(2).max(10);
+    let overhead = 3 * cols + 1;
+    if max_width <= overhead + cols {
+        // Extremely narrow terminal: fall back to wrapped plain rows instead of clipping columns.
+        for row in &rows {
+            let line = format!("  {}", row.join(" | "));
+            for wrapped in wrap_text(&line, width.max(8)) {
+                out.push(RenderedLine::plain(wrapped, base_style));
+            }
+        }
+        return idx;
+    }
+
+    let mut widths: Vec<usize> = natural.iter().map(|w| (*w).clamp(1, max_width)).collect();
+    while widths.iter().sum::<usize>() + overhead > max_width {
+        let Some((widest, _)) = widths
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| **w > 1)
+            .max_by_key(|(_, w)| **w)
+        else {
+            break;
+        };
+        widths[widest] -= 1;
+    }
+
+    let border = |left: &str, mid: &str, right: &str| -> String {
+        let segments: Vec<String> = widths.iter().map(|w| "─".repeat(w + 2)).collect();
+        format!("  {left}{}{right}", segments.join(mid))
+    };
+    let format_row = |cells: &[String], style_row: bool| -> RenderedLine {
+        let mut line = String::from("  │");
+        for (i, cell) in cells.iter().enumerate() {
+            let fitted = fit_table_cell(cell, widths[i], aligns[i]);
+            line.push(' ');
+            line.push_str(&fitted);
+            line.push_str(" │");
+        }
+        let style = if style_row {
+            format!("{base_style}{BOLD}")
+        } else {
+            base_style.to_string()
+        };
+        RenderedLine::plain(line, style)
+    };
+
+    out.push(RenderedLine::plain(border("┌", "┬", "┐"), GRAY));
+    out.push(format_row(&rows[0], true));
+    out.push(RenderedLine::plain(border("├", "┼", "┤"), GRAY));
+    for row in rows.iter().skip(1) {
+        out.push(format_row(row, false));
+    }
+    out.push(RenderedLine::plain(border("└", "┴", "┘"), GRAY));
+    let _ = TableAlign::Left;
+    idx
+}
+
+fn render_markdown_lines(text: &str, width: usize, base_style: &str) -> Vec<RenderedLine> {
+    let mut out = Vec::new();
+    let mut in_code = false;
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut idx = 0usize;
+    while idx < lines.len() {
+        let raw = lines[idx];
+        let trimmed = raw.trim_end();
+        if trimmed.trim_start().starts_with("```") {
+            in_code = !in_code;
+            out.push(RenderedLine::plain(
+                format!("  ╰─ {} ─", if in_code { "code" } else { "end code" }),
+                GRAY,
+            ));
+            idx += 1;
+            continue;
+        }
+        if in_code {
+            let inner_width = width.saturating_sub(4).max(4);
+            for wrapped in wrap_text(raw, inner_width) {
+                out.push(RenderedLine::plain(
+                    format!("  │ {wrapped}"),
+                    format!("{base_style}{CYAN}"),
+                ));
+            }
+            idx += 1;
+            continue;
+        }
+        // Markdown pipe table: header row + separator row.
+        if trimmed.contains('|')
+            && idx + 1 < lines.len()
+            && is_table_separator(lines[idx + 1])
+            && split_table_row(trimmed).len() == split_table_row(lines[idx + 1]).len()
+        {
+            idx = render_markdown_table(&lines, idx, width, base_style, &mut out);
+            continue;
+        }
+        let leading_spaces = trimmed.chars().take_while(|c| *c == ' ').count();
+        let rest = trimmed.trim_start();
+        if rest.is_empty() {
+            out.push(RenderedLine::plain("", ""));
+            idx += 1;
+            continue;
+        }
+        let heading_hashes = rest.chars().take_while(|c| *c == '#').count();
+        if (1..=6).contains(&heading_hashes) && rest.chars().nth(heading_hashes) == Some(' ') {
+            let content = rest[heading_hashes + 1..]
+                .trim()
+                .trim_end_matches('#')
+                .trim_end()
+                .to_string();
+            let style = format!("{base_style}{BOLD}");
+            let mut spans = parse_inline_markdown(&content, &style);
+            let mut with_prefix = Vec::new();
+            push_rendered_span(&mut with_prefix, "  ", base_style);
+            with_prefix.append(&mut spans);
+            out.extend(wrap_spans(&with_prefix, width));
+            idx += 1;
+            continue;
+        }
+        if rest == "---" || rest == "***" || rest == "___" {
+            out.push(RenderedLine::plain(
+                format!("  {}", "─".repeat(width.saturating_sub(4).clamp(3, 60))),
+                GRAY,
+            ));
+            idx += 1;
+            continue;
+        }
+        let (prefix, content, style) = if let Some(body) = rest
+            .strip_prefix("- ")
+            .or_else(|| rest.strip_prefix("* "))
+            .or_else(|| rest.strip_prefix("+ "))
+        {
+            (
+                format!("  {}• ", " ".repeat(leading_spaces)),
+                body.to_string(),
+                base_style.to_string(),
+            )
+        } else if let Some(body) = rest.strip_prefix("> ") {
+            (
+                format!("  {}│ ", " ".repeat(leading_spaces)),
+                body.to_string(),
+                format!("{base_style}{ITALIC}"),
+            )
+        } else {
+            (
+                format!("  {}", " ".repeat(leading_spaces)),
+                rest.to_string(),
+                base_style.to_string(),
+            )
+        };
+        let mut spans = parse_inline_markdown(&content, &style);
+        let mut with_prefix = Vec::new();
+        push_rendered_span(&mut with_prefix, &prefix, base_style);
+        with_prefix.append(&mut spans);
+        out.extend(wrap_spans(&with_prefix, width));
+        idx += 1;
+    }
+    out
+}
+
+fn format_tokens(tokens: u64) -> String {
+    let (value, suffix) = if tokens >= 1_000_000 {
+        (tokens as f64 / 1_000_000.0, "M")
+    } else if tokens >= 1_000 {
+        (tokens as f64 / 1_000.0, "k")
+    } else {
+        return tokens.to_string();
+    };
+    if (value.fract()).abs() < 0.05 {
+        format!("{value:.0}{suffix}")
+    } else {
+        format!("{value:.1}{suffix}")
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct ContextUsage {
+    tokens: u64,
+    window: u64,
+    percent: f64,
+}
+
+impl ContextUsage {
+    fn from_stats(stats: &Value) -> Option<Self> {
+        let ctx = stats.get("contextUsage")?;
+        let tokens = ctx.get("tokens").and_then(Value::as_u64)?;
+        let window = ctx
+            .get("contextWindow")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let percent = ctx
+            .get("percent")
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| {
+                if window > 0 {
+                    tokens as f64 / window as f64 * 100.0
+                } else {
+                    0.0
+                }
+            });
+        Some(Self {
+            tokens,
+            window,
+            percent,
+        })
+    }
+
+    fn header_label(&self) -> Option<String> {
+        if self.tokens == 0 && self.window == 0 {
+            return None;
+        }
+        if self.window > 0 {
+            Some(format!(
+                "ctx {:.0}% {}/{}",
+                self.percent,
+                format_tokens(self.tokens),
+                format_tokens(self.window)
+            ))
+        } else {
+            Some(format!("ctx {} tokens", format_tokens(self.tokens)))
+        }
+    }
+
+    fn detail_text(&self) -> String {
+        if self.window > 0 {
+            let remaining = self.window.saturating_sub(self.tokens);
+            format!(
+                "Context usage: {} / {} tokens ({:.0}%)\nRemaining: ~{} tokens\nWindow: {} tokens",
+                format_tokens(self.tokens),
+                format_tokens(self.window),
+                self.percent,
+                format_tokens(remaining),
+                format_tokens(self.window)
+            )
+        } else if self.tokens > 0 {
+            format!(
+                "Context usage: ~{} tokens (context window unknown)",
+                format_tokens(self.tokens)
+            )
+        } else {
+            "Context usage: 0 tokens".into()
+        }
+    }
+}
+
+fn normalize_modified_path(raw: &str) -> Option<String> {
+    let mut path = raw.trim().replace('\\', "/");
+    while let Some(rest) = path.strip_prefix("./") {
+        path = rest.to_string();
+    }
+    while path.contains("//") && !path.starts_with("//") {
+        path = path.replace("//", "/");
+    }
+    if path.is_empty() { None } else { Some(path) }
+}
+
+fn tool_call_path(args: &Value) -> Option<String> {
+    let parsed;
+    let obj = match args {
+        Value::String(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            parsed = serde_json::from_str::<Value>(trimmed).ok()?;
+            &parsed
+        }
+        Value::Object(_) => args,
+        _ => return None,
+    };
+    let path = obj
+        .get("path")
+        .or_else(|| obj.get("file_path"))
+        .or_else(|| obj.get("filePath"))
+        .and_then(Value::as_str)?;
+    normalize_modified_path(path)
+}
+
+#[derive(Default)]
+struct ProcessStats {
+    modified_files: BTreeSet<String>,
+    commands: usize,
+    mcp_requests: usize,
+    other_tools: usize,
+    thinking_blocks: usize,
+    tokens: u64,
+    has_assistant: bool,
+}
+
+impl ProcessStats {
+    fn add_assistant(&mut self, blocks: &[ContentBlock], tokens: u64) {
+        self.has_assistant = true;
+        self.tokens = self.tokens.saturating_add(tokens);
+        for block in blocks {
+            match block {
+                ContentBlock::Thinking { thinking, .. } => {
+                    if !thinking.trim().is_empty() {
+                        self.thinking_blocks += 1;
+                    }
+                }
+                ContentBlock::ToolCall { name, .. } => {
+                    if name.starts_with("mcp__")
+                        || matches!(
+                            name.as_str(),
+                            "list_mcp_resources"
+                                | "list_mcp_resource_templates"
+                                | "read_mcp_resource"
+                        )
+                    {
+                        self.mcp_requests += 1;
+                    } else if name == "bash" || name == "powershell" {
+                        self.commands += 1;
+                    } else if name == "write" || name == "edit" {
+                        // Count modified files only after a successful tool result
+                        // (streaming tool-call arguments are not valid JSON yet).
+                    } else {
+                        self.other_tools += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn has_process(&self) -> bool {
+        self.thinking_blocks > 0
+            || !self.modified_files.is_empty()
+            || self.commands > 0
+            || self.mcp_requests > 0
+            || self.other_tools > 0
+    }
+
+    fn summary_text(&self, expanded: bool) -> Option<String> {
+        if !self.has_assistant {
+            return None;
+        }
+        let plural = |n: usize| if n == 1 { "" } else { "s" };
+        let files = self.modified_files.len();
+        let mut parts = vec![
+            format!("✎ {files} file{} modified", plural(files)),
+            format!("⌘ {} command{}", self.commands, plural(self.commands)),
+            format!(
+                "◎ {} MCP request{}",
+                self.mcp_requests,
+                plural(self.mcp_requests)
+            ),
+        ];
+        if self.other_tools > 0 {
+            parts.push(format!(
+                "⚙ {} other tool{}",
+                self.other_tools,
+                plural(self.other_tools)
+            ));
+        }
+        if self.thinking_blocks > 0 {
+            parts.push(format!(
+                "◌ {} thinking block{}",
+                self.thinking_blocks,
+                plural(self.thinking_blocks)
+            ));
+        }
+        parts.push(format!("∑ {} tokens", format_tokens(self.tokens)));
+        let icon = if expanded { "▾" } else { "▸" };
+        Some(format!("  {icon} {}", parts.join(" · ")))
+    }
+}
+
+enum PhaseItem {
+    Thinking(String),
+    ToolCall {
+        id: String,
+        name: String,
+        args: Value,
+    },
+    ToolEntry(usize),
+}
+
+#[derive(Default)]
+struct Phase {
+    stats: ProcessStats,
+    /// Chronological process items for expanded view.
+    items: Vec<PhaseItem>,
+    tool_calls: Vec<(String, String, Value)>,
+    tool_entry_indices: Vec<usize>,
+    texts: Vec<String>,
+    error_message: Option<String>,
+    streaming: bool,
+    waiting_for_token: bool,
+    last_assistant_blocks: Vec<ContentBlock>,
+    stop_reason: Option<StopReason>,
+}
+
+impl Phase {
+    fn add_assistant(&mut self, entry: &Entry) {
+        if let Entry::Assistant {
+            blocks,
+            stop_reason,
+            error_message,
+            streaming,
+            tokens,
+        } = entry
+        {
+            self.stats.add_assistant(blocks, *tokens);
+            self.stop_reason = Some(*stop_reason);
+            self.streaming = *streaming;
+            self.last_assistant_blocks = blocks.clone();
+            let has_visible_block = blocks.iter().any(|block| match block {
+                ContentBlock::Text { text, .. } => !text.is_empty(),
+                ContentBlock::Thinking { thinking, .. } => !thinking.trim().is_empty(),
+                ContentBlock::ToolCall { .. } | ContentBlock::Image { .. } => true,
+            });
+            self.waiting_for_token = *streaming && !has_visible_block;
+            if let Some(err) = error_message
+                && !err.is_empty()
+            {
+                self.error_message = Some(err.clone());
+            }
+            for block in blocks {
+                match block {
+                    ContentBlock::Thinking { thinking, .. } => {
+                        if !thinking.trim().is_empty() {
+                            self.items.push(PhaseItem::Thinking(thinking.clone()));
+                        }
+                    }
+                    ContentBlock::ToolCall {
+                        id,
+                        name,
+                        arguments,
+                        ..
+                    } => {
+                        self.tool_calls
+                            .push((id.clone(), name.clone(), arguments.clone()));
+                        self.items.push(PhaseItem::ToolCall {
+                            id: id.clone(),
+                            name: name.clone(),
+                            args: arguments.clone(),
+                        });
+                    }
+                    ContentBlock::Text { text, .. } => {
+                        if !text.is_empty() {
+                            self.texts.push(text.clone());
+                        }
+                    }
+                    ContentBlock::Image { .. } => {}
+                }
+            }
+        }
+    }
+
+    fn apply_modified_files(&mut self, entries: &[Entry]) {
+        self.stats.modified_files.clear();
+        for idx in &self.tool_entry_indices {
+            let Some(entry) = entries.get(*idx) else {
+                continue;
+            };
+            match entry {
+                Entry::Tool {
+                    name, args, status, ..
+                } if (name == "write" || name == "edit") && status == "done" => {
+                    if let Some(path) = tool_call_path(args) {
+                        self.stats.modified_files.insert(path);
+                    }
+                }
+                Entry::ToolResult {
+                    tool_call_id,
+                    name,
+                    is_error: false,
+                    ..
+                } => {
+                    let paired = if !tool_call_id.is_empty() {
+                        self.tool_calls.iter().find(|(id, ..)| id == tool_call_id)
+                    } else {
+                        None
+                    };
+                    let tool_name = paired
+                        .map(|(_, call_name, _)| call_name.as_str())
+                        .unwrap_or(name.as_str());
+                    if (tool_name == "write" || tool_name == "edit")
+                        && let Some((_, _, args)) = paired
+                        && let Some(path) = tool_call_path(args)
+                    {
+                        self.stats.modified_files.insert(path);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn has_process(&self) -> bool {
+        self.stats.has_process()
+            || !self.tool_calls.is_empty()
+            || !self.tool_entry_indices.is_empty()
+    }
+}
+
+struct BuiltTranscript {
+    lines: Vec<RenderedLine>,
+    /// Map rendered line index -> fold block id for clickable summary lines.
+    fold_lines: HashMap<usize, usize>,
+    /// Map rendered line index -> tool entry index for command/MCP output folds.
+    tool_fold_lines: HashMap<usize, usize>,
+    /// Fold block ranges used to keep expanded summaries pinned when scrolled off.
+    fold_blocks: Vec<FoldBlockInfo>,
+}
+
+#[derive(Debug, Clone)]
+struct FoldBlockInfo {
+    block_id: usize,
+    summary_start: usize,
+    summary_len: usize,
+    /// Exclusive end of this phase in rendered transcript lines.
+    block_end: usize,
+    expanded: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StickyFold {
+    block_id: usize,
+    summary_start: usize,
+    summary_len: usize,
+}
+
+/// Compute the visible transcript slice; if an expanded fold summary scrolled off the
+/// top while still inside its phase, reserve a blank line + its summary at the top.
+fn layout_viewport(
+    total_lines: usize,
+    fold_blocks: &[FoldBlockInfo],
+    transcript_h: usize,
+    scroll_from_bottom: usize,
+) -> (usize, usize, Option<StickyFold>) {
+    let len = total_lines;
+    let max_scroll = len.saturating_sub(transcript_h);
+    let scroll = scroll_from_bottom.min(max_scroll);
+    let view_end = len.saturating_sub(scroll);
+    let initial_start = view_end.saturating_sub(transcript_h);
+    let find_sticky = |start: usize| {
+        fold_blocks.iter().rev().find(|block| {
+            block.expanded
+                && block.summary_len > 0
+                && block.summary_start + block.summary_len <= start
+                && start < block.block_end
+        })
+    };
+    if let Some(block) = find_sticky(initial_start) {
+        let summary_len = block.summary_len.min(transcript_h.saturating_sub(2).max(1));
+        if transcript_h >= 3 && summary_len > 0 {
+            let sticky_h = 1 + summary_len;
+            let content_h = transcript_h.saturating_sub(sticky_h).max(1);
+            let view_start = view_end.saturating_sub(content_h);
+            return (
+                view_start,
+                view_end,
+                Some(StickyFold {
+                    block_id: block.block_id,
+                    summary_start: block.summary_start,
+                    summary_len,
+                }),
+            );
+        }
+    }
+    (initial_start, view_end, None)
+}
+
+fn ensure_blank(out: &mut Vec<RenderedLine>) {
+    if !out.is_empty() && !out.last().is_some_and(RenderedLine::is_blank) {
+        out.push(RenderedLine::plain("", ""));
+    }
+}
+
+fn tool_activity_icon_label(name: &str, running: bool) -> (&'static str, &'static str) {
+    let is_mcp = name.starts_with("mcp__")
+        || matches!(
+            name,
+            "list_mcp_resources" | "list_mcp_resource_templates" | "read_mcp_resource"
+        );
+    if name == "bash" || name == "powershell" {
+        (
+            "⌘",
+            if running {
+                "Executing command…"
+            } else {
+                "Calling command…"
+            },
+        )
+    } else if is_mcp {
+        (
+            "◎",
+            if running {
+                "Executing MCP request…"
+            } else {
+                "Calling MCP request…"
+            },
+        )
+    } else if name == "write" || name == "edit" {
+        (
+            "✎",
+            if running {
+                "Editing file…"
+            } else {
+                "Calling file edit…"
+            },
+        )
+    } else {
+        (
+            "⚙",
+            if running {
+                "Executing tool…"
+            } else {
+                "Calling tool…"
+            },
+        )
+    }
+}
+
+fn phase_activity_status(phase: &Phase, entries: &[Entry]) -> Option<(&'static str, &'static str)> {
+    let running_name =
+        phase
+            .tool_entry_indices
+            .iter()
+            .rev()
+            .find_map(|idx| match entries.get(*idx) {
+                Some(Entry::Tool { name, status, .. }) if status == "running" => {
+                    Some(name.as_str())
+                }
+                _ => None,
+            });
+    let tool_running = phase.tool_entry_indices.iter().any(
+        |idx| matches!(entries.get(*idx), Some(Entry::Tool { status, .. }) if status == "running"),
+    );
+    if !(phase.streaming || tool_running) {
+        return None;
+    }
+    if let Some(name) = running_name {
+        return Some(tool_activity_icon_label(name, true));
+    }
+    if tool_running {
+        return Some(("⚙", "Executing tool…"));
+    }
+    if !phase.streaming {
+        return None;
+    }
+    if phase.waiting_for_token {
+        return Some(("⏳", "Waiting for model…"));
+    }
+    // Decide the activity from the *current* assistant message (latest block
+    // first). Earlier completed tool calls in a multi-turn phase must not mask
+    // a new assistant's thinking/content stream as "Calling command…".
+    for block in phase.last_assistant_blocks.iter().rev() {
+        match block {
+            ContentBlock::Text { text, .. } if !text.trim().is_empty() => {
+                return Some(("●", "Generating response…"));
+            }
+            ContentBlock::Thinking { thinking, .. } if !thinking.trim().is_empty() => {
+                return Some(("◌", "Thinking…"));
+            }
+            ContentBlock::ToolCall { name, .. } => {
+                return Some(tool_activity_icon_label(name, false));
+            }
+            _ => {}
+        }
+    }
+    if phase.stats.thinking_blocks > 0 && phase.texts.is_empty() {
+        return Some(("◌", "Thinking…"));
+    }
+    Some(("●", "Generating response…"))
+}
+
+fn render_phase_texts(phase: &Phase, entries: &[Entry], width: usize, out: &mut Vec<RenderedLine>) {
+    let mut first_text = true;
+    for text in &phase.texts {
+        let prefix = if first_text { "● " } else { "  " };
+        first_text = false;
+        let mut lines =
+            render_markdown_lines(text, width.saturating_sub(display_width(prefix)), GREEN);
+        if lines.is_empty() {
+            lines.push(RenderedLine::plain("", ""));
+        }
+        for (i, mut line) in lines.into_iter().enumerate() {
+            let p = if i == 0 { prefix } else { "  " };
+            line.prepend(p, GREEN);
+            out.push(line);
+        }
+        if !first_text {
+            ensure_blank(out);
+        }
+    }
+    if let Some(err) = &phase.error_message {
+        if !err.is_empty() {
+            ensure_blank(out);
+            for line in wrap_text(err, width.saturating_sub(4)) {
+                out.push(RenderedLine::plain(format!("  ✗ {line}"), RED));
+            }
+        }
+    } else if let Some((icon, label)) = phase_activity_status(phase, entries) {
+        ensure_blank(out);
+        out.push(RenderedLine::plain(format!("  {icon} {label}"), YELLOW));
+    } else if phase.stop_reason == Some(StopReason::Length) {
+        ensure_blank(out);
+        out.push(RenderedLine::plain(
+            "  (response truncated at output token limit)",
+            YELLOW,
+        ));
+    }
+}
+
+fn is_command_or_mcp_name(name: &str) -> bool {
+    name == "bash"
+        || name == "powershell"
+        || name.starts_with("mcp__")
+        || matches!(
+            name,
+            "list_mcp_resources" | "list_mcp_resource_templates" | "read_mcp_resource"
+        )
+}
+
+fn tool_category_icon(name: &str) -> &'static str {
+    if name == "bash" || name == "powershell" {
+        "⌘"
+    } else if name.starts_with("mcp__")
+        || matches!(
+            name,
+            "list_mcp_resources" | "list_mcp_resource_templates" | "read_mcp_resource"
+        )
+    {
+        "◎"
+    } else if name == "write" || name == "edit" {
+        "✎"
+    } else {
+        "⚙"
+    }
+}
+
+fn compact_args(args: &Value, max_chars: usize) -> String {
+    let raw = args.to_string().replace('\n', " ");
+    truncate_chars(&raw, max_chars)
+}
+
+fn push_tool_fold_summary(
+    out: &mut Vec<RenderedLine>,
+    tool_fold_lines: &mut HashMap<usize, usize>,
+    key: usize,
+    expanded: bool,
+    summary: &str,
+    width: usize,
+) {
+    let arrow = if expanded { "▾" } else { "▸" };
+    let line = truncate_chars(&format!("  {arrow} {summary}"), width);
+    let idx = out.len();
+    out.push(RenderedLine::plain(line, SUMMARY_STYLE));
+    tool_fold_lines.insert(idx, key);
+}
+
+fn render_tool_output_lines(
+    out: &mut Vec<RenderedLine>,
+    output: &str,
+    width: usize,
+    color: &str,
+    max_lines: usize,
+) {
+    if output.trim().is_empty() {
+        return;
+    }
+    let lines: Vec<&str> = output.lines().collect();
+    for line in lines.iter().take(max_lines) {
+        for part in wrap_text(line, width.saturating_sub(8)) {
+            out.push(RenderedLine::plain(format!("    │   {part}"), color));
+        }
+    }
+    if lines.len() > max_lines {
+        let more = format!("… {} more lines", lines.len() - max_lines);
+        push_wrapped_prefixed(out, &more, "    └   ", "        ", width, DIM);
+    }
+}
+
+fn render_synthetic_tool_call(name: &str, args: &Value, width: usize, out: &mut Vec<RenderedLine>) {
+    let call_text = format!("{name}({}) [called]", args.to_string().replace('\n', " "));
+    push_wrapped_prefixed(out, &call_text, "  ⚙ ", "    ", width, YELLOW);
+}
+
+fn render_phase_details(
+    phase: &Phase,
+    entries: &[Entry],
+    width: usize,
+    tool_overrides: &HashMap<usize, bool>,
+    tool_fold_lines: &mut HashMap<usize, usize>,
+    out: &mut Vec<RenderedLine>,
+) {
+    let live_tool_ids: BTreeSet<String> = phase
+        .tool_entry_indices
+        .iter()
+        .filter_map(|idx| match entries.get(*idx) {
+            Some(Entry::Tool { id, .. }) => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    let paired_result_ids: BTreeSet<String> = phase
+        .tool_entry_indices
+        .iter()
+        .filter_map(|idx| match entries.get(*idx) {
+            Some(Entry::ToolResult { tool_call_id, .. }) if !tool_call_id.is_empty() => {
+                Some(tool_call_id.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    for item in &phase.items {
+        match item {
+            PhaseItem::Thinking(thinking) => {
+                ensure_blank(out);
+                for line in wrap_text(thinking, width.saturating_sub(6)) {
+                    out.push(RenderedLine::plain(format!("  ◌ {line}"), MAGENTA));
+                }
+                ensure_blank(out);
+            }
+            PhaseItem::ToolCall { id, name, args } => {
+                if live_tool_ids.contains(id) || paired_result_ids.contains(id) {
+                    continue;
+                }
+                ensure_blank(out);
+                render_synthetic_tool_call(name, args, width, out);
+                ensure_blank(out);
+            }
+            PhaseItem::ToolEntry(idx) => {
+                let Some(entry) = entries.get(*idx) else {
+                    continue;
+                };
+                ensure_blank(out);
+                match entry {
+                    Entry::Tool {
+                        name,
+                        args,
+                        status,
+                        output,
+                        duration_ms,
+                        ..
+                    } if is_command_or_mcp_name(name) => {
+                        let expanded = tool_overrides.get(idx).copied().unwrap_or(false);
+                        let (icon, color) = match status.as_str() {
+                            "done" => ("✓", GREEN),
+                            "error" => ("✗", RED),
+                            _ => (tool_category_icon(name), YELLOW),
+                        };
+                        let dur = duration_ms.map(|d| format!(" ({d}ms)")).unwrap_or_default();
+                        let out_lines = output.lines().count();
+                        let out_note = if output.trim().is_empty() {
+                            String::new()
+                        } else {
+                            format!(
+                                " · {out_lines} line{} output",
+                                if out_lines == 1 { "" } else { "s" }
+                            )
+                        };
+                        let summary = format!(
+                            "{icon} {name}({}) [{status}{dur}]{out_note}",
+                            compact_args(args, 72)
+                        );
+                        let key = *idx;
+                        push_tool_fold_summary(
+                            out,
+                            tool_fold_lines,
+                            key,
+                            expanded,
+                            &summary,
+                            width,
+                        );
+                        if expanded {
+                            let call_text = format!(
+                                "{name}({}) [{status}{dur}]",
+                                args.to_string().replace('\n', " ")
+                            );
+                            push_wrapped_prefixed(out, &call_text, "    ", "      ", width, color);
+                            render_tool_output_lines(out, output, width, GRAY, 200);
+                        }
+                    }
+                    Entry::ToolResult {
+                        tool_call_id,
+                        name,
+                        content,
+                        is_error,
+                        ..
+                    } => {
+                        let paired = if !tool_call_id.is_empty() {
+                            phase.tool_calls.iter().find(|(id, ..)| id == tool_call_id)
+                        } else {
+                            None
+                        };
+                        let display_name = paired
+                            .map(|(_, call_name, _)| call_name.as_str())
+                            .unwrap_or(name.as_str());
+                        if is_command_or_mcp_name(display_name) {
+                            let expanded = tool_overrides.get(idx).copied().unwrap_or(false);
+                            let (icon, color) = if *is_error {
+                                ("✗", RED)
+                            } else {
+                                ("↳", GRAY)
+                            };
+                            let args_part = paired
+                                .map(|(_, _, args)| format!("({})", compact_args(args, 72)))
+                                .unwrap_or_default();
+                            let out_lines = content.lines().count();
+                            let err_note = if *is_error { " [error]" } else { "" };
+                            let out_note = if content.trim().is_empty() {
+                                String::new()
+                            } else {
+                                format!(
+                                    " · {out_lines} line{} output",
+                                    if out_lines == 1 { "" } else { "s" }
+                                )
+                            };
+                            let summary = format!(
+                                "{icon} {display_name}{args_part} result{err_note}{out_note}"
+                            );
+                            let key = *idx;
+                            push_tool_fold_summary(
+                                out,
+                                tool_fold_lines,
+                                key,
+                                expanded,
+                                &summary,
+                                width,
+                            );
+                            if expanded {
+                                if let Some((_, call_name, call_args)) = paired {
+                                    let call_text = format!(
+                                        "{call_name}({}) [called]",
+                                        call_args.to_string().replace('\n', " ")
+                                    );
+                                    let call_icon = tool_category_icon(call_name);
+                                    push_wrapped_prefixed(
+                                        out,
+                                        &call_text,
+                                        &format!("    {call_icon} "),
+                                        "      ",
+                                        width,
+                                        YELLOW,
+                                    );
+                                }
+                                push_wrapped_prefixed(
+                                    out,
+                                    &format!("{name} result:"),
+                                    "    ↳ ",
+                                    "      ",
+                                    width,
+                                    color,
+                                );
+                                render_tool_output_lines(out, content, width, color, 200);
+                            }
+                        } else {
+                            if let Some((_, call_name, call_args)) = paired {
+                                render_synthetic_tool_call(call_name, call_args, width, out);
+                            }
+                            render_entry(entry, width, true, out);
+                        }
+                    }
+                    _ => render_entry(entry, width, true, out),
+                }
+                ensure_blank(out);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flush_phase(
+    mut phase: Phase,
+    entries: &[Entry],
+    width: usize,
+    global_expanded: bool,
+    overrides: &HashMap<usize, bool>,
+    tool_overrides: &HashMap<usize, bool>,
+    block_counter: &mut usize,
+    out: &mut BuiltTranscript,
+) {
+    phase.apply_modified_files(entries);
+    let has_process = phase.has_process();
+    let emit_fold = phase.stats.has_assistant && (has_process || phase.stats.tokens > 0);
+    let tool_running = phase.tool_entry_indices.iter().any(
+        |idx| matches!(entries.get(*idx), Some(Entry::Tool { status, .. }) if status == "running"),
+    );
+    if !emit_fold
+        && phase.texts.is_empty()
+        && phase.error_message.is_none()
+        && !phase.streaming
+        && !tool_running
+    {
+        return;
+    }
+    let start_len = out.lines.len();
+    let mut active_fold_idx = None;
+    let expanded = if emit_fold {
+        let block_id = *block_counter;
+        *block_counter += 1;
+        let expanded = overrides.get(&block_id).copied().unwrap_or(global_expanded);
+        let summary_start = out.lines.len();
+        let mut summary_len = 0usize;
+        if let Some(text) = phase.stats.summary_text(expanded) {
+            for part in wrap_text(&text, width.max(8)) {
+                let line_idx = out.lines.len();
+                out.fold_lines.insert(line_idx, block_id);
+                out.lines.push(RenderedLine::plain(part, SUMMARY_STYLE));
+                summary_len += 1;
+            }
+        }
+        if summary_len > 0 {
+            out.fold_blocks.push(FoldBlockInfo {
+                block_id,
+                summary_start,
+                summary_len,
+                block_end: out.lines.len(),
+                expanded,
+            });
+            active_fold_idx = Some(out.fold_blocks.len() - 1);
+        }
+        if expanded {
+            render_phase_details(
+                &phase,
+                entries,
+                width,
+                tool_overrides,
+                &mut out.tool_fold_lines,
+                &mut out.lines,
+            );
+        }
+        ensure_blank(&mut out.lines);
+        expanded
+    } else {
+        false
+    };
+    let _ = expanded;
+    render_phase_texts(&phase, entries, width, &mut out.lines);
+    if out.lines.len() > start_len {
+        ensure_blank(&mut out.lines);
+    }
+    if let Some(idx) = active_fold_idx {
+        out.fold_blocks[idx].block_end = out.lines.len();
+    }
+}
+
+#[cfg(test)]
+fn build_transcript(
+    entries: &[Entry],
+    width: usize,
+    global_expanded: bool,
+    overrides: &HashMap<usize, bool>,
+    active_streaming: bool,
+) -> BuiltTranscript {
+    build_transcript_with_tool_overrides(
+        entries,
+        width,
+        global_expanded,
+        overrides,
+        &HashMap::new(),
+        active_streaming,
+    )
+}
+
+fn build_transcript_with_tool_overrides(
+    entries: &[Entry],
+    width: usize,
+    global_expanded: bool,
+    overrides: &HashMap<usize, bool>,
+    tool_overrides: &HashMap<usize, bool>,
+    active_streaming: bool,
+) -> BuiltTranscript {
+    let mut out = BuiltTranscript {
+        lines: Vec::new(),
+        fold_lines: HashMap::new(),
+        tool_fold_lines: HashMap::new(),
+        fold_blocks: Vec::new(),
+    };
+    let mut pending = Phase::default();
+    let mut block_counter = 0usize;
+    let mut i = 0usize;
+    while i < entries.len() {
+        match &entries[i] {
+            Entry::User { .. } => {
+                flush_phase(
+                    std::mem::take(&mut pending),
+                    entries,
+                    width,
+                    global_expanded,
+                    overrides,
+                    tool_overrides,
+                    &mut block_counter,
+                    &mut out,
+                );
+                render_entry(&entries[i], width, false, &mut out.lines);
+                i += 1;
+            }
+            Entry::Info { .. } => {
+                flush_phase(
+                    std::mem::take(&mut pending),
+                    entries,
+                    width,
+                    global_expanded,
+                    overrides,
+                    tool_overrides,
+                    &mut block_counter,
+                    &mut out,
+                );
+                render_entry(&entries[i], width, false, &mut out.lines);
+                i += 1;
+            }
+            Entry::Assistant { .. } => {
+                pending.add_assistant(&entries[i]);
+                let mut j = i + 1;
+                while j < entries.len()
+                    && matches!(entries[j], Entry::Tool { .. } | Entry::ToolResult { .. })
+                {
+                    pending.tool_entry_indices.push(j);
+                    pending.items.push(PhaseItem::ToolEntry(j));
+                    j += 1;
+                }
+                if !pending.texts.is_empty() || pending.error_message.is_some() {
+                    flush_phase(
+                        std::mem::take(&mut pending),
+                        entries,
+                        width,
+                        global_expanded,
+                        overrides,
+                        tool_overrides,
+                        &mut block_counter,
+                        &mut out,
+                    );
+                }
+                i = j;
+            }
+            Entry::Tool { .. } | Entry::ToolResult { .. } => {
+                pending.tool_entry_indices.push(i);
+                pending.items.push(PhaseItem::ToolEntry(i));
+                i += 1;
+            }
+        }
+    }
+    flush_phase(
+        pending,
+        entries,
+        width,
+        global_expanded,
+        overrides,
+        tool_overrides,
+        &mut block_counter,
+        &mut out,
+    );
+    // Initial placeholder while a submitted prompt has not produced an assistant entry yet.
+    if active_streaming {
+        let last_relevant = entries
+            .iter()
+            .rev()
+            .find(|entry| !matches!(entry, Entry::Info { .. }));
+        let waiting_before_assistant = matches!(last_relevant, None | Some(Entry::User { .. }));
+        let tool_finished = matches!(
+            last_relevant,
+            Some(Entry::Tool { status, .. }) if status != "running"
+        ) || matches!(last_relevant, Some(Entry::ToolResult { .. }));
+        if waiting_before_assistant || tool_finished {
+            ensure_blank(&mut out.lines);
+            out.lines
+                .push(RenderedLine::plain("  ⏳ Waiting for model…", YELLOW));
+            ensure_blank(&mut out.lines);
+        }
+    }
+    out
+}
+
+fn push_wrapped_prefixed(
+    out: &mut Vec<RenderedLine>,
+    text: &str,
+    first_prefix: &str,
+    continuation_prefix: &str,
+    width: usize,
+    style: &str,
+) {
+    let prefix_width = display_width(first_prefix).max(display_width(continuation_prefix));
+    for (i, part) in wrap_text(text, width.saturating_sub(prefix_width))
+        .into_iter()
+        .enumerate()
+    {
+        let prefix = if i == 0 {
+            first_prefix
+        } else {
+            continuation_prefix
+        };
+        out.push(RenderedLine::plain(format!("{prefix}{part}"), style));
+    }
+}
+
+fn render_entry(entry: &Entry, width: usize, show_details: bool, out: &mut Vec<RenderedLine>) {
+    match entry {
+        Entry::User { text, image_count } => {
+            let prefix = "> ";
+            let content_width = width.saturating_sub(display_width(prefix));
+            let mut lines = wrap_text(text, content_width);
+            if *image_count > 0 {
+                lines.push(format!("[{image_count} image attachment(s)]"));
+            }
+            for (i, line) in lines.iter().enumerate() {
+                let p = if i == 0 { prefix } else { "  " };
+                out.push(RenderedLine::plain(
+                    format!("{p}{line}"),
+                    format!("{BOLD}{CYAN}"),
+                ));
+            }
+            out.push(RenderedLine::plain("", ""));
+        }
+        Entry::Assistant {
+            blocks,
+            stop_reason,
+            error_message,
+            streaming,
+            ..
+        } => {
+            let start_len = out.len();
+            let mut first = true;
+            for block in blocks {
+                match block {
+                    ContentBlock::Text { text, .. } => {
+                        let prefix = if first { "● " } else { "  " };
+                        first = false;
+                        let mut lines = render_markdown_lines(
+                            text,
+                            width.saturating_sub(display_width(prefix)),
+                            GREEN,
+                        );
+                        if lines.is_empty() {
+                            lines.push(RenderedLine::plain("", ""));
+                        }
+                        for (i, mut line) in lines.into_iter().enumerate() {
+                            let p = if i == 0 { prefix } else { "  " };
+                            line.prepend(p, GREEN);
+                            out.push(line);
+                        }
+                    }
+                    ContentBlock::Thinking { thinking, .. } => {
+                        if !show_details {
+                            continue;
+                        }
+                        let prefix = if first { "◌ " } else { "  " };
+                        first = false;
+                        for line in
+                            wrap_text(thinking, width.saturating_sub(display_width(prefix) + 2))
+                        {
+                            out.push(RenderedLine::plain(format!("{prefix}{line}"), MAGENTA));
+                        }
+                    }
+                    ContentBlock::ToolCall {
+                        name, arguments, ..
+                    } => {
+                        let _ = name;
+                        let _ = arguments;
+                    }
+                    ContentBlock::Image { .. } => {
+                        out.push(RenderedLine::plain("  [image]", DIM));
+                    }
+                }
+            }
+            if let Some(err) = error_message {
+                if !err.is_empty() {
+                    for line in wrap_text(err, width.saturating_sub(4)) {
+                        out.push(RenderedLine::plain(format!("  ✗ {line}"), RED));
+                    }
+                }
+            } else if *streaming && (show_details || out.len() > start_len) {
+                out.push(RenderedLine::plain("  …", DIM));
+            } else if *stop_reason == StopReason::Length {
+                out.push(RenderedLine::plain(
+                    "  (response truncated at output token limit)",
+                    YELLOW,
+                ));
+            }
+            if out.len() > start_len {
+                out.push(RenderedLine::plain("", ""));
+            }
+        }
+        Entry::Tool {
+            name,
+            args,
+            status,
+            output,
+            duration_ms,
+            ..
+        } => {
+            if !show_details {
+                return;
+            }
+            let icon = match status.as_str() {
+                "done" => "✓",
+                "error" => "✗",
+                _ => "⚙",
+            };
+            let color = match status.as_str() {
+                "done" => GREEN,
+                "error" => RED,
+                _ => YELLOW,
+            };
+            let call_text = format!(
+                "{name}({}) [{status}{duration}]",
+                args.to_string().replace('\n', " "),
+                duration = duration_ms.map(|d| format!(" ({d}ms)")).unwrap_or_default(),
+            );
+            push_wrapped_prefixed(out, &call_text, &format!("  {icon} "), "    ", width, color);
+            if !output.trim().is_empty() {
+                let lines: Vec<&str> = output.lines().collect();
+                let max_lines = if show_details { 200 } else { 4 };
+                for line in lines.iter().take(max_lines) {
+                    for part in wrap_text(line, width.saturating_sub(8)) {
+                        out.push(RenderedLine::plain(format!("    │   {part}"), GRAY));
+                    }
+                }
+                if lines.len() > max_lines {
+                    let more = format!(
+                        "… {} more lines (Ctrl+O to toggle)",
+                        lines.len() - max_lines
+                    );
+                    push_wrapped_prefixed(out, &more, "    └   ", "        ", width, DIM);
+                }
+            }
+            out.push(RenderedLine::plain("", ""));
+        }
+        Entry::ToolResult {
+            name,
+            content,
+            is_error,
+            ..
+        } => {
+            if !show_details {
+                return;
+            }
+            let color = if *is_error { RED } else { GRAY };
+            let title = format!("{name} result:");
+            push_wrapped_prefixed(out, &title, "    ↳ ", "      ", width, color);
+            let max_lines = if show_details { 200 } else { 4 };
+            let lines: Vec<&str> = content.lines().collect();
+            for line in lines.iter().take(max_lines) {
+                for part in wrap_text(line, width.saturating_sub(8)) {
+                    out.push(RenderedLine::plain(format!("    │   {part}"), color));
+                }
+            }
+            if lines.len() > max_lines {
+                let more = format!("… {} more lines", lines.len() - max_lines);
+                push_wrapped_prefixed(out, &more, "    └   ", "        ", width, DIM);
+            }
+            out.push(RenderedLine::plain("", ""));
+        }
+        Entry::Info { text, level } => {
+            let color = match *level {
+                "error" => RED,
+                "success" => GREEN,
+                _ => DIM,
+            };
+            for line in wrap_text(text, width.saturating_sub(4)) {
+                out.push(RenderedLine::plain(format!("  ℹ {line}"), color));
+            }
+            out.push(RenderedLine::plain("", ""));
+        }
+    }
+}
+
+fn result_content_text(value: &Value) -> String {
+    if let Some(content) = value.get("content").and_then(|v| v.as_array()) {
+        let mut parts = Vec::new();
+        for block in content {
+            if let Some(text) = block.get("text").and_then(|v| v.as_str()) {
+                parts.push(text.to_string());
+            } else if block.get("type").and_then(|v| v.as_str()) == Some("image") {
+                parts.push("[image]".into());
+            }
+        }
+        if !parts.is_empty() {
+            return parts.join("\n");
+        }
+    }
+    if let Some(sc) = value.get("structuredContent") {
+        return serde_json::to_string_pretty(sc).unwrap_or_default();
+    }
+    String::new()
+}
+
+/// Events emitted while a session is being aborted/replaced belong to the old
+/// session and must not be replayed into the newly created/resumed transcript.
+fn discard_queued_session_events(rx: &mut mpsc::UnboundedReceiver<TuiMsg>, app: &mut TuiApp) {
+    let mut keys = Vec::new();
+    while let Ok(msg) = rx.try_recv() {
+        match msg {
+            TuiMsg::Event(_) => {}
+            TuiMsg::Key(key) => keys.push(key),
+        }
+    }
+    for key in keys {
+        app.handle_key(key);
+    }
+}
+
+pub async fn run_tui(backend: SessionBackend, plan: PromptPlan) -> i32 {
+    let guard = match TerminalGuard::enter() {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("Failed to initialize terminal: {e}");
+            return 1;
+        }
+    };
+    let (tx, mut rx) = mpsc::unbounded_channel::<TuiMsg>();
+    let input_tx = tx.clone();
+    spawn_input_thread(input_tx);
+    let event_tx = tx.clone();
+    backend.set_event_callback(Arc::new(move |event| {
+        let _ = event_tx.send(TuiMsg::Event(event));
+    }));
+    let mut app = TuiApp::new(backend.clone());
+    app.load_history().await;
+    // Populate cached status fields before first render.
+    app.refresh_cached_state().await;
+    app.refresh_sidebar().await;
+    if let Some(initial) = plan.initial_message {
+        app.streaming = true;
+        app.dirty = true;
+        let backend_clone = backend.clone();
+        let images = serde_json::to_value(&plan.initial_images).unwrap_or_else(|_| json!([]));
+        tokio::spawn(async move {
+            let _ = backend_clone
+                .request("prompt", json!({"message": initial, "images": images}))
+                .await;
+        });
+    }
+    let mut next_render = std::time::Instant::now();
+    let frame_interval = std::time::Duration::from_millis(8);
+    loop {
+        if app.should_quit {
+            break;
+        }
+        app.expire_copied_notice();
+        // Drain all queued input/events and coalesce them into one frame when possible.
+        let mut disconnected = false;
+        loop {
+            match rx.try_recv() {
+                Ok(TuiMsg::Key(key)) => app.handle_key(key),
+                Ok(TuiMsg::Event(event)) => app.handle_event(event),
+                Err(mpsc::error::TryRecvError::Empty) => break,
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        if app.should_quit {
+            break;
+        }
+        if app.context_dirty {
+            app.context_dirty = false;
+            app.refresh_context_usage().await;
+        }
+        let mut session_changed = false;
+        if let Some(slash) = app.pending_slash.take() {
+            let previous_session_id = app.current_session_id.clone();
+            app.handle_slash_command(&slash).await;
+            app.transcript_dirty = true;
+            app.refresh_cached_state().await;
+            if app.current_session_id != previous_session_id {
+                session_changed = true;
+            }
+            app.sidebar_dirty = true;
+        }
+        if let Some(action) = app.pending_action.take() {
+            let previous_session_id = app.current_session_id.clone();
+            app.run_sidebar_action(action).await;
+            app.refresh_cached_state().await;
+            if app.current_session_id != previous_session_id {
+                session_changed = true;
+            }
+            app.sidebar_dirty = true;
+        }
+        if session_changed {
+            discard_queued_session_events(&mut rx, &mut app);
+            app.context_dirty = false;
+        }
+        if app.sidebar_dirty {
+            app.refresh_sidebar().await;
+        }
+        let now = std::time::Instant::now();
+        if app.dirty && now >= next_render {
+            let mut out = String::new();
+            app.render(&mut out);
+            if !out.is_empty() {
+                let mut stdout = std::io::stdout();
+                let _ = stdout.write_all(out.as_bytes());
+                let _ = stdout.flush();
+            }
+            app.dirty = false;
+            next_render = std::time::Instant::now() + frame_interval;
+            if terminal_size() != app.last_size {
+                app.dirty = true;
+            }
+        }
+        if terminal_size() != app.last_size {
+            app.dirty = true;
+        }
+        if disconnected {
+            break;
+        }
+        let mut wait = if app.dirty {
+            next_render.saturating_duration_since(std::time::Instant::now())
+        } else if app.streaming {
+            std::time::Duration::from_millis(80)
+        } else {
+            std::time::Duration::from_millis(250)
+        };
+        if let Some(until) = app.copied_notice_until {
+            let now = std::time::Instant::now();
+            if now >= until {
+                app.copied_notice_until = None;
+                app.dirty = true;
+                wait = std::time::Duration::from_millis(1);
+            } else {
+                wait = wait.min(until.saturating_duration_since(now));
+            }
+        }
+        let wait = wait.max(std::time::Duration::from_millis(1));
+        match tokio::time::timeout(wait, rx.recv()).await {
+            Ok(Some(TuiMsg::Key(key))) => app.handle_key(key),
+            Ok(Some(TuiMsg::Event(event))) => app.handle_event(event),
+            Ok(None) => break,
+            Err(_) => {
+                if app.streaming && !app.dirty {
+                    app.spinner_frame = app.spinner_frame.wrapping_add(1);
+                    app.dirty = true;
+                }
+                if terminal_size() != app.last_size {
+                    app.dirty = true;
+                }
+            }
+        }
+    }
+    // Embedded sessions cancel active work on exit; shared serve sessions keep
+    // running in the background so other clients/reconnecting TUIs are unaffected.
+    if app.streaming && !backend.is_remote() {
+        let backend = backend.clone();
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(500), async move {
+            let _ = backend.request("abort", Value::Null).await;
+        })
+        .await;
+    }
+    drop(guard);
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_transcript_expanded_tools(
+        entries: &[Entry],
+        width: usize,
+        global_expanded: bool,
+        overrides: &HashMap<usize, bool>,
+        active_streaming: bool,
+    ) -> BuiltTranscript {
+        let first = build_transcript_with_tool_overrides(
+            entries,
+            width,
+            global_expanded,
+            overrides,
+            &HashMap::new(),
+            active_streaming,
+        );
+        let mut tool_overrides = HashMap::new();
+        for key in first.tool_fold_lines.values() {
+            tool_overrides.insert(*key, true);
+        }
+        build_transcript_with_tool_overrides(
+            entries,
+            width,
+            global_expanded,
+            overrides,
+            &tool_overrides,
+            active_streaming,
+        )
+    }
+
+    #[test]
+    fn editor_multiline_and_paste() {
+        let mut ed = Editor::new();
+        ed.insert_str("line1\nline两");
+        assert_eq!(ed.row, 1);
+        assert_eq!(ed.col, 5);
+        assert_eq!(ed.text(), "line1\nline两");
+        ed.backspace();
+        assert_eq!(ed.text(), "line1\nline");
+        ed.home();
+        ed.delete();
+        assert_eq!(ed.text(), "line1\nine");
+        ed.move_up();
+        ed.end();
+        ed.newline();
+        assert_eq!(ed.lines.len(), 3);
+        let taken = ed.take();
+        assert!(taken.contains('\n'));
+        assert!(ed.is_empty());
+        assert_eq!(ed.history.len(), 1);
+    }
+
+    #[test]
+    fn row_diff_avoids_full_redraw() {
+        let mut prev = vec![String::new(); 4];
+        let frame1 = vec![
+            "header".to_string(),
+            "line".to_string(),
+            String::new(),
+            "footer".to_string(),
+        ];
+        let u1 = frame_row_updates(&mut prev, &frame1);
+        assert!(u1.contains("\x1b[1;1Hheader"));
+        assert!(u1.contains("\x1b[2;1Hline"));
+        assert!(u1.contains("\x1b[4;1Hfooter"));
+        assert!(!u1.contains("\x1b[2J"));
+        assert_eq!(prev, frame1);
+        // Identical frame produces no terminal writes.
+        assert!(frame_row_updates(&mut prev, &frame1).is_empty());
+        // Editing only the footer row updates only that row.
+        let mut frame2 = frame1.clone();
+        frame2[3] = "footer2".to_string();
+        let u2 = frame_row_updates(&mut prev, &frame2);
+        assert!(u2.contains("\x1b[4;1Hfooter2"));
+        assert!(!u2.contains("\x1b[1;1Hheader"));
+        assert_eq!(frame_row_updates(&mut prev, &frame2), "");
+    }
+
+    #[test]
+    fn editor_cursor_uses_display_width_for_cjk_ime() {
+        let chars: Vec<char> = "中文输入".chars().collect();
+        let (visible, cells) = editor_visible_slice(&chars, Some(4), 100);
+        assert_eq!(visible, "中文输入");
+        assert_eq!(cells, 8);
+        assert_eq!(3 + cells, 11);
+        let chars: Vec<char> = "中文zenme".chars().collect();
+        let (_, cells) = editor_visible_slice(&chars, Some(chars.len()), 100);
+        assert_eq!(cells, 4 + 5);
+        let chars: Vec<char> = "中文输入中文输入".chars().collect();
+        let (visible, cells) = editor_visible_slice(&chars, Some(chars.len()), 12);
+        assert!(display_width(&visible) <= 10);
+        assert!(3 + cells <= 12);
+        assert!(visible.ends_with('入'));
+        let (clipped, _) = editor_visible_slice(&chars, None, 8);
+        assert_eq!(clipped, "中文输");
+    }
+
+    #[test]
+    fn csi_parser_handles_arrows_wheel_and_mouse() {
+        assert!(matches!(parse_csi_sequence("A"), Some(Key::Up)));
+        assert!(matches!(parse_csi_sequence("B"), Some(Key::Down)));
+        assert!(matches!(parse_csi_sequence("Z"), Some(Key::ShiftTab)));
+        assert!(matches!(parse_csi_sequence("5~"), Some(Key::PageUp)));
+        assert!(matches!(
+            parse_csi_sequence("<64;10;5M"),
+            Some(Key::WheelUp { x: 10, y: 5 })
+        ));
+        assert!(matches!(
+            parse_csi_sequence("<65;10;5M"),
+            Some(Key::WheelDown { x: 10, y: 5 })
+        ));
+        // Modifier bits (Shift=4/Alt=8/Ctrl=16) still resolve to wheel directions.
+        assert!(matches!(
+            parse_csi_sequence("<68;10;5M"),
+            Some(Key::WheelUp { x: 10, y: 5 })
+        ));
+        // Left press/drag/release drive text selection (coordinates preserved).
+        assert!(matches!(
+            parse_csi_sequence("<0;10;5M"),
+            Some(Key::MouseDown { x: 10, y: 5 })
+        ));
+        assert!(matches!(
+            parse_csi_sequence("<0;10;5m"),
+            Some(Key::MouseUp { x: 10, y: 5 })
+        ));
+        assert!(matches!(
+            parse_csi_sequence("<32;12;5M"),
+            Some(Key::MouseDrag { x: 12, y: 5 })
+        ));
+        // Motion with modifiers still means left-button drag.
+        assert!(matches!(
+            parse_csi_sequence("<36;12;5M"),
+            Some(Key::MouseDrag { x: 12, y: 5 })
+        ));
+        assert!(parse_csi_sequence("1;2A").is_none());
+    }
+
+    #[test]
+    fn thinking_blocks_use_readable_style_without_extra_gaps() {
+        let entry = Entry::Assistant {
+            blocks: vec![ContentBlock::thinking("first line\nsecond line")],
+            stop_reason: StopReason::Stop,
+            error_message: None,
+            streaming: false,
+            tokens: 42,
+        };
+        let mut lines = Vec::new();
+        render_entry(&entry, 80, true, &mut lines);
+        let first = lines
+            .iter()
+            .position(|line| line.plain_text().contains("first line"))
+            .unwrap();
+        let second = lines
+            .iter()
+            .position(|line| line.plain_text().contains("second line"))
+            .unwrap();
+        assert_eq!(
+            second,
+            first + 1,
+            "thinking lines should not have blank gaps"
+        );
+        assert_eq!(lines[first].segments[0].1, MAGENTA);
+        assert!(!lines[first].segments[0].1.contains(DIM));
+        assert!(MAGENTA.contains("38;5;183"));
+    }
+
+    #[test]
+    fn inline_markdown_renders_bold_code_links_lists_and_code_blocks() {
+        let lines = render_markdown_lines(
+            "# Title\n- **bold** and `code`\n[OpenAI](https://openai.com)\n1. numbered",
+            80,
+            GREEN,
+        );
+        let all: String = lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(all.contains("Title"));
+        assert!(!all.contains('#'));
+        assert!(all.contains("• bold and code"));
+        assert!(!all.contains("**"));
+        assert!(!all.contains('`'));
+        assert!(all.contains("OpenAI (https://openai.com)"));
+        assert!(all.contains("1. numbered"));
+        let bold_line = lines
+            .iter()
+            .find(|l| l.plain_text().contains("bold"))
+            .unwrap();
+        assert!(
+            bold_line
+                .segments
+                .iter()
+                .any(|(t, s)| t.contains("bold") && s.contains(BOLD))
+        );
+        assert!(
+            bold_line
+                .segments
+                .iter()
+                .any(|(t, s)| t.contains("code") && s.contains(CYAN))
+        );
+
+        let code = render_markdown_lines("```rust\nlet x = **1**;\n```", 80, GREEN);
+        let text: String = code
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("let x = **1**;"));
+    }
+
+    #[test]
+    fn collapsed_process_shows_summary_in_fixed_order() {
+        let entries = vec![
+            Entry::User {
+                text: "do work".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![
+                    ContentBlock::thinking("secret thought"),
+                    ContentBlock::tool_call(
+                        "c1",
+                        "write",
+                        serde_json::json!({"path": "./a.txt", "content": "x"}),
+                    ),
+                    ContentBlock::tool_call(
+                        "c2",
+                        "edit",
+                        serde_json::json!({"path": "a.txt", "edits": []}),
+                    ),
+                    ContentBlock::tool_call(
+                        "c3",
+                        "bash",
+                        serde_json::json!({"command": "echo hi"}),
+                    ),
+                    ContentBlock::tool_call("c4", "mcp__srv__echo", serde_json::json!({})),
+                    ContentBlock::tool_call("c5", "read", serde_json::json!({"path": "a.txt"})),
+                ],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 100,
+            },
+            Entry::Tool {
+                id: "c1".into(),
+                name: "write".into(),
+                args: serde_json::json!({"path": "a.txt"}),
+                status: "done".into(),
+                output: "tool output secret".into(),
+                duration_ms: Some(1),
+            },
+            Entry::ToolResult {
+                tool_call_id: String::new(),
+                name: "write".into(),
+                content: "tool result secret".into(),
+                is_error: false,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::text("Final **answer**")],
+                stop_reason: StopReason::Stop,
+                error_message: None,
+                streaming: false,
+                tokens: 50,
+            },
+        ];
+        let collapsed_built = build_transcript(&entries, 200, false, &HashMap::new(), false);
+        let collapsed = collapsed_built.lines;
+        let all: String = collapsed
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(all.contains("Final answer"));
+        assert!(!all.contains("secret thought"));
+        assert!(!all.contains("tool output secret"));
+        assert!(!all.contains("tool result secret"));
+        let summary = collapsed
+            .iter()
+            .map(|l| l.plain_text())
+            .find(|t| t.contains("1 file modified"))
+            .expect("summary line");
+        assert!(summary.contains("▸"));
+        let parts = [
+            "✎ 1 file modified",
+            "⌘ 1 command",
+            "◎ 1 MCP request",
+            "⚙ 1 other tool",
+            "◌ 1 thinking block",
+            "∑ 150 tokens",
+        ];
+        let mut last = 0usize;
+        for part in parts {
+            let pos = summary
+                .find(part)
+                .unwrap_or_else(|| panic!("missing {part} in {summary}"));
+            assert!(pos >= last, "summary order wrong for {part}: {summary}");
+            last = pos;
+        }
+        assert!(summary.ends_with("∑ 150 tokens"));
+
+        let expanded_built = build_transcript(&entries, 200, true, &HashMap::new(), false);
+        let expanded = expanded_built.lines;
+        let all_expanded: String = expanded
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(all_expanded.contains("secret thought"));
+        assert!(all_expanded.contains("tool output secret"));
+        assert!(all_expanded.contains("▾"));
+        assert!(all_expanded.contains("∑ 150 tokens"));
+    }
+
+    #[test]
+    fn markdown_tables_render_with_aligned_boxes_and_fit_width() {
+        let md = "| # | 项目 | 任务 |\n|---|:---|---:|\n| 1 | SD-WAN | 测试 **粗体** |\n| 2 | NISG9000 | `code` |";
+        let lines = render_markdown_lines(md, 80, GREEN);
+        let texts: Vec<String> = lines.iter().map(|l| l.plain_text()).collect();
+        let all = texts.join("\n");
+        assert!(all.contains("┌"));
+        assert!(all.contains("├"));
+        assert!(all.contains("└"));
+        assert!(all.contains("SD-WAN"));
+        assert!(all.contains("粗体"));
+        assert!(all.contains("code"));
+        assert!(!all.contains("|---|"));
+        assert!(!all.contains("**"));
+        assert!(display_width(texts.first().unwrap()) <= 80);
+        // All table rows have the same display width (CJK cells included).
+        let table_widths: Vec<usize> = texts
+            .iter()
+            .filter(|t| t.contains('│') || t.contains('┌') || t.contains('└') || t.contains('├'))
+            .map(|t| display_width(t))
+            .collect();
+        assert!(table_widths.len() >= 5);
+        assert!(table_widths.iter().all(|w| *w == table_widths[0]));
+        // Header row is bold.
+        assert!(lines.iter().any(|l| {
+            l.segments
+                .iter()
+                .any(|(t, s)| t.contains("项目") && s.contains(BOLD))
+        }));
+        // Right-aligned column pads numbers to the right.
+        let body_row = lines
+            .iter()
+            .find(|l| l.plain_text().contains("SD-WAN"))
+            .unwrap()
+            .plain_text();
+        assert!(body_row.contains("1 │"));
+    }
+
+    #[test]
+    fn modified_file_count_ignores_partial_and_failed_calls_and_dedupes_paths() {
+        let partial = vec![
+            Entry::User {
+                text: "改文件".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::tool_call(
+                    "w1",
+                    "write",
+                    Value::String("{\"path\":\"a.tx".into()),
+                )],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: true,
+                tokens: 0,
+            },
+        ];
+        let built = build_transcript_with_tool_overrides(
+            &partial,
+            100,
+            false,
+            &HashMap::new(),
+            &HashMap::new(),
+            true,
+        );
+        let text: String = built
+            .lines
+            .iter()
+            .map(|line| line.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("0 files modified"), "{text}");
+        assert!(!text.contains("1 file modified"), "{text}");
+        assert!(!text.contains("unknown"), "{text}");
+
+        let entries = vec![
+            Entry::User {
+                text: "改多个".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![
+                    ContentBlock::tool_call("c1", "write", json!({"path": "./a.txt"})),
+                    ContentBlock::tool_call("c2", "edit", json!({"path": "a.txt"})),
+                    ContentBlock::tool_call("c3", "edit", json!({"path": "bad.txt"})),
+                    ContentBlock::tool_call("c4", "edit", json!({"path": "b.txt"})),
+                    ContentBlock::tool_call("c5", "edit", json!({"path": "c.txt"})),
+                ],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 10,
+            },
+            Entry::Tool {
+                id: "c1".into(),
+                name: "write".into(),
+                args: json!({"path": "./a.txt"}),
+                status: "done".into(),
+                output: "ok".into(),
+                duration_ms: Some(1),
+            },
+            Entry::Tool {
+                id: "c2".into(),
+                name: "edit".into(),
+                args: Value::String("{\"path\":\"a.txt\"}".into()),
+                status: "done".into(),
+                output: "ok".into(),
+                duration_ms: Some(1),
+            },
+            Entry::Tool {
+                id: "c3".into(),
+                name: "edit".into(),
+                args: json!({"path": "bad.txt"}),
+                status: "error".into(),
+                output: "failed".into(),
+                duration_ms: Some(1),
+            },
+            Entry::ToolResult {
+                tool_call_id: "c4".into(),
+                name: "edit".into(),
+                content: "ok".into(),
+                is_error: false,
+            },
+            Entry::ToolResult {
+                tool_call_id: "c5".into(),
+                name: "edit".into(),
+                content: "failed".into(),
+                is_error: true,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::text("完成")],
+                stop_reason: StopReason::Stop,
+                error_message: None,
+                streaming: false,
+                tokens: 5,
+            },
+        ];
+        let built = build_transcript(&entries, 120, false, &HashMap::new(), false);
+        let text: String = built
+            .lines
+            .iter()
+            .map(|line| line.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("✎ 2 files modified"), "{text}");
+        assert!(!text.contains("3 files modified"), "{text}");
+        assert!(!text.contains("unknown"), "{text}");
+    }
+
+    #[test]
+    fn phases_are_separate_folds_with_text_below_each_fold() {
+        let call1 = ContentBlock::tool_call(
+            "mcp1",
+            "mcp__srv__echo",
+            serde_json::json!({"message": "one"}),
+        );
+        let call2 =
+            ContentBlock::tool_call("bash1", "bash", serde_json::json!({"command": "echo hi"}));
+        let entries = vec![
+            Entry::User {
+                text: "go".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::thinking("think one"), call1],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 10,
+            },
+            Entry::Tool {
+                id: "mcp1".into(),
+                name: "mcp__srv__echo".into(),
+                args: serde_json::json!({"message": "one"}),
+                status: "done".into(),
+                output: "mcp output one".into(),
+                duration_ms: Some(1),
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::text("First user text")],
+                stop_reason: StopReason::Stop,
+                error_message: None,
+                streaming: false,
+                tokens: 5,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::thinking("think two"), call2],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 7,
+            },
+            Entry::Tool {
+                id: "bash1".into(),
+                name: "bash".into(),
+                args: serde_json::json!({"command": "echo hi"}),
+                status: "done".into(),
+                output: "hi".into(),
+                duration_ms: Some(1),
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::text("Second user text")],
+                stop_reason: StopReason::Stop,
+                error_message: None,
+                streaming: false,
+                tokens: 8,
+            },
+        ];
+        let built = build_transcript(&entries, 120, false, &HashMap::new(), false);
+        let collapsed: Vec<String> = built.lines.iter().map(|l| l.plain_text()).collect();
+        let all = collapsed.join("\n");
+        let p1 = collapsed
+            .iter()
+            .position(|t| t.contains("1 MCP request") && t.contains("15 tokens"))
+            .unwrap();
+        let first_text = collapsed
+            .iter()
+            .position(|t| t.contains("First user text"))
+            .unwrap();
+        let p2 = collapsed
+            .iter()
+            .position(|t| t.contains("1 command") && t.contains("15 tokens"))
+            .unwrap();
+        let second_text = collapsed
+            .iter()
+            .position(|t| t.contains("Second user text"))
+            .unwrap();
+        assert!(
+            p1 < first_text && first_text < p2 && p2 < second_text,
+            "{collapsed:?}"
+        );
+        // No overlapping stats: block 1 has MCP, block 2 has bash.
+        assert!(!collapsed[p1].contains("1 command"));
+        assert!(!collapsed[p2].contains("1 MCP request"));
+        assert!(!all.contains("think one"));
+        assert!(!all.contains("mcp output one"));
+        assert!(!all.contains("think two"));
+        // Both summary rows are mapped to distinct fold blocks and clickable.
+        assert_eq!(built.fold_lines.get(&p1), Some(&0));
+        assert_eq!(built.fold_lines.get(&p2), Some(&1));
+        assert_eq!(built.fold_lines.len(), 2);
+
+        // Expanding only block 0 shows its private details, block 1 stays collapsed.
+        let mut overrides = HashMap::new();
+        overrides.insert(0usize, true);
+        let built_one = build_transcript_expanded_tools(&entries, 120, false, &overrides, false);
+        let one_text = built_one
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(one_text.contains("think one"));
+        assert!(one_text.contains("mcp output one"));
+        assert!(!one_text.contains("think two"));
+        assert!(!one_text.contains("echo hi"));
+        assert!(one_text.contains("▾"));
+        assert!(one_text.contains("▸"));
+
+        // Global expanded with per-block override collapses only block 1.
+        let mut overrides = HashMap::new();
+        overrides.insert(1usize, false);
+        let built_two = build_transcript_expanded_tools(&entries, 120, true, &overrides, false);
+        let two_text = built_two
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(two_text.contains("think one"));
+        assert!(!two_text.contains("think two"));
+        assert!(!two_text.contains("echo hi"));
+        assert!(two_text.contains("mcp output one"));
+    }
+
+    #[test]
+    fn collapsed_streaming_fold_does_not_show_bare_ellipsis_line() {
+        let entries = vec![
+            Entry::User {
+                text: "hi".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::thinking("thinking...")],
+                stop_reason: StopReason::Pending,
+                error_message: None,
+                streaming: true,
+                tokens: 0,
+            },
+        ];
+        let built = build_transcript(&entries, 100, false, &HashMap::new(), false);
+        let text = built
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("0 files modified"));
+        assert!(!text.lines().any(|l| l.trim() == "…"));
+        assert!(text.contains("◌ Thinking…"));
+        let expanded = build_transcript(&entries, 100, true, &HashMap::new(), false);
+        let expanded_text = expanded
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(expanded_text.contains("◌ Thinking…"));
+    }
+
+    #[test]
+    fn footer_stays_stable_after_block_actions() {
+        let idle = footer_text(false);
+        let streaming = footer_text(true);
+        assert!(idle.contains("Enter send"));
+        assert!(idle.contains("Ctrl+O details"));
+        assert!(idle.contains("Ctrl+Q quit"));
+        assert!(streaming.contains("Enter send"));
+        assert!(streaming.contains("Ctrl+C abort"));
+        assert!(!idle.contains("Fold block"));
+        assert!(!streaming.contains("Fold block"));
+        assert!(!idle.contains("Session renamed"));
+    }
+
+    #[test]
+    fn blank_lines_pad_fold_thinking_text_and_generated_marker() {
+        let entries = vec![
+            Entry::User {
+                text: "question".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![
+                    ContentBlock::thinking("purple thought"),
+                    ContentBlock::text("answer body"),
+                ],
+                stop_reason: StopReason::Pending,
+                error_message: None,
+                streaming: true,
+                tokens: 12,
+            },
+        ];
+        let collapsed = build_transcript(&entries, 120, false, &HashMap::new(), false).lines;
+        let c: Vec<String> = collapsed.iter().map(|l| l.plain_text()).collect();
+        let sum = c
+            .iter()
+            .position(|t| t.contains("1 thinking block"))
+            .unwrap();
+        let ans = c.iter().position(|t| t.contains("answer body")).unwrap();
+        let status = c
+            .iter()
+            .position(|t| t.contains("Generating response"))
+            .unwrap();
+        assert!(
+            c[sum + 1].trim().is_empty(),
+            "blank after fold block: {c:?}"
+        );
+        assert!(ans > sum + 1);
+        assert!(
+            c[status - 1].trim().is_empty(),
+            "blank before generating status: {c:?}"
+        );
+        assert!(c[status + 1].trim().is_empty(), "blank after phase: {c:?}");
+
+        let mut overrides = HashMap::new();
+        overrides.insert(0usize, true);
+        let expanded = build_transcript(&entries, 120, false, &overrides, false).lines;
+        let e: Vec<String> = expanded.iter().map(|l| l.plain_text()).collect();
+        let sum = e
+            .iter()
+            .position(|t| t.contains("1 thinking block"))
+            .unwrap();
+        let think = e.iter().position(|t| t.contains("purple thought")).unwrap();
+        let ans = e.iter().position(|t| t.contains("answer body")).unwrap();
+        assert!(
+            e[think - 1].trim().is_empty(),
+            "blank before thinking: {e:?}"
+        );
+        assert!(
+            e[think + 1].trim().is_empty(),
+            "blank after thinking: {e:?}"
+        );
+        assert!(e[sum + 1].trim().is_empty());
+        assert!(ans > think + 1);
+    }
+
+    #[test]
+    fn waiting_for_model_placeholder_at_submit_and_empty_stream() {
+        let user_entry = vec![Entry::User {
+            text: "hello".into(),
+            image_count: 0,
+        }];
+        let waiting = build_transcript(&user_entry, 100, false, &HashMap::new(), true);
+        let waiting_text: String = waiting
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(waiting_text.contains("⏳ Waiting for model…"));
+        assert!(waiting_text.contains("> hello"));
+        // Not shown when idle (e.g. old historical session ending with a user message).
+        let idle = build_transcript(&user_entry, 100, false, &HashMap::new(), false);
+        let idle_text: String = idle
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!idle_text.contains("Waiting for model"));
+
+        // Empty streaming assistant message (HTTP response arrived, no token yet).
+        let entries = vec![
+            Entry::User {
+                text: "hello".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![],
+                stop_reason: StopReason::Pending,
+                error_message: None,
+                streaming: true,
+                tokens: 0,
+            },
+        ];
+        let built = build_transcript(&entries, 100, false, &HashMap::new(), true);
+        let text: String = built
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(text.matches("⏳ Waiting for model…").count(), 1, "{text:?}");
+        assert!(!text.contains("Generating response"));
+        // Once content starts streaming the placeholder switches to the specific stage.
+        let entries2 = vec![
+            Entry::User {
+                text: "hello".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::thinking("hmm")],
+                stop_reason: StopReason::Pending,
+                error_message: None,
+                streaming: true,
+                tokens: 0,
+            },
+        ];
+        let built2 = build_transcript(&entries2, 100, false, &HashMap::new(), true);
+        let text2: String = built2
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text2.contains("◌ Thinking…"));
+        assert!(!text2.contains("Waiting for model"));
+    }
+
+    #[test]
+    fn expanded_details_follow_timeline_order_across_thinking_and_tools() {
+        let entries = vec![
+            Entry::User {
+                text: "go".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![
+                    ContentBlock::thinking("first thought"),
+                    ContentBlock::tool_call(
+                        "c1",
+                        "bash",
+                        serde_json::json!({"command": "echo one"}),
+                    ),
+                ],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 10,
+            },
+            Entry::Tool {
+                id: "c1".into(),
+                name: "bash".into(),
+                args: serde_json::json!({"command": "echo one"}),
+                status: "done".into(),
+                output: "one".into(),
+                duration_ms: Some(1),
+            },
+            Entry::Assistant {
+                blocks: vec![
+                    ContentBlock::thinking("second thought"),
+                    ContentBlock::tool_call("c2", "mcp__srv__call", serde_json::json!({})),
+                ],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 10,
+            },
+            Entry::Tool {
+                id: "c2".into(),
+                name: "mcp__srv__call".into(),
+                args: serde_json::json!({}),
+                status: "done".into(),
+                output: "two".into(),
+                duration_ms: Some(1),
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::text("final answer")],
+                stop_reason: StopReason::Stop,
+                error_message: None,
+                streaming: false,
+                tokens: 10,
+            },
+        ];
+        let built = build_transcript(&entries, 160, true, &HashMap::new(), false);
+        let lines: Vec<String> = built.lines.iter().map(|l| l.plain_text()).collect();
+        let find = |needle: &str| {
+            lines
+                .iter()
+                .position(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("missing {needle} in {lines:?}"))
+        };
+        let p_thinking1 = find("first thought");
+        let p_exec1 = find("echo one");
+        let p_thinking2 = find("second thought");
+        let p_exec2 = find("mcp__srv__call");
+        let p_text = find("final answer");
+        assert!(p_thinking1 < p_exec1, "{lines:?}");
+        assert!(p_exec1 < p_thinking2, "{lines:?}");
+        assert!(p_thinking2 < p_exec2, "{lines:?}");
+        assert!(p_exec2 < p_text, "{lines:?}");
+    }
+
+    #[test]
+    fn historical_parallel_tool_calls_pair_with_results_by_tool_call_id() {
+        let entries = vec![
+            Entry::User {
+                text: "go".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![
+                    ContentBlock::tool_call(
+                        "id1",
+                        "mcp__gateway__call_tool",
+                        serde_json::json!({"tag": "CALL_ONE"}),
+                    ),
+                    ContentBlock::tool_call(
+                        "id2",
+                        "mcp__gateway__call_tool",
+                        serde_json::json!({"tag": "CALL_TWO"}),
+                    ),
+                    ContentBlock::tool_call(
+                        "id3",
+                        "mcp__gateway__call_tool",
+                        serde_json::json!({"tag": "CALL_THREE"}),
+                    ),
+                ],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 20,
+            },
+            Entry::ToolResult {
+                tool_call_id: "id1".into(),
+                name: "mcp__gateway__call_tool".into(),
+                content: "ONE_RESULT".into(),
+                is_error: false,
+            },
+            Entry::ToolResult {
+                tool_call_id: "id2".into(),
+                name: "mcp__gateway__call_tool".into(),
+                content: "TWO_RESULT".into(),
+                is_error: false,
+            },
+            Entry::ToolResult {
+                tool_call_id: "id3".into(),
+                name: "mcp__gateway__call_tool".into(),
+                content: "THREE_RESULT".into(),
+                is_error: false,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::text("final answer")],
+                stop_reason: StopReason::Stop,
+                error_message: None,
+                streaming: false,
+                tokens: 10,
+            },
+        ];
+        let built = build_transcript_expanded_tools(&entries, 140, true, &HashMap::new(), false);
+        let lines: Vec<String> = built.lines.iter().map(|l| l.plain_text()).collect();
+        let find = |needle: &str| {
+            lines
+                .iter()
+                .position(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("missing {needle} in {lines:?}"))
+        };
+        let order = [
+            find("CALL_ONE"),
+            find("ONE_RESULT"),
+            find("CALL_TWO"),
+            find("TWO_RESULT"),
+            find("CALL_THREE"),
+            find("THREE_RESULT"),
+            find("final answer"),
+        ];
+        for pair in order.windows(2) {
+            assert!(pair[0] < pair[1], "out of order: {lines:?}");
+        }
+        // Each historical call is shown once, immediately paired with its result.
+        let call_lines = lines
+            .iter()
+            .filter(|l| l.contains("mcp__gateway__call_tool(") && l.contains("[called]"))
+            .count();
+        assert_eq!(call_lines, 3, "{lines:?}");
+        assert_eq!(lines.iter().filter(|l| l.contains("[called]")).count(), 3);
+        let paired_result_order = lines.iter().filter(|l| l.contains("result:")).count();
+        assert_eq!(paired_result_order, 3, "{lines:?}");
+    }
+
+    #[test]
+    fn expanded_long_fold_pins_summary_and_keeps_top_padding() {
+        let output = (0..40)
+            .map(|i| format!("output line {i:02}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let entries = vec![
+            Entry::User {
+                text: "go".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![
+                    ContentBlock::thinking("sticky thought"),
+                    ContentBlock::tool_call("c1", "bash", serde_json::json!({"command": "seq"})),
+                ],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 10,
+            },
+            Entry::Tool {
+                id: "c1".into(),
+                name: "bash".into(),
+                args: serde_json::json!({"command": "seq"}),
+                status: "done".into(),
+                output,
+                duration_ms: Some(2),
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::text("all done")],
+                stop_reason: StopReason::Stop,
+                error_message: None,
+                streaming: false,
+                tokens: 5,
+            },
+        ];
+        let built = build_transcript_expanded_tools(&entries, 80, true, &HashMap::new(), false);
+        assert_eq!(built.fold_blocks.len(), 1);
+        assert!(built.fold_blocks[0].expanded);
+        assert!(built.lines.len() > 40);
+        let transcript_h = 10;
+        // At the bottom of a long expanded phase, the summary is above the viewport.
+        let (view_start, view_end, sticky) =
+            layout_viewport(built.lines.len(), &built.fold_blocks, transcript_h, 0);
+        let sticky = sticky.expect("long expanded fold should pin its summary");
+        assert_eq!(sticky.block_id, 0);
+        assert!(sticky.summary_len >= 1);
+        // One blank padding row plus the summary rows are reserved above the content.
+        let reserved = 1 + sticky.summary_len;
+        assert_eq!(view_end - view_start, transcript_h - reserved);
+        assert!(view_start > built.fold_blocks[0].summary_start + built.fold_blocks[0].summary_len);
+        // Scrolled to the top, the original summary is visible, so no pin needed.
+        let (top_start, _, top_sticky) = layout_viewport(
+            built.lines.len(),
+            &built.fold_blocks,
+            transcript_h,
+            built.lines.len(),
+        );
+        assert_eq!(top_start, 0);
+        assert!(top_sticky.is_none());
+        // Collapsed folds never pin.
+        let collapsed = build_transcript(&entries, 80, false, &HashMap::new(), false);
+        let (_, _, collapsed_sticky) = layout_viewport(
+            collapsed.lines.len(),
+            &collapsed.fold_blocks,
+            transcript_h,
+            0,
+        );
+        assert!(collapsed_sticky.is_none());
+    }
+
+    #[test]
+    fn tool_output_block_is_indented_below_call_with_bar_prefix() {
+        let entries = vec![
+            Entry::User {
+                text: "go".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![
+                    ContentBlock::thinking("think first"),
+                    ContentBlock::tool_call("c1", "bash", serde_json::json!({"command": "ls"})),
+                ],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 10,
+            },
+            Entry::Tool {
+                id: "c1".into(),
+                name: "bash".into(),
+                args: serde_json::json!({"command": "ls"}),
+                status: "done".into(),
+                output: "out line".into(),
+                duration_ms: Some(1),
+            },
+            Entry::Assistant {
+                blocks: vec![
+                    ContentBlock::thinking("think second"),
+                    ContentBlock::tool_call("c2", "mcp__srv__call", serde_json::json!({})),
+                ],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 10,
+            },
+            Entry::Tool {
+                id: "c2".into(),
+                name: "mcp__srv__call".into(),
+                args: serde_json::json!({}),
+                status: "done".into(),
+                output: "mcp out".into(),
+                duration_ms: Some(1),
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::text("done")],
+                stop_reason: StopReason::Stop,
+                error_message: None,
+                streaming: false,
+                tokens: 5,
+            },
+        ];
+        let built = build_transcript_expanded_tools(&entries, 100, true, &HashMap::new(), false);
+        let lines: Vec<String> = built.lines.iter().map(|l| l.plain_text()).collect();
+        let find = |needle: &str| {
+            lines
+                .iter()
+                .find(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("missing {needle} in {lines:?}"))
+        };
+        // All process icons sit at column 2 (two leading spaces).
+        assert!(find("think first").starts_with("  ◌ think first"));
+        let bash_line = find("bash(");
+        assert!(
+            bash_line.starts_with("  ▾ ✓ bash("),
+            "{bash_line:?}\n{lines:?}"
+        );
+        let mcp_line_summary = find("mcp__srv__call(");
+        assert!(
+            mcp_line_summary.starts_with("  ▾ ✓ mcp__srv__call("),
+            "{mcp_line_summary:?}\n{lines:?}"
+        );
+        // Output block is indented one level under the call: bar at column 4
+        // (under the tool name) and content at column 8, deeper than thinking text.
+        let out_line = find("out line");
+        assert!(out_line.starts_with("    │   out line"), "{out_line:?}");
+        let mcp_line = find("mcp out");
+        assert!(mcp_line.starts_with("    │   mcp out"), "{mcp_line:?}");
+        // Historical ToolResult titles use the same icon column and body indentation.
+        let result_entry = Entry::ToolResult {
+            tool_call_id: String::new(),
+            name: "mcp__srv__call".into(),
+            content: "history result".into(),
+            is_error: false,
+        };
+        let mut result_lines = Vec::new();
+        render_entry(&result_entry, 100, true, &mut result_lines);
+        let result_text: Vec<String> = result_lines.iter().map(|l| l.plain_text()).collect();
+        assert!(
+            result_text
+                .iter()
+                .any(|l| l.starts_with("    ↳ mcp__srv__call result:")),
+            "{result_text:?}"
+        );
+        assert!(
+            result_text
+                .iter()
+                .any(|l| l.starts_with("    │   history result")),
+            "{result_text:?}"
+        );
+    }
+
+    #[test]
+    fn expanded_tool_and_mcp_calls_and_results_wrap_without_truncation() {
+        let long_arg = format!("echo {}ARG_END", "a".repeat(90));
+        let long_output = format!("OUT_START {} OUT_END", "b".repeat(110));
+        let mcp_name = "mcp__very_long_server__very_long_tool_name";
+        let long_mcp_output = format!("MCP_OUT_START {} MCP_OUT_END", "d".repeat(110));
+        let entries = vec![
+            Entry::User {
+                text: "go".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::tool_call(
+                    "c1",
+                    "bash",
+                    serde_json::json!({"command": long_arg}),
+                )],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 10,
+            },
+            Entry::Tool {
+                id: "c1".into(),
+                name: "bash".into(),
+                args: serde_json::json!({"command": long_arg}),
+                status: "done".into(),
+                output: long_output.clone(),
+                duration_ms: Some(1),
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::tool_call(
+                    "c2",
+                    mcp_name,
+                    serde_json::json!({"query": format!("{}MCP_END", "c".repeat(90))}),
+                )],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 10,
+            },
+            Entry::Tool {
+                id: "c2".into(),
+                name: mcp_name.into(),
+                args: serde_json::json!({"query": format!("{}MCP_END", "c".repeat(90))}),
+                status: "done".into(),
+                output: long_mcp_output.clone(),
+                duration_ms: Some(1),
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::text("done")],
+                stop_reason: StopReason::Stop,
+                error_message: None,
+                streaming: false,
+                tokens: 5,
+            },
+        ];
+        let width = 56;
+        let built = build_transcript_expanded_tools(&entries, width, true, &HashMap::new(), false);
+        for line in &built.lines {
+            let text = line.plain_text();
+            assert!(
+                display_width(&text) <= width,
+                "line overflows width {width}: {text:?}"
+            );
+        }
+        let joined: String = built.lines.iter().map(|l| l.plain_text()).collect();
+        let normalized: String = built
+            .lines
+            .iter()
+            .map(|l| {
+                let text = l.plain_text();
+                let trimmed = text.trim_start();
+                trimmed.strip_prefix("│ ").unwrap_or(trimmed).to_string()
+            })
+            .collect();
+        assert!(normalized.contains("ARG_END"), "{normalized}");
+        assert!(normalized.contains("OUT_START"), "{normalized}");
+        assert!(normalized.contains("OUT_END"), "{normalized}");
+        assert!(normalized.contains("MCP_END"), "{normalized}");
+        assert!(normalized.contains("MCP_OUT_START"), "{normalized}");
+        assert!(normalized.contains("MCP_OUT_END"), "{normalized}");
+        let non_summary: String = built
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .filter(|l| !l.contains("▸") && !l.contains("▾"))
+            .collect();
+        assert!(
+            !non_summary.contains('…'),
+            "expanded content should wrap, not truncate: {non_summary}"
+        );
+        let output_rows = built
+            .lines
+            .iter()
+            .filter(|l| l.plain_text().contains("│ "))
+            .count();
+        assert!(
+            output_rows > 4,
+            "long outputs should span multiple wrapped rows, got {output_rows}: {joined}"
+        );
+
+        // ToolResult history entries also wrap long MCP results.
+        let result_entry = Entry::ToolResult {
+            tool_call_id: String::new(),
+            name: mcp_name.into(),
+            content: format!("RESULT_START {} RESULT_END", "中文结果".repeat(30)),
+            is_error: false,
+        };
+        let mut result_lines = Vec::new();
+        render_entry(&result_entry, width, true, &mut result_lines);
+        for line in &result_lines {
+            let text = line.plain_text();
+            assert!(display_width(&text) <= width, "result overflows: {text:?}");
+        }
+        let result_joined: String = result_lines
+            .iter()
+            .map(|l| l.plain_text().trim_start().to_string())
+            .collect();
+        assert!(result_joined.contains("RESULT_START"), "{result_joined:?}");
+        assert!(result_joined.contains("RESULT_END"), "{result_joined:?}");
+        assert!(!result_joined.contains('…'));
+        assert!(!result_joined.contains('…'));
+        assert!(result_lines.len() > 3);
+    }
+
+    #[test]
+    fn markdown_wrap_and_tool_result_text() {
+        let text = "# Heading\n\n- item\n```\ncode line\n```";
+        let rendered = render_markdown_lines(text, 30, "");
+        assert!(rendered.iter().any(|line| {
+            line.plain_text().contains("Heading")
+                && line.segments.iter().any(|(_, style)| style.contains(BOLD))
+        }));
+        assert!(
+            rendered
+                .iter()
+                .any(|line| line.plain_text().contains("│ code line"))
+        );
+        let wrapped = wrap_text("你好世界abcdef", 8);
+        assert_eq!(wrapped, vec!["你好世界", "abcdef"]);
+        assert_eq!(display_width("中文输入"), 8);
+        assert_eq!(clip_display("中文输入abc", 7), "中文输");
+        assert_eq!(truncate_chars("中文abc", 5), "中文…");
+        assert_eq!(
+            result_content_text(&serde_json::json!({"content":[{"type":"text","text":"hi"}]})),
+            "hi"
+        );
+        assert!(
+            result_content_text(&serde_json::json!({"structuredContent":{"a":1}}))
+                .contains("\"a\"")
+        );
+    }
+    #[test]
+    fn sidebar_layout_helpers() {
+        assert_eq!(sidebar_width_for(50), 0);
+        assert_eq!(sidebar_width_for(70), 20);
+        assert_eq!(sidebar_width_for(80), 24);
+        assert_eq!(sidebar_width_for(120), 28);
+        let viewport = build_transcript(&[], 40, false, &HashMap::new(), false);
+        assert!(viewport.lines.is_empty());
+    }
+
+    #[test]
+    fn layout_widths_caps_content_and_reserves_right_space() {
+        let (sidebar, main) = layout_widths(180);
+        assert_eq!(sidebar, 28);
+        assert_eq!(main, 119);
+        // Right region (including its border column) is capped at 32.
+        assert_eq!(180 - (sidebar + 1) - main, 32);
+
+        let (sidebar, main) = layout_widths(160);
+        assert_eq!(main, 99);
+        assert_eq!(160 - (sidebar + 1) - main, 32);
+
+        let (sidebar, main) = layout_widths(140);
+        assert_eq!(main, 79);
+        assert_eq!(140 - (sidebar + 1) - main, 32);
+
+        let (sidebar, main) = layout_widths(120);
+        assert_eq!(main, 64);
+        assert_eq!(120 - (sidebar + 1) - main, 27);
+
+        let (sidebar, main) = layout_widths(80);
+        assert_eq!(sidebar, 24);
+        assert_eq!(main, 54);
+        assert_eq!(80 - (sidebar + 1) - main, 1);
+
+        let (sidebar, main) = layout_widths(50);
+        assert_eq!(sidebar, 0);
+        assert_eq!(main, 49);
+        assert_eq!(50 - main, 1);
+    }
+    #[test]
+    fn attachment_loader_handles_images_text_and_binary() {
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-tui-attach-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = dir.join("pic.png");
+        std::fs::write(&img, [0x89u8, b'P', b'N', b'G', 0]).unwrap();
+        match load_attachment(&img).unwrap() {
+            LoadedAttachment::Image(image) => {
+                assert_eq!(image.name, "pic.png");
+                assert_eq!(image.mime_type, "image/png");
+                assert!(!image.data.is_empty());
+            }
+            _ => panic!("expected image attachment"),
+        }
+        let txt = dir.join("note.txt");
+        std::fs::write(&txt, "hello attachment\n").unwrap();
+        match load_attachment(&txt).unwrap() {
+            LoadedAttachment::Text(file) => {
+                assert_eq!(file.name, "note.txt");
+                assert_eq!(file.content, "hello attachment\n");
+                assert!(!file.truncated);
+            }
+            _ => panic!("expected text attachment"),
+        }
+        let bin = dir.join("data.bin");
+        std::fs::write(&bin, [0u8, 1, 2, 3]).unwrap();
+        assert!(load_attachment(&bin).is_err());
+        assert!(load_attachment(&dir).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn autocomplete_filters_commands_and_files() {
+        let commands = builtin_commands();
+        let matches = filter_command_items(&commands, "mod");
+        let names: Vec<&str> = matches.iter().map(|i| i.value.as_str()).collect();
+        assert!(names.contains(&"model"), "{names:?}");
+        assert!(names.contains(&"models"), "{names:?}");
+        assert_eq!(filter_command_items(&commands, "help")[0].value, "help");
+        let dirs = vec!["src".to_string(), "src/nested".to_string()];
+        let files = vec!["src/main.rs".to_string(), "README.md".to_string()];
+        let found = filter_file_items(&dirs, &files, "main", true);
+        assert_eq!(found[0].value, "src/main.rs");
+        let path_matches = filter_file_items(&dirs, &files, "src/", false);
+        assert!(
+            path_matches.iter().any(|i| i.value == "src/main.rs"),
+            "{:?}",
+            path_matches.iter().map(|i| &i.value).collect::<Vec<_>>()
+        );
+        let dir_matches = filter_file_items(&dirs, &files, "nested", true);
+        assert_eq!(dir_matches[0].value, "src/nested/");
+        assert!(dir_matches[0].is_dir);
+    }
+    #[test]
+    fn phase_status_icons_follow_activity() {
+        assert_eq!(
+            tool_activity_icon_label("bash", true),
+            ("⌘", "Executing command…")
+        );
+        assert_eq!(
+            tool_activity_icon_label("mcp__github__search", true),
+            ("◎", "Executing MCP request…")
+        );
+        assert_eq!(
+            tool_activity_icon_label("edit", false),
+            ("✎", "Calling file edit…")
+        );
+        assert_eq!(
+            tool_activity_icon_label("read", false),
+            ("⚙", "Calling tool…")
+        );
+    }
+    #[test]
+    fn command_and_mcp_outputs_fold_by_default_and_long_command_folds_with_output() {
+        let long_cmd = format!("echo start {} end-marker", "x".repeat(120));
+        let entries = vec![
+            Entry::User {
+                text: "run it".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![
+                    ContentBlock::tool_call("c1", "bash", json!({"command": long_cmd})),
+                    ContentBlock::tool_call("c2", "mcp__srv__search", json!({"query": "abc"})),
+                ],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 20,
+            },
+            Entry::Tool {
+                id: "c1".into(),
+                name: "bash".into(),
+                args: json!({"command": long_cmd}),
+                status: "done".into(),
+                output: "secret-command-output".into(),
+                duration_ms: Some(12),
+            },
+            Entry::ToolResult {
+                tool_call_id: "c1".into(),
+                name: "bash".into(),
+                content: "secret-command-output".into(),
+                is_error: false,
+            },
+            Entry::Tool {
+                id: "c2".into(),
+                name: "mcp__srv__search".into(),
+                args: json!({"query": "abc"}),
+                status: "done".into(),
+                output: "secret-mcp-output".into(),
+                duration_ms: Some(5),
+            },
+        ];
+        let built = build_transcript_with_tool_overrides(
+            &entries,
+            80,
+            true,
+            &HashMap::new(),
+            &HashMap::new(),
+            false,
+        );
+        let text: String = built
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("▸ ✓ bash("), "{text}");
+        assert!(text.contains("▸ ✓ mcp__srv__search("), "{text}");
+        assert!(text.contains("1 line output"), "{text}");
+        assert!(!text.contains("secret-command-output"), "{text}");
+        assert!(!text.contains("secret-mcp-output"), "{text}");
+        assert!(
+            !text.contains("end-marker"),
+            "long command should be folded: {text}"
+        );
+        let bash_key = built
+            .tool_fold_lines
+            .iter()
+            .find_map(|(line_idx, key)| {
+                built
+                    .lines
+                    .get(*line_idx)
+                    .filter(|line| line.plain_text().contains("bash"))
+                    .map(|_| *key)
+            })
+            .expect("bash fold line");
+        let mut overrides = HashMap::new();
+        overrides.insert(bash_key, true);
+        let expanded = build_transcript_with_tool_overrides(
+            &entries,
+            80,
+            true,
+            &HashMap::new(),
+            &overrides,
+            false,
+        );
+        let expanded_text: String = expanded
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            expanded_text.contains("secret-command-output"),
+            "{expanded_text}"
+        );
+        assert!(expanded_text.contains("end-marker"), "{expanded_text}");
+    }
+
+    #[test]
+    fn context_usage_formats_header_and_detail() {
+        let stats = json!({
+            "contextUsage": {"tokens": 12345, "contextWindow": 128000, "percent": 10.0}
+        });
+        let usage = ContextUsage::from_stats(&stats).unwrap();
+        assert_eq!(usage.header_label().as_deref(), Some("ctx 10% 12.3k/128k"));
+        let detail = usage.detail_text();
+        assert!(detail.contains("12.3k / 128k tokens (10%)"), "{detail}");
+        assert!(detail.contains("Remaining: ~115.7k tokens"), "{detail}");
+
+        let unknown_window = ContextUsage::from_stats(&json!({
+            "contextUsage": {"tokens": 900, "contextWindow": 0, "percent": 0.0}
+        }))
+        .unwrap();
+        assert_eq!(
+            unknown_window.header_label().as_deref(),
+            Some("ctx 900 tokens")
+        );
+        assert!(ContextUsage::from_stats(&json!({})).is_none());
+        assert_eq!(ContextUsage::default().header_label(), None);
+    }
+
+    #[test]
+    fn text_selection_extracts_plain_text_and_handles_cjk() {
+        let frame = vec![
+            "\x1b[7m  dipi 0.1.0 header\x1b[0m".to_string(),
+            "  \x1b[1m●\x1b[0m hello 世界 world   ".to_string(),
+            "  second line".to_string(),
+            "  footer".to_string(),
+        ];
+        let selection = TextSelection {
+            anchor: ScreenPos { row: 2, col: 5 },
+            focus: ScreenPos { row: 3, col: 13 },
+            finished: false,
+            min_col: 1,
+            max_col: 100,
+        };
+        let (start, end) = selection.normalized();
+        assert_eq!(start, ScreenPos { row: 2, col: 5 });
+        assert_eq!(end, ScreenPos { row: 3, col: 13 });
+        let text = extract_selected_text(&frame, &selection);
+        assert_eq!(text, "hello 世界 world\n  second line");
+        let reverse = TextSelection {
+            anchor: ScreenPos { row: 3, col: 13 },
+            focus: ScreenPos { row: 2, col: 5 },
+            finished: true,
+            min_col: 1,
+            max_col: 100,
+        };
+        assert_eq!(extract_selected_text(&frame, &reverse), text);
+        // Partial selection of a double-width CJK character includes it whole.
+        let cjk = TextSelection {
+            anchor: ScreenPos { row: 2, col: 11 },
+            focus: ScreenPos { row: 2, col: 11 },
+            finished: false,
+            min_col: 1,
+            max_col: 100,
+        };
+        assert_eq!(extract_selected_text(&frame, &cjk), "世");
+    }
+
+    #[test]
+    fn restored_live_phase_shows_summary_and_activity_status() {
+        let entries = vec![
+            Entry::User {
+                text: "run".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::tool_call(
+                    "c1",
+                    "bash",
+                    serde_json::json!({"command": "sleep 2"}),
+                )],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: true,
+                tokens: 0,
+            },
+        ];
+        let built = build_transcript_with_tool_overrides(
+            &entries,
+            100,
+            false,
+            &HashMap::new(),
+            &HashMap::new(),
+            true,
+        );
+        let text: String = built
+            .lines
+            .iter()
+            .map(|line| line.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("0 files modified"), "{text}");
+        assert!(text.contains("⌘ 1 command"), "{text}");
+        assert!(text.contains("Calling command…"), "{text}");
+
+        let mut with_running_tool = entries;
+        with_running_tool[1] = Entry::Assistant {
+            blocks: vec![ContentBlock::tool_call(
+                "c1",
+                "bash",
+                serde_json::json!({"command": "sleep 2"}),
+            )],
+            stop_reason: StopReason::ToolUse,
+            error_message: None,
+            streaming: false,
+            tokens: 17,
+        };
+        with_running_tool.push(Entry::Tool {
+            id: "c1".into(),
+            name: "bash".into(),
+            args: serde_json::json!({"command": "sleep 2"}),
+            status: "running".into(),
+            output: String::new(),
+            duration_ms: None,
+        });
+        let built = build_transcript_with_tool_overrides(
+            &with_running_tool,
+            100,
+            false,
+            &HashMap::new(),
+            &HashMap::new(),
+            true,
+        );
+        let text: String = built
+            .lines
+            .iter()
+            .map(|line| line.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("0 files modified"), "{text}");
+        assert!(text.contains("Executing command…"), "{text}");
+    }
+
+    #[test]
+    fn cwd_display_shortens_home_and_keeps_other_paths() {
+        assert_eq!(
+            shorten_cwd_with_home("/home/u/proj", Some("/home/u")),
+            "~/proj"
+        );
+        assert_eq!(shorten_cwd_with_home("/home/u", Some("/home/u/")), "~");
+        assert_eq!(
+            shorten_cwd_with_home("/tmp/proj", Some("/home/u")),
+            "/tmp/proj"
+        );
+        assert_eq!(
+            shorten_cwd_with_home("/home/other", Some("/home/u")),
+            "/home/other"
+        );
+        assert_eq!(shorten_cwd_with_home("/tmp/proj", None), "/tmp/proj");
+    }
+
+    #[test]
+    fn editor_history_cycles_and_restores_draft() {
+        let mut ed = Editor::new();
+        ed.set_text("first");
+        assert_eq!(ed.take(), "first");
+        ed.set_text("second");
+        assert_eq!(ed.take(), "second");
+        assert!(ed.is_empty());
+        // Up starts at the newest entry and wraps at the oldest.
+        ed.history_prev();
+        assert_eq!(ed.text(), "second");
+        ed.history_prev();
+        assert_eq!(ed.text(), "first");
+        ed.history_prev();
+        assert_eq!(ed.text(), "second");
+        // Down past newest restores the empty draft, then becomes a no-op.
+        ed.history_next();
+        assert_eq!(ed.text(), "");
+        assert!(ed.is_empty());
+        ed.history_next();
+        assert_eq!(ed.text(), "");
+        // Non-empty draft is restored when moving down past newest.
+        ed.set_text("draft prompt");
+        ed.history_prev();
+        assert_eq!(ed.text(), "second");
+        ed.history_prev();
+        assert_eq!(ed.text(), "first");
+        ed.history_next();
+        assert_eq!(ed.text(), "second");
+        ed.history_next();
+        assert_eq!(ed.text(), "draft prompt");
+        assert_eq!(ed.history_pos, None);
+        // Multiline input moves vertically first; history only at the top line.
+        ed.clear();
+        ed.set_text("line1\nline2");
+        assert_eq!(ed.row, 1);
+        ed.arrow_up();
+        assert_eq!((ed.row, ed.text()), (0, "line1\nline2".to_string()));
+        ed.arrow_up();
+        assert_eq!(ed.text(), "second");
+        ed.arrow_down();
+        assert_eq!(ed.text(), "line1\nline2");
+        ed.set_text("third");
+        assert_eq!(ed.take(), "third");
+        assert_eq!(ed.history.len(), 3);
+        assert_eq!(ed.history_pos, None);
+    }
+
+    #[test]
+    fn selection_is_confined_to_sidebar_or_main_pane() {
+        assert_eq!(selection_pane_bounds(5, 120), (1, 28));
+        assert_eq!(selection_pane_bounds(29, 120), (30, 93));
+        assert_eq!(selection_pane_bounds(35, 120), (30, 93));
+        assert_eq!(selection_pane_bounds(5, 50), (1, 49));
+        let sidebar = format!("{:<28}", "  session one");
+        let frame = vec![
+            format!("{sidebar}│main text here 中文"),
+            format!("{:<28}│main second line", "  session two"),
+        ];
+        let sidebar_sel = TextSelection {
+            anchor: ScreenPos { row: 1, col: 3 },
+            focus: ScreenPos { row: 2, col: 27 },
+            finished: false,
+            min_col: 1,
+            max_col: 28,
+        };
+        let sidebar_text = extract_selected_text(&frame, &sidebar_sel);
+        assert_eq!(sidebar_text, "session one\n  session two");
+        assert!(!sidebar_text.contains('│'));
+        assert!(!sidebar_text.contains("main"));
+        let main_sel = TextSelection {
+            anchor: ScreenPos { row: 1, col: 30 },
+            focus: ScreenPos { row: 2, col: 33 },
+            finished: false,
+            min_col: 30,
+            max_col: 80,
+        };
+        let main_text = extract_selected_text(&frame, &main_sel);
+        assert_eq!(main_text, "main text here 中文\nmain");
+        assert!(!main_text.contains('│'));
+        assert!(!main_text.contains("session"));
+    }
+
+    #[test]
+    fn autocomplete_overlay_geometry_does_not_shrink_transcript() {
+        let (visible, offset) = autocomplete_overlay_geometry(20, 30);
+        assert_eq!(visible, AUTOCOMPLETE_MAX_ROWS);
+        assert_eq!(offset + visible, 20);
+        assert_eq!(autocomplete_overlay_geometry(20, 3), (3, 17));
+        assert_eq!(autocomplete_overlay_geometry(5, 30), (5, 0));
+        assert_eq!(autocomplete_overlay_geometry(20, 0), (0, 20));
+    }
+
+    #[test]
+    fn selection_highlight_preserves_plain_text_and_restores_style() {
+        let line = "\x1b[31mred\x1b[0m plain \x1b[1mbold\x1b[0m";
+        let highlighted = highlight_ansi_range(line, 2, 8);
+        assert_eq!(strip_ansi_sequences(&highlighted), "red plain bold");
+        assert!(highlighted.contains(SELECT_STYLE), "{highlighted}");
+        assert!(highlighted.contains("\x1b[31m"), "{highlighted}");
+        assert!(highlighted.contains("\x1b[1m"), "{highlighted}");
+        let unselected = highlight_ansi_range(line, 100, 110);
+        assert_eq!(unselected, line);
+    }
+
+    #[test]
+    fn copied_notice_and_osc52_clipboard() {
+        let line = render_header_line("dipi header", Some(COPIED_NOTICE), 80);
+        assert!(strip_ansi_sequences(&line).contains(COPIED_NOTICE));
+        assert!(display_width(&strip_ansi_sequences(&line)) <= 80);
+        assert!(line.contains(NOTICE_STYLE));
+        let plain = render_header_line("dipi header", None, 80);
+        assert!(!plain.contains(COPIED_NOTICE));
+        let osc = osc52_clipboard_sequence("复制 me");
+        assert!(osc.starts_with("\x1b]52;c;"));
+        assert!(osc.ends_with('\x07'));
+        let encoded = osc
+            .trim_start_matches("\x1b]52;c;")
+            .trim_end_matches('\x07');
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .unwrap();
+        assert_eq!(String::from_utf8(decoded).unwrap(), "复制 me");
+    }
+
+    #[test]
+    fn phase_activity_status_follows_current_assistant_block_not_old_tool_calls() {
+        // Prior turn in the same phase emitted a bash tool call.
+        let old_call = ContentBlock::tool_call("c1", "bash", serde_json::json!({"command": "ls"}));
+        let mut phase = Phase::default();
+        phase.add_assistant(&Entry::Assistant {
+            blocks: vec![old_call],
+            stop_reason: StopReason::ToolUse,
+            error_message: None,
+            streaming: false,
+            tokens: 10,
+        });
+        // New assistant response is currently streaming thinking blocks.
+        phase.add_assistant(&Entry::Assistant {
+            blocks: vec![ContentBlock::thinking("分析当前问题")],
+            stop_reason: StopReason::Stop,
+            error_message: None,
+            streaming: true,
+            tokens: 0,
+        });
+        assert_eq!(phase_activity_status(&phase, &[]), Some(("◌", "Thinking…")));
+
+        // Once output text appears after thinking, show generating response.
+        phase.add_assistant(&Entry::Assistant {
+            blocks: vec![
+                ContentBlock::thinking("分析当前问题"),
+                ContentBlock::text("答案"),
+            ],
+            stop_reason: StopReason::Stop,
+            error_message: None,
+            streaming: true,
+            tokens: 0,
+        });
+        assert_eq!(
+            phase_activity_status(&phase, &[]),
+            Some(("●", "Generating response…"))
+        );
+
+        // Streaming MCP tool-call arguments show the MCP calling status.
+        phase.add_assistant(&Entry::Assistant {
+            blocks: vec![ContentBlock::tool_call(
+                "m1",
+                "mcp__srv__search",
+                serde_json::json!({"query": "x"}),
+            )],
+            stop_reason: StopReason::ToolUse,
+            error_message: None,
+            streaming: true,
+            tokens: 0,
+        });
+        assert_eq!(
+            phase_activity_status(&phase, &[]),
+            Some(("◎", "Calling MCP request…"))
+        );
+
+        // An actually running tool overrides the assistant streaming status.
+        let entries = vec![
+            Entry::Assistant {
+                blocks: vec![ContentBlock::tool_call(
+                    "c1",
+                    "bash",
+                    serde_json::json!({"command": "sleep 1"}),
+                )],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 10,
+            },
+            Entry::Tool {
+                id: "c1".into(),
+                name: "bash".into(),
+                args: serde_json::json!({"command": "sleep 1"}),
+                status: "running".into(),
+                output: String::new(),
+                duration_ms: None,
+            },
+        ];
+        let mut running_phase = Phase {
+            streaming: false,
+            ..Default::default()
+        };
+        running_phase.tool_entry_indices.push(1);
+        assert_eq!(
+            phase_activity_status(&running_phase, &entries),
+            Some(("⌘", "Executing command…"))
+        );
+        // Settled phases do not render an activity status.
+        let idle_phase = Phase::default();
+        assert_eq!(phase_activity_status(&idle_phase, &[]), None);
+    }
+
+    #[test]
+    fn waiting_uses_hourglass_and_thinking_uses_circle() {
+        let mut phase = Phase {
+            streaming: true,
+            waiting_for_token: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            phase_activity_status(&phase, &[]),
+            Some(("⏳", "Waiting for model…"))
+        );
+        phase.waiting_for_token = false;
+        phase.stats.thinking_blocks = 1;
+        assert_eq!(phase_activity_status(&phase, &[]), Some(("◌", "Thinking…")));
+    }
+}

@@ -1,0 +1,17 @@
+# Build artifacts
+/target/
+/dist/
+
+# Editor / OS junk
+*.swp
+*.swo
+*~
+.DS_Store
+.idea/
+.vscode/
+
+# Local environment / temp files
+.env
+.env.*
+*.log
+*.tmp

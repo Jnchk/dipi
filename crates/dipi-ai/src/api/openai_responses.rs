@@ -1,0 +1,650 @@
+use super::sse::{consume_sse, parse_data_json, truncate};
+use super::{
+    EventSink, StreamRequest, apply_headers, has_header_ci, request_headers, send_request,
+};
+use crate::errors::ProviderError;
+use crate::types::{
+    AssistantMessage, AssistantStreamEvent, ContentBlock, LlmMessage, MessageContent, StopReason,
+    Usage,
+};
+use serde_json::{Map, Value, json};
+use std::collections::HashMap;
+
+fn build_input(req: &StreamRequest) -> (String, Vec<Value>) {
+    let mut instructions = Vec::new();
+    let mut input = Vec::new();
+    for msg in &req.messages {
+        match msg {
+            LlmMessage::System { content, .. } => {
+                if !content.is_empty() {
+                    instructions.push(content.clone());
+                }
+            }
+            LlmMessage::User { content, .. } => {
+                let parts = match content {
+                    MessageContent::Text(s) => vec![json!({"type": "input_text", "text": s})],
+                    MessageContent::Blocks(blocks) => blocks
+                        .iter()
+                        .filter_map(|b| match b {
+                            ContentBlock::Text { text, .. } => {
+                                Some(json!({"type": "input_text", "text": text}))
+                            }
+                            ContentBlock::Image { data, mime_type } => Some(json!({
+                                "type": "input_image",
+                                "image_url": format!("data:{mime_type};base64,{data}")
+                            })),
+                            _ => None,
+                        })
+                        .collect(),
+                };
+                if !parts.is_empty() {
+                    input.push(json!({"role": "user", "content": parts}));
+                }
+            }
+            LlmMessage::Assistant(m) => {
+                let mut text_parts = Vec::new();
+                for b in &m.content {
+                    match b {
+                        ContentBlock::Text { text, .. } => text_parts.push(json!({
+                            "type": "output_text",
+                            "text": text
+                        })),
+                        ContentBlock::Thinking { .. } => {}
+                        ContentBlock::ToolCall {
+                            id,
+                            name,
+                            arguments,
+                            ..
+                        } => {
+                            if !text_parts.is_empty() {
+                                input.push(json!({
+                                    "role": "assistant",
+                                    "content": std::mem::take(&mut text_parts)
+                                }));
+                            }
+                            let args = match arguments {
+                                Value::String(s) => s.clone(),
+                                other => {
+                                    serde_json::to_string(other).unwrap_or_else(|_| "{}".into())
+                                }
+                            };
+                            input.push(json!({
+                                "type": "function_call",
+                                "call_id": id,
+                                "name": name,
+                                "arguments": args
+                            }));
+                        }
+                        ContentBlock::Image { .. } => {}
+                    }
+                }
+                if !text_parts.is_empty() {
+                    input.push(json!({"role": "assistant", "content": text_parts}));
+                }
+            }
+            LlmMessage::ToolResult(r) => {
+                input.push(json!({
+                    "type": "function_call_output",
+                    "call_id": r.tool_call_id,
+                    "output": r.content_text()
+                }));
+            }
+        }
+    }
+    (instructions.join("\n\n"), input)
+}
+
+fn build_body(req: &StreamRequest) -> Value {
+    let (instructions, input) = build_input(req);
+    let mut body = Map::new();
+    body.insert("model".into(), json!(req.model.id));
+    body.insert("input".into(), Value::Array(input));
+    body.insert("stream".into(), json!(true));
+    body.insert("store".into(), json!(false));
+    if !instructions.is_empty() {
+        body.insert("instructions".into(), json!(instructions));
+    }
+    if let Some(max) = Some(req.effective_max_tokens()) {
+        body.insert("max_output_tokens".into(), json!(max));
+    }
+    if !req.tools.is_empty() {
+        let tools: Vec<Value> = req
+            .tools
+            .iter()
+            .map(|t| {
+                json!({
+                    "type": "function",
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": t.parameters
+                })
+            })
+            .collect();
+        body.insert("tools".into(), Value::Array(tools));
+    }
+    if req.model.reasoning && req.thinking_level != crate::types::ThinkingLevel::Off {
+        let effort = req
+            .model
+            .thinking_value(req.thinking_level)
+            .unwrap_or_else(|| req.thinking_level.as_str().to_string());
+        body.insert("reasoning".into(), json!({"effort": effort}));
+    }
+    if let Some(base) = &req.model.sampling_params {
+        for (k, v) in base {
+            body.insert(k.clone(), v.clone());
+        }
+    }
+    Value::Object(body)
+}
+
+fn map_stop_reason(status: Option<&str>, has_tools: bool, incomplete: Option<&str>) -> StopReason {
+    if (status == Some("incomplete") || incomplete.is_some())
+        && incomplete == Some("max_output_tokens")
+    {
+        return StopReason::Length;
+    }
+    if status == Some("failed") {
+        return StopReason::Error;
+    }
+    if has_tools {
+        StopReason::ToolUse
+    } else {
+        StopReason::Stop
+    }
+}
+
+fn apply_usage(req: &StreamRequest, message: &mut AssistantMessage, usage: &Value) {
+    let mut u = Usage::default();
+    u.input = usage
+        .get("input_tokens")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    u.output = usage
+        .get("output_tokens")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    u.cache_read = usage
+        .pointer("/input_tokens_details/cached_tokens")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    u.reasoning = usage
+        .pointer("/output_tokens_details/reasoning_tokens")
+        .and_then(|v| v.as_u64());
+    u.total_tokens = usage
+        .get("total_tokens")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(u.input + u.output);
+    u.recalc_cost(&req.model);
+    message.usage = u;
+}
+
+pub async fn stream(
+    req: StreamRequest,
+    sink: EventSink,
+) -> Result<AssistantMessage, ProviderError> {
+    let api_key = req.api_key.clone().filter(|k| !k.is_empty()).or_else(|| {
+        req.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+            .map(|(_, v)| v.clone())
+    });
+    let api_key = api_key.ok_or_else(|| {
+        ProviderError::new(format!("No API key for provider: {}", req.model.provider))
+    })?;
+    let base = req.model.base_url.trim_end_matches('/');
+    let url = if base.ends_with("/responses") {
+        base.to_string()
+    } else {
+        format!("{base}/responses")
+    };
+    let body = build_body(&req);
+    let client = reqwest::Client::new();
+    let mut headers = request_headers(&req.model, req.session_id.as_deref(), &req.headers);
+    if !has_header_ci(&headers, "authorization") {
+        headers.insert("authorization".into(), format!("Bearer {api_key}"));
+    }
+    if !has_header_ci(&headers, "accept") {
+        headers.insert("accept".into(), "text/event-stream".into());
+    }
+    let builder = client.post(&url).json(&body);
+    let builder = apply_headers(builder, &headers);
+    let response = send_request(builder, &req.signal, req.timeout_ms).await?;
+
+    let mut state = ResponsesState {
+        message: AssistantMessage::empty(&req.model),
+        open_text: None,
+        open_thinking: None,
+        tool_map: HashMap::new(),
+        tool_buffers: HashMap::new(),
+    };
+    state.message.thinking_level = Some(req.thinking_level);
+    sink.send(AssistantStreamEvent::Start {
+        partial: state.message.clone(),
+    });
+
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !content_type.contains("text/event-stream") {
+        let text = response
+            .text()
+            .await
+            .map_err(|e| ProviderError::new(format!("Failed reading response: {e}")))?;
+        let value: Value = serde_json::from_str(&text).map_err(|e| {
+            ProviderError::new(format!(
+                "Invalid JSON response: {e}: {}",
+                truncate(&text, 300)
+            ))
+        })?;
+        // Reuse the completed-response handler logic.
+        handle_response_object(&req, &mut state, &value, &sink);
+        state.finalize(&req, &sink);
+        return Ok(state.message);
+    }
+
+    let mut final_response: Option<Value> = None;
+    let mut completed_status: Option<String> = None;
+    let mut incomplete_reason: Option<String> = None;
+    let mut stream_error: Option<String> = None;
+
+    let signal = req.signal.clone();
+    let idle = req.timeout_ms;
+    let result = consume_sse(response, &signal, idle, |event| {
+        let data = event.data.trim();
+        if data.is_empty() || data == "[DONE]" {
+            return Ok(());
+        }
+        let value = parse_data_json(data)?;
+        let kind = value
+            .get("type")
+            .and_then(|v| v.as_str())
+            .or(event.event.as_deref())
+            .unwrap_or("");
+        match kind {
+            "response.created" | "response.in_progress" => {
+                if let Some(resp) = value.get("response") {
+                    if let Some(id) = resp.get("id").and_then(|v| v.as_str()) {
+                        state.message.response_id = Some(id.to_string());
+                    }
+                    if let Some(model) = resp.get("model").and_then(|v| v.as_str()) {
+                        state.message.response_model = Some(model.to_string());
+                    }
+                }
+            }
+            "response.output_item.added" => {
+                let output_index = value
+                    .get("output_index")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                if let Some(item) = value.get("item")
+                    && item.get("type").and_then(|v| v.as_str()) == Some("function_call")
+                {
+                    let id = item
+                        .get("call_id")
+                        .or_else(|| item.get("id"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("call_0")
+                        .to_string();
+                    let name = item
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let args = item
+                        .get("arguments")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let idx = state.message.content.len();
+                    state.message.content.push(ContentBlock::ToolCall {
+                        id,
+                        name,
+                        arguments: Value::String(String::new()),
+                        thought_signature: None,
+                        namespace: None,
+                    });
+                    state.tool_map.insert(output_index, idx);
+                    state.tool_buffers.insert(idx, args);
+                    sink.send(AssistantStreamEvent::ToolcallStart {
+                        content_index: idx,
+                        partial: state.message.clone(),
+                    });
+                }
+            }
+            "response.output_text.delta" | "response.refusal.delta" => {
+                if let Some(delta) = value.get("delta").and_then(|v| v.as_str()) {
+                    state.append_text(delta, &sink);
+                }
+            }
+            "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
+                if let Some(delta) = value.get("delta").and_then(|v| v.as_str()) {
+                    state.append_thinking(delta, &sink);
+                }
+            }
+            "response.function_call_arguments.delta" => {
+                let output_index = value
+                    .get("output_index")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                let delta = value.get("delta").and_then(|v| v.as_str()).unwrap_or("");
+                if let Some(&idx) = state.tool_map.get(&output_index)
+                    && !delta.is_empty()
+                {
+                    state.tool_buffers.entry(idx).or_default().push_str(delta);
+                    if let Some(ContentBlock::ToolCall { arguments, .. }) =
+                        state.message.content.get_mut(idx)
+                    {
+                        *arguments = Value::String(
+                            state.tool_buffers.get(&idx).cloned().unwrap_or_default(),
+                        );
+                    }
+                    sink.send(AssistantStreamEvent::ToolcallDelta {
+                        content_index: idx,
+                        delta: delta.to_string(),
+                        partial: state.message.clone(),
+                    });
+                }
+            }
+            "response.function_call_arguments.done" => {
+                let output_index = value
+                    .get("output_index")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                if let Some(&idx) = state.tool_map.get(&output_index)
+                    && let Some(args) = value.get("arguments").and_then(|v| v.as_str())
+                {
+                    state.tool_buffers.insert(idx, args.to_string());
+                }
+            }
+            "response.output_item.done" => {
+                let output_index = value
+                    .get("output_index")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                if let Some(item) = value.get("item") {
+                    if item.get("type").and_then(|v| v.as_str()) == Some("function_call") {
+                        if let Some(&idx) = state.tool_map.get(&output_index) {
+                            if let Some(args) = item.get("arguments").and_then(|v| v.as_str()) {
+                                state.tool_buffers.insert(idx, args.to_string());
+                            }
+                            state.finalize_tool(idx, &sink);
+                        }
+                    } else if item.get("type").and_then(|v| v.as_str()) == Some("message") {
+                        // Deltas already accumulated; no action needed.
+                    }
+                }
+            }
+            "response.completed" | "response.incomplete" | "response.failed" => {
+                if let Some(resp) = value.get("response") {
+                    final_response = Some(resp.clone());
+                    completed_status = resp
+                        .get("status")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    incomplete_reason = resp
+                        .pointer("/incomplete_details/reason")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    if let Some(err) = resp
+                        .get("error")
+                        .and_then(|e| e.get("message"))
+                        .and_then(|v| v.as_str())
+                    {
+                        stream_error = Some(err.to_string());
+                    }
+                }
+                if kind == "response.failed" && stream_error.is_none() {
+                    stream_error = Some("Response failed".into());
+                }
+            }
+            "error" | "response.error" => {
+                let msg = value
+                    .pointer("/error/message")
+                    .or_else(|| value.get("message"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("OpenAI responses stream error");
+                stream_error = Some(msg.to_string());
+            }
+            _ => {}
+        }
+        Ok(())
+    })
+    .await;
+    result?;
+    if let Some(err) = stream_error {
+        return Err(ProviderError::new(err));
+    }
+
+    if let Some(resp) = &final_response {
+        if let Some(id) = resp.get("id").and_then(|v| v.as_str()) {
+            state.message.response_id = Some(id.to_string());
+        }
+        if let Some(model) = resp.get("model").and_then(|v| v.as_str()) {
+            state.message.response_model = Some(model.to_string());
+        }
+        if let Some(usage) = resp.get("usage") {
+            apply_usage(&req, &mut state.message, usage);
+        }
+    }
+    state.close_open(&sink);
+    let indices: Vec<usize> = state.tool_buffers.keys().copied().collect();
+    for idx in indices {
+        state.finalize_tool(idx, &sink);
+    }
+    let has_tools = state
+        .message
+        .content
+        .iter()
+        .any(|b| matches!(b, ContentBlock::ToolCall { .. }));
+    state.message.stop_reason = map_stop_reason(
+        completed_status.as_deref(),
+        has_tools,
+        incomplete_reason.as_deref(),
+    );
+    state.message.timestamp = crate::types::now_ms();
+    sink.send(AssistantStreamEvent::Done {
+        reason: state.message.stop_reason,
+        message: state.message.clone(),
+    });
+    Ok(state.message)
+}
+
+fn handle_response_object(
+    req: &StreamRequest,
+    state: &mut ResponsesState,
+    value: &Value,
+    sink: &EventSink,
+) {
+    let resp = match value.get("response") {
+        Some(v) => v,
+        None => value,
+    };
+    {
+        if let Some(id) = resp.get("id").and_then(|v| v.as_str()) {
+            state.message.response_id = Some(id.to_string());
+        }
+        if let Some(usage) = resp.get("usage") {
+            apply_usage(req, &mut state.message, usage);
+        }
+        if let Some(output) = resp.get("output").and_then(|v| v.as_array()) {
+            for (oi, item) in output.iter().enumerate() {
+                match item.get("type").and_then(|v| v.as_str()) {
+                    Some("message") => {
+                        if let Some(content) = item.get("content").and_then(|v| v.as_array()) {
+                            for part in content {
+                                if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
+                                    state.append_text(text, sink);
+                                }
+                            }
+                        }
+                    }
+                    Some("function_call") => {
+                        let id = item
+                            .get("call_id")
+                            .or_else(|| item.get("id"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("call_0")
+                            .to_string();
+                        let name = item
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let args = item
+                            .get("arguments")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        let idx = state.message.content.len();
+                        state.message.content.push(ContentBlock::ToolCall {
+                            id,
+                            name,
+                            arguments: Value::String(String::new()),
+                            thought_signature: None,
+                            namespace: None,
+                        });
+                        state.tool_map.insert(oi as u64, idx);
+                        state.tool_buffers.insert(idx, args);
+                        sink.send(AssistantStreamEvent::ToolcallStart {
+                            content_index: idx,
+                            partial: state.message.clone(),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+struct ResponsesState {
+    message: AssistantMessage,
+    open_text: Option<usize>,
+    open_thinking: Option<usize>,
+    tool_map: HashMap<u64, usize>,
+    tool_buffers: HashMap<usize, String>,
+}
+
+impl ResponsesState {
+    fn close_open(&mut self, sink: &EventSink) {
+        if let Some(idx) = self.open_text.take()
+            && let Some(ContentBlock::Text { text, .. }) = self.message.content.get(idx).cloned()
+        {
+            sink.send(AssistantStreamEvent::TextEnd {
+                content_index: idx,
+                content: text,
+                partial: self.message.clone(),
+            });
+        }
+        if let Some(idx) = self.open_thinking.take()
+            && let Some(ContentBlock::Thinking { thinking, .. }) =
+                self.message.content.get(idx).cloned()
+        {
+            sink.send(AssistantStreamEvent::ThinkingEnd {
+                content_index: idx,
+                content: thinking,
+                partial: self.message.clone(),
+            });
+        }
+    }
+
+    fn append_text(&mut self, delta: &str, sink: &EventSink) {
+        if delta.is_empty() {
+            return;
+        }
+        if self.open_text.is_none() {
+            self.close_open(sink);
+            let idx = self.message.content.len();
+            self.message.content.push(ContentBlock::text(""));
+            self.open_text = Some(idx);
+            sink.send(AssistantStreamEvent::TextStart {
+                content_index: idx,
+                partial: self.message.clone(),
+            });
+        }
+        let idx = self.open_text.unwrap();
+        if let Some(ContentBlock::Text { text, .. }) = self.message.content.get_mut(idx) {
+            text.push_str(delta);
+        }
+        sink.send(AssistantStreamEvent::TextDelta {
+            content_index: idx,
+            delta: delta.to_string(),
+            partial: self.message.clone(),
+        });
+    }
+
+    fn append_thinking(&mut self, delta: &str, sink: &EventSink) {
+        if delta.is_empty() {
+            return;
+        }
+        if self.open_thinking.is_none() {
+            self.close_open(sink);
+            let idx = self.message.content.len();
+            self.message
+                .content
+                .push(ContentBlock::thinking(String::new()));
+            self.open_thinking = Some(idx);
+            sink.send(AssistantStreamEvent::ThinkingStart {
+                content_index: idx,
+                partial: self.message.clone(),
+            });
+        }
+        let idx = self.open_thinking.unwrap();
+        if let Some(ContentBlock::Thinking { thinking, .. }) = self.message.content.get_mut(idx) {
+            thinking.push_str(delta);
+        }
+        sink.send(AssistantStreamEvent::ThinkingDelta {
+            content_index: idx,
+            delta: delta.to_string(),
+            partial: self.message.clone(),
+        });
+    }
+
+    fn finalize_tool(&mut self, idx: usize, sink: &EventSink) {
+        if let Some(buffer) = self.tool_buffers.get(&idx) {
+            let trimmed = buffer.trim();
+            let parsed = if trimmed.is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str::<Value>(trimmed)
+                    .unwrap_or_else(|_| Value::String(buffer.clone()))
+            };
+            if let Some(ContentBlock::ToolCall { arguments, .. }) =
+                self.message.content.get_mut(idx)
+            {
+                *arguments = parsed;
+            }
+        }
+        sink.send(AssistantStreamEvent::ToolcallEnd {
+            content_index: idx,
+            partial: self.message.clone(),
+        });
+    }
+
+    fn finalize(&mut self, req: &StreamRequest, sink: &EventSink) {
+        let _ = req;
+        self.close_open(sink);
+        let indices: Vec<usize> = self.tool_buffers.keys().copied().collect();
+        for idx in indices {
+            self.finalize_tool(idx, sink);
+        }
+        let has_tools = self
+            .message
+            .content
+            .iter()
+            .any(|b| matches!(b, ContentBlock::ToolCall { .. }));
+        self.message.stop_reason = if has_tools {
+            StopReason::ToolUse
+        } else {
+            StopReason::Stop
+        };
+        self.message.timestamp = crate::types::now_ms();
+        sink.send(AssistantStreamEvent::Done {
+            reason: self.message.stop_reason,
+            message: self.message.clone(),
+        });
+    }
+}

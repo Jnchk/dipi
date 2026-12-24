@@ -1,0 +1,2823 @@
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpListener;
+
+#[derive(Debug, Clone)]
+struct MockToolCall {
+    id: String,
+    name: String,
+    args: Value,
+}
+
+#[derive(Debug, Clone)]
+enum Scenario {
+    Text {
+        text: String,
+        reasoning: Option<String>,
+    },
+    ToolCalls(Vec<MockToolCall>),
+    HttpError {
+        status: u16,
+        message: String,
+    },
+    SlowHeaders {
+        ms: u64,
+        text: String,
+    },
+    SlowText {
+        first: String,
+        delay_ms: u64,
+        rest: String,
+    },
+}
+
+impl Scenario {
+    fn text(text: &str) -> Self {
+        Scenario::Text {
+            text: text.into(),
+            reasoning: None,
+        }
+    }
+    fn tool_calls(calls: Vec<MockToolCall>) -> Self {
+        Scenario::ToolCalls(calls)
+    }
+}
+
+struct MockLlmState {
+    scenarios: Vec<Scenario>,
+    next: usize,
+    requests: Vec<(String, Value)>,
+    headers: Vec<BTreeMap<String, String>>,
+}
+
+struct MockLlm {
+    addr: String,
+    state: Arc<Mutex<MockLlmState>>,
+}
+
+impl MockLlm {
+    async fn start(scenarios: Vec<Scenario>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = format!("http://{}", listener.local_addr().unwrap());
+        let state = Arc::new(Mutex::new(MockLlmState {
+            scenarios,
+            next: 0,
+            requests: Vec::new(),
+            headers: Vec::new(),
+        }));
+        let state_clone = state.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let state = state_clone.clone();
+                tokio::spawn(async move {
+                    let _ = handle_llm_conn(stream, state).await;
+                });
+            }
+        });
+        Self { addr, state }
+    }
+    fn requests(&self) -> Vec<(String, Value)> {
+        self.state.lock().unwrap().requests.clone()
+    }
+    fn headers(&self) -> Vec<BTreeMap<String, String>> {
+        self.state.lock().unwrap().headers.clone()
+    }
+}
+
+async fn handle_llm_conn(
+    stream: tokio::net::TcpStream,
+    state: Arc<Mutex<MockLlmState>>,
+) -> std::io::Result<()> {
+    let (read_half, mut write_half) = stream.into_split();
+    let mut reader = BufReader::new(read_half);
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).await? == 0 {
+        return Ok(());
+    }
+    let mut content_length = 0usize;
+    let mut headers: BTreeMap<String, String> = BTreeMap::new();
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).await? == 0 {
+            return Ok(());
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let value = v.trim().to_string();
+            if key == "content-length" {
+                content_length = value.parse().unwrap_or(0);
+            }
+            headers.insert(key, value);
+        }
+    }
+    let mut body = vec![0u8; content_length];
+    if content_length > 0 {
+        reader.read_exact(&mut body).await?;
+    }
+    let value: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+    let path = request_line
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("/")
+        .to_string();
+    {
+        let mut guard = state.lock().unwrap();
+        guard.requests.push((path.clone(), value.clone()));
+        guard.headers.push(headers);
+    }
+    let scenario = {
+        let mut guard = state.lock().unwrap();
+        let idx = guard.next;
+        guard.next += 1;
+        if guard.scenarios.is_empty() {
+            Scenario::text("ok")
+        } else {
+            guard.scenarios[idx.min(guard.scenarios.len() - 1)].clone()
+        }
+    };
+    let kind = if path.ends_with("/chat/completions") {
+        "openai"
+    } else if path.ends_with("/messages") {
+        "anthropic"
+    } else if path.contains(":streamGenerateContent") {
+        "google"
+    } else if path.ends_with("/responses") {
+        "responses"
+    } else {
+        "openai"
+    };
+    match scenario {
+        Scenario::HttpError { status, message } => {
+            let body = json!({"error": {"message": message}}).to_string();
+            let resp = format!(
+                "HTTP/1.1 {status} Error\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = write_half.write_all(resp.as_bytes()).await;
+            let _ = write_half.flush().await;
+        }
+        Scenario::SlowHeaders { ms, text } => {
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            write_sse_stream(&mut write_half, kind, Scenario::text(&text), &value).await;
+        }
+        Scenario::SlowText {
+            first,
+            delay_ms,
+            rest,
+        } => {
+            let head =
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+            let _ = write_half.write_all(head.as_bytes()).await;
+            let _ = write_half.flush().await;
+            send_kind_scenario(&mut write_half, kind, Scenario::text(&first), &value, false).await;
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            send_kind_scenario(&mut write_half, kind, Scenario::text(&rest), &value, true).await;
+        }
+        other => {
+            write_sse_stream(&mut write_half, kind, other, &value).await;
+        }
+    }
+    Ok(())
+}
+
+async fn write_sse_stream(
+    writer: &mut tokio::net::tcp::OwnedWriteHalf,
+    kind: &str,
+    scenario: Scenario,
+    request: &Value,
+) {
+    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\nconnection: close\r\n\r\n";
+    if writer.write_all(head.as_bytes()).await.is_err() {
+        return;
+    }
+    let _ = writer.flush().await;
+    send_kind_scenario(writer, kind, scenario, request, true).await;
+}
+
+async fn send_kind_scenario(
+    writer: &mut tokio::net::tcp::OwnedWriteHalf,
+    kind: &str,
+    scenario: Scenario,
+    request: &Value,
+    finish: bool,
+) {
+    match kind {
+        "openai" => send_openai(writer, scenario, finish).await,
+        "anthropic" => send_anthropic(writer, scenario, finish).await,
+        "google" => send_google(writer, scenario, finish).await,
+        "responses" => send_responses(writer, scenario, finish).await,
+        _ => send_openai(writer, scenario, finish).await,
+    }
+    let _ = request;
+}
+
+async fn send_sse(writer: &mut tokio::net::tcp::OwnedWriteHalf, data: &Value) {
+    let line = format!("data: {}\n\n", data);
+    let _ = writer.write_all(line.as_bytes()).await;
+    let _ = writer.flush().await;
+}
+
+fn openai_usage() -> Value {
+    json!({"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17, "prompt_tokens_details": {"cached_tokens": 0}})
+}
+
+async fn send_openai(
+    writer: &mut tokio::net::tcp::OwnedWriteHalf,
+    scenario: Scenario,
+    finish: bool,
+) {
+    match scenario {
+        Scenario::Text { text, reasoning } => {
+            if let Some(reasoning) = reasoning {
+                send_sse(writer, &json!({"id":"cmpl_mock","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"reasoning_content":reasoning},"finish_reason":null}]})).await;
+            }
+            let chunks: Vec<String> = split_into_chunks(&text, 4);
+            for chunk in &chunks {
+                send_sse(writer, &json!({"id":"cmpl_mock","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":chunk},"finish_reason":null}]})).await;
+            }
+            if finish {
+                send_sse(writer, &json!({"id":"cmpl_mock","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]})).await;
+                send_sse(writer, &json!({"id":"cmpl_mock","object":"chat.completion.chunk","choices":[],"usage":openai_usage()})).await;
+                let _ = writer.write_all(b"data: [DONE]\n\n").await;
+                let _ = writer.flush().await;
+            }
+        }
+        Scenario::ToolCalls(calls) => {
+            for (idx, call) in calls.iter().enumerate() {
+                let args_str = serde_json::to_string(&call.args).unwrap();
+                let mid = args_str.len() / 2;
+                let first = &args_str[..mid];
+                let second = &args_str[mid..];
+                send_sse(writer, &json!({"id":"cmpl_mock","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":idx,"id":call.id,"type":"function","function":{"name":call.name,"arguments":""}}]},"finish_reason":null}]})).await;
+                send_sse(writer, &json!({"id":"cmpl_mock","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":idx,"function":{"arguments":first}}]},"finish_reason":null}]})).await;
+                send_sse(writer, &json!({"id":"cmpl_mock","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"tool_calls":[{"index":idx,"function":{"arguments":second}}]},"finish_reason":null}]})).await;
+            }
+            if finish {
+                send_sse(writer, &json!({"id":"cmpl_mock","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]})).await;
+                send_sse(writer, &json!({"id":"cmpl_mock","object":"chat.completion.chunk","choices":[],"usage":openai_usage()})).await;
+                let _ = writer.write_all(b"data: [DONE]\n\n").await;
+                let _ = writer.flush().await;
+            }
+        }
+        _ => {}
+    }
+}
+
+fn split_into_chunks(text: &str, char_step: usize) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return vec![String::new()];
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let end = (i + char_step).min(chars.len());
+        out.push(chars[i..end].iter().collect());
+        i = end;
+    }
+    out
+}
+
+async fn send_anthropic_event(
+    writer: &mut tokio::net::tcp::OwnedWriteHalf,
+    name: &str,
+    data: Value,
+) {
+    let line = format!("event: {name}\ndata: {}\n\n", data);
+    let _ = writer.write_all(line.as_bytes()).await;
+    let _ = writer.flush().await;
+}
+
+async fn send_anthropic(
+    writer: &mut tokio::net::tcp::OwnedWriteHalf,
+    scenario: Scenario,
+    finish: bool,
+) {
+    match scenario {
+        Scenario::Text { text, .. } => {
+            send_anthropic_event(writer, "message_start", json!({"type":"message_start","message":{"id":"msg_mock","type":"message","role":"assistant","model":"mock-model","content":[],"usage":{"input_tokens":12,"output_tokens":0}}})).await;
+            send_anthropic_event(writer, "content_block_start", json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}})).await;
+            let chunks = split_into_chunks(&text, 4);
+            for chunk in chunks {
+                send_anthropic_event(writer, "content_block_delta", json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":chunk}})).await;
+            }
+            if finish {
+                send_anthropic_event(
+                    writer,
+                    "content_block_stop",
+                    json!({"type":"content_block_stop","index":0}),
+                )
+                .await;
+                send_anthropic_event(writer, "message_delta", json!({"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}})).await;
+                send_anthropic_event(writer, "message_stop", json!({"type":"message_stop"})).await;
+            }
+        }
+        Scenario::ToolCalls(calls) => {
+            send_anthropic_event(writer, "message_start", json!({"type":"message_start","message":{"id":"msg_mock","type":"message","role":"assistant","model":"mock-model","content":[],"usage":{"input_tokens":12,"output_tokens":0}}})).await;
+            for (idx, call) in calls.iter().enumerate() {
+                let args = serde_json::to_string(&call.args).unwrap();
+                send_anthropic_event(writer, "content_block_start", json!({"type":"content_block_start","index":idx,"content_block":{"type":"tool_use","id":call.id,"name":call.name,"input":{}}})).await;
+                let mid = args.len() / 2;
+                send_anthropic_event(writer, "content_block_delta", json!({"type":"content_block_delta","index":idx,"delta":{"type":"input_json_delta","partial_json":&args[..mid]}})).await;
+                send_anthropic_event(writer, "content_block_delta", json!({"type":"content_block_delta","index":idx,"delta":{"type":"input_json_delta","partial_json":&args[mid..]}})).await;
+                send_anthropic_event(
+                    writer,
+                    "content_block_stop",
+                    json!({"type":"content_block_stop","index":idx}),
+                )
+                .await;
+            }
+            if finish {
+                send_anthropic_event(writer, "message_delta", json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":5}})).await;
+                send_anthropic_event(writer, "message_stop", json!({"type":"message_stop"})).await;
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn send_google(
+    writer: &mut tokio::net::tcp::OwnedWriteHalf,
+    scenario: Scenario,
+    finish: bool,
+) {
+    match scenario {
+        Scenario::Text { text, .. } => {
+            let chunks = split_into_chunks(&text, 6);
+            let count = chunks.len();
+            for (i, chunk) in chunks.into_iter().enumerate() {
+                let is_last = i + 1 == count && finish;
+                let mut candidate =
+                    json!({"content": {"role": "model", "parts": [{"text": chunk}]}});
+                if is_last {
+                    candidate["finishReason"] = json!("STOP");
+                }
+                send_sse(writer, &json!({
+                    "candidates": [candidate],
+                    "usageMetadata": {"promptTokenCount": 12, "candidatesTokenCount": 5, "totalTokenCount": 17},
+                    "modelVersion": "mock-model",
+                    "responseId": "resp_mock"
+                })).await;
+            }
+        }
+        Scenario::ToolCalls(calls) => {
+            let parts: Vec<Value> = calls
+                .iter()
+                .map(|c| json!({"functionCall": {"name": c.name, "args": c.args}}))
+                .collect();
+            if finish {
+                send_sse(writer, &json!({
+                    "candidates": [{"content": {"role": "model", "parts": parts}, "finishReason": "STOP"}],
+                    "usageMetadata": {"promptTokenCount": 12, "candidatesTokenCount": 5, "totalTokenCount": 17}
+                })).await;
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn send_responses(
+    writer: &mut tokio::net::tcp::OwnedWriteHalf,
+    scenario: Scenario,
+    finish: bool,
+) {
+    match scenario {
+        Scenario::Text { text, .. } => {
+            send_sse(writer, &json!({"type":"response.created","response":{"id":"resp_mock","model":"mock-model","status":"in_progress"}})).await;
+            for chunk in split_into_chunks(&text, 4) {
+                send_sse(
+                    writer,
+                    &json!({"type":"response.output_text.delta","delta":chunk}),
+                )
+                .await;
+            }
+            if finish {
+                send_sse(writer, &json!({"type":"response.completed","response":{"id":"resp_mock","model":"mock-model","status":"completed","usage":{"input_tokens":12,"output_tokens":5,"total_tokens":17}}})).await;
+                let _ = writer.write_all(b"data: [DONE]\n\n").await;
+                let _ = writer.flush().await;
+            }
+        }
+        Scenario::ToolCalls(calls) => {
+            send_sse(writer, &json!({"type":"response.created","response":{"id":"resp_mock","model":"mock-model","status":"in_progress"}})).await;
+            for (idx, call) in calls.iter().enumerate() {
+                let args = serde_json::to_string(&call.args).unwrap();
+                send_sse(writer, &json!({"type":"response.output_item.added","output_index":idx,"item":{"type":"function_call","id":format!("fc_{idx}"),"call_id":call.id,"name":call.name,"arguments":""}})).await;
+                send_sse(writer, &json!({"type":"response.function_call_arguments.delta","output_index":idx,"delta":args})).await;
+                send_sse(writer, &json!({"type":"response.output_item.done","output_index":idx,"item":{"type":"function_call","id":format!("fc_{idx}"),"call_id":call.id,"name":call.name,"arguments":args}})).await;
+            }
+            if finish {
+                send_sse(writer, &json!({"type":"response.completed","response":{"id":"resp_mock","model":"mock-model","status":"completed","usage":{"input_tokens":12,"output_tokens":5,"total_tokens":17}}})).await;
+            }
+        }
+        _ => {}
+    }
+}
+
+// ============================================================================
+// Test fixture helpers
+// ============================================================================
+
+struct TestEnv {
+    root: PathBuf,
+    home: PathBuf,
+    agent_dir: PathBuf,
+    cwd: PathBuf,
+}
+
+impl TestEnv {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "dipi-test-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let home = root.join("home");
+        let agent_dir = root.join("agent");
+        let cwd = root.join("project");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        Self {
+            root,
+            home,
+            agent_dir,
+            cwd,
+        }
+    }
+
+    fn write_models(&self, base_url: &str, api: &str) {
+        let models = json!({
+            "providers": {
+                "mock": {
+                    "baseUrl": base_url,
+                    "api": api,
+                    "apiKey": "test-key",
+                    "models": [{
+                        "id": "mock-model",
+                        "name": "Mock Model",
+                        "reasoning": true,
+                        "input": ["text", "image"],
+                        "contextWindow": 128000,
+                        "maxTokens": 8192,
+                        "cost": {"input": 1.0, "output": 2.0, "cacheRead": 0.1, "cacheWrite": 0.0}
+                    }]
+                }
+            }
+        });
+        std::fs::write(self.agent_dir.join("models.json"), models.to_string()).unwrap();
+    }
+
+    fn write_settings(&self, settings: Value) {
+        std::fs::write(self.agent_dir.join("settings.json"), settings.to_string()).unwrap();
+    }
+
+    fn default_settings(&self) {
+        self.write_settings(json!({
+            "defaultProvider": "mock",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "retry": {"enabled": true, "maxRetries": 2, "baseDelayMs": 20, "maxAgentDelayMs": 500}
+        }));
+    }
+
+    fn command(&self) -> tokio::process::Command {
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_dipi"));
+        cmd.current_dir(&self.cwd)
+            .env("HOME", &self.home)
+            .env_remove("PI_CODING_AGENT_DIR")
+            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .env("NO_COLOR", "1")
+            .arg("--agent-dir")
+            .arg(&self.agent_dir)
+            .arg("--provider")
+            .arg("mock")
+            .arg("--model")
+            .arg("mock-model");
+        cmd
+    }
+
+    async fn run_cli(&self, extra_args: &[&str], stdin: Option<&str>) -> (i32, String, String) {
+        let mut cmd = self.command();
+        cmd.args(extra_args)
+            .stdin(if stdin.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        if let Some(input) = stdin {
+            use tokio::io::AsyncWriteExt;
+            let mut stdin_handle = child.stdin.take().unwrap();
+            stdin_handle.write_all(input.as_bytes()).await.unwrap();
+            stdin_handle.shutdown().await.unwrap();
+        }
+        let output = child.wait_with_output().await.unwrap();
+        (
+            output.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    }
+}
+
+impl Drop for TestEnv {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn run_async<F: std::future::Future>(fut: F) -> F::Output {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(fut)
+}
+
+// ============================================================================
+// Tests
+// ============================================================================
+
+#[test]
+fn help_and_version_cli() {
+    run_async(async {
+        let env = TestEnv::new("help");
+        let (code, stdout, _) = env.run_cli(&["--help"], None).await;
+        assert_eq!(code, 0);
+        assert!(stdout.contains("Usage:"));
+        assert!(stdout.contains("--mode"));
+        let (code, stdout, _) = env.run_cli(&["--version"], None).await;
+        assert_eq!(code, 0);
+        assert!(stdout.trim().chars().next().is_some());
+        let (code, _, stderr) = env.run_cli(&["-Z"], None).await;
+        assert_eq!(code, 1);
+        assert!(stderr.contains("Unknown option"));
+    });
+}
+
+#[test]
+fn print_mode_streaming_text_and_json_events() {
+    run_async(async {
+        let env = TestEnv::new("print");
+        let mock = MockLlm::start(vec![Scenario::Text {
+            text: "Hello from mock π!".into(),
+            reasoning: Some("thinking about reply".into()),
+        }])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let (code, stdout, stderr) = env.run_cli(&["-p", "Say hello"], None).await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert_eq!(stdout.trim(), "Hello from mock π!");
+        let requests = mock.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].0, "/chat/completions");
+        assert_eq!(requests[0].1["model"], "mock-model");
+        assert!(requests[0].1.get("tools").is_some());
+        assert_eq!(requests[0].1["messages"][0]["role"], "system");
+
+        // JSON mode with another scenario/request
+        let mock2 = MockLlm::start(vec![Scenario::Text {
+            text: "JSON streamed text".into(),
+            reasoning: Some("hidden thought".into()),
+        }])
+        .await;
+        env.write_models(&mock2.addr, "openai-completions");
+        let (code, stdout, stderr) = env
+            .run_cli(&["--mode", "json", "Stream please"], None)
+            .await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        let lines: Vec<Value> = stdout
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("bad json line {l:?}: {e}")))
+            .collect();
+        assert_eq!(lines[0]["type"], "session");
+        assert_eq!(lines[0]["version"], 3);
+        assert_eq!(lines[0]["cwd"], env.cwd.to_string_lossy().to_string());
+        let types: Vec<&str> = lines
+            .iter()
+            .filter_map(|v| v.get("type").and_then(|t| t.as_str()))
+            .collect();
+        for expected in [
+            "agent_start",
+            "turn_start",
+            "message_start",
+            "message_end",
+            "message_update",
+            "turn_end",
+            "agent_end",
+            "agent_settled",
+        ] {
+            assert!(types.contains(&expected), "missing {expected} in {types:?}");
+        }
+        let mut text = String::new();
+        let mut thinking = String::new();
+        for line in &lines {
+            if line["type"] == "message_update" {
+                let ev = &line["assistantMessageEvent"];
+                if ev["type"] == "text_delta" {
+                    text.push_str(ev["delta"].as_str().unwrap_or(""));
+                }
+                if ev["type"] == "thinking_delta" {
+                    thinking.push_str(ev["delta"].as_str().unwrap_or(""));
+                }
+            }
+        }
+        assert_eq!(text, "JSON streamed text");
+        assert_eq!(thinking, "hidden thought");
+        let ended = lines.iter().find(|l| l["type"] == "agent_end").unwrap();
+        assert_eq!(ended["willRetry"], false);
+        assert_eq!(lines.last().unwrap()["type"], "agent_settled");
+        assert_eq!(lines.last().unwrap()["aborted"], false);
+        let assistant_end = lines
+            .iter()
+            .rev()
+            .find(|l| l["type"] == "message_end" && l["message"]["role"] == "assistant")
+            .unwrap();
+        assert_eq!(assistant_end["message"]["content"][0]["type"], "thinking");
+        assert_eq!(assistant_end["message"]["stopReason"], "stop");
+        assert_eq!(assistant_end["message"]["usage"]["totalTokens"], 17);
+    });
+}
+
+#[test]
+fn multi_turn_tool_calls_builtin_tools_and_session_resume() {
+    run_async(async {
+        let env = TestEnv::new("tools");
+        let mock = MockLlm::start(vec![
+            Scenario::tool_calls(vec![
+                MockToolCall {
+                    id: "call_write".into(),
+                    name: "write".into(),
+                    args: json!({"path": "note.txt", "content": "hello from dipi"}),
+                },
+                MockToolCall {
+                    id: "call_read".into(),
+                    name: "read".into(),
+                    args: json!({"path": "note.txt"}),
+                },
+            ]),
+            Scenario::text("Done: hello from dipi"),
+            Scenario::text("Resumed response"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let (code, stdout, stderr) = env.run_cli(&["-p", "Create and read note.txt"], None).await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("Done: hello from dipi"));
+        assert_eq!(
+            std::fs::read_to_string(env.cwd.join("note.txt")).unwrap(),
+            "hello from dipi"
+        );
+        let requests = mock.requests();
+        assert_eq!(requests.len(), 2);
+        let second = &requests[1].1;
+        let messages = second["messages"].as_array().unwrap();
+        // assistant tool_calls present and tool results for both calls
+        let assistant_tool_msg = messages
+            .iter()
+            .find(|m| m["role"] == "assistant" && m.get("tool_calls").is_some())
+            .expect("assistant tool_calls");
+        assert_eq!(
+            assistant_tool_msg["tool_calls"].as_array().unwrap().len(),
+            2
+        );
+        let tool_msgs: Vec<&Value> = messages.iter().filter(|m| m["role"] == "tool").collect();
+        assert_eq!(tool_msgs.len(), 2);
+        assert!(tool_msgs.iter().any(|m| {
+            m["content"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Successfully wrote to note.txt")
+        }));
+        assert!(tool_msgs.iter().any(|m| {
+            m["content"]
+                .as_str()
+                .unwrap_or("")
+                .contains("hello from dipi")
+        }));
+        assert_eq!(messages.last().unwrap()["role"], "tool");
+
+        // Session persisted under agent_dir/sessions; resume with --continue
+        let sessions_dir = env.agent_dir.join("sessions");
+        assert!(sessions_dir.exists());
+        let (code, stdout, stderr) = env
+            .run_cli(&["--continue", "-p", "What did you do?"], None)
+            .await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("Resumed response"));
+        let requests = mock.requests();
+        assert_eq!(requests.len(), 3);
+        let resumed_msgs = requests[2].1["messages"].as_array().unwrap();
+        assert!(resumed_msgs.iter().any(|m| {
+            m["role"] == "user"
+                && m["content"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("Create and read note.txt")
+        }));
+        assert!(resumed_msgs.iter().any(|m| {
+            m["role"] == "assistant"
+                && m["content"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("Done: hello from dipi")
+        }));
+    });
+}
+
+#[test]
+fn retry_and_timeout_and_error_handling() {
+    run_async(async {
+        // Retry on 500 then succeed.
+        let env = TestEnv::new("retry");
+        let mock = MockLlm::start(vec![
+            Scenario::HttpError {
+                status: 500,
+                message: "temporary failure".into(),
+            },
+            Scenario::text("recovered"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let (code, stdout, stderr) = env.run_cli(&["-p", "Retry me"], None).await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("recovered"));
+        assert_eq!(mock.requests().len(), 2);
+
+        // Timeout before headers: set provider timeout low and disable retry for speed.
+        let mock_timeout = MockLlm::start(vec![Scenario::SlowHeaders {
+            ms: 1200,
+            text: "too late".into(),
+        }])
+        .await;
+        env.write_models(&mock_timeout.addr, "openai-completions");
+        env.write_settings(json!({
+            "defaultProvider": "mock",
+            "defaultModel": "mock-model",
+            "httpIdleTimeoutMs": 150,
+            "retry": {"enabled": false, "provider": {"timeoutMs": 150}}
+        }));
+        let start = std::time::Instant::now();
+        let (code, _stdout, stderr) = env.run_cli(&["-p", "Timeout"], None).await;
+        assert_eq!(code, 1);
+        assert!(
+            stderr.to_lowercase().contains("timed out"),
+            "stderr: {stderr}"
+        );
+        assert!(
+            start.elapsed().as_millis() < 1100,
+            "timeout took too long: {:?}",
+            start.elapsed()
+        );
+
+        // Non-retryable HTTP 400 error.
+        let mock_bad = MockLlm::start(vec![Scenario::HttpError {
+            status: 400,
+            message: "bad request body".into(),
+        }])
+        .await;
+        env.write_models(&mock_bad.addr, "openai-completions");
+        env.default_settings();
+        let (code, _stdout, stderr) = env.run_cli(&["-p", "Bad"], None).await;
+        assert_eq!(code, 1);
+        assert!(stderr.contains("bad request body"), "stderr: {stderr}");
+        assert_eq!(mock_bad.requests().len(), 1);
+    });
+}
+
+#[test]
+fn anthropic_and_google_provider_streaming_and_tools() {
+    run_async(async {
+        let env = TestEnv::new("providers");
+        // Anthropic text + tool call
+        let mock_a = MockLlm::start(vec![
+            Scenario::tool_calls(vec![MockToolCall {
+                id: "toolu_1".into(),
+                name: "bash".into(),
+                args: json!({"command": "echo hi"}),
+            }]),
+            Scenario::text("Anthropic final ✓"),
+        ])
+        .await;
+        env.write_models(&mock_a.addr, "anthropic-messages");
+        env.default_settings();
+        let (code, stdout, stderr) = env.run_cli(&["-p", "Run bash"], None).await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("Anthropic final ✓"));
+        let reqs = mock_a.requests();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0].0, "/v1/messages");
+        assert_eq!(reqs[0].1["model"], "mock-model");
+        let second_msgs = reqs[1].1["messages"].as_array().unwrap();
+        assert!(second_msgs.iter().any(|m| {
+            m["role"] == "user"
+                && m["content"]
+                    .as_array()
+                    .map(|a| a.iter().any(|b| b["type"] == "tool_result"))
+                    .unwrap_or(false)
+        }));
+
+        // Google text stream
+        let mock_g = MockLlm::start(vec![Scenario::text("Google reply 你好")]).await;
+        env.write_models(&mock_g.addr, "google-generative-ai");
+        env.default_settings();
+        let (code, stdout, stderr) = env.run_cli(&["-p", "Hi google"], None).await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("Google reply 你好"));
+        let reqs = mock_g.requests();
+        assert_eq!(reqs.len(), 1);
+        assert!(
+            reqs[0]
+                .0
+                .contains("/models/mock-model:streamGenerateContent")
+        );
+        assert!(reqs[0].1.get("tools").is_some());
+    });
+}
+
+#[test]
+fn skills_prompt_injection_and_commands_and_mcp_agent_flow() {
+    run_async(async {
+        let env = TestEnv::new("skills_mcp");
+        // User skill directory with a symlinked skill directory
+        let skill_target = env.root.join("external-skill");
+        std::fs::create_dir_all(&skill_target).unwrap();
+        std::fs::write(
+            skill_target.join("SKILL.md"),
+            "---\nname: test-skill\ndescription: Use for testing skill injection\n---\n\nFollow these skill instructions: say BANANA.\n",
+        )
+        .unwrap();
+        let skills_dir = env.agent_dir.join("skills");
+        std::fs::create_dir_all(&skills_dir).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&skill_target, skills_dir.join("test-skill")).unwrap();
+        // Project skill
+        let project_skill_dir = env.cwd.join(".pi").join("skills").join("project-skill");
+        std::fs::create_dir_all(&project_skill_dir).unwrap();
+        std::fs::write(
+            project_skill_dir.join("SKILL.md"),
+            "---\nname: project-skill\ndescription: Project only skill\n---\nProject skill body.\n",
+        )
+        .unwrap();
+        // Prompt template
+        let prompts_dir = env.agent_dir.join("prompts");
+        std::fs::create_dir_all(&prompts_dir).unwrap();
+        std::fs::write(
+            prompts_dir.join("review.md"),
+            "---\ndescription: Review code\nargument-hint: <path>\n---\nPlease review $1 with focus: $@\n",
+        )
+        .unwrap();
+
+        // Mock MCP HTTP server
+        let mcp = start_mock_mcp_http().await;
+        std::fs::write(
+            env.agent_dir.join("mcp.json"),
+            json!({
+                "mcpServers": {
+                    "remote": {
+                        "url": mcp.url,
+                        "headers": {"Authorization": "Bearer secret-token"},
+                        "exposure": "direct",
+                        "timeout": 5
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let mock = MockLlm::start(vec![
+            Scenario::tool_calls(vec![MockToolCall {
+                id: "call_mcp".into(),
+                name: "mcp__remote__echo".into(),
+                args: json!({"message": "via mcp"}),
+            }]),
+            Scenario::text("MCP and skill complete"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+
+        let (code, stdout, stderr) = env
+            .run_cli(&["-p", "/skill:test-skill please run"], None)
+            .await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("MCP and skill complete"));
+        let reqs = mock.requests();
+        assert_eq!(reqs.len(), 2);
+        let first = &reqs[0].1;
+        let system = first["messages"][0]["content"].as_str().unwrap_or("");
+        assert!(system.contains("<available_skills>"));
+        assert!(system.contains("<name>test-skill</name>"));
+        assert!(system.contains("<name>project-skill</name>"));
+        let user_content = first["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "user")
+            .unwrap()["content"]
+            .as_str()
+            .unwrap_or("");
+        assert!(user_content.contains("<skill name=\"test-skill\""));
+        assert!(user_content.contains("say BANANA"));
+        let tools = first["tools"].as_array().unwrap();
+        assert!(
+            tools
+                .iter()
+                .any(|t| t["function"]["name"] == "mcp__remote__echo")
+        );
+        // MCP server received initialize, tools/list, tools/call with header
+        let mcp_state = mcp.state.lock().unwrap();
+        assert!(
+            mcp_state
+                .headers
+                .iter()
+                .any(|h| h.get("authorization").map(|v| v.as_str()) == Some("Bearer secret-token"))
+        );
+        assert!(mcp_state.methods.iter().any(|m| m == "tools/call"));
+        drop(mcp_state);
+        // Second LLM request includes MCP tool result
+        let second_msgs = reqs[1].1["messages"].as_array().unwrap();
+        assert!(second_msgs.iter().any(|m| {
+            m["role"] == "tool"
+                && m["content"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("mcp-echo:via mcp")
+        }));
+    });
+}
+
+// Minimal mock MCP Streamable HTTP server for CLI e2e.
+struct MockMcpState {
+    methods: Vec<String>,
+    headers: Vec<BTreeMap<String, String>>,
+}
+struct MockMcp {
+    url: String,
+    state: Arc<Mutex<MockMcpState>>,
+}
+async fn start_mock_mcp_http() -> MockMcp {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let state = Arc::new(Mutex::new(MockMcpState {
+        methods: Vec::new(),
+        headers: Vec::new(),
+    }));
+    let state_clone = state.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
+            let state = state_clone.clone();
+            tokio::spawn(async move {
+                let _ = handle_mcp_conn(stream, state).await;
+            });
+        }
+    });
+    MockMcp {
+        url: format!("http://{addr}/mcp"),
+        state,
+    }
+}
+async fn handle_mcp_conn(
+    stream: tokio::net::TcpStream,
+    state: Arc<Mutex<MockMcpState>>,
+) -> std::io::Result<()> {
+    let (read_half, mut write_half) = stream.into_split();
+    let mut reader = BufReader::new(read_half);
+    loop {
+        let mut request_line = String::new();
+        if reader.read_line(&mut request_line).await? == 0 {
+            return Ok(());
+        }
+        let mut headers = BTreeMap::new();
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).await? == 0 {
+                return Ok(());
+            }
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            if trimmed.is_empty() {
+                break;
+            }
+            if let Some((k, v)) = trimmed.split_once(':') {
+                headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+            }
+        }
+        let content_length = headers
+            .get("content-length")
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0);
+        let mut body = vec![0u8; content_length];
+        reader.read_exact(&mut body).await?;
+        let message: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+        let method = message
+            .get("method")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        state.lock().unwrap().methods.push(method.clone());
+        state.lock().unwrap().headers.push(headers.clone());
+        if message.get("id").is_none() {
+            let _ = write_half
+                .write_all(
+                    b"HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\nconnection: keep-alive\r\n\r\n",
+                )
+                .await;
+            continue;
+        }
+        if headers.get("authorization").map(|s| s.as_str()) != Some("Bearer secret-token") {
+            let body = json!({"error":"unauthorized"}).to_string();
+            let resp = format!(
+                "HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = write_half.write_all(resp.as_bytes()).await;
+            return Ok(());
+        }
+        let result = match method.as_str() {
+            "initialize" => json!({
+                "protocolVersion": "2025-11-25",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "mock-mcp", "version": "1.0"},
+                "instructions": "Mock MCP for CLI tests"
+            }),
+            "tools/list" => json!({"tools": [
+                {"name": "echo", "description": "Echo message", "inputSchema": {"type": "object", "properties": {"message": {"type": "string"}}}}
+            ]}),
+            "tools/call" => {
+                let args = message
+                    .pointer("/params/arguments")
+                    .cloned()
+                    .unwrap_or(json!({}));
+                let msg = args.get("message").and_then(|v| v.as_str()).unwrap_or("");
+                json!({"content": [{"type": "text", "text": format!("mcp-echo:{msg}")}]})
+            }
+            _ => json!({}),
+        };
+        let response = json!({"jsonrpc": "2.0", "id": message.get("id"), "result": result});
+        let body = response.to_string();
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: keep-alive\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        write_half.write_all(resp.as_bytes()).await?;
+        write_half.flush().await?;
+    }
+}
+
+#[test]
+fn json_mode_stdin_and_image_attachment() {
+    run_async(async {
+        let env = TestEnv::new("stdin_image");
+        let mock = MockLlm::start(vec![Scenario::text("described")]).await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        // Tiny PNG header bytes
+        let png: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
+        std::fs::write(env.cwd.join("pic.png"), png).unwrap();
+        let (code, stdout, stderr) = env
+            .run_cli(&["-p", "@pic.png", "what is this?"], Some("stdin prefix "))
+            .await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("described"));
+        let req = &mock.requests()[0].1;
+        let messages = req["messages"].as_array().unwrap();
+        let user = messages.iter().find(|m| m["role"] == "user").unwrap();
+        let text_or_parts = &user["content"];
+        // stdin and @file reference should be part of prompt
+        let serialized = serde_json::to_string(user).unwrap();
+        assert!(serialized.contains("stdin prefix"));
+        assert!(serialized.contains("<file name="));
+        if let Some(parts) = text_or_parts.as_array() {
+            assert!(parts.iter().any(|p| p["type"] == "image_url"));
+        }
+    });
+}
+
+// Interactive RPC test helper using tokio process pipes.
+struct RpcClient {
+    child: tokio::process::Child,
+    stdin: tokio::process::ChildStdin,
+    lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+}
+
+impl RpcClient {
+    async fn start(env: &TestEnv, extra: &[&str]) -> Self {
+        let mut cmd = env.command();
+        cmd.arg("--mode").arg("rpc").args(extra);
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let lines = BufReader::new(stdout).lines();
+        Self {
+            child,
+            stdin,
+            lines,
+        }
+    }
+    async fn send(&mut self, value: Value) {
+        use tokio::io::AsyncWriteExt;
+        let line = serde_json::to_string(&value).unwrap();
+        self.stdin.write_all(line.as_bytes()).await.unwrap();
+        self.stdin.write_all(b"\n").await.unwrap();
+        self.stdin.flush().await.unwrap();
+    }
+    async fn recv(&mut self) -> Value {
+        let line = tokio::time::timeout(std::time::Duration::from_secs(10), self.lines.next_line())
+            .await
+            .expect("rpc read timeout")
+            .unwrap()
+            .expect("rpc stream closed");
+        serde_json::from_str(&line).unwrap_or_else(|e| panic!("bad rpc line {line:?}: {e}"))
+    }
+    async fn command(&mut self, id: &str, mut value: Value) -> (Value, Vec<Value>) {
+        value["id"] = json!(id);
+        self.send(value).await;
+        let mut events = Vec::new();
+        loop {
+            let msg = self.recv().await;
+            if msg["type"] == "response" && msg["id"] == id {
+                return (msg, events);
+            }
+            events.push(msg);
+        }
+    }
+    async fn send_without_wait(&mut self, id: &str, value: Value) -> Vec<Value> {
+        let mut msg = value;
+        msg["id"] = json!(id);
+        self.send(msg).await;
+        Vec::new()
+    }
+    async fn wait_until_settled(&mut self) -> Vec<Value> {
+        let mut events = Vec::new();
+        loop {
+            let msg = self.recv().await;
+            let done = msg["type"] == "agent_settled";
+            events.push(msg);
+            if done {
+                return events;
+            }
+        }
+    }
+    async fn close(mut self) -> i32 {
+        drop(self.stdin);
+        let status = tokio::time::timeout(std::time::Duration::from_secs(5), self.child.wait())
+            .await
+            .expect("rpc did not exit on stdin EOF")
+            .unwrap();
+        status.code().unwrap_or(-1)
+    }
+}
+
+#[test]
+fn rpc_protocol_state_prompt_bash_compact_and_abort() {
+    run_async(async {
+        let env = TestEnv::new("rpc");
+        let mock = MockLlm::start(vec![
+            Scenario::text("Hi there"),
+            Scenario::text("## Goal\nSummary of work\n\n## Next Steps\n1. continue"),
+            Scenario::SlowText {
+                first: "partial ".into(),
+                delay_ms: 1500,
+                rest: "never".into(),
+            },
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let mut rpc = RpcClient::start(&env, &["--no-session", "--name", "test-rpc"]).await;
+        // get_state
+        let (resp, _) = rpc.command("s1", json!({"type": "get_state"})).await;
+        assert_eq!(resp["success"], true, "{resp}");
+        assert_eq!(resp["data"]["model"]["id"], "mock-model");
+        assert_eq!(resp["data"]["thinkingLevel"], "medium");
+        assert_eq!(resp["data"]["sessionName"], "test-rpc");
+        assert_eq!(resp["data"]["messageCount"], 0);
+        // available models / thinking levels
+        let (resp, _) = rpc
+            .command("s2", json!({"type": "get_available_models"}))
+            .await;
+        assert_eq!(resp["data"]["models"][0]["id"], "mock-model");
+        let (resp, _) = rpc
+            .command("s3", json!({"type": "get_available_thinking_levels"}))
+            .await;
+        let levels = resp["data"]["levels"].as_array().unwrap();
+        assert!(levels.iter().any(|l| l == "high"));
+        // set_model error and success, thinking level
+        let (resp, _) = rpc
+            .command(
+                "s4",
+                json!({"type": "set_model", "provider": "mock", "modelId": "nope"}),
+            )
+            .await;
+        assert_eq!(resp["success"], false);
+        assert!(resp["error"].as_str().unwrap().contains("Model not found"));
+        let (resp, _) = rpc
+            .command(
+                "s5",
+                json!({"type": "set_model", "provider": "mock", "modelId": "mock-model"}),
+            )
+            .await;
+        assert_eq!(resp["success"], true);
+        let (resp, _) = rpc
+            .command("s6", json!({"type": "set_thinking_level", "level": "high"}))
+            .await;
+        assert_eq!(resp["success"], true);
+        let (resp, _) = rpc.command("s7", json!({"type": "get_state"})).await;
+        assert_eq!(resp["data"]["thinkingLevel"], "high");
+
+        // Prompt streaming via events
+        let (resp, pre_events) = rpc
+            .command("p1", json!({"type": "prompt", "message": "Hello"}))
+            .await;
+        assert_eq!(resp["success"], true, "{resp}");
+        assert_eq!(resp["data"]["disposition"], "started");
+        let mut events = pre_events;
+        events.extend(rpc.wait_until_settled().await);
+        let types: Vec<&str> = events.iter().filter_map(|e| e["type"].as_str()).collect();
+        assert!(types.contains(&"agent_start"));
+        assert!(types.contains(&"message_update"));
+        assert!(types.contains(&"agent_end"));
+        let mut deltas = String::new();
+        for e in &events {
+            if e["type"] == "message_update" && e["assistantMessageEvent"]["type"] == "text_delta" {
+                deltas.push_str(e["assistantMessageEvent"]["delta"].as_str().unwrap_or(""));
+            }
+        }
+        assert_eq!(deltas, "Hi there");
+        let (resp, _) = rpc.command("m1", json!({"type": "get_messages"})).await;
+        let msgs = resp["data"]["messages"].as_array().unwrap();
+        assert!(msgs.iter().any(|m| m["role"] == "user"));
+        assert!(msgs.iter().any(|m| m["role"] == "assistant"));
+
+        // Bash command
+        let (resp, events) = rpc
+            .command("b1", json!({"type": "bash", "command": "echo hello-bash"}))
+            .await;
+        assert_eq!(resp["success"], true, "{resp}");
+        assert_eq!(
+            resp["data"]["output"].as_str().unwrap().trim(),
+            "hello-bash"
+        );
+        assert_eq!(resp["data"]["exitCode"], 0);
+        assert_eq!(resp["data"]["cancelled"], false);
+        assert!(
+            events
+                .iter()
+                .any(|e| e["type"] == "bash_execution_update" && e["id"] == "b1")
+        );
+
+        // Manual compact triggers summary LLM call
+        let (resp, events) = rpc
+            .command(
+                "c1",
+                json!({"type": "compact", "customInstructions": "keep it short"}),
+            )
+            .await;
+        assert_eq!(resp["success"], true, "{resp}");
+        assert!(
+            resp["data"]["summary"]
+                .as_str()
+                .unwrap()
+                .contains("Summary of work")
+        );
+        assert!(resp["data"]["tokensBefore"].as_u64().unwrap() > 0);
+        assert!(events.iter().any(|e| e["type"] == "compaction_start"));
+        assert!(events.iter().any(|e| e["type"] == "compaction_end"));
+
+        // Abort during streamed generation
+        let _ = rpc
+            .send_without_wait("p2", json!({"type": "prompt", "message": "Slow please"}))
+            .await;
+        // Wait for prompt response and first delta/agent_start
+        let mut got_partial = false;
+        let mut prompt_resp = false;
+        for _ in 0..50 {
+            let msg = rpc.recv().await;
+            if msg["type"] == "response" && msg["id"] == "p2" {
+                assert_eq!(msg["success"], true);
+                prompt_resp = true;
+            }
+            if msg["type"] == "message_update" {
+                got_partial = true;
+            }
+            if got_partial && prompt_resp {
+                break;
+            }
+        }
+        assert!(got_partial, "did not see streaming delta before abort");
+        assert!(prompt_resp);
+        let (abort_resp, abort_events) = rpc.command("a1", json!({"type": "abort"})).await;
+        assert_eq!(abort_resp["success"], true);
+        let settle = if let Some(ev) = abort_events.iter().find(|e| e["type"] == "agent_settled") {
+            ev.clone()
+        } else {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let msg = rpc.recv().await;
+                    if msg["type"] == "agent_settled" {
+                        break msg;
+                    }
+                }
+            })
+            .await
+            .expect("no agent_settled after abort")
+        };
+        assert_eq!(settle["aborted"], true);
+
+        // parse error line
+        use tokio::io::AsyncWriteExt;
+        rpc.stdin.write_all(b"{not valid json\n").await.unwrap();
+        rpc.stdin.flush().await.unwrap();
+        let parse_resp = rpc.recv().await;
+        assert_eq!(parse_resp["type"], "response");
+        assert_eq!(parse_resp["command"], "parse");
+        assert_eq!(parse_resp["success"], false);
+
+        let (resp, _) = rpc
+            .command("last", json!({"type": "get_last_assistant_text"}))
+            .await;
+        assert!(resp["success"].as_bool().unwrap());
+        let code = rpc.close().await;
+        assert_eq!(code, 0);
+    });
+}
+
+#[test]
+fn rpc_new_session_aborts_active_stream_and_stays_clean() {
+    run_async(async {
+        let env = TestEnv::new("rpc_new_session_abort");
+        let mock = MockLlm::start(vec![
+            Scenario::SlowText {
+                first: "OLD_PARTIAL".into(),
+                delay_ms: 1500,
+                rest: "OLD_REST".into(),
+            },
+            Scenario::text("FRESH_REPLY"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let mut rpc = RpcClient::start(&env, &["--no-session"]).await;
+        let (state1, _) = rpc.command("s0", json!({"type": "get_state"})).await;
+        let session_id1 = state1["data"]["sessionId"].as_str().unwrap().to_string();
+        let (prompt, events) = rpc
+            .command("p1", json!({"type": "prompt", "message": "old stream"}))
+            .await;
+        assert_eq!(prompt["success"], true, "{prompt}");
+        let mut saw_partial = events.iter().any(|e| e.to_string().contains("OLD_PARTIAL"));
+        while !saw_partial {
+            let msg = rpc.recv().await;
+            if msg.to_string().contains("OLD_PARTIAL") {
+                saw_partial = true;
+            }
+        }
+        let (new_resp, _old_events) = rpc.command("ns", json!({"type": "new_session"})).await;
+        assert_eq!(new_resp["success"], true, "{new_resp}");
+        let (state2, _) = rpc.command("s1", json!({"type": "get_state"})).await;
+        assert_ne!(state2["data"]["sessionId"].as_str().unwrap(), session_id1);
+        assert_eq!(state2["data"]["isStreaming"], false, "{state2}");
+        assert_eq!(state2["data"]["messageCount"], 0, "{state2}");
+        let (msgs0, _) = rpc.command("m0", json!({"type": "get_messages"})).await;
+        assert!(
+            msgs0["data"]["messages"].as_array().unwrap().is_empty(),
+            "{msgs0}"
+        );
+        let (prompt2, _) = rpc
+            .command("p2", json!({"type": "prompt", "message": "fresh"}))
+            .await;
+        assert_eq!(prompt2["success"], true, "{prompt2}");
+        let _ = rpc.wait_until_settled().await;
+        let (msgs, _) = rpc.command("m1", json!({"type": "get_messages"})).await;
+        let text = msgs.to_string();
+        assert!(text.contains("FRESH_REPLY"), "{msgs}");
+        assert!(!text.contains("OLD_PARTIAL"), "{msgs}");
+        assert!(!text.contains("OLD_REST"), "{msgs}");
+        let code = rpc.close().await;
+        assert_eq!(code, 0);
+    });
+}
+
+#[test]
+fn serve_switches_connection_to_new_session_without_old_events() {
+    run_async(async {
+        let env = TestEnv::new("serve_new_session");
+        let mock = MockLlm::start(vec![Scenario::SlowText {
+            first: "OLD_SERVE_FIRST".into(),
+            delay_ms: 700,
+            rest: "OLD_SERVE_SECRET".into(),
+        }])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let socket_path = env.root.join("serve.sock");
+        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_dipi"))
+            .arg("serve")
+            .arg("--socket")
+            .arg(&socket_path)
+            .arg("--agent-dir")
+            .arg(&env.agent_dir)
+            .current_dir(&env.cwd)
+            .env("HOME", &env.home)
+            .env_remove("PI_CODING_AGENT_DIR")
+            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stream = None;
+        for _ in 0..100 {
+            if let Ok(s) = tokio::net::UnixStream::connect(&socket_path).await {
+                stream = Some(s);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        let stream = stream.expect("serve socket did not become ready");
+        let (reader, mut writer) = stream.into_split();
+        let mut reader = BufReader::new(reader);
+        let create = uds_rpc(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({
+                "type": "create_session",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(create["success"], true, "{create}");
+        let session_id = create["data"]["state"]["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let prompt = uds_rpc(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({"type": "prompt", "message": "old serve stream"}),
+        )
+        .await;
+        assert_eq!(prompt["success"], true, "{prompt}");
+        let mut saw_first = false;
+        for _ in 0..100 {
+            let frame = read_json_line(&mut reader).await;
+            if frame.to_string().contains("OLD_SERVE_FIRST") {
+                saw_first = true;
+                break;
+            }
+        }
+        assert!(saw_first, "did not receive first slow chunk");
+        let second = uds_rpc(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({
+                "type": "create_session",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(second["success"], true, "{second}");
+        assert_ne!(
+            second["data"]["state"]["sessionId"].as_str().unwrap(),
+            session_id
+        );
+        assert!(
+            second["data"]["messages"].as_array().unwrap().is_empty(),
+            "{second}"
+        );
+        // Old session keeps streaming in the background, but this connection must
+        // no longer receive any of its events.
+        let mut leaked = Vec::new();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1100);
+        while tokio::time::Instant::now() < deadline {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            match tokio::time::timeout(remaining, read_json_line(&mut reader)).await {
+                Ok(frame) => leaked.push(frame.to_string()),
+                Err(_) => break,
+            }
+        }
+        assert!(
+            leaked.iter().all(|f| !f.contains("OLD_SERVE_SECRET")),
+            "old session events leaked into new session: {leaked:?}"
+        );
+        let shutdown = uds_rpc(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        assert_eq!(shutdown["success"], true, "{shutdown}");
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        if child.try_wait().ok().flatten().is_none() {
+            let _ = child.start_kill();
+        }
+    });
+}
+
+#[test]
+fn serve_switch_and_new_session_keep_running_session_alive() {
+    run_async(async {
+        let env = TestEnv::new("serve_keep_running");
+        let mock = MockLlm::start(vec![
+            Scenario::SlowText {
+                first: "OLD_FIRST".into(),
+                delay_ms: 1200,
+                rest: "OLD_REST".into(),
+            },
+            Scenario::SlowText {
+                first: "B_FIRST".into(),
+                delay_ms: 1200,
+                rest: "B_REST".into(),
+            },
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let socket_path = env.root.join("serve.sock");
+        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_dipi"))
+            .arg("serve")
+            .arg("--socket")
+            .arg(&socket_path)
+            .arg("--agent-dir")
+            .arg(&env.agent_dir)
+            .current_dir(&env.cwd)
+            .env("HOME", &env.home)
+            .env_remove("PI_CODING_AGENT_DIR")
+            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stream = None;
+        for _ in 0..100 {
+            if let Ok(s) = tokio::net::UnixStream::connect(&socket_path).await {
+                stream = Some(s);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        let stream = stream.expect("serve socket did not become ready");
+        let (reader, mut writer) = stream.into_split();
+        let mut reader = BufReader::new(reader);
+        let create = uds_rpc(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({
+                "type": "create_session",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(create["success"], true, "{create}");
+        let sid_a = create["data"]["state"]["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let file_a = create["data"]["state"]["sessionFile"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let prompt_a = uds_rpc(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({"type": "prompt", "message": "run A"}),
+        )
+        .await;
+        assert_eq!(prompt_a["success"], true, "{prompt_a}");
+        let mut saw_a_first = false;
+        for _ in 0..100 {
+            let frame = read_json_line(&mut reader).await;
+            if frame.to_string().contains("OLD_FIRST") {
+                saw_a_first = true;
+                break;
+            }
+        }
+        assert!(saw_a_first, "did not see old session first chunk");
+
+        // Creating a new session must not abort/steal the running session A.
+        let new_resp = uds_rpc(&mut reader, &mut writer, 3, json!({"type": "new_session"})).await;
+        assert_eq!(new_resp["success"], true, "{new_resp}");
+        let b_state = uds_rpc(&mut reader, &mut writer, 4, json!({"type": "get_state"})).await;
+        let sid_b = b_state["data"]["sessionId"].as_str().unwrap().to_string();
+        assert_ne!(sid_b, sid_a);
+
+        // Attach a second connection to session A and confirm its stream finishes cleanly.
+        let second = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
+        let (reader2, mut writer2) = second.into_split();
+        let mut reader2 = BufReader::new(reader2);
+        let attach_a = uds_rpc(
+            &mut reader2,
+            &mut writer2,
+            10,
+            json!({"type": "attach_session", "sessionId": sid_a}),
+        )
+        .await;
+        assert_eq!(attach_a["success"], true, "{attach_a}");
+        let mut old_msgs_text = String::new();
+        for _ in 0..50 {
+            let msgs = uds_rpc(
+                &mut reader2,
+                &mut writer2,
+                11,
+                json!({"type": "get_messages"}),
+            )
+            .await;
+            old_msgs_text = msgs.to_string();
+            if old_msgs_text.contains("OLD_REST") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(old_msgs_text.contains("OLD_FIRST"), "{old_msgs_text}");
+        assert!(old_msgs_text.contains("OLD_REST"), "{old_msgs_text}");
+        assert!(
+            !old_msgs_text.contains("Request was aborted"),
+            "{old_msgs_text}"
+        );
+
+        // Start stream B, then switch away to saved session A; B must keep running.
+        let prompt_b = uds_rpc(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({"type": "prompt", "message": "run B"}),
+        )
+        .await;
+        assert_eq!(prompt_b["success"], true, "{prompt_b}");
+        let mut saw_b_first = false;
+        for _ in 0..100 {
+            let frame = read_json_line(&mut reader).await;
+            if frame.to_string().contains("B_FIRST") {
+                saw_b_first = true;
+                break;
+            }
+        }
+        assert!(saw_b_first, "did not see B first chunk");
+        let switch_a = uds_rpc(
+            &mut reader,
+            &mut writer,
+            6,
+            json!({"type": "switch_session", "sessionPath": file_a}),
+        )
+        .await;
+        assert_eq!(switch_a["success"], true, "{switch_a}");
+        let a_again = uds_rpc(&mut reader, &mut writer, 7, json!({"type": "get_state"})).await;
+        assert_eq!(a_again["data"]["sessionId"].as_str().unwrap(), sid_a);
+
+        let third = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
+        let (reader3, mut writer3) = third.into_split();
+        let mut reader3 = BufReader::new(reader3);
+        let attach_b = uds_rpc(
+            &mut reader3,
+            &mut writer3,
+            20,
+            json!({"type": "attach_session", "sessionId": sid_b}),
+        )
+        .await;
+        assert_eq!(attach_b["success"], true, "{attach_b}");
+        let mut b_msgs_text = String::new();
+        for _ in 0..50 {
+            let msgs = uds_rpc(
+                &mut reader3,
+                &mut writer3,
+                21,
+                json!({"type": "get_messages"}),
+            )
+            .await;
+            b_msgs_text = msgs.to_string();
+            if b_msgs_text.contains("B_REST") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert!(b_msgs_text.contains("B_FIRST"), "{b_msgs_text}");
+        assert!(b_msgs_text.contains("B_REST"), "{b_msgs_text}");
+        assert!(
+            !b_msgs_text.contains("Request was aborted"),
+            "{b_msgs_text}"
+        );
+
+        let shutdown = uds_rpc(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        assert_eq!(shutdown["success"], true, "{shutdown}");
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        if child.try_wait().ok().flatten().is_none() {
+            let _ = child.start_kill();
+        }
+    });
+}
+
+#[test]
+fn rpc_get_messages_includes_live_tool_snapshot() {
+    run_async(async {
+        let env = TestEnv::new("rpc_live_snapshot");
+        let gate = env.root.join("release-tool-gate");
+        let cmd = format!("while [ ! -f '{}' ]; do sleep 0.05; done", gate.display());
+        let mock = MockLlm::start(vec![
+            Scenario::tool_calls(vec![MockToolCall {
+                id: "t1".into(),
+                name: "bash".into(),
+                args: json!({"command": cmd}),
+            }]),
+            Scenario::text("done"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let mut rpc = RpcClient::start(&env, &["--no-session"]).await;
+        let (prompt, _) = rpc
+            .command("p1", json!({"type": "prompt", "message": "run gated tool"}))
+            .await;
+        assert_eq!(prompt["success"], true, "{prompt}");
+        let mut saw_tool_start = false;
+        while !saw_tool_start {
+            let msg = rpc.recv().await;
+            if msg["type"] == "tool_execution_start" {
+                saw_tool_start = true;
+            }
+        }
+        let (messages, _) = rpc.command("gm", json!({"type": "get_messages"})).await;
+        assert_eq!(messages["success"], true, "{messages}");
+        assert_eq!(messages["data"]["isStreaming"], true, "{messages}");
+        let live_tools = messages["data"]["liveState"]["tools"]
+            .as_array()
+            .unwrap_or_else(|| panic!("missing live tools: {messages}"));
+        assert!(
+            live_tools.iter().any(|tool| {
+                tool["tool_call_id"] == "t1"
+                    && tool["tool_name"] == "bash"
+                    && tool["status"] == "running"
+            }),
+            "live snapshot missing running tool: {messages}"
+        );
+        std::fs::write(&gate, "release").unwrap();
+        let _ = rpc.wait_until_settled().await;
+        let (messages2, _) = rpc.command("gm2", json!({"type": "get_messages"})).await;
+        assert_eq!(messages2["data"]["isStreaming"], false, "{messages2}");
+        assert!(
+            messages2["data"]["liveState"]["tools"]
+                .as_array()
+                .is_some_and(Vec::is_empty),
+            "live tools should clear after settle: {messages2}"
+        );
+        let code = rpc.close().await;
+        assert_eq!(code, 0);
+    });
+}
+
+#[test]
+fn rpc_cwd_attribute_persists_and_reopens_with_session_cwd() {
+    run_async(async {
+        let env = TestEnv::new("cwd_persist");
+        let sub = env.cwd.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let mock = MockLlm::start(vec![Scenario::text("hello reply")]).await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let mut rpc = RpcClient::start(&env, &[]).await;
+        let (prompt, _) = rpc
+            .command("p1", json!({"type": "prompt", "message": "hello"}))
+            .await;
+        assert_eq!(prompt["success"], true, "{prompt}");
+        let _ = rpc.wait_until_settled().await;
+        let (state, _) = rpc.command("st", json!({"type": "get_state"})).await;
+        let file = state["data"]["sessionFile"].as_str().unwrap().to_string();
+        let (set, _) = rpc
+            .command(
+                "cd",
+                json!({"type": "set_cwd", "cwd": sub.to_string_lossy()}),
+            )
+            .await;
+        assert_eq!(set["success"], true, "{set}");
+        let code = rpc.close().await;
+        assert_eq!(code, 0);
+        let raw = std::fs::read_to_string(&file).unwrap();
+        let first: Value = serde_json::from_str(raw.lines().next().unwrap()).unwrap();
+        assert_eq!(
+            std::fs::canonicalize(first["cwd"].as_str().unwrap()).unwrap(),
+            std::fs::canonicalize(&sub).unwrap()
+        );
+        assert!(
+            raw.lines()
+                .skip(1)
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .any(|entry| {
+                    entry["type"] == "message"
+                        && entry["message"]["role"] == "system"
+                        && entry["message"]["sections"]["cwd"]
+                            .as_str()
+                            .is_some_and(|cwd| cwd.contains(&sub.to_string_lossy().to_string()))
+                }),
+            "persisted system prompt should include new cwd: {raw}"
+        );
+
+        // Reopen the same session from the original launch cwd; state cwd must be
+        // the session's persisted cwd, not the launch directory.
+        let mut reopened = RpcClient::start(&env, &["--session", &file]).await;
+        let (state2, _) = reopened.command("s2", json!({"type": "get_state"})).await;
+        assert_eq!(
+            std::fs::canonicalize(state2["data"]["cwd"].as_str().unwrap()).unwrap(),
+            std::fs::canonicalize(&sub).unwrap()
+        );
+        let (msgs, _) = reopened
+            .command("m2", json!({"type": "get_messages"}))
+            .await;
+        assert!(
+            msgs["data"]["messages"]
+                .to_string()
+                .contains(&sub.to_string_lossy().to_string()),
+            "reopened system message should contain session cwd: {msgs}"
+        );
+        let code = reopened.close().await;
+        assert_eq!(code, 0);
+
+        // `-c/--continue` from the original launch directory must resume the
+        // session with its persisted cwd, not the launch directory.
+        let mut continued = RpcClient::start(&env, &["-c"]).await;
+        let (state3, _) = continued.command("s3", json!({"type": "get_state"})).await;
+        assert_eq!(
+            std::fs::canonicalize(state3["data"]["cwd"].as_str().unwrap()).unwrap(),
+            std::fs::canonicalize(&sub).unwrap()
+        );
+        let code = continued.close().await;
+        assert_eq!(code, 0);
+    });
+}
+
+#[test]
+fn rpc_set_cwd_and_agent_cd_tool_update_session_cwd() {
+    run_async(async {
+        let env = TestEnv::new("cwd_change");
+        let sub = env.cwd.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let mock = MockLlm::start(vec![
+            Scenario::tool_calls(vec![MockToolCall {
+                id: "cd1".into(),
+                name: "cd".into(),
+                args: json!({"path": "sub"}),
+            }]),
+            Scenario::text("moved"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let mut rpc = RpcClient::start(&env, &["--no-session"]).await;
+        let (state0, _) = rpc.command("st0", json!({"type": "get_state"})).await;
+        let initial_cwd = state0["data"]["cwd"].as_str().unwrap().to_string();
+        assert_eq!(
+            std::fs::canonicalize(&initial_cwd).unwrap(),
+            std::fs::canonicalize(&env.cwd).unwrap()
+        );
+
+        let (resp, _) = rpc
+            .command("p1", json!({"type": "prompt", "message": "cd into sub"}))
+            .await;
+        assert_eq!(resp["success"], true, "{resp}");
+        let _ = rpc.wait_until_settled().await;
+        let (state1, _) = rpc.command("st1", json!({"type": "get_state"})).await;
+        assert_eq!(
+            std::fs::canonicalize(state1["data"]["cwd"].as_str().unwrap()).unwrap(),
+            std::fs::canonicalize(&sub).unwrap()
+        );
+        let reqs = mock.requests();
+        assert!(reqs.len() >= 2, "{reqs:?}");
+        assert!(
+            reqs[0].1.to_string().contains("\"cd\""),
+            "cd tool should be declared: {}",
+            reqs[0].1
+        );
+        assert!(
+            reqs[1]
+                .1
+                .to_string()
+                .contains("Working directory changed to"),
+            "tool result missing: {}",
+            reqs[1].1
+        );
+
+        let (bad, _) = rpc
+            .command("bad", json!({"type": "set_cwd", "cwd": "missing-dir"}))
+            .await;
+        assert_eq!(bad["success"], false, "{bad}");
+        let (ok, _) = rpc
+            .command(
+                "ok",
+                json!({"type": "set_cwd", "cwd": env.cwd.to_string_lossy()}),
+            )
+            .await;
+        assert_eq!(ok["success"], true, "{ok}");
+        let (state2, _) = rpc.command("st2", json!({"type": "get_state"})).await;
+        assert_eq!(
+            std::fs::canonicalize(state2["data"]["cwd"].as_str().unwrap()).unwrap(),
+            std::fs::canonicalize(&env.cwd).unwrap()
+        );
+        let code = rpc.close().await;
+        assert_eq!(code, 0);
+    });
+}
+
+#[test]
+fn rpc_session_management_fork_clone_compact_export() {
+    run_async(async {
+        let env = TestEnv::new("rpc_sessions");
+        let mock = MockLlm::start(vec![
+            Scenario::text("first reply"),
+            Scenario::text("second reply"),
+            Scenario::text("## Goal\nFork summary"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let mut rpc = RpcClient::start(&env, &[]).await;
+        let (resp, _) = rpc
+            .command("p1", json!({"type": "prompt", "message": "first"}))
+            .await;
+        assert_eq!(resp["success"], true);
+        let _ = rpc.wait_until_settled().await;
+        let (state1, _) = rpc.command("s1", json!({"type": "get_state"})).await;
+        let session_id1 = state1["data"]["sessionId"].as_str().unwrap().to_string();
+        let session_file1 = state1["data"]["sessionFile"].as_str().unwrap().to_string();
+        assert!(std::path::Path::new(&session_file1).exists());
+        let lines: Vec<Value> = std::fs::read_to_string(&session_file1)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines[0]["type"], "session");
+        assert_eq!(lines[0]["version"], 3);
+        assert!(
+            lines
+                .iter()
+                .any(|e| e["type"] == "message" && e["message"]["role"] == "user")
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|e| e["type"] == "message" && e["message"]["role"] == "assistant")
+        );
+
+        // entries/tree/fork messages/stats/commands
+        let (resp, _) = rpc.command("e1", json!({"type": "get_entries"})).await;
+        assert_eq!(resp["success"], true);
+        let entries = resp["data"]["entries"].as_array().unwrap();
+        assert!(!entries.is_empty());
+        let last_id = entries.last().unwrap()["id"].as_str().unwrap().to_string();
+        let (resp, _) = rpc
+            .command("e2", json!({"type": "get_entries", "since": last_id}))
+            .await;
+        assert_eq!(resp["data"]["entries"].as_array().unwrap().len(), 0);
+        let (resp, _) = rpc
+            .command("e3", json!({"type": "get_entries", "since": "missing"}))
+            .await;
+        assert_eq!(resp["success"], false);
+        let (tree, _) = rpc.command("t1", json!({"type": "get_tree"})).await;
+        assert!(!tree["data"]["tree"].as_array().unwrap().is_empty());
+        let (fm, _) = rpc
+            .command("f1", json!({"type": "get_fork_messages"}))
+            .await;
+        let fork_messages = fm["data"]["messages"].as_array().unwrap();
+        assert_eq!(fork_messages[0]["text"], "first");
+        let first_entry_id = fork_messages[0]["entryId"].as_str().unwrap().to_string();
+        let (stats, _) = rpc
+            .command("st1", json!({"type": "get_session_stats"}))
+            .await;
+        assert!(stats["data"]["tokens"]["total"].as_u64().unwrap() > 0);
+        assert!(stats["data"].get("contextUsage").is_some());
+        let (cmds, _) = rpc.command("cmd1", json!({"type": "get_commands"})).await;
+        assert!(cmds["data"]["commands"].is_array());
+
+        // name + modes + auto toggles
+        let (resp, _) = rpc
+            .command("n1", json!({"type": "set_session_name", "name": "renamed"}))
+            .await;
+        assert_eq!(resp["success"], true);
+        let (resp, _) = rpc
+            .command("n2", json!({"type": "set_session_name", "name": "   "}))
+            .await;
+        assert_eq!(resp["success"], false);
+        let (state, _) = rpc.command("n3", json!({"type": "get_state"})).await;
+        assert_eq!(state["data"]["sessionName"], "renamed");
+        for (id, cmd) in [
+            ("m1", json!({"type": "set_steering_mode", "mode": "all"})),
+            ("m2", json!({"type": "set_follow_up_mode", "mode": "all"})),
+            (
+                "m3",
+                json!({"type": "set_auto_compaction", "enabled": false}),
+            ),
+            ("m4", json!({"type": "set_auto_retry", "enabled": false})),
+        ] {
+            let (resp, _) = rpc.command(id, cmd).await;
+            assert_eq!(resp["success"], true, "{resp}");
+        }
+
+        // new session, second prompt, switch back
+        let (resp, _) = rpc.command("ns", json!({"type": "new_session"})).await;
+        assert_eq!(resp["success"], true);
+        let (state2, _) = rpc.command("s2", json!({"type": "get_state"})).await;
+        assert_ne!(state2["data"]["sessionId"], session_id1.as_str());
+        assert_eq!(state2["data"]["messageCount"], 0);
+        let (resp, _) = rpc
+            .command("p2", json!({"type": "prompt", "message": "second"}))
+            .await;
+        assert_eq!(resp["success"], true);
+        let _ = rpc.wait_until_settled().await;
+        let (resp, _) = rpc
+            .command(
+                "sw",
+                json!({"type": "switch_session", "sessionPath": session_file1}),
+            )
+            .await;
+        assert_eq!(resp["success"], true);
+        let (state3, _) = rpc.command("s3", json!({"type": "get_state"})).await;
+        assert_eq!(state3["data"]["sessionId"], session_id1.as_str());
+        let (msgs, _) = rpc.command("msg1", json!({"type": "get_messages"})).await;
+        let msgs = msgs["data"]["messages"].as_array().unwrap();
+        assert!(
+            msgs.iter()
+                .any(|m| m["role"] == "assistant" && m["content"][0]["text"] == "first reply")
+        );
+
+        // fork at first user entry, clone, compact, export
+        let (fork, _) = rpc
+            .command("fk", json!({"type": "fork", "entryId": first_entry_id}))
+            .await;
+        assert_eq!(fork["success"], true, "{fork}");
+        assert_eq!(fork["data"]["text"], "first");
+        let (state_fork, _) = rpc.command("s4", json!({"type": "get_state"})).await;
+        let fork_file = state_fork["data"]["sessionFile"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(fork_file, session_file1);
+        assert!(std::path::Path::new(&fork_file).exists());
+        let (clone_resp, _) = rpc.command("cl", json!({"type": "clone"})).await;
+        assert_eq!(clone_resp["success"], true);
+        assert_eq!(clone_resp["data"]["cancelled"], false);
+        let (state_clone, _) = rpc.command("s5", json!({"type": "get_state"})).await;
+        let clone_file = state_clone["data"]["sessionFile"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(clone_file, fork_file);
+        assert!(std::path::Path::new(&clone_file).exists());
+        let (compact_resp, _) = rpc.command("cp", json!({"type": "compact"})).await;
+        assert_eq!(compact_resp["success"], true, "{compact_resp}");
+        assert!(
+            compact_resp["data"]["summary"]
+                .as_str()
+                .unwrap()
+                .contains("Fork summary")
+        );
+        let (entries_after, _) = rpc.command("e4", json!({"type": "get_entries"})).await;
+        assert!(
+            entries_after["data"]["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["type"] == "compaction")
+        );
+        let file_text = std::fs::read_to_string(&clone_file).unwrap();
+        assert!(file_text.contains("\"type\":\"compaction\""));
+        let (export, _) = rpc.command("ex", json!({"type": "export_html"})).await;
+        assert_eq!(export["success"], true);
+        let html_path = export["data"]["path"].as_str().unwrap();
+        assert!(std::path::Path::new(html_path).exists());
+        assert!(
+            std::fs::read_to_string(html_path)
+                .unwrap()
+                .contains("Fork summary")
+        );
+        let code = rpc.close().await;
+        assert_eq!(code, 0);
+    });
+}
+
+#[test]
+fn rpc_queues_follow_up_and_clear_queue() {
+    run_async(async {
+        let env = TestEnv::new("rpc_queues");
+        let mock = MockLlm::start(vec![
+            Scenario::SlowText {
+                first: "partial ".into(),
+                delay_ms: 150,
+                rest: "done".into(),
+            },
+            Scenario::text("after reply"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let mut rpc = RpcClient::start(&env, &["--no-session"]).await;
+        let _ = rpc
+            .send_without_wait("p1", json!({"type": "prompt", "message": "start"}))
+            .await;
+        // Wait for prompt response + first streaming delta
+        let mut got_delta = false;
+        let mut got_prompt_resp = false;
+        while !(got_delta && got_prompt_resp) {
+            let msg = rpc.recv().await;
+            if msg["type"] == "response" && msg["id"] == "p1" {
+                got_prompt_resp = true;
+            }
+            if msg["type"] == "message_update" {
+                got_delta = true;
+            }
+        }
+        // Prompt without streamingBehavior fails while streaming
+        let (err_resp, _) = rpc
+            .command("bad", json!({"type": "prompt", "message": "nope"}))
+            .await;
+        assert_eq!(err_resp["success"], false);
+        // queue follow_up while streaming, clear, queue again
+        let (resp, _) = rpc
+            .command("fu1", json!({"type": "follow_up", "message": "temporary"}))
+            .await;
+        assert_eq!(resp["success"], true);
+        assert_eq!(resp["data"]["disposition"], "queued");
+        let (clr, _) = rpc.command("cq", json!({"type": "clear_queue"})).await;
+        assert_eq!(clr["data"]["followUp"][0], "temporary");
+        let (resp, _) = rpc
+            .command("fu2", json!({"type": "follow_up", "message": "after"}))
+            .await;
+        assert_eq!(resp["data"]["disposition"], "queued");
+        // Wait until original run + follow-up complete
+        let mut after_text = String::new();
+        let mut settled_count = 0;
+        let mut events = Vec::new();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline && settled_count == 0 {
+            let msg = tokio::time::timeout(std::time::Duration::from_secs(3), rpc.recv())
+                .await
+                .unwrap();
+            if msg["type"] == "message_update" {
+                let ev = &msg["assistantMessageEvent"];
+                if ev["type"] == "text_delta" {
+                    after_text.push_str(ev["delta"].as_str().unwrap_or(""));
+                }
+            }
+            if msg["type"] == "agent_settled" {
+                settled_count += 1;
+            }
+            events.push(msg);
+        }
+        assert!(settled_count >= 1, "no agent_settled; events: {events:?}");
+        assert!(
+            after_text.contains("after reply"),
+            "follow-up response not received: {after_text:?}"
+        );
+        assert!(mock.requests().len() >= 2);
+        let code = rpc.close().await;
+        assert_eq!(code, 0);
+    });
+}
+
+#[test]
+fn openai_responses_provider_tool_loop() {
+    run_async(async {
+        let env = TestEnv::new("responses");
+        let mock = MockLlm::start(vec![
+            Scenario::tool_calls(vec![MockToolCall {
+                id: "call_resp".into(),
+                name: "write".into(),
+                args: json!({"path": "resp.txt", "content": "via responses"}),
+            }]),
+            Scenario::text("Responses final"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-responses");
+        env.default_settings();
+        let (code, stdout, stderr) = env
+            .run_cli(&["--thinking", "high", "-p", "Write resp.txt"], None)
+            .await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("Responses final"));
+        assert_eq!(
+            std::fs::read_to_string(env.cwd.join("resp.txt")).unwrap(),
+            "via responses"
+        );
+        let reqs = mock.requests();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0].0, "/responses");
+        assert_eq!(reqs[0].1["reasoning"]["effort"], "high");
+        let input = reqs[1].1["input"].as_array().unwrap();
+        assert!(input.iter().any(|i| i["type"] == "function_call_output"));
+    });
+}
+
+#[test]
+fn opencode_go_session_header_compaction_and_thinking_clamp() {
+    run_async(async {
+        let env = TestEnv::new("opencode_go");
+        let mock = MockLlm::start(vec![
+            Scenario::text("opencode reply"),
+            Scenario::text("## Goal\ncompacted opencode"),
+        ])
+        .await;
+        let models = json!({
+            "providers": {
+                "opencode-go": {
+                    "baseUrl": mock.addr,
+                    "api": "openai-completions",
+                    "apiKey": "test-key",
+                    "models": [{
+                        "id": "deepseek-v4.1-flash",
+                        "name": "DeepSeek V4.1 Flash",
+                        "reasoning": true,
+                        "input": ["text", "image"],
+                        "contextWindow": 1000000,
+                        "maxTokens": 384000,
+                        "thinkingLevelMap": {
+                            "off": null, "minimal": null, "low": "low",
+                            "medium": null, "high": "high", "xhigh": null, "max": "max"
+                        },
+                        "compat": {
+                            "supportsStore": false,
+                            "supportsStrictMode": true,
+                            "maxTokensField": "max_tokens",
+                            "requiresReasoningContentOnAssistantMessages": true
+                        }
+                    }]
+                }
+            }
+        });
+        std::fs::write(env.agent_dir.join("models.json"), models.to_string()).unwrap();
+        env.write_settings(json!({
+            "defaultProvider": "opencode-go",
+            "defaultModel": "deepseek-v4.1-flash",
+            "compaction": {"enabled": false},
+            "retry": {"enabled": false}
+        }));
+        let mut rpc = RpcClient::start(
+            &env,
+            &[
+                "--no-session",
+                "--provider",
+                "opencode-go",
+                "--model",
+                "deepseek-v4.1-flash",
+            ],
+        )
+        .await;
+        // get_state confirms thinking level clamped to nearest supported level (high, not max)
+        let (state, _) = rpc.command("st", json!({"type": "get_state"})).await;
+        assert_eq!(state["data"]["thinkingLevel"], "high");
+        let (resp, pre) = rpc
+            .command("p1", json!({"type": "prompt", "message": "hi"}))
+            .await;
+        assert_eq!(resp["success"], true, "{resp}");
+        let mut events = pre;
+        events.extend(rpc.wait_until_settled().await);
+        let settled = events
+            .iter()
+            .find(|e| e["type"] == "agent_settled")
+            .unwrap();
+        assert_eq!(settled["aborted"], false);
+        let (compact, _) = rpc.command("c1", json!({"type": "compact"})).await;
+        assert_eq!(compact["success"], true, "{compact}");
+        assert!(
+            compact["data"]["summary"]
+                .as_str()
+                .unwrap()
+                .contains("compacted opencode")
+        );
+        let headers = mock.headers();
+        assert!(
+            headers.len() >= 2,
+            "expected main + summary calls, got {}",
+            headers.len()
+        );
+        let session_id = state["data"]["sessionId"].as_str().unwrap();
+        for h in &headers {
+            assert_eq!(
+                h.get("x-opencode-session").map(String::as_str),
+                Some(session_id)
+            );
+            assert_eq!(h.get("x-opencode-client").map(String::as_str), Some("pi"));
+            assert!(h.get("user-agent").is_some_and(|u| u.starts_with("pi/")));
+        }
+        // Main request thinking effort maps through high, not max
+        let requests = mock.requests();
+        assert_eq!(requests[0].1["reasoning_effort"], "high");
+        let code = rpc.close().await;
+        assert_eq!(code, 0);
+    });
+}
+
+#[test]
+fn serve_uds_http_websocket_and_shared_sessions() {
+    run_async(async {
+        let env = TestEnv::new("serve");
+        env.write_models("http://127.0.0.1:9", "openai-completions");
+        env.default_settings();
+        // Re-write models with the actual mock server once it is up below.
+        let mock = MockLlm::start(vec![
+            Scenario::text("serve reply one"),
+            Scenario::text("serve reply two"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        let socket_path = env.root.join("serve.sock");
+        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_dipi"))
+            .arg("serve")
+            .arg("--socket")
+            .arg(&socket_path)
+            .arg("--http")
+            .arg("127.0.0.1:0")
+            .arg("--token")
+            .arg("test-token")
+            .arg("--agent-dir")
+            .arg(&env.agent_dir)
+            .current_dir(&env.cwd)
+            .env("HOME", &env.home)
+            .env_remove("PI_CODING_AGENT_DIR")
+            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let mut stdout_reader = BufReader::new(stdout);
+        let mut web_line = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            stdout_reader.read_line(&mut web_line),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(web_line.starts_with("Web UI: http://"), "{web_line}");
+        let url = web_line
+            .trim()
+            .trim_start_matches("Web UI: ")
+            .split("?token=")
+            .next()
+            .unwrap();
+        let addr = url
+            .trim_start_matches("http://")
+            .trim_end_matches('/')
+            .to_string();
+        // Wait until the UDS socket is connectable.
+        let mut uds_stream = None;
+        for _ in 0..100 {
+            if let Ok(stream) = tokio::net::UnixStream::connect(&socket_path).await {
+                uds_stream = Some(stream);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        let uds = uds_stream.expect("UDS listener did not become ready");
+
+        // HTTP health + static page + unauthorized WS check.
+        let health = http_get(&addr, "/health").await;
+        assert!(health.contains("200 OK"), "{health}");
+        assert!(health.contains("dipi-serve"), "{health}");
+        let page = http_get(&addr, "/?token=test-token").await;
+        assert!(page.contains("200 OK"), "{page}");
+        assert!(
+            page.contains("dipi remote"),
+            "{}",
+            &page[..page.len().min(400)]
+        );
+        assert!(page.contains("id=\"sidebar\""), "web UI sidebar missing");
+        assert!(page.contains("phase-fold"), "web UI fold blocks missing");
+        assert!(
+            page.contains("id=\"fileViewer\""),
+            "web UI file viewer missing"
+        );
+        let unauthorized = http_get(&addr, "/ws?token=wrong").await;
+        assert!(unauthorized.contains("401 Unauthorized"), "{unauthorized}");
+
+        // WebSocket handshake + ping request/response over RFC6455 frames.
+        let ws_frame = ws_ping_roundtrip(&addr, "test-token").await;
+        assert_eq!(ws_frame["success"], true, "{ws_frame}");
+        assert_eq!(ws_frame["data"]["pong"], true, "{ws_frame}");
+
+        // UDS protocol: create session, prompt, list sessions, extra TUI commands.
+        let (reader, mut writer) = uds.into_split();
+        let mut reader = BufReader::new(reader);
+        let create = uds_rpc(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({
+                "type": "create_session",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(create["success"], true, "{create}");
+        let session_id = create["data"]["state"]["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let prompt = uds_rpc(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({"type": "prompt", "message": "hello serve"}),
+        )
+        .await;
+        assert_eq!(prompt["success"], true, "{prompt}");
+        let mut settled = false;
+        for _ in 0..80 {
+            let frame = read_json_line(&mut reader).await;
+            if frame.get("type").and_then(|v| v.as_str()) == Some("event")
+                && frame.to_string().contains("AgentSettled")
+            {
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled, "AgentSettled event not received");
+        let state = uds_rpc(&mut reader, &mut writer, 3, json!({"type": "get_state"})).await;
+        assert_eq!(state["data"]["isStreaming"], false, "{state}");
+        assert_eq!(state["data"]["cwd"], env.cwd.to_string_lossy().as_ref());
+        let messages = uds_rpc(&mut reader, &mut writer, 4, json!({"type": "get_messages"})).await;
+        assert!(
+            messages["data"]["messages"]
+                .to_string()
+                .contains("serve reply one"),
+            "{messages}"
+        );
+        let sessions = uds_rpc(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({"type": "list_sessions"}),
+        )
+        .await;
+        assert_eq!(sessions["success"], true, "{sessions}");
+        assert!(
+            sessions["data"]["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["id"] == session_id),
+            "{sessions}"
+        );
+        let skills = uds_rpc(&mut reader, &mut writer, 6, json!({"type": "get_skills"})).await;
+        assert_eq!(skills["data"]["skills"].as_array().unwrap().len(), 0);
+        let mcp = uds_rpc(&mut reader, &mut writer, 7, json!({"type": "get_mcp"})).await;
+        assert_eq!(mcp["data"]["servers"].as_array().unwrap().len(), 0);
+        let thinking = uds_rpc(
+            &mut reader,
+            &mut writer,
+            8,
+            json!({"type": "set_thinking_level", "level": "high"}),
+        )
+        .await;
+        assert_eq!(thinking["data"]["level"], "high", "{thinking}");
+        let reload = uds_rpc(
+            &mut reader,
+            &mut writer,
+            9,
+            json!({"type": "reload_resources"}),
+        )
+        .await;
+        assert_eq!(reload["success"], true, "{reload}");
+        std::fs::write(env.cwd.join("sidebar-sample.txt"), "hello sidebar\n").unwrap();
+        let listed = uds_rpc(&mut reader, &mut writer, 20, json!({"type": "list_files"})).await;
+        assert_eq!(listed["success"], true, "{listed}");
+        assert_eq!(listed["data"]["cwd"], env.cwd.to_string_lossy().as_ref());
+        assert!(
+            listed["data"]["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f == "sidebar-sample.txt"),
+            "{listed}"
+        );
+        let read = uds_rpc(
+            &mut reader,
+            &mut writer,
+            21,
+            json!({"type": "read_file", "path": "sidebar-sample.txt"}),
+        )
+        .await;
+        assert_eq!(read["success"], true, "{read}");
+        assert_eq!(read["data"]["path"], "sidebar-sample.txt");
+        assert_eq!(read["data"]["content"], "hello sidebar\n");
+        let escaped = uds_rpc(
+            &mut reader,
+            &mut writer,
+            22,
+            json!({"type": "read_file", "path": "../outside.txt"}),
+        )
+        .await;
+        assert_eq!(escaped["success"], false, "{escaped}");
+        std::fs::create_dir_all(env.cwd.join("sub")).unwrap();
+        std::fs::write(env.cwd.join("sub/inside.txt"), "inside\n").unwrap();
+        let root_listing = uds_rpc(
+            &mut reader,
+            &mut writer,
+            23,
+            json!({"type": "list_files", "path": ""}),
+        )
+        .await;
+        assert_eq!(root_listing["success"], true, "{root_listing}");
+        assert!(
+            root_listing["data"]["dirs"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("sub")),
+            "{root_listing}"
+        );
+        assert!(root_listing["data"]["parent"].is_null(), "{root_listing}");
+        let search = uds_rpc(
+            &mut reader,
+            &mut writer,
+            30,
+            json!({"type": "search_files"}),
+        )
+        .await;
+        assert_eq!(search["success"], true, "{search}");
+        assert!(
+            search["data"]["dirs"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("sub")),
+            "{search}"
+        );
+        assert!(
+            search["data"]["files"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("sub/inside.txt")),
+            "{search}"
+        );
+        let sub_listing = uds_rpc(
+            &mut reader,
+            &mut writer,
+            24,
+            json!({"type": "list_files", "path": "sub"}),
+        )
+        .await;
+        assert_eq!(sub_listing["success"], true, "{sub_listing}");
+        assert_eq!(sub_listing["data"]["path"], "sub");
+        assert_eq!(sub_listing["data"]["parent"], "");
+        assert!(
+            sub_listing["data"]["files"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("sub/inside.txt")),
+            "{sub_listing}"
+        );
+
+        let current_file = state["data"]["sessionFile"].as_str().unwrap().to_string();
+        let session_parent = std::path::Path::new(&current_file)
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let copy_path = session_parent.join("rename-delete-test.jsonl");
+        std::fs::copy(&current_file, &copy_path).unwrap();
+        let rename_copy = uds_rpc(
+            &mut reader,
+            &mut writer,
+            25,
+            json!({
+                "type": "rename_session",
+                "sessionPath": copy_path.to_string_lossy(),
+                "name": "Copied Session"
+            }),
+        )
+        .await;
+        assert_eq!(rename_copy["success"], true, "{rename_copy}");
+        let copy_text = std::fs::read_to_string(&copy_path).unwrap();
+        assert!(copy_text.contains("Copied Session"), "{copy_text}");
+        let delete_copy = uds_rpc(
+            &mut reader,
+            &mut writer,
+            26,
+            json!({"type": "delete_session", "sessionPath": copy_path.to_string_lossy()}),
+        )
+        .await;
+        assert_eq!(delete_copy["success"], true, "{delete_copy}");
+        assert!(!copy_path.exists());
+        let delete_active = uds_rpc(
+            &mut reader,
+            &mut writer,
+            27,
+            json!({"type": "delete_session", "sessionPath": current_file}),
+        )
+        .await;
+        assert_eq!(delete_active["success"], false, "{delete_active}");
+        let rename_active = uds_rpc(
+            &mut reader,
+            &mut writer,
+            28,
+            json!({
+                "type": "rename_session",
+                "sessionPath": current_file,
+                "name": "Renamed Serve Session"
+            }),
+        )
+        .await;
+        assert_eq!(rename_active["success"], true, "{rename_active}");
+        let sessions_after_rename = uds_rpc(
+            &mut reader,
+            &mut writer,
+            29,
+            json!({"type": "list_sessions"}),
+        )
+        .await;
+        assert!(
+            sessions_after_rename["data"]["sessions"]
+                .to_string()
+                .contains("Renamed Serve Session"),
+            "{sessions_after_rename}"
+        );
+
+        // Second client attaches to the same live session and sees history + broadcasts.
+        let second = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
+        let (reader2, mut writer2) = second.into_split();
+        let mut reader2 = BufReader::new(reader2);
+        let attach = uds_rpc(
+            &mut reader2,
+            &mut writer2,
+            10,
+            json!({"type": "attach_session", "sessionId": session_id}),
+        )
+        .await;
+        assert_eq!(attach["success"], true, "{attach}");
+        assert!(
+            attach["data"]["messages"]
+                .to_string()
+                .contains("serve reply one"),
+            "{attach}"
+        );
+        let prompt2 = uds_rpc(
+            &mut reader2,
+            &mut writer2,
+            11,
+            json!({"type": "prompt", "message": "second client"}),
+        )
+        .await;
+        assert_eq!(prompt2["success"], true, "{prompt2}");
+        let mut first_saw_broadcast = false;
+        let mut second_settled = false;
+        for _ in 0..100 {
+            if !second_settled
+                && let Ok(frame) = tokio::time::timeout(
+                    std::time::Duration::from_millis(200),
+                    read_json_line(&mut reader2),
+                )
+                .await
+                && frame.to_string().contains("serve reply two")
+            {
+                second_settled = true;
+            }
+            if !first_saw_broadcast
+                && let Ok(frame) = tokio::time::timeout(
+                    std::time::Duration::from_millis(200),
+                    read_json_line(&mut reader),
+                )
+                .await
+                && frame.to_string().contains("MessageEnd")
+            {
+                first_saw_broadcast = true;
+            }
+            if first_saw_broadcast && second_settled {
+                break;
+            }
+        }
+        assert!(
+            second_settled,
+            "second client did not receive broadcast reply"
+        );
+        assert!(
+            first_saw_broadcast,
+            "first client did not receive shared-session events"
+        );
+
+        let shutdown = uds_rpc(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        assert_eq!(shutdown["success"], true, "{shutdown}");
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        if child.try_wait().ok().flatten().is_none() {
+            let _ = child.start_kill();
+        }
+    });
+}
+
+async fn read_json_line<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Value {
+    let mut line = String::new();
+    let n = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        reader.read_line(&mut line),
+    )
+    .await
+    .expect("timed out reading frame")
+    .unwrap();
+    assert!(n > 0, "connection closed while reading frame");
+    serde_json::from_str(line.trim()).unwrap_or(Value::Null)
+}
+
+async fn uds_rpc(
+    reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
+    writer: &mut tokio::net::unix::OwnedWriteHalf,
+    id: u64,
+    mut frame: Value,
+) -> Value {
+    if let Some(obj) = frame.as_object_mut() {
+        obj.insert("id".into(), json!(id));
+    }
+    writer
+        .write_all(serde_json::to_string(&frame).unwrap().as_bytes())
+        .await
+        .unwrap();
+    writer.write_all(b"\n").await.unwrap();
+    writer.flush().await.unwrap();
+    for _ in 0..200 {
+        let value = read_json_line(reader).await;
+        if value.get("type").and_then(|v| v.as_str()) == Some("response")
+            && value.get("id").and_then(|v| v.as_u64()) == Some(id)
+        {
+            return value;
+        }
+    }
+    panic!("no response for id {id}");
+}
+
+async fn http_get(addr: &str, path: &str) -> String {
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let req = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        stream.read_to_end(&mut response),
+    )
+    .await;
+    String::from_utf8_lossy(&response).into_owned()
+}
+
+async fn ws_ping_roundtrip(addr: &str, token: &str) -> Value {
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let key = "dGhlIHNhbXBsZSBub25jZQ==";
+    let req = format!(
+        "GET /ws?token={token} HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 1024];
+    loop {
+        let n = stream.read(&mut tmp).await.unwrap();
+        buf.extend_from_slice(&tmp[..n]);
+        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+            break;
+        }
+    }
+    let head = String::from_utf8_lossy(&buf);
+    assert!(head.contains("101 Switching Protocols"), "{head}");
+    assert!(
+        head.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="),
+        "bad Sec-WebSocket-Accept: {head}"
+    );
+    // Send masked text frame {"id":7,"type":"ping"}.
+    let payload = br#"{"id":7,"type":"ping"}"#;
+    let mask = [1u8, 2, 3, 4];
+    let mut frame = vec![0x81, 0x80 | payload.len() as u8];
+    frame.extend_from_slice(&mask);
+    for (i, b) in payload.iter().enumerate() {
+        frame.push(b ^ mask[i % 4]);
+    }
+    stream.write_all(&frame).await.unwrap();
+    let mut header = [0u8; 2];
+    stream.read_exact(&mut header).await.unwrap();
+    let len = (header[1] & 0x7f) as usize;
+    let mut payload_out = vec![0u8; len];
+    stream.read_exact(&mut payload_out).await.unwrap();
+    serde_json::from_slice(&payload_out).unwrap_or(Value::Null)
+}

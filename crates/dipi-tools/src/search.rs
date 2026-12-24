@@ -1,0 +1,608 @@
+use crate::glob::path_glob_match;
+use crate::truncate::{DEFAULT_MAX_BYTES, format_size, truncate_head, truncate_line};
+use crate::types::{ToolContext, ToolResult, UpdateCallback};
+use async_trait::async_trait;
+use dipi_ai::{CancelToken, ContentBlock};
+use regex::RegexBuilder;
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use walkdir::WalkDir;
+
+fn resolve_existing(raw: &str, cwd: &Path) -> Result<PathBuf, String> {
+    let p = crate::write::resolve_to_cwd(raw, cwd);
+    if p.exists() {
+        Ok(p)
+    } else {
+        Err(format!("Path not found: {}", p.display()))
+    }
+}
+
+fn to_posix(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
+}
+
+struct GitIgnore {
+    patterns: Vec<(bool, String)>,
+}
+
+impl GitIgnore {
+    fn load(root: &Path) -> Self {
+        let mut patterns = Vec::new();
+        let mut dir = Some(root);
+        let mut dirs = Vec::new();
+        while let Some(d) = dir {
+            dirs.push(d.to_path_buf());
+            dir = d.parent();
+        }
+        dirs.reverse();
+        for d in dirs {
+            let path = d.join(".gitignore");
+            if let Ok(content) = std::fs::read_to_string(path) {
+                for raw in content.lines() {
+                    let line = raw.trim();
+                    if line.is_empty() || line.starts_with('#') {
+                        continue;
+                    }
+                    let (neg, pat) = match line.strip_prefix('!') {
+                        Some(p) => (true, p.to_string()),
+                        None => (false, line.to_string()),
+                    };
+                    let pat = pat.trim_start_matches('/').to_string();
+                    if !pat.is_empty() {
+                        patterns.push((neg, pat));
+                    }
+                }
+            }
+        }
+        Self { patterns }
+    }
+
+    fn is_ignored(&self, rel: &str) -> bool {
+        let mut ignored = false;
+        for (neg, pat) in &self.patterns {
+            let pattern = pat.trim_end_matches('/');
+            let matched = if pat.ends_with('/') {
+                rel == pattern || rel.starts_with(&(pattern.to_string() + "/"))
+            } else if pattern.contains('/') {
+                path_glob_match(pattern, rel, false)
+            } else {
+                let name = rel.rsplit('/').next().unwrap_or(rel);
+                path_glob_match(pattern, name, false)
+            };
+            if matched {
+                ignored = !neg;
+            }
+        }
+        ignored
+    }
+}
+
+fn walk_files(root: &Path, cancel: &CancelToken) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let gi = GitIgnore::load(root);
+    let root_is_dir = root.is_dir();
+    let root_for_rel = if root_is_dir {
+        root.to_path_buf()
+    } else {
+        root.parent().unwrap_or(root).to_path_buf()
+    };
+    for entry in WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| {
+            let name = e.file_name().to_string_lossy();
+            name != ".git"
+        })
+    {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let Ok(entry) = entry else { continue };
+        if !entry.file_type().is_file() && !entry.file_type().is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        if entry.file_type().is_symlink() && !path.is_file() {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(&root_for_rel)
+            .map(to_posix)
+            .unwrap_or_else(|_| to_posix(path));
+        if gi.is_ignored(&rel) {
+            continue;
+        }
+        files.push(path.to_path_buf());
+    }
+    files.sort();
+    files
+}
+
+pub struct GrepTool;
+
+#[async_trait]
+impl crate::Tool for GrepTool {
+    fn name(&self) -> &str {
+        "grep"
+    }
+    fn label(&self) -> &str {
+        "grep"
+    }
+    fn description(&self) -> &str {
+        "Search file contents for a pattern. Returns matching lines with file paths and line numbers. Respects .gitignore. Output is truncated to 100 matches or 50KB (whichever is hit first). Long lines are truncated to 500 chars."
+    }
+    fn prompt_snippet(&self) -> &str {
+        "Search file contents for patterns (respects .gitignore)"
+    }
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "pattern": {"type": "string", "description": "Search pattern (regex or literal string)"},
+                "path": {"type": "string", "description": "Directory or file to search (default: current directory)"},
+                "glob": {"type": "string", "description": "Filter files by glob pattern relative to path, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches file names at any depth"},
+                "ignoreCase": {"type": "boolean", "description": "Case-insensitive search (default: false)"},
+                "literal": {"type": "boolean", "description": "Treat pattern as literal string instead of regex (default: false)"},
+                "context": {"type": "number", "description": "Number of lines to show before and after each match (default: 0)"},
+                "limit": {"type": "number", "description": "Maximum number of matches to return (default: 100)"}
+            },
+            "required": ["pattern"]
+        })
+    }
+    async fn execute(
+        &self,
+        args: Value,
+        ctx: &ToolContext,
+        cancel: CancelToken,
+        _on_update: Option<UpdateCallback>,
+    ) -> Result<ToolResult, String> {
+        if cancel.is_cancelled() {
+            return Err("Operation aborted".into());
+        }
+        let pattern = args
+            .get("pattern")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "Validation failed: pattern is required".to_string())?;
+        let literal = args
+            .get("literal")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let ignore_case = args
+            .get("ignoreCase")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        let glob = args.get("glob").and_then(|v| v.as_str());
+        let context = args
+            .get("context")
+            .and_then(|v| v.as_f64())
+            .filter(|n| *n > 0.0)
+            .map(|n| n.floor() as usize)
+            .unwrap_or(0);
+        let limit = args
+            .get("limit")
+            .and_then(|v| v.as_f64())
+            .map(|n| (n.floor().max(1.0)) as usize)
+            .unwrap_or(100);
+        let cwd = if ctx.cwd.as_os_str().is_empty() {
+            std::env::current_dir().unwrap_or_else(|_| ".".into())
+        } else {
+            ctx.cwd.clone()
+        };
+        let search_path = resolve_existing(
+            args.get("path").and_then(|v| v.as_str()).unwrap_or("."),
+            &cwd,
+        )?;
+        let pattern_re = if literal {
+            regex::escape(pattern)
+        } else {
+            pattern.to_string()
+        };
+        let re = RegexBuilder::new(&pattern_re)
+            .case_insensitive(ignore_case)
+            .multi_line(true)
+            .build()
+            .map_err(|e| format!("Invalid regex pattern: {e}"))?;
+        let is_dir = search_path.is_dir();
+        let root_for_rel = if is_dir {
+            search_path.clone()
+        } else {
+            search_path.parent().unwrap_or(&search_path).to_path_buf()
+        };
+        let files: Vec<PathBuf> = if is_dir {
+            walk_files(&search_path, &cancel)
+        } else {
+            vec![search_path.clone()]
+        };
+        let mut output_lines: Vec<String> = Vec::new();
+        let mut match_count = 0usize;
+        let mut match_limit_reached = false;
+        let mut lines_truncated = false;
+        let mut output_bytes = 0usize;
+        let mut output_line_count = 0usize;
+
+        'files: for file in files {
+            if cancel.is_cancelled() {
+                return Err("Operation aborted".into());
+            }
+            let relative = file
+                .strip_prefix(&root_for_rel)
+                .map(to_posix)
+                .unwrap_or_else(|_| {
+                    if is_dir {
+                        to_posix(&file)
+                    } else {
+                        file.file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    }
+                });
+            if let Some(g) = glob
+                && is_dir
+                && !path_glob_match(g, &relative, ignore_case)
+            {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&file) else {
+                continue;
+            };
+            if bytes.iter().take(8192).any(|b| *b == 0) {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&bytes);
+            let lines: Vec<&str> = text
+                .split('\n')
+                .map(|l| l.strip_suffix('\r').unwrap_or(l))
+                .collect();
+            let match_indices: Vec<usize> = lines
+                .iter()
+                .enumerate()
+                .filter(|(_, line)| re.is_match(line))
+                .map(|(i, _)| i)
+                .collect();
+            if match_indices.is_empty() {
+                continue;
+            }
+            // Remember one extra matching file/line proves the limit cut results off.
+            let mut file_matches = match_indices.iter().peekable();
+            while let Some(&idx) = file_matches.next() {
+                if match_count >= limit {
+                    match_limit_reached = true;
+                    break 'files;
+                }
+                match_count += 1;
+                if match_count >= limit && file_matches.peek().is_some() {
+                    match_limit_reached = true;
+                }
+                let start = idx.saturating_sub(context);
+                let end = (idx + context + 1).min(lines.len());
+                for (offset, line_text) in lines[start..end].iter().enumerate() {
+                    let line_idx = start + offset;
+                    let (truncated_text, was_truncated) = truncate_line(line_text, None);
+                    if was_truncated {
+                        lines_truncated = true;
+                    }
+                    let is_match = line_idx == idx;
+                    let line = if is_match {
+                        format!("{relative}:{}: {truncated_text}", line_idx + 1)
+                    } else {
+                        format!("{relative}-{}- {truncated_text}", line_idx + 1)
+                    };
+                    if output_bytes <= DEFAULT_MAX_BYTES {
+                        output_lines.push(line.clone());
+                    }
+                    output_bytes += line.len() + 1;
+                    output_line_count += 1;
+                }
+                if match_limit_reached {
+                    // Continue scanning to see if there is truly a next match; current simplification stops here.
+                    break 'files;
+                }
+            }
+        }
+        if match_count == 0 {
+            return Ok(ToolResult {
+                content: vec![ContentBlock::text("No matches found")],
+                ..Default::default()
+            });
+        }
+        let raw_output = output_lines.join("\n");
+        let mut truncation = truncate_head(&raw_output, Some(usize::MAX), Some(DEFAULT_MAX_BYTES));
+        truncation.total_lines = output_line_count;
+        truncation.total_bytes = output_bytes.saturating_sub(1);
+        let mut output = truncation.content.clone();
+        let mut details = serde_json::Map::new();
+        let mut notices = Vec::new();
+        if match_limit_reached {
+            notices.push(format!(
+                "{limit} matches limit reached. Use limit={} for more, or refine pattern",
+                limit * 2
+            ));
+            details.insert("matchLimitReached".into(), json!(limit));
+        }
+        if truncation.truncated {
+            notices.push(format!("{} limit reached", format_size(DEFAULT_MAX_BYTES)));
+            details.insert("truncation".into(), json!(truncation));
+        }
+        if lines_truncated {
+            notices
+                .push("Some lines truncated to 500 chars. Use read tool to see full lines".into());
+            details.insert("linesTruncated".into(), json!(true));
+        }
+        if !notices.is_empty() {
+            output.push_str(&format!("\n\n[{}]", notices.join(". ")));
+        }
+        Ok(ToolResult {
+            content: vec![ContentBlock::text(output)],
+            details: if details.is_empty() {
+                None
+            } else {
+                Some(Value::Object(details))
+            },
+            ..Default::default()
+        })
+    }
+}
+
+pub struct FindTool;
+
+#[async_trait]
+impl crate::Tool for FindTool {
+    fn name(&self) -> &str {
+        "find"
+    }
+    fn label(&self) -> &str {
+        "find"
+    }
+    fn description(&self) -> &str {
+        "Search for files by glob pattern. Returns matching file paths relative to the search directory. Respects .gitignore. Output is truncated to 1000 results or 50KB (whichever is hit first)."
+    }
+    fn prompt_snippet(&self) -> &str {
+        "Find files by glob pattern (respects .gitignore)"
+    }
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "pattern": {"type": "string", "description": "Glob pattern relative to the search directory, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches file names at any depth"},
+                "path": {"type": "string", "description": "Directory to search in (default: current directory)"},
+                "limit": {"type": "number", "description": "Maximum number of results (default: 1000)"}
+            },
+            "required": ["pattern"]
+        })
+    }
+    async fn execute(
+        &self,
+        args: Value,
+        ctx: &ToolContext,
+        cancel: CancelToken,
+        _on_update: Option<UpdateCallback>,
+    ) -> Result<ToolResult, String> {
+        if cancel.is_cancelled() {
+            return Err("Operation aborted".into());
+        }
+        let pattern = args
+            .get("pattern")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "Validation failed: pattern is required".to_string())?;
+        let limit = args
+            .get("limit")
+            .and_then(|v| v.as_f64())
+            .map(|n| (n.floor().max(1.0)) as usize)
+            .unwrap_or(1000);
+        let cwd = if ctx.cwd.as_os_str().is_empty() {
+            std::env::current_dir().unwrap_or_else(|_| ".".into())
+        } else {
+            ctx.cwd.clone()
+        };
+        let search_path = resolve_existing(
+            args.get("path").and_then(|v| v.as_str()).unwrap_or("."),
+            &cwd,
+        )?;
+        let mut pattern = pattern.to_string();
+        while let Some(rest) = pattern.strip_prefix("./") {
+            pattern = rest.to_string();
+        }
+        let is_absolute = pattern.starts_with('/');
+        let relative_root = if search_path.is_dir() {
+            search_path.clone()
+        } else {
+            search_path.parent().unwrap_or(&search_path).to_path_buf()
+        };
+        let mut results = Vec::new();
+        let mut result_limit_reached = false;
+        let gi = GitIgnore::load(&relative_root);
+        let mut entries: Vec<PathBuf> = Vec::new();
+        if search_path.is_file() {
+            entries.push(search_path.clone());
+        } else {
+            for entry in WalkDir::new(&search_path)
+                .follow_links(false)
+                .into_iter()
+                .filter_entry(|e| e.file_name().to_string_lossy() != ".git")
+            {
+                if cancel.is_cancelled() {
+                    return Err("Operation aborted".into());
+                }
+                let Ok(entry) = entry else { continue };
+                if entry.file_type().is_dir() {
+                    continue;
+                }
+                entries.push(entry.path().to_path_buf());
+            }
+        }
+        entries.sort();
+        for path in entries {
+            let rel = if search_path.is_file() {
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            } else {
+                path.strip_prefix(&relative_root)
+                    .map(to_posix)
+                    .unwrap_or_else(|_| to_posix(&path))
+            };
+            if !search_path.is_file() && gi.is_ignored(&rel) {
+                continue;
+            }
+            let candidate = if is_absolute {
+                to_posix(&path)
+            } else {
+                rel.clone()
+            };
+            if !path_glob_match(&pattern, &candidate, false) {
+                continue;
+            }
+            if results.len() >= limit {
+                result_limit_reached = true;
+                break;
+            }
+            results.push(rel);
+        }
+        if results.is_empty() {
+            return Ok(ToolResult {
+                content: vec![ContentBlock::text("No files found matching pattern")],
+                ..Default::default()
+            });
+        }
+        let raw_output = results.join("\n");
+        let mut truncation = truncate_head(&raw_output, Some(usize::MAX), Some(DEFAULT_MAX_BYTES));
+        truncation.total_lines = results.len();
+        let mut output = truncation.content.clone();
+        let mut details = serde_json::Map::new();
+        let mut notices = Vec::new();
+        if result_limit_reached {
+            notices.push(format!(
+                "{limit} results limit reached. Use limit={} for more, or refine pattern",
+                limit * 2
+            ));
+            details.insert("resultLimitReached".into(), json!(limit));
+        }
+        if truncation.truncated {
+            notices.push(format!("{} limit reached", format_size(DEFAULT_MAX_BYTES)));
+            details.insert("truncation".into(), json!(truncation));
+        }
+        if !notices.is_empty() {
+            output.push_str(&format!("\n\n[{}]", notices.join(". ")));
+        }
+        Ok(ToolResult {
+            content: vec![ContentBlock::text(output)],
+            details: if details.is_empty() {
+                None
+            } else {
+                Some(Value::Object(details))
+            },
+            ..Default::default()
+        })
+    }
+}
+
+pub struct LsTool;
+
+#[async_trait]
+impl crate::Tool for LsTool {
+    fn name(&self) -> &str {
+        "ls"
+    }
+    fn label(&self) -> &str {
+        "ls"
+    }
+    fn description(&self) -> &str {
+        "List directory contents. Returns entries sorted alphabetically, with '/' suffix for directories. Includes dotfiles. Output is truncated to 500 entries or 50KB (whichever is hit first)."
+    }
+    fn prompt_snippet(&self) -> &str {
+        "List directory contents"
+    }
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Directory to list (default: current directory)"},
+                "limit": {"type": "number", "description": "Maximum number of entries to return (default: 500)"}
+            }
+        })
+    }
+    async fn execute(
+        &self,
+        args: Value,
+        ctx: &ToolContext,
+        cancel: CancelToken,
+        _on_update: Option<UpdateCallback>,
+    ) -> Result<ToolResult, String> {
+        if cancel.is_cancelled() {
+            return Err("Operation aborted".into());
+        }
+        let limit = args
+            .get("limit")
+            .and_then(|v| v.as_f64())
+            .map(|n| (n.floor().max(1.0)) as usize)
+            .unwrap_or(500);
+        let cwd = if ctx.cwd.as_os_str().is_empty() {
+            std::env::current_dir().unwrap_or_else(|_| ".".into())
+        } else {
+            ctx.cwd.clone()
+        };
+        let dir = resolve_existing(
+            args.get("path").and_then(|v| v.as_str()).unwrap_or("."),
+            &cwd,
+        )?;
+        let meta = std::fs::metadata(&dir)
+            .map_err(|e| format!("Could not check {}: {e}", dir.display()))?;
+        if !meta.is_dir() {
+            return Err(format!("Not a directory: {}", dir.display()));
+        }
+        let read = std::fs::read_dir(&dir).map_err(|e| format!("Cannot read directory: {e}"))?;
+        let mut entries: Vec<String> = read
+            .filter_map(|e| e.ok().and_then(|e| e.file_name().into_string().ok()))
+            .collect();
+        entries.sort_by_key(|a| a.to_lowercase());
+        let mut results = Vec::new();
+        let mut entry_limit_reached = false;
+        for entry in entries {
+            if results.len() >= limit {
+                entry_limit_reached = true;
+                break;
+            }
+            let full = dir.join(&entry);
+            let Ok(meta) = std::fs::metadata(&full) else {
+                continue;
+            };
+            let suffix = if meta.is_dir() { "/" } else { "" };
+            results.push(format!("{entry}{suffix}"));
+        }
+        if results.is_empty() {
+            return Ok(ToolResult {
+                content: vec![ContentBlock::text("(empty directory)")],
+                ..Default::default()
+            });
+        }
+        let raw_output = results.join("\n");
+        let mut truncation = truncate_head(&raw_output, Some(usize::MAX), Some(DEFAULT_MAX_BYTES));
+        truncation.total_lines = results.len();
+        let mut output = truncation.content.clone();
+        let mut details = serde_json::Map::new();
+        let mut notices = Vec::new();
+        if entry_limit_reached {
+            notices.push(format!(
+                "{limit} entries limit reached. Use limit={} for more",
+                limit * 2
+            ));
+            details.insert("entryLimitReached".into(), json!(limit));
+        }
+        if truncation.truncated {
+            notices.push(format!("{} limit reached", format_size(DEFAULT_MAX_BYTES)));
+            details.insert("truncation".into(), json!(truncation));
+        }
+        if !notices.is_empty() {
+            output.push_str(&format!("\n\n[{}]", notices.join(". ")));
+        }
+        Ok(ToolResult {
+            content: vec![ContentBlock::text(output)],
+            details: if details.is_empty() {
+                None
+            } else {
+                Some(Value::Object(details))
+            },
+            ..Default::default()
+        })
+    }
+}

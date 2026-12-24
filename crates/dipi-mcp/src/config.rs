@@ -1,0 +1,561 @@
+use crate::naming::normalize_server_name;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpOAuthConfig {
+    #[serde(rename = "clientId", default)]
+    pub client_id: Option<String>,
+    #[serde(rename = "clientSecret", default)]
+    pub client_secret: Option<String>,
+    #[serde(rename = "callbackPort", default)]
+    pub callback_port: Option<u32>,
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub auth: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct McpServerConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(rename = "type", default)]
+    pub kind: Option<String>,
+    // stdio
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub cwd: Option<String>,
+    // http
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default)]
+    pub oauth: Option<McpOAuthConfig>,
+    #[serde(default)]
+    pub auth: Option<Value>,
+    // shared
+    #[serde(default)]
+    pub timeout: Option<f64>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub exposure: Option<String>,
+    #[serde(rename = "toolExposure", default)]
+    pub tool_exposure: BTreeMap<String, String>,
+    #[serde(default)]
+    pub protocol: Option<String>,
+    #[serde(flatten, default)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for McpServerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            kind: None,
+            command: None,
+            args: vec![],
+            env: BTreeMap::new(),
+            cwd: None,
+            url: None,
+            headers: BTreeMap::new(),
+            oauth: None,
+            auth: None,
+            timeout: None,
+            description: None,
+            exposure: None,
+            tool_exposure: BTreeMap::new(),
+            protocol: None,
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum ResolvedTransport {
+    Stdio {
+        command: String,
+        args: Vec<String>,
+        env: BTreeMap<String, String>,
+        cwd: Option<PathBuf>,
+    },
+    Http {
+        url: String,
+        headers: Vec<(String, String)>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedServer {
+    pub name: String,
+    pub config: McpServerConfig,
+    pub transport: ResolvedTransport,
+    pub timeout_ms: u64,
+    pub exposure: String,
+    pub description: Option<String>,
+    pub source_path: PathBuf,
+    pub scope: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LoadedMcpConfig {
+    pub servers: BTreeMap<String, McpServerConfig>,
+    pub raw: BTreeMap<String, Value>,
+    pub diagnostics: Vec<String>,
+    pub sources: Vec<PathBuf>,
+}
+
+pub const VALID_EXPOSURES: [&str; 4] = ["codemode", "deferred", "direct", "hidden"];
+
+fn valid_server_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+pub fn is_override_entry(raw: &Value) -> bool {
+    raw.get("command").is_none() && raw.get("url").is_none() && raw.get("type").is_none()
+}
+
+/// Validate and normalize one server entry. Returns error message on invalid config.
+pub fn validate_server(name: &str, raw: &Value) -> Result<McpServerConfig, String> {
+    if !valid_server_name(name) {
+        return Err(format!(
+            "invalid server name \"{name}\" (use letters, digits, \"_\" and \"-\")"
+        ));
+    }
+    let obj = raw
+        .as_object()
+        .ok_or_else(|| format!("server \"{name}\" must be an object"))?;
+    if let Some(kind) = obj.get("type").and_then(|v| v.as_str()) {
+        if kind == "sse" {
+            return Err(format!(
+                "server \"{name}\": legacy SSE transport is not supported; use the streamable HTTP URL"
+            ));
+        }
+        if !matches!(kind, "stdio" | "http" | "streamable-http") {
+            return Err(format!("server \"{name}\": invalid type \"{kind}\""));
+        }
+    }
+    if let Some(enabled) = obj.get("enabled")
+        && !enabled.is_boolean()
+    {
+        return Err(format!("server \"{name}\": enabled must be a boolean"));
+    }
+    if let Some(timeout) = obj.get("timeout")
+        && !timeout.as_f64().is_some_and(|t| t > 0.0)
+    {
+        return Err(format!(
+            "server \"{name}\": timeout must be a positive number of seconds"
+        ));
+    }
+    let has_url = obj.get("url").and_then(|v| v.as_str()).is_some();
+    let has_command = obj.get("command").and_then(|v| v.as_str()).is_some();
+    if has_url {
+        let url = obj.get("url").and_then(|v| v.as_str()).unwrap_or("");
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            return Err(format!(
+                "server \"{name}\": url must be an http or https URL"
+            ));
+        }
+        if let Some(headers) = obj.get("headers")
+            && !headers
+                .as_object()
+                .is_some_and(|m| m.values().all(|v| v.is_string()))
+        {
+            return Err(format!(
+                "server \"{name}\": headers must map names to strings"
+            ));
+        }
+        if let Some(kind) = obj.get("type").and_then(|v| v.as_str())
+            && !matches!(kind, "http" | "streamable-http")
+        {
+            return Err(format!(
+                "server \"{name}\": type must be http or streamable-http for a URL entry"
+            ));
+        }
+    } else if has_command {
+        if let Some(args) = obj.get("args")
+            && !args
+                .as_array()
+                .is_some_and(|a| a.iter().all(|v| v.is_string()))
+        {
+            return Err(format!(
+                "server \"{name}\": args must be an array of strings"
+            ));
+        }
+        if let Some(env) = obj.get("env")
+            && !env
+                .as_object()
+                .is_some_and(|m| m.values().all(|v| v.is_string()))
+        {
+            return Err(format!("server \"{name}\": env must map names to strings"));
+        }
+        if let Some(cwd) = obj.get("cwd")
+            && !cwd.is_string()
+        {
+            return Err(format!("server \"{name}\": cwd must be a string"));
+        }
+        if let Some(kind) = obj.get("type").and_then(|v| v.as_str())
+            && kind != "stdio"
+        {
+            return Err(format!(
+                "server \"{name}\": type must be stdio for a command entry"
+            ));
+        }
+    } else {
+        return Err(format!(
+            "server \"{name}\": needs either \"command\" (stdio) or \"url\" (streamable HTTP)"
+        ));
+    }
+    let mut config: McpServerConfig =
+        serde_json::from_value(raw.clone()).map_err(|e| format!("server \"{name}\": {e}"))?;
+    if let Some(exp) = config.exposure.clone() {
+        let exp = if exp == "codemode-deferred" {
+            "codemode".to_string()
+        } else {
+            exp
+        };
+        if !VALID_EXPOSURES.contains(&exp.as_str()) {
+            return Err(format!(
+                "server \"{name}\": exposure must be one of \"codemode\", \"deferred\", \"direct\", \"hidden\""
+            ));
+        }
+        config.exposure = Some(exp);
+    }
+    for (tool, exp) in config.tool_exposure.clone() {
+        let exp = if exp == "codemode-deferred" {
+            "codemode".to_string()
+        } else {
+            exp
+        };
+        if !VALID_EXPOSURES.contains(&exp.as_str()) {
+            return Err(format!(
+                "server \"{name}\": toolExposure \"{tool}\" must be one of \"codemode\", \"deferred\", \"direct\", \"hidden\""
+            ));
+        }
+        config.tool_exposure.insert(tool, exp);
+    }
+    Ok(config)
+}
+
+/// Parse and merge an mcp.json file into a loaded config (project overrides user).
+pub fn merge_mcp_file(
+    loaded: &mut LoadedMcpConfig,
+    path: &Path,
+    scope: &str,
+) -> Result<(), String> {
+    let raw = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let value: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
+    let Some(servers) = value.get("mcpServers").and_then(|v| v.as_object()) else {
+        return Err(format!("{}: missing mcpServers object", path.display()));
+    };
+    let mut normalized_names: BTreeMap<String, String> = BTreeMap::new();
+    for (name, entry) in servers {
+        let norm = normalize_server_name(name);
+        if let Some(existing) = normalized_names.get(&norm)
+            && existing != name
+        {
+            loaded.diagnostics.push(format!(
+                "server \"{name}\" conflicts with server \"{existing}\" (names differing only in '-' and '_')"
+            ));
+            continue;
+        }
+        if name.is_empty() || !valid_server_name(name) {
+            loaded.diagnostics.push(format!(
+                "invalid server name \"{name}\" (use letters, digits, \"_\" and \"-\")"
+            ));
+            continue;
+        }
+        if is_override_entry(entry) {
+            if let Some(existing) = loaded.servers.get_mut(name) {
+                if let Some(enabled) = entry.get("enabled").and_then(|v| v.as_bool()) {
+                    existing.enabled = enabled;
+                }
+                if let Some(exp) = entry.get("exposure").and_then(|v| v.as_str()) {
+                    existing.exposure = Some(if exp == "codemode-deferred" {
+                        "codemode".into()
+                    } else {
+                        exp.into()
+                    });
+                }
+                if let Some(te) = entry.get("toolExposure").and_then(|v| v.as_object()) {
+                    for (k, v) in te {
+                        if let Some(s) = v.as_str() {
+                            existing.tool_exposure.insert(
+                                k.clone(),
+                                if s == "codemode-deferred" {
+                                    "codemode".into()
+                                } else {
+                                    s.into()
+                                },
+                            );
+                        }
+                    }
+                }
+            } else {
+                loaded.diagnostics.push(format!(
+                    "server \"{name}\": override entry has no user-level server to override"
+                ));
+            }
+            continue;
+        }
+        match validate_server(name, entry) {
+            Ok(cfg) => {
+                loaded.servers.insert(name.clone(), cfg);
+                loaded.raw.insert(name.clone(), entry.clone());
+                normalized_names.insert(norm, name.clone());
+            }
+            Err(err) => loaded.diagnostics.push(err),
+        }
+    }
+    loaded.sources.push(path.to_path_buf());
+    let _ = scope;
+    Ok(())
+}
+
+pub fn load_mcp_config(agent_dir: &Path, cwd: &Path, include_project: bool) -> LoadedMcpConfig {
+    let mut loaded = LoadedMcpConfig::default();
+    let user_path = agent_dir.join("mcp.json");
+    if user_path.exists()
+        && let Err(e) = merge_mcp_file(&mut loaded, &user_path, "user")
+    {
+        loaded.diagnostics.push(e);
+    }
+    if include_project {
+        let project_path = cwd.join(".pi").join("mcp.json");
+        if project_path.exists()
+            && let Err(e) = merge_mcp_file(&mut loaded, &project_path, "project")
+        {
+            loaded.diagnostics.push(e);
+        }
+    }
+    loaded
+}
+
+/// Resolve `$VAR`, `${VAR}`, `$$`, `$!`, and `!command` config values.
+pub fn resolve_config_value(value: &str, env: &BTreeMap<String, String>) -> Option<String> {
+    if let Some(command) = value.strip_prefix('!') {
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(command)
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        return if text.is_empty() { None } else { Some(text) };
+    }
+    let mut out = String::new();
+    let chars: Vec<char> = value.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] != '$' {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        if i + 1 >= chars.len() {
+            out.push('$');
+            break;
+        }
+        let next = chars[i + 1];
+        if next == '$' || next == '!' {
+            out.push(next);
+            i += 2;
+            continue;
+        }
+        if next == '{' {
+            if let Some(rel_end) = chars[i + 2..].iter().position(|c| *c == '}') {
+                let end = i + 2 + rel_end;
+                let name: String = chars[i + 2..end].iter().collect();
+                if valid_env_name(&name) {
+                    let val = lookup_env(&name, env)?;
+                    out.push_str(&val);
+                    i = end + 1;
+                    continue;
+                }
+                let literal: String = chars[i..=end].iter().collect();
+                out.push_str(&literal);
+                i = end + 1;
+                continue;
+            }
+            out.push('$');
+            i += 1;
+            continue;
+        }
+        if next.is_ascii_alphabetic() || next == '_' {
+            let mut end = i + 2;
+            while end < chars.len() && (chars[end].is_ascii_alphanumeric() || chars[end] == '_') {
+                end += 1;
+            }
+            let name: String = chars[i + 1..end].iter().collect();
+            let val = lookup_env(&name, env)?;
+            out.push_str(&val);
+            i = end;
+            continue;
+        }
+        out.push('$');
+        i += 1;
+    }
+    Some(out)
+}
+
+fn valid_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn lookup_env(name: &str, env: &BTreeMap<String, String>) -> Option<String> {
+    env.get(name).cloned().or_else(|| std::env::var(name).ok())
+}
+
+pub fn resolve_servers(
+    loaded: &LoadedMcpConfig,
+    cwd: &Path,
+    extra_env: &BTreeMap<String, String>,
+) -> (Vec<ResolvedServer>, Vec<String>) {
+    let mut servers = Vec::new();
+    let mut diagnostics = loaded.diagnostics.clone();
+    let mut seen_normalized: BTreeMap<String, String> = BTreeMap::new();
+    for (name, config) in &loaded.servers {
+        let norm = normalize_server_name(name);
+        if let Some(existing) = seen_normalized.get(&norm)
+            && existing != name
+        {
+            diagnostics.push(format!(
+                "server \"{name}\" conflicts with server \"{existing}\" (names differing only in '-' and '_')"
+            ));
+            continue;
+        }
+        seen_normalized.insert(norm, name.clone());
+        if !config.enabled {
+            continue;
+        }
+        let mut env = extra_env.clone();
+        for (k, v) in &config.env {
+            match resolve_config_value(v, &env) {
+                Some(resolved) => {
+                    env.insert(k.clone(), resolved);
+                }
+                None => diagnostics.push(format!(
+                    "server \"{name}\": failed to resolve env value for {k}"
+                )),
+            }
+        }
+        let timeout_ms = (config.timeout.unwrap_or(60.0) * 1000.0).round() as u64;
+        let scope = loaded
+            .sources
+            .last()
+            .map(|p| {
+                if p.starts_with(cwd.join(".pi")) {
+                    "project"
+                } else {
+                    "user"
+                }
+            })
+            .unwrap_or("user")
+            .to_string();
+        let transport = if let Some(command) = &config.command {
+            let resolved_command = match resolve_config_value(command, &env) {
+                Some(c) => c,
+                None => {
+                    diagnostics.push(format!("server \"{name}\": failed to resolve command"));
+                    continue;
+                }
+            };
+            let mut args = Vec::new();
+            let mut failed = false;
+            for arg in &config.args {
+                match resolve_config_value(arg, &env) {
+                    Some(a) => args.push(a),
+                    None => {
+                        diagnostics.push(format!("server \"{name}\": failed to resolve argument"));
+                        failed = true;
+                        break;
+                    }
+                }
+            }
+            if failed {
+                continue;
+            }
+            let cwd_resolved = config.cwd.as_ref().and_then(|c| {
+                let resolved = resolve_config_value(c, &env)?;
+                let raw = if let Some(rest) = resolved.strip_prefix("~/") {
+                    std::env::var_os("HOME")
+                        .map(|h| Path::new(&h).join(rest))
+                        .unwrap_or_else(|| PathBuf::from(&resolved))
+                } else {
+                    PathBuf::from(&resolved)
+                };
+                if raw.is_absolute() {
+                    Some(raw)
+                } else {
+                    Some(cwd.join(raw))
+                }
+            });
+            ResolvedTransport::Stdio {
+                command: resolved_command,
+                args,
+                env,
+                cwd: cwd_resolved,
+            }
+        } else if let Some(url) = &config.url {
+            let resolved_url = match resolve_config_value(url, &env) {
+                Some(u) => u,
+                None => {
+                    diagnostics.push(format!("server \"{name}\": failed to resolve url"));
+                    continue;
+                }
+            };
+            let mut headers = Vec::new();
+            for (k, v) in &config.headers {
+                match resolve_config_value(v, &env) {
+                    Some(rv) => headers.push((k.clone(), rv)),
+                    None => {
+                        diagnostics.push(format!("server \"{name}\": failed to resolve header {k}"))
+                    }
+                }
+            }
+            ResolvedTransport::Http {
+                url: resolved_url,
+                headers,
+            }
+        } else {
+            diagnostics.push(format!("server \"{name}\": no transport"));
+            continue;
+        };
+        let exposure = config.exposure.clone().unwrap_or_else(|| "codemode".into());
+        servers.push(ResolvedServer {
+            name: name.clone(),
+            config: config.clone(),
+            transport,
+            timeout_ms,
+            exposure,
+            description: config.description.clone(),
+            source_path: loaded.sources.last().cloned().unwrap_or_default(),
+            scope,
+        });
+    }
+    (servers, diagnostics)
+}

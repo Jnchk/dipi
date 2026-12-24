@@ -1,0 +1,26 @@
+[package]
+name = "dipi-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dipi-ai = { path = "../dipi-ai" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+base64.workspace = true
+sha2.workspace = true
+regex.workspace = true
+libc.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[[bin]]
+name = "mock-mcp-stdio"
+path = "src/bin/mock_mcp_stdio.rs"

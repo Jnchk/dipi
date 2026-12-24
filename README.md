@@ -1,0 +1,360 @@
+# dipi — Rust reimplementation of Pi coding agent
+
+`dipi` is a standalone, Node.js-free Rust reimplementation of the non-extension
+capabilities of the Pi coding agent. Behavior, session JSONL formats, JSON/RPC
+event streams, tool schemas, skills, and MCP behavior were extracted from the
+local reference repository (`../pi`) and its docs/tests.
+
+## Build
+
+Requirements: stable Rust (edition 2024; tested with Rust 1.100), Cargo, OpenSSL
+development libraries for `reqwest` native TLS in this environment.
+
+```sh
+cargo build --release
+cargo test --workspace
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets
+```
+
+The release binary is `target/release/dipi`. In this restricted environment the
+lockfile resolves against crates already cached locally; `--offline` is optional
+once `Cargo.lock` is present.
+
+## Run
+
+```sh
+# Print mode (single-shot)
+dipi -p "Summarize this repository"
+cat file.txt | dipi -p "Review this"
+
+# JSONL event stream
+dipi --mode json "Inspect src/main.rs"
+
+# RPC JSONL server on stdin/stdout
+dipi --mode rpc --no-session
+
+# Interactive TUI (connects to shared `dipi serve`; auto-starts a local UDS server)
+dipi
+
+# Shared daemon (foreground; optional explicit start)
+dipi serve
+
+# Shared daemon + Web UI / WebSocket (explicit opt-in)
+dipi serve --http 127.0.0.1:8765 --token <token>
+# or let the server generate/persist a token and print the URL:
+dipi serve --http 127.0.0.1:8765
+```
+
+Common options (see `dipi --help`):
+
+- Models: `--provider`, `--model <id|name|provider/id[:thinking]>`, `--thinking`,
+  `--api-key`, `--models`, `--list-models [search]`
+- Sessions: `-c/--continue`, `-r/--resume`, `--session <path|id>`,
+  `--session-id <id>`, `--fork <path|id>`, `--session-dir`, `--no-session`,
+  `-n/--name`
+- Config: `--agent-dir <dir>` (or `PI_CODING_AGENT_DIR`), `--approve/--no-approve`
+- Tools/resources: `-t/--tools`, `-xt/--exclude-tools`, `-nbt/--no-builtin-tools`,
+  `-nt/--no-tools`, `--no-mcp`, `--skill`, `--no-skills`,
+  `--prompt-template`, `--no-prompt-templates`, `-nc/--no-context-files`,
+  `--system-prompt`, `--append-system-prompt`
+- Utility: `--export <input> [output]`, `-h/--help`, `-v/--version`
+
+`@path` arguments attach text files as `<file name="...">...</file>` prompt text
+and supported images (`png/jpg/jpeg/gif/webp/bmp`) as image content blocks.
+Piped stdin is prepended to the first prompt. RPC mode rejects `@file` arguments.
+
+## Configuration
+
+The agent directory defaults to `~/.pi/agent` (`PI_CODING_AGENT_DIR` or
+`--agent-dir` overrides). Project configuration lives in `<cwd>/.pi/` and is
+loaded unless `--no-approve` is passed.
+
+| File | Purpose |
+|---|---|
+| `settings.json` | Default model/provider/thinking level, `defaultTools`, compaction/retry settings, `sessionDir`, shell path/prefix, skills/prompts paths, `httpIdleTimeoutMs` |
+| `models.json` | Providers (`baseUrl`, `api`, `apiKey`, `headers`, `compat`), chat model definitions, `modelOverrides` |
+| `auth.json` | Provider API keys / OAuth access tokens (simple static keys; browser login flows are out of scope) |
+| `mcp.json` | `mcpServers` stdio/Streamable HTTP server definitions |
+| `skills/` | Agent Skills directories containing `SKILL.md` (symlinks followed) |
+| `prompts/` | Markdown prompt templates with optional frontmatter |
+| `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md` | Context instructions loaded for the agent dir, cwd, and ancestors |
+| `SYSTEM.md`, `APPEND_SYSTEM.md` | Default system prompt replacement/append (project `.pi/` takes precedence) |
+
+API keys resolve in order: `--api-key` > `auth.json` > `models.json` `apiKey` >
+provider environment variables (e.g. `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+`GEMINI_API_KEY`, `OPENROUTER_API_KEY`, etc.). Config values support `$VAR`,
+`${VAR}`, `$$`/`$!` escaping, and `!command` shell resolution.
+
+### Supported provider APIs
+
+Dispatch is by `Model.api`:
+
+- `openai-completions` (any OpenAI-compatible endpoint, SSE streaming, tool-call
+  delta assembly, reasoning fields, usage/cache, image parts)
+- `anthropic-messages` (SSE text/thinking/tool_use, cache usage, base64 images)
+- `google-generative-ai` (SSE text/thinking/functionCall, usage)
+- `openai-responses` / `azure-openai-responses` (basic SSE text/function calls)
+
+Built-in catalog entries map common provider IDs (Anthropic, OpenAI, Google,
+DeepSeek, OpenRouter, Groq, xAI, Mistral, Z.AI, Cerebras, OpenCode, etc.);
+custom endpoints and model metadata are defined in `models.json`.
+
+### MCP
+
+```json
+{
+  "mcpServers": {
+    "filesystem": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."] },
+    "docs": {
+      "url": "https://example.com/mcp",
+      "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" },
+      "timeout": 60,
+      "exposure": "direct"
+    }
+  }
+}
+```
+
+Supported: stdio and Streamable HTTP transports, `initialize` /
+`notifications/initialized`, `tools/list` pagination, `tools/call`, resources
+(`resources/list`, `resources/templates/list`, `resources/read`), prompts
+(`prompts/list`, `prompts/get`), per-request timeout, header/env/command
+expansion, stderr logging, process cleanup, and isolation of failed servers.
+Tools are named `mcp__<server>__<tool>` (sanitized, max 64 chars with hash
+suffix). Large text results (>20 KB) are middle-truncated and the full output is
+saved to a temp file.
+
+### Skills
+
+Skills follow the Agent Skills `SKILL.md` frontmatter format (`name`,
+`description`, optional `disable-model-invocation`). Discovery covers
+`<agent-dir>/skills`, `<cwd>/.pi/skills`, `~/.agents/skills`, ancestor
+`.agents/skills`, and explicit `--skill` paths. Available skills are injected as
+XML `<available_skills>` into the system prompt; `/skill:<name> [args]` loads the
+full instructions as a user message. Prompt templates expand `/name args` with
+`$1`, `$@`, `$ARGUMENTS`, `${N:-default}`, `${@:N:L}` placeholders.
+
+### Sessions
+
+Sessions are append-only JSONL tree files at
+`<agent-dir>/sessions/--<encoded-cwd>--/<timestamp>_<session-id>.jsonl`
+(or directly under `--session-dir`). Compatible with Pi session v3 entries:
+`session` header, `message`, `model_change`, `thinking_level_change`,
+`compaction`, `branch_summary`, `custom`, `custom_message`, `context_edit`,
+`label`, `session_info`, `usage`. v1/v2 sessions are migrated on load. Supported
+operations: create, append, reopen, continue/resume, fork, clone, tree/entries,
+context edits, compaction checkpoints, HTML export.
+
+## Interfaces
+
+### JSON mode
+
+First line: session header `{type:"session",version:3,id,timestamp,cwd}`. Then
+session events (`agent_start`, `turn_start`, `message_start`, `message_update`,
+`message_end`, `tool_execution_start/update/end`, `turn_end`, `agent_end`,
+`agent_settled`, compaction/retry/queue events). Streaming `message_update`
+records omit cumulative partial messages and carry
+`assistantMessageEvent` deltas (`text_delta`, `thinking_delta`,
+`toolcall_delta`, ...). One JSON object per LF-terminated line.
+
+### RPC mode
+
+JSONL commands on stdin, responses and events on stdout (see
+`../pi/packages/coding-agent/docs/rpc.md` and `rpc-commands.md`). Implemented
+commands include: `prompt`, `steer`, `follow_up`, `abort`, `clear_queue`,
+`new_session`, `get_state`, `get_messages`, `set_model`, `cycle_model`,
+`get_available_models`, `set_thinking_level`, `cycle_thinking_level`,
+`get_available_thinking_levels`, `set_steering_mode`, `set_follow_up_mode`,
+`compact`, `set_auto_compaction`, `set_auto_retry`, `abort_retry`, `bash`,
+`abort_bash`, `get_session_stats`, `export_html`, `switch_session`, `fork`,
+`clone`, `get_fork_messages`, `get_entries`, `get_tree`,
+`get_last_assistant_text`, `set_session_name`, `get_commands`. Malformed JSON
+returns a `parse` error response; client stdin EOF triggers orderly shutdown.
+
+### TUI
+
+The interactive terminal UI is implemented directly with ANSI/termios (no external
+TUI crate was available in the offline crate cache). It provides:
+
+- Alternate screen, raw input, synchronized row-diff updates, terminal resize handling,
+  and full terminal-state restoration on exit
+- Right-side future content area is capped at a maximum of 32 columns (shrinking or
+  disappearing on narrow terminals to keep at least 64 columns for chat); all remaining
+  available width goes to the main content column, whose right edge has a vertical
+  `│` border like the sidebar separator. Transcript, editor, autocomplete overlay, and
+  separator fit inside that bordered content column, leaving the capped right side
+  blank for future panels
+- Streaming activity status is derived from the **current** assistant/tool state with
+  explicit English labels: `⏳ Waiting for model…` (submitted/between turns before
+  content), `◌ Thinking…` (streaming thinking blocks), `● Generating response…`
+  (streaming text), `⌘ Calling command…` / `◎ Calling MCP request…` /
+  `✎ Calling file edit…` / `⚙ Calling tool…` (streaming tool-call arguments), and
+  `⌘ Executing command…` / `◎ Executing MCP request…` / `✎ Editing file…` /
+  `⚙ Executing tool…` (a tool is actually running). Activity for the latest
+  assistant message/block takes priority over earlier completed tool calls in the
+  same multi-turn phase.
+- Switching between sessions preserves live background runs; switching back to a
+  session that is still streaming restores its live phase summary, activity status
+  (`Calling command…` / `Executing command…` / `Waiting for model…`), active tool
+  entries, and streaming assistant content from the server live-state snapshot
+- Header shows the session current working directory (`cwd ~/project`) and live
+  context-window occupancy (`ctx 10% 12.3k/128k`) refreshed after session/model
+  changes; the working directory can be changed dynamically without restarting or
+  creating a session via `/cd <dir>` (or `/new <dir>` to open a fresh session there)
+  or by asking the agent to use the built-in `cd` tool. Cwd is a persisted session
+  attribute in the JSONL header (and refreshed system prompt), so resuming the session
+  later keeps the modified directory instead of the launch directory. `/context`
+  prints detailed usage/remaining tokens and `/session` includes both cwd and context
+  usage
+- Process folding: consecutive thinking/tool/MCP activity since the last assistant text
+  is collapsed by default into one summary block per phase, with fixed summary order
+  (`files modified · commands · MCP requests · other tools · thinking blocks · tokens`)
+  and assistant text displayed below its fold block. `✎ N file(s) modified` counts
+  unique normalized paths from successful `write`/`edit` tool results (live
+  `Entry::Tool` done or paired non-error `ToolResult`), ignoring partial streaming
+  arguments and failed/cancelled edits
+- Expanded details follow chronological timeline order (thinking/tool calls/results);
+  expanded output blocks are indented under their tool call, wrapped with a `│` bar
+  aligned in the output column, and long tool/MCP results wrap instead of truncating
+- Historical parallel tool calls are paired with their `ToolResult` by `tool_call_id`,
+  showing call1 → result1 → call2 → result2 instead of all calls then all results
+- Expanded summaries stay pinned at the top of the transcript with blank padding while
+  their phase is scrolled above the viewport, and remain clickable to collapse
+- Individual folds toggle by clicking summary rows (SGR mouse); `Ctrl+O` toggles all;
+  left-button drag selects screen text without crossing the sidebar separator (`│`),
+  copies it with OSC 52 on release, and shows a 3-second top-right `已复制所选内容`
+  popup; `Up`/`Down` move between multiline editor rows first and only trigger input
+  history at the top/bottom row (first `Up` shows the newest submitted prompt; `Down`
+  past newest restores the saved draft, including an empty draft); `PgUp`/`PgDn` and
+  mouse wheel scroll the transcript; bracketed paste multiline editor
+- `/` and `@` autocomplete appears as an overlay list above the input (up to 12 rows,
+  up to 50 candidates) covering the bottom transcript rows without shrinking the
+  transcript or pushing history upward
+- CJK/IME-safe cursor, wrapping, truncation, table columns, and horizontal scrolling
+  using `unicode-width` display cells
+- Markdown rendering: headings, bold/italic/strikethrough, inline code, links, lists,
+  blockquotes, horizontal rules, fenced code blocks (verbatim), and pipe tables as
+  aligned box-drawing tables that shrink to terminal width
+- Slash commands: `/help`, `/clear`, `/new [dir]`, `/cd [dir]` / `/cwd`, `/sessions`,
+  `/resume`, `/model`, `/models`, `/thinking`, `/compact`, `/context`, `/name`,
+  `/session`, `/skills`, `/mcp`, `/reload`, `/quit`,
+  plus `/skill:<name>` and prompt templates; `Ctrl+R` pre-fills `/name ` for renaming
+  the session, `Ctrl+P` cycles the model, and `Shift+Tab` cycles the thinking level
+- `Esc`/`Ctrl+C` cancel generation; `Ctrl+Q` or empty `Ctrl+C` quits
+
+## Shared serve and Web UI
+
+`dipi` (TUI) and `dipi serve` are separate processes:
+
+```text
+  TUI terminal A ─┐
+  TUI terminal B ─┼─ Unix socket (JSONL) ─▶ dipi serve
+  Web browser ────┴─ HTTP + WebSocket ─────▶ (optional --http listener)
+                                            sessions / events / tools / MCP
+```
+
+- The TUI is a thin client shell of a shared `dipi serve` daemon. It connects to the
+  existing local Unix socket and never spawns a server or falls back to an embedded
+  session; if the daemon is unavailable it exits with a clear error.
+- Run the daemon as a `systemd --user` service (UDS only, no TCP listener):
+  copy `packaging/dipi-serve.service` to `~/.config/systemd/user/`, then
+  `systemctl --user daemon-reload && systemctl --user enable --now dipi-serve.service`.
+  The unit runs `dipi serve --socket %t/dipi/serve.sock` (no `--http`) and bounds
+  glibc arena fragmentation (`MALLOC_ARENA_MAX=2`, trim/mmap thresholds) to keep
+  resident memory low.
+- Default Unix socket path: `$DIPI_SOCKET` if set, else
+  `$XDG_RUNTIME_DIR/dipi/serve.sock`, else `<temp>/dipi-<uid>/serve.sock`.
+  Socket/agent runtime directories are user-private (`0700`/`0600`).
+- Multiple TUI/Web clients share the same serve. Different clients normally create
+  independent sessions; clients opening/attaching the same session share the live
+  `AgentSession` and receive broadcast events. The serve process is the only writer of
+  session JSONL files.
+- TUI `Ctrl+Q` detaches from a shared remote session without aborting active work so
+  other clients/reconnecting clients are unaffected; `Esc`/`Ctrl+C` explicitly aborts.
+- Protocol is transport-agnostic JSON frames: requests `{id,type,...}` -> responses
+  `{type:"response",id,success,data|error}` and session events
+  `{type:"event",event:<serialized SessionEvent>}`. Connections start with
+  `create_session` or `attach_session`, then reuse the RPC command set plus TUI helper
+  commands (`get_skills`, `get_mcp`, `reload_resources`, `list_sessions`,
+  `resolve_session`). `list_live_sessions` and `shutdown` control the daemon.
+- `dipi serve` flags: `--socket <path>`, `--http <addr>` (alias `--listen`),
+  `--token <token>`, `--agent-dir <dir>`, `-h/--help`.
+- HTTP/WebSocket is disabled unless `--http` is given. When enabled:
+  - `GET /` serves the built-in single-page Web UI (works from Windows/macOS/Linux
+    browsers against a Linux serve host);
+  - `GET /health` returns service health;
+  - `GET /ws?token=...` upgrades to a WebSocket using the same JSON protocol
+    (supports masked text frames, fragmentation, ping/pong, close; auth also accepts
+    `Authorization: Bearer <token>`);
+  - `--token` / `DIPI_SERVE_TOKEN` / persisted `<socket>.token` (`0600`) supplies
+    the auth token. Without an explicit token a random token is generated and printed
+    with the Web UI URL.
+- Web UI provides streaming transcript, Markdown rendering (headings/emphasis/code/
+  links/lists/quotes/tables), collapsible thinking/tool cards with status/outputs,
+  prompt/stop, model & thinking pickers, session list/open/new, compact/reload,
+  working-directory input for new sessions, auto-reconnect with live-session attach,
+  and token login.
+- **Security**: `--http` binds exactly the address you pass (default examples use
+  loopback). The service can execute shell tools and modify files as your user, so do
+  not expose it unauthenticated. Remote access should use an SSH tunnel
+  (`ssh -L 8765:127.0.0.1:8765 host`) or a TLS-terminating reverse proxy (Caddy/nginx)
+  and a strong token; bind `0.0.0.0` only when intentionally exposing a secured TLS
+  front.
+- **Windows status**: a cross-compiled Windows x64 CLI build is available (`dipi.exe`,
+  see `dist/dipi-windows-x64.zip`). `dipi serve` (Unix socket daemon) and the native
+  terminal TUI are deferred as Windows-native processes; CLI print/JSON/RPC modes work.
+  Windows can use the remote Web UI in any browser against a Unix/Linux
+  `dipi serve --http` server. Windows local IPC for `serve` is planned around named
+  pipes or loopback TCP+token.
+
+
+## Architecture
+
+```text
+crates/
+  dipi-ai/      shared message/model/usage/streaming types, provider dispatch and
+                    streaming clients (OpenAI completions/responses, Anthropic, Google),
+                    cancel token, built-in model catalog
+  dipi-core/    config/settings, model registry/auth, session manager/migration,
+                    messages conversion, context/resource loading, compaction, agent
+                    loop/session, event shapes, extension host boundary traits
+  dipi-tools/   built-in tools: read, write, edit, bash, grep, find, ls
+                    (+ powershell unavailable-on-Unix error), truncation utilities
+  dipi-mcp/     MCP config/naming, stdio + Streamable HTTP client, manager with
+                    concurrent initialization, model-facing content conversion
+  dipi-skills/  skill discovery/frontmatter/formatting/commands and prompt templates
+  dipi-cli/     argument parser, runtime assembly, print/JSON/RPC/TUI modes,
+                    shared serve daemon (`serve`, UDS/HTTP/WebSocket/Web UI),
+                    remote TUI client backend, binary `dipi`
+```
+
+The agent loop is provider-agnostic: providers emit normalized
+`AssistantStreamEvent`s, tools return structured content blocks, and session
+persistence/events sit behind `EventBus`. Extension integration is reserved via
+`dipi_core::extensions::ExtensionHost` traits; no extension execution is included.
+
+## Tests
+
+- `dipi-tools`: truncation, read/write/edit roundtrip, bash, grep/find/ls, and
+  session `cd` working-directory tool schema.
+- `dipi-core`: Pi session fixtures (`before-compaction.jsonl`,
+  `large-session.jsonl`), roundtrip/context edits, compaction persistence,
+  context files/system prompt/skills injection.
+- `dipi-skills`: frontmatter validation, symlink discovery/collisions, prompt
+  templates, read-only load of the machine's `~/.pi/agent/skills` setup.
+- `dipi-mcp`: mock stdio server + mock Streamable HTTP server covering
+  initialize, tools/list, tools/call, non-ASCII/big results, headers/env,
+  timeouts, SSE responses, JSON-RPC errors, crashes, server isolation.
+- `dipi-cli`: mock LLM HTTP server for OpenAI-compatible, Anthropic, Google, and
+  Responses APIs; tests streaming text/thinking, incremental tool-call assembly,
+  multi-turn built-in tools, session persistence/continue, skills + MCP agent
+  flow, retry/timeout/error handling, JSONL framing, RPC commands/abort/queue/
+  fork/clone/compact/export, image/stdin input, and 19 TUI unit tests plus 1 serve
+  SHA1/RFC6455 accept-key test covering
+  editor/CJK cursor, CSI/mouse parsing, row-diff rendering, markdown/tables,
+  fold phases/timeline/indentation/wrapping/sticky summaries, historical tool-call
+  pairing, waiting/status markers, and footer stability. PTY smoke tests cover
+  streaming, waiting placeholders, scrolling, clicks, and sticky-summary collapse.
+  Integration also covers `dipi serve` UDS protocol, shared-session broadcast,
+  HTTP Web UI/health/401 auth, and raw RFC6455 WebSocket ping round-trip.

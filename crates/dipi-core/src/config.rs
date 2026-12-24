@@ -1,0 +1,397 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+pub const CONFIG_DIR_NAME: &str = ".pi";
+
+#[derive(Debug, Clone)]
+pub struct AppPaths {
+    pub agent_dir: PathBuf,
+    pub cwd: PathBuf,
+    pub session_dir: Option<PathBuf>,
+    pub no_session: bool,
+}
+
+impl AppPaths {
+    pub fn resolve(
+        agent_dir_arg: Option<&Path>,
+        cwd: PathBuf,
+        session_dir_cli: Option<&Path>,
+    ) -> Self {
+        let agent_dir = if let Some(dir) = agent_dir_arg {
+            dir.to_path_buf()
+        } else if let Some(env) = std::env::var_os("PI_CODING_AGENT_DIR") {
+            PathBuf::from(env)
+        } else {
+            home_dir().join(".pi").join("agent")
+        };
+        let session_dir_env = std::env::var_os("PI_CODING_AGENT_SESSION_DIR").map(PathBuf::from);
+        let session_dir_cli = session_dir_cli.map(|p| p.to_path_buf());
+        Self {
+            agent_dir: normalize_path(&agent_dir, &cwd),
+            cwd: normalize_path(&cwd, &cwd),
+            session_dir: session_dir_cli.or(session_dir_env),
+            no_session: false,
+        }
+    }
+}
+
+pub fn home_dir() -> PathBuf {
+    if let Some(home) = std::env::var_os("HOME")
+        && !home.is_empty()
+    {
+        return PathBuf::from(home);
+    }
+    #[cfg(windows)]
+    {
+        if let Some(profile) = std::env::var_os("USERPROFILE")
+            && !profile.is_empty()
+        {
+            return PathBuf::from(profile);
+        }
+        let drive = std::env::var_os("HOMEDRIVE");
+        let path = std::env::var_os("HOMEPATH");
+        if let (Some(drive), Some(path)) = (drive, path) {
+            let mut joined = PathBuf::from(drive);
+            joined.push(path);
+            return joined;
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from("/tmp")
+    }
+    #[cfg(windows)]
+    {
+        std::env::temp_dir()
+    }
+}
+
+pub fn expand_tilde(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    if s == "~" {
+        return home_dir();
+    }
+    if let Some(rest) = s.strip_prefix("~/") {
+        return home_dir().join(rest);
+    }
+    path.to_path_buf()
+}
+
+pub fn normalize_path(path: &Path, base: &Path) -> PathBuf {
+    let expanded = expand_tilde(path);
+    if expanded.is_absolute() {
+        normalize_components(&expanded)
+    } else {
+        normalize_components(&base.join(expanded))
+    }
+}
+
+fn normalize_components(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        use std::path::Component;
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactionSettings {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub reserve_tokens: Option<u64>,
+    #[serde(default)]
+    pub keep_recent_tokens: Option<u64>,
+    #[serde(default)]
+    pub model_overrides: BTreeMap<String, CompactionModelOverride>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactionModelOverride {
+    #[serde(default)]
+    pub reserve_tokens: Option<u64>,
+    #[serde(default)]
+    pub keep_recent_tokens: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RetryProviderSettings {
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub max_retries: Option<u32>,
+    #[serde(default)]
+    pub max_retry_delay_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RetrySettings {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub max_retries: Option<u32>,
+    #[serde(default)]
+    pub base_delay_ms: Option<u64>,
+    #[serde(default)]
+    pub max_agent_delay_ms: Option<u64>,
+    #[serde(default)]
+    pub provider: Option<RetryProviderSettings>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    #[serde(default)]
+    pub default_provider: Option<String>,
+    #[serde(default)]
+    pub default_model: Option<String>,
+    #[serde(default)]
+    pub default_thinking_level: Option<String>,
+    #[serde(default)]
+    pub model_thinking_levels: BTreeMap<String, String>,
+    #[serde(default)]
+    pub thinking_budgets: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub enabled_models: Option<Vec<String>>,
+    #[serde(default)]
+    pub default_tools: Option<Vec<String>>,
+    #[serde(default)]
+    pub session_dir: Option<String>,
+    #[serde(default)]
+    pub compaction: Option<CompactionSettings>,
+    #[serde(default)]
+    pub retry: Option<RetrySettings>,
+    #[serde(rename = "httpIdleTimeoutMs", default)]
+    pub http_idle_timeout_ms: Option<Value>,
+    #[serde(default)]
+    pub shell_path: Option<String>,
+    #[serde(default)]
+    pub shell_command_prefix: Option<String>,
+    #[serde(default)]
+    pub skills: Option<Vec<String>>,
+    #[serde(default)]
+    pub prompts: Option<Vec<String>>,
+    #[serde(default)]
+    pub extensions: Option<Vec<String>>,
+    #[serde(default)]
+    pub default_project_trust: Option<String>,
+    #[serde(default)]
+    pub quiet_startup: Option<Value>,
+    #[serde(default)]
+    pub hide_thinking_block: Option<bool>,
+    #[serde(default)]
+    pub max_turns: Option<u32>,
+    #[serde(flatten, default)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+pub fn deep_merge(base: &mut Value, over: &Value) {
+    match (base, over) {
+        (Value::Object(b), Value::Object(o)) => {
+            for (k, v) in o {
+                if let Some(existing) = b.get_mut(k) {
+                    deep_merge(existing, v);
+                } else {
+                    b.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        (b, o) => *b = o.clone(),
+    }
+}
+
+pub fn load_settings(
+    agent_dir: &Path,
+    cwd: &Path,
+    include_project: bool,
+) -> (Settings, Vec<String>) {
+    let mut diagnostics = Vec::new();
+    let mut merged = Value::Object(Default::default());
+    let user_path = agent_dir.join("settings.json");
+    load_json_into(&user_path, &mut merged, &mut diagnostics);
+    if include_project {
+        let project_path = cwd.join(CONFIG_DIR_NAME).join("settings.json");
+        load_json_into(&project_path, &mut merged, &mut diagnostics);
+    }
+    let settings: Settings = match serde_json::from_value(merged) {
+        Ok(s) => s,
+        Err(e) => {
+            diagnostics.push(format!("Failed to parse settings.json: {e}"));
+            Settings::default()
+        }
+    };
+    (settings, diagnostics)
+}
+
+fn load_json_into(path: &Path, target: &mut Value, diagnostics: &mut Vec<String>) {
+    if !path.exists() {
+        return;
+    }
+    match std::fs::read_to_string(path) {
+        Ok(raw) => match serde_json::from_str::<Value>(&raw) {
+            Ok(value) => deep_merge(target, &value),
+            Err(e) => diagnostics.push(format!("{}: {e}", path.display())),
+        },
+        Err(e) => diagnostics.push(format!("{}: {e}", path.display())),
+    }
+}
+
+impl Settings {
+    pub fn default_tools_selection(&self) -> Vec<String> {
+        apply_default_tools(
+            vec![
+                "read".into(),
+                "bash".into(),
+                "edit".into(),
+                "write".into(),
+                "cd".into(),
+            ],
+            self.default_tools.as_deref(),
+        )
+    }
+
+    pub fn compaction_enabled(&self) -> bool {
+        self.compaction
+            .as_ref()
+            .and_then(|c| c.enabled)
+            .unwrap_or(true)
+    }
+
+    pub fn compaction_reserve(&self, provider: &str, model: &str) -> u64 {
+        let key = format!("{provider}/{model}");
+        if let Some(settings) = &self.compaction {
+            if let Some(over) = settings.model_overrides.get(&key)
+                && let Some(v) = over.reserve_tokens
+            {
+                return v;
+            }
+            if let Some(v) = settings.reserve_tokens {
+                return v;
+            }
+        }
+        16_384
+    }
+
+    pub fn compaction_keep_recent(&self, provider: &str, model: &str) -> u64 {
+        let key = format!("{provider}/{model}");
+        if let Some(settings) = &self.compaction {
+            if let Some(over) = settings.model_overrides.get(&key)
+                && let Some(v) = over.keep_recent_tokens
+            {
+                return v;
+            }
+            if let Some(v) = settings.keep_recent_tokens {
+                return v;
+            }
+        }
+        20_000
+    }
+
+    pub fn retry_enabled(&self) -> bool {
+        self.retry.as_ref().and_then(|r| r.enabled).unwrap_or(true)
+    }
+    pub fn retry_max_retries(&self) -> u32 {
+        self.retry.as_ref().and_then(|r| r.max_retries).unwrap_or(3)
+    }
+    pub fn retry_base_delay_ms(&self) -> u64 {
+        self.retry
+            .as_ref()
+            .and_then(|r| r.base_delay_ms)
+            .unwrap_or(2000)
+    }
+    pub fn retry_max_agent_delay_ms(&self) -> u64 {
+        self.retry
+            .as_ref()
+            .and_then(|r| r.max_agent_delay_ms)
+            .unwrap_or(60_000)
+    }
+    pub fn http_idle_timeout_ms(&self) -> Option<u64> {
+        match &self.http_idle_timeout_ms {
+            Some(Value::Number(n)) => n.as_u64(),
+            Some(Value::String(s)) if s == "disabled" => None,
+            _ => Some(300_000),
+        }
+    }
+    pub fn provider_timeout_ms(&self) -> Option<u64> {
+        if let Some(p) = self.retry.as_ref().and_then(|r| r.provider.as_ref())
+            && let Some(t) = p.timeout_ms
+        {
+            return Some(t);
+        }
+        self.http_idle_timeout_ms()
+    }
+    pub fn thinking_budgets(&self) -> BTreeMap<String, u64> {
+        let mut out = BTreeMap::new();
+        out.insert("minimal".into(), 1024);
+        out.insert("low".into(), 2048);
+        out.insert("medium".into(), 8192);
+        out.insert("high".into(), 16_384);
+        for (k, v) in &self.thinking_budgets {
+            out.insert(k.clone(), *v);
+        }
+        out
+    }
+    pub fn max_turns(&self) -> u32 {
+        self.max_turns.unwrap_or(100)
+    }
+}
+
+/// Apply Pi `defaultTools` semantics: plain names replace, `+name` adds, `-name` removes.
+pub fn apply_default_tools(inherited: Vec<String>, entries: Option<&[String]>) -> Vec<String> {
+    let Some(entries) = entries else {
+        return inherited;
+    };
+    let has_plain = entries
+        .iter()
+        .any(|e| !e.starts_with('+') && !e.starts_with('-'));
+    let mut list = if has_plain {
+        entries
+            .iter()
+            .filter(|e| !e.starts_with('+') && !e.starts_with('-'))
+            .cloned()
+            .collect::<Vec<_>>()
+    } else {
+        inherited
+    };
+    for entry in entries {
+        if let Some(name) = entry.strip_prefix('+') {
+            if !list.iter().any(|n| n == name) {
+                list.push(name.to_string());
+            }
+        } else if let Some(name) = entry.strip_prefix('-') {
+            list.retain(|n| n != name);
+        }
+    }
+    list
+}
+
+/// Expand glob-like tool patterns where `*` matches any chars.
+pub fn tool_pattern_match(pattern: &str, name: &str) -> bool {
+    if pattern == "*" {
+        return true;
+    }
+    let src = format!(
+        "^{}$",
+        pattern
+            .split('*')
+            .map(regex::escape)
+            .collect::<Vec<_>>()
+            .join(".*")
+    );
+    regex::Regex::new(&src)
+        .map(|r| r.is_match(name))
+        .unwrap_or(false)
+}

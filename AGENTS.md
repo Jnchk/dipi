@@ -1,0 +1,213 @@
+# AGENTS.md — Project-wide working agreements
+
+These are reusable requirements derived from user feedback. They apply to all future
+changes in this repository unless the user explicitly overrides them.
+
+## Scope and safety
+
+- Reference Pi source at `/home/jinchk/jinchk/pi-work/pi` is read-only. Never modify it.
+- Never modify or restart existing system services (`pi-web` port 10240, `mcp-gateway`
+  port 8930, nginx/systemd) or the real `~/.pi/agent/` configuration/session files.
+- All tests must use temporary directories/HOME/ports (20000+ preferred) and mock
+  providers/MCP servers; never call paid or real model APIs.
+- Do not add `todo!()` / `unimplemented!()` or placeholder implementations on core paths.
+- Keep extension-system boundaries modular; do not hardcode extension logic into the
+  agent loop.
+
+## TUI look, language, and layout
+
+- **All TUI UI text must be English** (summary labels, progress/status messages, hints,
+  errors). Content produced by models/users may be any language. The sole explicit
+  exception is the user-requested copy confirmation popup text `已复制所选内容`.
+- **Activity status labels/icons are fixed and category-specific**:
+  - `⏳ Waiting for model…` (immediately after submit / between turns before content)
+  - `◌ Thinking…` (streaming thinking blocks)
+  - `● Generating response…` (streaming assistant text)
+  - `⌘ Calling command…` / `◎ Calling MCP request…` / `✎ Calling file edit…` /
+    `⚙ Calling tool…` (streaming tool-call arguments, not yet executing)
+  - `⌘ Executing command…` / `◎ Executing MCP request…` / `✎ Editing file…` /
+    `⚙ Executing tool…` (a tool call is actually running)
+  - Status precedence: a running tool entry wins; otherwise only streaming phases show
+    activity, chosen from the current latest assistant message's blocks in reverse order
+    (text → Generating, thinking → Thinking, tool call → Calling category). Earlier
+    completed tool calls accumulated in the same multi-turn phase must never mask a new
+    assistant's thinking/content status. Settled phases show no activity status.
+- **Show an explicit initial state** immediately after prompt submission before any
+  model event arrives (`⏳ Waiting for model…`), and again while waiting for the next
+  model response after tool execution.
+- **Add whitespace between distinct elements**: blank lines around fold summary blocks,
+  thinking paragraphs, tool calls/outputs, assistant text, progress markers, and phase
+  boundaries. Avoid duplicate blank lines and avoid elements sticking together.
+- **Footer bar must remain stable**: always show the fixed key hints (plus streaming
+  abort hint); transient status messages belong in the header, not replacing the footer.
+- **Main content width and right reserve**: the right-side future-content region is
+  capped at **32 columns including its vertical border**; all remaining available width
+  goes to the main content column (no fixed 100-column main cap). On narrow terminals
+  the reserve shrinks/disappears to keep at least ~64 columns for main content when
+  possible. Body rows render a gray right `│` border immediately after the main content
+  column, matching the sidebar separator style on the left; columns beyond it remain
+  blank for future content. Transcript wrapping, editor lines, input separator,
+  autocomplete overlay, cursor clamping, and main-pane mouse selection must all use this
+  bordered content width; header/footer remain full-width status bars.
+- **Readable contrast on dark terminals**: do not use dark ANSI magenta/purple + DIM for
+  thinking; use a readable light color (currently 256-color `183`). Avoid overly dim
+  low-contrast text for important content.
+- **CJK / IME correctness**: all cursor columns, wrapping, truncation, padding, and
+  horizontal scrolling must use terminal display width (`unicode-width`), not Unicode
+  scalar/byte counts. Keep the cursor visible and leave room for IME preedit.
+- **Avoid screen flicker**: render via row-level diff; never clear the whole screen per
+  frame; clear only on startup/resize; wrap updates in synchronized-output escapes;
+  cache transcript formatting; coalesce/ throttle redraws (currently 8ms frame interval,
+  spinner 80ms) while keeping streaming summaries fresh.
+- **Input handling**: read stdin consistently from the raw fd (do not mix buffered
+  `std::io::stdin()` with `poll`/`libc::read`), so escape sequences and mouse reports never
+  leak as literal characters. Support `PI_TUI_ESC_TIMEOUT`, SGR mouse wheel scrolling,
+  PgUp/PgDn scrolling, bracketed paste, and left-click on fold summary rows.
+  Up/Down: multiline cursor movement happens first; history is entered only when the
+  cursor is on the first line (Up) or last line (Down). First Up shows newest history,
+  repeated Up walks older and wraps at the oldest; Down walks newer and past newest
+  restores the saved draft exactly (including an empty draft = blank input).
+  Autocomplete (`/` and `@`) overlays the bottom transcript rows above the editor
+  (up to 12 visible items, up to 50 candidates) without shrinking/reflowing the
+  transcript or shifting history rows.
+- **Markdown support**: render headings, bold/italic/strike, inline code, fenced code
+  blocks (verbatim content), links, lists, blockquotes, horizontal rules, and pipe
+  tables as aligned box-drawing tables with display-width-aware columns, alignment
+  (`:---`, `---:`, `:---:`), auto-shrink to terminal width, and narrow-width fallback.
+  Inline/block markup must not leak raw markers like `**`, backticks, or `|---|`.
+- **Mouse text selection and copy**: support left-button drag selection over rendered
+  screen rows (SGR button-event tracking `1000` + `1002` + `1006`), confined to either
+  the sidebar pane (left of the sidebar separator) or the main content pane (between
+  the left sidebar separator and the right content border, excluding both `│` borders
+  and the reserved right region) based on the press position, so selection never
+  crosses `│` or copies from the other pane. Highlight selected text with
+  display-width-aware colors, copy normalized selected text via OSC 52 on mouse
+  release, and show a temporary top-right popup `已复制所选内容` for 3 seconds. Plain
+  click without drag keeps existing fold/sidebar click behavior.
+- **Focus/terminal cleanup**: restore raw mode, cursor visibility, mouse tracking,
+  bracketed paste, and leave alternate screen on exit (RAII guard); cancel active work
+  cleanly on exit.
+
+## Collapsible process, phases, summaries, and status
+
+- Thinking and tool-call/command/MCP processes are **collapsed by default**; default view
+  shows only concise summary info plus final assistant text.
+- **Phases split on user-facing text**: consecutive process activity since the last
+  user-facing output forms one collapsible block; assistant text is displayed **below**
+  its fold block. Later process activity starts a new, non-overlapping fold block.
+- **Summary order is fixed left-to-right**:
+  1. modified files (`✎ N file(s) modified`): count unique normalized paths only from
+     successful `write`/`edit` outcomes (`Entry::Tool` status `done` or paired
+     `ToolResult` with `is_error=false`); accept object or JSON-string arguments; trim
+     paths, normalize backslashes, strip leading `./`, collapse duplicate `/`; ignore
+     partial streaming args, `(unknown)`, running/aborted/failed calls, and pending calls
+  2. commands (`⌘ N command(s)`, `bash`/`powershell`)
+  3. MCP requests (`◎ N MCP request(s)`, `mcp__*` and MCP resource tools)
+  4. other tools (`⚙ N other tool(s)`, optional when > 0)
+  5. thinking blocks (`◌ N thinking block(s)`, optional when > 0)
+  6. tokens (`∑ N tokens`) **always last**
+- Use correct English singular/plural labels and compact token formatting (`1.2k`, `1.2M`).
+- **Expanded details must follow the chronological timeline**, not grouped by type:
+  interleave thinking, tool calls, tool executions/results, and statuses in the order
+  they actually occurred. Do not show all thinking first and tools afterwards.
+  Historical parallel tool calls must be paired with their matching `ToolResult` by
+  `tool_call_id` (render call1 → result1 → call2 → result2 …) instead of listing all
+  calls and then all results; preserve a fallback for results without matching ids.
+- **Fold blocks can be expanded/collapsed at any time**:
+  - Left-clicking a summary row toggles that individual block;
+  - `Ctrl+O` expands/collapses all blocks;
+  - Expanded details show thinking, tool call arguments/statuses, outputs/errors;
+  - Summary arrows clearly indicate state (`▸` collapsed / `▾` expanded).
+- **Long expanded blocks keep their summary reachable**: when scrolling/expanding pushes
+  an expanded block's summary above the viewport while still inside that phase, pin the
+  summary at the top of the transcript area with one blank padding row above it; the
+  pinned summary remains clickable to collapse. Do not duplicate it when the original
+  summary row is already visible.
+- **Expanded tool/MCP output hierarchy**: tool call icons (`⚙`/`✓`/`✗`) and thinking
+  markers share the same icon column (two leading spaces). Output blocks are indented one
+  level deeper under the call: the `↳` / `│` marker sits at column 4 (under the tool name
+  text), and body content is indented further to column 8 (`    │   output`). Wrapped
+  output lines repeat the bar prefix so it is obvious which call they belong to and where
+  the output starts/ends. Historical `ToolResult` entries render `    ↳ name result:` then
+  `    │   ...` body rows.
+- **Expanded tool/command/MCP calls and results wrap** to terminal display width
+  (no truncation with `…`); keep indent/prefix alignment on continuation rows and handle
+  CJK display width correctly. Only collapsed summaries/previews may compact content.
+- **Per-call command/MCP output folding**: inside expanded phase details, `bash`/
+  `powershell` and MCP calls/results are individually collapsible rows that are
+  collapsed by default (`▸`/`▾`, summary includes args/status/output line count);
+  clicking toggles that call. Long commands are truncated in the collapsed summary but
+  expanded view shows the complete command plus wrapped output; other tools stay inline.
+- Streaming summaries/status indicators refresh continuously (throttled but frequent)
+  as events arrive; usage/tool counts update live when data is available.
+
+## Session lifecycle, cwd, live state, and shared serve
+
+- Keep `dipi` (TUI) and `dipi serve` as **separate processes**: serve owns
+  `AgentSession`, session files, config, MCP, and tool execution; TUI is a thin client
+  shell (connects to the existing Unix socket, never spawns a serve or falls back to an
+  embedded session; fails clearly when the daemon is unavailable). `-p`,
+  `--mode json/rpc` stay embedded. A local user service can run `dipi serve` via
+  `systemctl --user` (see `packaging/dipi-serve.service`) with UDS only and no TCP.
+- Same user/environment TUIs share the same serve; independent sessions by default,
+  same live session shared via session id/path with event broadcast and single-writer
+  session JSONL. Remote TUI detach (Ctrl+Q) must not abort shared generation; explicit
+  Esc/Ctrl+C abort does.
+- **Switching/new sessions must not abort a running session**: the serve hub keeps
+  separate `SessionEntry` objects; `new_session` creates a fresh entry using the source
+  entry's options/current model/thinking/cwd, and `switch_session` attaches an existing
+  live entry (canonical path match) or opens the saved file in a new entry. Only the
+  requesting connection unsubscribes from the old broadcaster and subscribes to the
+  target; the old `AgentSession` keeps running in the background and must not persist
+  `Request was aborted`. New sessions inherit the current dynamic cwd unless `/new
+  <dir>` overrides it. TUI discards queued stale events when session id changes.
+- **Live snapshot for late-attached TUI**: `AgentSession` tracks `LiveState`
+  (`streaming`, partial assistant message, running/done tools) from emitted events and
+  `get_messages` returns `messages + liveState + isStreaming`. TUI `load_history()`
+  merges the snapshot with persisted messages (deduping persisted assistant/tool
+  results) to restore streaming header state, current assistant updates, running tool
+  entries, fold summary (`0 files modified…`), and `Calling command…` /
+  `Executing command…` when switching back to a running session.
+- **Session cwd is a persisted session attribute**: `AgentSession::set_cwd` updates
+  `self.cwd`, SessionManager cwd/header, reloads ResourceLoader context/skills/prompts,
+  rebuilds system-message `cwd` sections, and rewrites persisted session JSONL
+  header/entries. `/cd <dir>` / `/cwd <dir>` and the default-enabled agent `cd` tool
+  change the current session dynamically (no restart/new session), emit `cwd_changed`,
+  update TUI header/`/session`, and subsequent tools/workspace RPCs use the new cwd.
+  Reopening via `-c/--continue` or `--session` must restore the session's modified cwd,
+  not the launch directory. Header shows `cwd <path>` (home shortened to `~`) plus
+  context usage `ctx <percent>% <used>/<window>`, refreshed after state/session changes;
+  `/context` prints detailed usage/remaining/window and `/session` includes cwd/context.
+- Transport must stay decoupled from session protocol: newline-delimited JSON over
+  Unix socket locally; optional explicit `serve --http <addr>` enables HTTP Web UI +
+  WebSocket using the same request/response/event frames. HTTP must remain opt-in and
+  authenticated (token) — default is loopback + UDS only. Remote access guidance:
+  SSH tunnel or TLS reverse proxy; never expose unauthenticated tools.
+- Desktop GUI has been removed: supported interfaces are TUI and the browser Web UI
+  (plus CLI print/JSON/RPC). Remote Web UI must work from any OS browser (including
+  Windows) against a Linux serve; Windows native TUI/serve are intentionally out of
+  scope for now (future: named pipes or loopback TCP+token plus Windows terminal layer).
+  Do not let Unix-only serve/TUI work block remote Web UI usage.
+- Shared session events broadcast to all subscribers; attach returns state/messages
+  snapshot; shutdown/connection closure must be clean; user-private socket
+  permissions (`0700` dir / `0600` socket/token files).
+
+## Engineering workflow
+
+- Prefer the simplest working solution (stdlib/native/cached dependencies first); avoid
+  speculative abstractions, extra config, or unnecessary dependencies.
+- After changes, run and pass:
+  - `cargo fmt --all -- --check`
+  - `cargo clippy --workspace --all-targets` (keep warning-free when possible)
+  - `cargo test --workspace`
+  - `cargo build --release`
+- For TUI behavior changes, add/extend unit tests and run a PTY smoke test when the
+  change affects interactive rendering, input sequences, cursor placement, folding, or
+  mouse events.
+- Keep `PROGRESS.md`, `PARITY.md`, `DECISIONS.md`, and `TODO.md` updated when behavior or
+  scope changes.
+- Deploy release builds to `~/.me/bin/dipi` (`install -m 755 target/release/dipi
+  ~/.me/bin/dipi`) and verify with `~/.me/bin/dipi --version`; never deploy debug builds
+  or a GUI binary (desktop GUI removed).
+- Completion reports must list repo-relative modified files, explain the current
+  behavior/principle, and state relevant dependencies + deployment status.

@@ -1,0 +1,17 @@
+[Unit]
+Description=dipi shared session daemon (Unix socket only)
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=%h/.me/bin/dipi serve --socket %t/dipi/serve.sock
+# Keep glibc heap fragmentation bounded across Tokio worker threads and return
+# large freed request buffers instead of retaining one arena per thread.
+Environment=MALLOC_ARENA_MAX=2
+Environment=MALLOC_TRIM_THRESHOLD_=1048576
+Environment=MALLOC_MMAP_THRESHOLD_=1048576
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

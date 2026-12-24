@@ -1,0 +1,168 @@
+# Design Decisions
+
+- Workspace split: `dipi-ai`, `dipi-core`, `dipi-tools`, `dipi-mcp`, `dipi-skills`, `dipi-cli` (binary `dipi`). Provider logic is isolated in `dipi-ai`; agent loop has no provider-specific branches.
+- Offline crate environment: only crates already present in the local cargo cache could be used. This forced:
+  - custom cancellation token instead of `tokio-util` (and no `tokio::select!`/`#[tokio::test]` macros),
+  - custom lightweight YAML/frontmatter subset parser instead of `serde_yaml`,
+  - native Rust glob/gitignore/walk logic instead of `ignore`/`globset`,
+  - ANSI/termios TUI implementation instead of `ratatui`/`crossterm` (still full alternate-screen interactive UI with raw input, resize, cleanup).
+- Provider dispatch is by `Model.api`. Supported streaming APIs: `openai-completions`, `anthropic-messages`, `google-generative-ai`, `openai-responses` (basic). Other provider IDs map to these through the built-in catalog or `models.json`.
+- Session files use Pi v3 JSONL shapes; v1/v2 inputs are migrated in memory and rewritten when appended. Unknown message fields are tolerated/normalized (`system.content` null -> `""`, content arrays for user/assistant/toolResult).
+- MCP tools are declared directly to the model (effective exposure direct) because the built-in `codemode` extension is out of scope; `enabled: false`, `exposure: "hidden"`, `toolExposure` and `--tools`/`--exclude-tools` are honored. `exposure` metadata is still parsed/recorded.
+- Project-local `.pi/settings.json`, `.pi/mcp.json`, project skills, and `.pi/SYSTEM.md` are loaded by default (not just with `--approve`); `--no-approve` disables them. Since no executable extensions or shell hooks from config are loaded, this keeps tests/use simple while keeping the trust boundary explicit in code structure. (Documented deviation from Pi's interactive trust prompt.)
+- Compaction on short conversations (`/compact`/RPC `compact`) summarizes all visible messages and uses retain-none (`firstKeptEntryId` = compaction's own ID) rather than erroring "Nothing to compact", so manual compaction is always usable and produces a valid Pi-compatible checkpoint.
+- Retry: agent-level exponential backoff (`retry.enabled/maxRetries/baseDelayMs/maxAgentDelayMs`), abortable via `abort_retry`/cancel; context-overflow errors trigger one compaction-and-retry when auto-compaction is enabled.
+- Tool selection follows Pi's `defaultTools` `+name`/`-name` semantics; MCP tools remain declared unless `--tools` contains `mcp__` entries or excludes them, and `--no-tools` disables all.
+- OpenCode routing headers follow Pi source (`identity.ts`, `opencode-headers.ts`, `model-runtime.ts`): requests targeting provider `opencode`/`opencode-go` or any endpoint on host `opencode.ai` (including custom models.json providers) send `x-opencode-session: <sessionId>` and `x-opencode-client: pi`; identity User-Agent and OpenRouter/NVIDIA attribution headers are also emitted. Provider/model/session-affinity headers are generated in `dipi-ai::api::request_headers`, with configured/caller headers overriding them case-insensitively.
+- Thinking-level clamping matches Pi (`getSupportedThinkingLevels`/`clampThinkingLevel`): hidden levels (`thinkingLevelMap` null) are skipped and unsupported levels move to the nearest higher supported level, then lower, rather than falling back to the highest level.
+- Skills and MCP results follow Pi's XML prompt formatting and 20KB middle-truncation + temp file pattern. The current machine's symlinked `~/.pi/agent/skills` entries are discovered (read-only test).
+- Process split: `dipi serve` is the long-lived daemon owning AgentSession/SessionManager/MCP/config per live session; `dipi` TUI is a thin client shell only (connects to the existing Unix-domain socket; never auto-spawns a server or falls back to embedded mode) and exits with a clear error when the daemon is unavailable. `-p`, `--mode json`, `--mode rpc` remain embedded for compatibility/scripts. Local daemon deployment is a `systemd --user` unit (`packaging/dipi-serve.service`) running `dipi serve --socket %t/dipi/serve.sock` with UDS only and no `--http`/TCP listener.
+- Serve protocol/transport: newline-delimited JSON over UDS locally; same request/response/session-event frames over WebSocket when `--http <addr>` is explicitly enabled. `SessionEvent` derives serde for typed event transport; TUI helper commands extend the existing RPC command set. Transport is kept separate from session semantics so future WS native clients/adapters reuse it. UDS dir/socket are user-private (0700/0600); manual HTTP requires token auth (`--token`, env, or persisted `0600` token file), supports `/`, `/health`, `/ws` with token validation (query or `Authorization: Bearer`); remote TLS is delegated to SSH tunnels or reverse proxies. Origin allowlist/CSRF hardening and built-in TLS remain future work.
+- Serve sessions: hub keeps one live `Arc<AgentSession>` per session id/file and broadcasts events to all subscribed clients; session JSONL writing remains serialized inside the daemon. TUI exit detaches from remote shared sessions (does not auto-abort) while explicit Esc/Ctrl+C aborts; embedded mode still aborts on exit. Web UI is vanilla embedded HTML/JS talking typed events over WebSocket, usable from Windows browsers without Windows serve/TUI. Native Windows TUI/serve is explicitly deferred (Unix termios/UDS first).
+- TUI exit cleans terminal state via RAII guard (alternate screen off, cursor shown, raw mode restored) and cancels active generation on exit.
+- TUI architecture (`dipi-cli::tui`): raw ANSI/termios renderer with row-level diff (`frame_row_updates`), synchronized-output wrapping, cached transcript formatting, 8ms frame coalescing, and startup/resize-only clear. Input is read exclusively from the raw fd (no mixed buffered stdin) for CSI/SGR mouse/bracketed-paste correctness; all layout/cursor math uses display width via `unicode-width`.
+- TUI folding model: consecutive thinking/tool/MCP process since the last user-facing assistant text forms one phase; phases never overlap. Summaries have fixed order with tokens last; `PhaseItem` preserves chronological order for expanded details. Historical parallel calls are paired with `ToolResult` by `tool_call_id`; live `Entry::Tool` updates carry call+status+output together. Expanded output blocks are indented one level under their call (`    ↳`/`    │   ...`), wrap to terminal width without truncation, and long expanded summaries pin at the transcript top with one blank padding row while scrolled off.
+- TUI copy is English-only; activity states use explicit category-specific markers:
+  `⏳ Waiting for model…`, `◌ Thinking…`, `● Generating response…`, `Calling …` while
+  tool arguments stream, and `Executing …` while tools run, with blank-line spacing.
+  Footer key hints stay fixed; transient status goes to the header. Thinking text uses
+  readable 256-color 183 with no DIM.
+- Shared sidebar + file commands: Web UI shows a left sidebar with sessions above files for the session cwd; TUI deliberately shows **Sessions only** (new-session action via clickable `+ New session` row, `Ctrl+N`, or `/new`); TUI Files section/file viewer were removed, while `@` workspace completion and `/attach` remain. File access goes through transport-neutral `list_files` / `read_file` RPC commands implemented in `modes::dispatch_command` so embedded, UDS, and WebSocket clients share one safe implementation: relative sorted listing skips `.git`/`node_modules`/`target`/build dirs (capped at 2000), reads reject paths escaping canonical cwd, binary files, and exceed-512KB content is truncated. TUI sidebar hides below 62 columns; SGR click hit-tests sidebar rows and wheel scrolls the sidebar regions; file viewing replaces the main transcript until Esc/click, while Web UI toggles a file viewer panel with Close.
+- Web UI fold rendering mirrors the TUI phase model in JS: process since last user-facing assistant text folds into fixed-order summaries, historical parallel tool calls pair with results by `tool_call_id`, assistant text renders below its fold, details follow chronological `PhaseItem` order, and open state is tracked per phase with an Expand/Collapse all header control. Web composer uses the same horizontal content column as the transcript with model/thinking selectors below the prompt; model options show the model name when available (falling back to `provider/id`, full `provider/id` kept in value/tooltip) and the select width is measured dynamically.
+- Session management and file navigation: Web UI session rows expose inline rename and delete actions; rename uses `rename_session` (live hub session via `set_session_name`, otherwise appends a `session_info` entry to the target JSONL under validated session-storage roots), delete uses `delete_session` (rejects active session, validates `.jsonl` under session storage, removes file, and `SessionHub` drops matching live entry). Deleting the active session first rolls over to a new session. Files panels browse one directory at a time with parent (`../`) and directory entries, while `read_file` still resolves relative to session cwd and rejects escapes. TUI exposes rename via `/name`/`/rename` and deletion via `/delete <n|id|path>`.
+- Attachments use provider-neutral prompt inputs: Web UI reads pasted/dropped/picked files in-browser; images (png/jpeg/gif/webp/bmp, max 10MB) become base64 `prompt.images` blocks while text files are truncated at 512KB and inlined as `<file name="...">` context (binary files rejected). TUI offers explicit `/attach <path>` / `/detach [n]` with the same image/text handling and sends remaining attachments with the next prompt. State clears after send, session switches, and `/clear`. No server-side upload endpoint is added; attachments travel through the existing authenticated prompt protocol.
+- Prompt `/`/`@` completion: backend exposes `search_files` (workspace directories/files, capped and skipping build/VCS/dependency dirs) and `get_commands`; clients filter locally with case-insensitive fuzzy scoring. Typing `/` at line start shows slash commands (built-ins + templates/skills), Up/Down moves selection, Tab inserts `/name `, Enter confirms (TUI and Web UI execute the slash command directly). `@` opens fuzzy file/dir completion and inserts plain relative paths without `@` (matching Pi docs), keeping completion active when entering a directory; plain path tokens containing `/` or starting with `.` complete by prefix. TUI renders a popup above the editor and accepts clicks; Web UI renders a composer menu and supports slash commands client-side (`/help`, `/clear`, `/new`, `/sessions`, `/compact`, `/name`, `/session`, `/model`, `/thinking`, `/attach`, `/detach`, `/files`, `/reload`); unknown slash commands/templates pass through to backend prompt expansion. Standalone ESC with no following byte is now mapped to Esc instead of being dropped.
+
+## Known deviations / ceilings
+
+- `grep`/`find` are native Rust implementations (walkdir + regex + glob approximation) rather than spawning `rg`/`fd`; `.gitignore` handling supports common patterns but not the full gitignore spec.
+- `read` images are not auto-resized/re-encoded; raw base64 + MIME are sent.
+- `abort` stops the current run; unlike Pi's nuanced behavior, queued steering/follow-up messages are not automatically continued after abort.
+- Built-in model catalog is a curated offline subset, not Pi's full generated catalog or network catalog refresh.
+- TUI markdown covers headings, emphasis/strikethrough, inline code, links, lists, blockquotes, horizontal rules, fenced code blocks, and aligned pipe tables, but does not render images, LaTeX, or syntax highlighting inside code blocks.
+
+- Session replacement isolation: `new_session`, `switch_session`, `fork`, and
+  `clone_session` abort active generation/compaction and clear queue state before
+  replacing the session manager (matching Pi's teardown-before-replace behavior). The
+  TUI drops stale queued events when the session id changes during slash/action
+  handling; server `EventBroadcaster` deduplicates/unsubscribes and `ConnHandler`
+  switches subscriptions on `create_session`/`attach_session` so old-session events
+  cannot leak into a new session.
+- Desktop GUI removed: `crates/dipi-gui`, `dipi gui`, GUI-only WebSocket client code,
+  GUI preferences/binary packaging, and GUI docs are deleted. `dipi-cli` backend is
+  Unix-only again; TUI uses UDS and Web UI uses the server's HTTP/WebSocket endpoint.
+- Windows x64 build: cross-compiled with the `x86_64-pc-windows-gnu` target and MinGW
+  toolchain. Unix-only modules (`backend`, `server`, `tui`) are cfg-gated; MCP stdio
+  cleanup uses `taskkill /T /F` on non-Unix; `home_dir` falls back to
+  `USERPROFILE`/`HOMEDRIVE+HOMEPATH`. `dipi.exe` supports CLI print/JSON/RPC modes;
+  full Windows `serve`/TUI support remains deferred (named pipes/loopback IPC).
+
+- TUI tool fold rows: phase details keep per-call fold state keyed by transcript entry
+  index (`tool_overrides`) with a separate `tool_fold_lines` line-index map so clicking
+  a command/MCP fold summary toggles just that call; folded summaries truncate long
+  command arguments to one line and expanded views wrap the full command plus output
+  (up to 200 lines, then `… N more lines`). Status icons match fold categories except
+  `Waiting for model…` uses `⏳` and `Thinking…` uses `◌`.
+
+- TUI context usage display: use the existing server-side `get_session_stats`
+  `contextUsage` estimate (same data as Web UI) rather than re-estimating in the
+  client. The header keeps the compact occupancy (`ctx <percent>% <used>/<window>`)
+  before the model/session fields so it stays visible at typical widths; `/context`
+  prints full tokens/remaining/window details and `/session` appends it. The TUI
+  marks context dirty on message start/end, tool end, compaction end, and agent
+  settle, refreshing once after draining queued events; slash commands/actions refresh
+  it alongside `get_state` so model-window and session switches stay in sync.
+
+- TUI text selection: drag selection operates in terminal screen coordinates and
+  renders selection by inserting explicit SGR highlight into the final frame rows while
+  tracking/restoring active styles (so per-span resets do not break highlight). Selected
+  text is extracted from the last rendered frame after stripping ANSI and accounting for
+  display-width/CJK cells; lines are trimmed at the right edge. Copying uses OSC 52
+  (`ESC ]52;c;<base64> BEL`) via the next render write (no external clipboard command),
+  with a 3-second top-right header notice `已复制所选内容` and timed row-diff expiry.
+  Mouse left-press/drag/release replaces press-only click handling; clicks without drag
+  trigger the existing fold/sidebar click actions on release.
+
+- TUI pane-scoped selection: `TextSelection` captures `(min_col, max_col)` from the
+  mouse-down pane (`1..=sidebar_w` for sidebar, `sidebar_w+2..=cols` for main; separator
+  at `sidebar_w+1` excluded). Drag/release clamp focus columns to those bounds, and
+  multi-row extraction/highlighting uses the pane bounds on intermediate rows rather
+  than full width.
+- TUI input history and autocomplete overlay: Editor keeps a history index over
+  submitted texts and a saved draft; mult-row input moves the cursor first and only
+  enters history at the top/bottom line; Down past newest restores the draft (including
+  empty). Autocomplete rendering overlays the bottom `min(12, transcript_h)` transcript
+  rows via a main-pane-replacing renderer, keeping `transcript_h` constant so history
+  does not reflow; candidate filters return up to 50 matches.
+
+- Shared serve session switching: `SessionEntry` retains the `CliArgs` and cwd used to
+  create it. ConnHandler intercepts `new_session` and `switch_session`: new sessions
+  are built via `runtime::setup` using the source entry's options plus current
+  model/thinking/cwd; switching first attaches an existing live entry by id/file
+  (canonical path match), otherwise opens the saved session in a new entry. Only the
+  requesting connection unsubscribes from the old broadcaster and subscribes to the
+  target; the outgoing AgentSession is never aborted and continues in the background.
+- TUI history draft: Editor tracks `history_draft` saved when entering history at
+  `history_pos = None`; Down at newest restores it and clears browsing (empty draft
+  restores empty input). Arrow Up/Down operate on editor rows whenever the cursor can
+  move in that direction, entering/leaving history only at line boundaries.
+
+- TUI cwd display: `get_state().cwd` is cached in `workspace_cwd` on state refresh and
+  shown in the header as `cwd <display_cwd>` (replacing the `$HOME` prefix with `~`);
+  `/session` prints the same value. Missing/empty path segments are omitted so narrow
+  headers do not show an empty label.
+
+- Dynamic session cwd: AgentSession owns `cwd: RwLock<PathBuf>` (initialized from
+  `AppPaths.cwd`); `set_cwd` resolves `~`/relative paths against current cwd, requires
+  an existing directory, updates the lock + SessionManager cwd/header + ResourceLoader
+  cwd/reload, replaces existing system-message entries with a rebuilt prompt for the
+  new cwd/tools/resources, and emits `SessionEvent::CwdChanged`. Workspace-side RPC
+  commands use `session.cwd().await` instead of static `paths.cwd`. The TUI `/cd`/`/cwd`
+  command calls `set_cwd` in-place; `/new [dir]` uses the server `new_session` cwd
+  override; the built-in `cd` tool is enabled by default and special-cased in
+  `AgentSession::execute_tool_batch` to call `set_cwd`.
+
+- Live snapshot for late-attached clients: `AgentSession::emit` updates an in-memory
+  `LiveState { streaming, assistant: Option<AssistantMessage>, tools: [LiveToolState] }`
+  before broadcasting (AgentStart clears, AgentSettled clears, MessageStart/Update/End
+  track assistant, ToolExecutionStart/Update/End track tool entries; ToolResult removes
+  tools). `get_messages_and_live_state` reads session history under its lock then the
+  live snapshot, de-duplicating an assistant already persisted between append and
+  MessageEnd. TUI `load_history` consumes `liveState`/`isStreaming` to append live
+  assistant/tool entries, restore `current_assistant` and `streaming`, and mark a
+  persisted ToolUse assistant as streaming across the tool-start gap; persisted tool
+  results suppress duplicate live tool entries.
+
+- TUI activity-status precedence: running live tools win (category-specific
+  Executing/Editing labels); otherwise only a streaming phase shows activity, chosen
+  from the latest assistant message's blocks in reverse order (non-empty text ->
+  Generating response, non-empty thinking -> Thinking, tool call -> Calling category
+  by name). Until content arrives an empty streaming assistant shows Waiting for
+  model. Phase-level accumulated tool calls from earlier turns never determine the
+  current status.
+
+- Modified-file summary semantics: counts are derived at render flush time from
+  actual tool outcomes in the phase, not from assistant tool-call blocks. Paths come
+  from successful `write`/`edit` `Entry::Tool` (status done) or paired successful
+  `ToolResult` using the originating call arguments; arguments may be objects or JSON
+  strings, paths are trimmed, backslashes normalized, `./` and duplicate `/` collapsed,
+  and collected in a `BTreeSet` for uniqueness. Partial streaming args, `(unknown)`,
+  errors/aborts, and running calls are ignored.
+
+- Session cwd persistence: `SessionManager::set_cwd` updates the in-memory header/cwd
+  attribute; `AgentSession::set_cwd` also rebuilds/updates the system message entries
+  for the new cwd and then calls `SessionManager::persist_snapshot`, which rewrites the
+  session JSONL header+entries when persistence is enabled and the file has been
+  flushed (or has conversation). Empty unflushed sessions only update in-memory header
+  and write it on first conversation append. Reopening the session file, `-c/--continue`,
+  or explicit `--session` therefore restores the session-owned cwd rather than the
+  launch cwd.
+
+- TUI content width / future right pane: `layout_widths(cols)` reserves at most 32
+  columns on the right (`RIGHT_SPACE_MAX_WIDTH = 32`, reduced so main keeps at least 64
+  columns when available), and gives all remaining width to the main content column
+  (`main_w = available - reserve`, no separate 100-column cap). All body main rendering
+  (transcript, autocomplete overlay, editor/separator) and main-pane mouse selection use
+  `main_w`; a `│` border is rendered after the main column on every body row (the
+  first column of the capped right region), and remaining right-side body columns stay
+  blank for future content. Header/footer remain full-width status bars.
