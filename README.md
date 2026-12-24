@@ -184,7 +184,10 @@ TUI crate was available in the offline crate cache). It provides:
   available width goes to the main content column, whose right edge has a vertical
   `│` border like the sidebar separator. Transcript, editor, autocomplete overlay, and
   separator fit inside that bordered content column, leaving the capped right side
-  blank for future panels
+  blank for future panels. Both vertical `│` dividers can be dragged left/right with
+  the mouse to resize the sidebar and right reserve; positions are persisted to
+  `<agent_dir>/tui-layout.json` and restored on the next launch (sidebar 8–60 cols,
+  right reserve 1–32 cols, clamped to keep the main pane usable).
 - Streaming activity status is derived from the **current** assistant/tool state with
   explicit English labels: `⏳ Waiting for model…` (submitted/between turns before
   content), `◌ Thinking…` (streaming thinking blocks), `● Generating response…`

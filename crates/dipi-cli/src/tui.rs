@@ -32,6 +32,23 @@ const COPIED_NOTICE: &str = "已复制所选内容";
 const AUTOCOMPLETE_MAX_ROWS: usize = 12;
 const MAIN_CONTENT_MIN_WIDTH: usize = 64;
 const RIGHT_SPACE_MAX_WIDTH: usize = 32;
+const SIDEBAR_MIN_WIDTH: usize = 8;
+const SIDEBAR_MAX_WIDTH: usize = 60;
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TuiLayoutPrefs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sidebar_width: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    right_width: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResizeHandle {
+    Sidebar,
+    Right,
+}
 
 #[derive(Debug, Clone)]
 enum Key {
@@ -847,6 +864,8 @@ struct TuiApp {
     prev_frame: Vec<String>,
     prev_cursor: Option<(usize, usize)>,
     last_size: (usize, usize),
+    layout_prefs: TuiLayoutPrefs,
+    resize_drag: Option<ResizeHandle>,
 }
 
 impl TuiApp {
@@ -906,7 +925,41 @@ impl TuiApp {
             prev_frame: Vec::new(),
             prev_cursor: None,
             last_size: (0, 0),
+            layout_prefs: load_layout_prefs(),
+            resize_drag: None,
         }
+    }
+
+    fn layout_widths(&self, cols: usize) -> (usize, usize) {
+        layout_widths_with(cols, &self.layout_prefs)
+    }
+
+    fn divider_hit(&self, x: usize, cols: usize) -> Option<ResizeHandle> {
+        divider_hit_at(x, cols, &self.layout_prefs)
+    }
+
+    fn apply_resize_drag(&mut self, handle: ResizeHandle, x: usize, cols: usize) {
+        match handle {
+            ResizeHandle::Sidebar => {
+                let max = SIDEBAR_MAX_WIDTH.min(cols.saturating_sub(3).max(1));
+                let min = SIDEBAR_MIN_WIDTH.min(max);
+                let desired = x.saturating_sub(1).clamp(min, max);
+                self.layout_prefs.sidebar_width = Some(desired);
+            }
+            ResizeHandle::Right => {
+                let desired = cols
+                    .saturating_sub(x.saturating_sub(1))
+                    .clamp(1, RIGHT_SPACE_MAX_WIDTH);
+                self.layout_prefs.right_width = Some(desired);
+            }
+        }
+        let metrics = layout_metrics(cols, &self.layout_prefs);
+        self.status_message = format!(
+            "Layout: sidebar {} cols · right panel {} cols",
+            metrics.sidebar_w, metrics.right_w
+        );
+        self.transcript_dirty = true;
+        self.dirty = true;
     }
 
     async fn request(&self, command: &str, args: Value) -> Result<Value, String> {
@@ -2350,7 +2403,14 @@ impl TuiApp {
             Key::MouseDown { x, y } => {
                 let raw = clamp_screen_pos(x, y);
                 let cols = terminal_size().0.max(20);
-                let (min_col, max_col) = selection_pane_bounds(raw.col, cols);
+                if let Some(handle) = self.divider_hit(raw.col, cols) {
+                    self.selection = None;
+                    self.resize_drag = Some(handle);
+                    self.dirty = true;
+                    return;
+                }
+                let (min_col, max_col) =
+                    selection_pane_bounds_with(raw.col, cols, &self.layout_prefs);
                 let anchor = ScreenPos {
                     row: raw.row,
                     col: raw.col.clamp(min_col, max_col),
@@ -2365,6 +2425,11 @@ impl TuiApp {
             }
             Key::MouseDrag { x, y } => {
                 let raw = clamp_screen_pos(x, y);
+                let cols = terminal_size().0.max(20);
+                if let Some(handle) = self.resize_drag {
+                    self.apply_resize_drag(handle, raw.col, cols);
+                    return;
+                }
                 if let Some(selection) = &mut self.selection
                     && !selection.finished
                 {
@@ -2376,6 +2441,20 @@ impl TuiApp {
             }
             Key::MouseUp { x, y } => {
                 let raw = clamp_screen_pos(x, y);
+                if let Some(handle) = self.resize_drag.take() {
+                    let cols = terminal_size().0.max(20);
+                    self.apply_resize_drag(handle, raw.col, cols);
+                    if let Err(e) = save_layout_prefs(&self.layout_prefs) {
+                        self.status_message = format!("Layout save failed: {e}");
+                    } else {
+                        self.status_message = format!(
+                            "Layout saved: sidebar {} · right panel {}",
+                            layout_metrics(cols, &self.layout_prefs).sidebar_w,
+                            layout_metrics(cols, &self.layout_prefs).right_w
+                        );
+                    }
+                    return;
+                }
                 let Some(mut selection) = self.selection.take() else {
                     return;
                 };
@@ -2446,7 +2525,7 @@ impl TuiApp {
             }
             Key::WheelUp { x, y } => {
                 let cols = terminal_size().0.max(20);
-                let sidebar_w = sidebar_width_for(cols);
+                let (sidebar_w, _) = self.layout_widths(cols);
                 if sidebar_w > 0 && x <= sidebar_w + 1 {
                     let _ = y;
                     self.session_scroll = self.session_scroll.saturating_sub(3);
@@ -2456,7 +2535,7 @@ impl TuiApp {
             }
             Key::WheelDown { x, y } => {
                 let cols = terminal_size().0.max(20);
-                let sidebar_w = sidebar_width_for(cols);
+                let (sidebar_w, _) = self.layout_widths(cols);
                 if sidebar_w > 0 && x <= sidebar_w + 1 {
                     let _ = y;
                     self.session_scroll = self.session_scroll.saturating_add(3);
@@ -2483,7 +2562,7 @@ impl TuiApp {
             return;
         }
         let cols = terminal_size().0.max(20);
-        let sidebar_w = sidebar_width_for(cols);
+        let (sidebar_w, _) = self.layout_widths(cols);
         if sidebar_w > 0 && x <= sidebar_w + 1 {
             if self.new_session_hit_row == Some(y) {
                 self.pending_action = Some(SidebarAction::NewSession);
@@ -2533,7 +2612,7 @@ impl TuiApp {
         let cols = cols.max(20);
         let rows = rows.max(1);
         let width = cols;
-        let (sidebar_w, main_w) = layout_widths(cols);
+        let (sidebar_w, main_w) = self.layout_widths(cols);
         let main_x = if sidebar_w > 0 { sidebar_w + 1 } else { 0 };
         if self.transcript_dirty
             || self.cached_width != main_w
@@ -2928,19 +3007,101 @@ fn display_cwd(cwd: &str) -> String {
     shorten_cwd_with_home(cwd, home.as_deref())
 }
 
-fn layout_widths(cols: usize) -> (usize, usize) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LayoutMetrics {
+    sidebar_w: usize,
+    main_w: usize,
+    right_w: usize,
+}
+
+fn layout_metrics(cols: usize, prefs: &TuiLayoutPrefs) -> LayoutMetrics {
     let cols = cols.max(20);
-    let sidebar_w = sidebar_width_for(cols);
+    let default_sidebar = sidebar_width_for(cols);
+    let sidebar_w = match prefs.sidebar_width {
+        Some(width) => {
+            let max = SIDEBAR_MAX_WIDTH.min(cols.saturating_sub(3).max(1));
+            let min = SIDEBAR_MIN_WIDTH.min(max);
+            width.clamp(min, max)
+        }
+        None => default_sidebar,
+    };
     let main_x = if sidebar_w > 0 { sidebar_w + 1 } else { 0 };
     let available = cols.saturating_sub(main_x).max(1);
     // Reserve at most 32 columns on the right; the first reserved column is the
-    // vertical border separating main content from the future right panel.
+    // vertical border separating main content from the right panel.
     let min_main = MAIN_CONTENT_MIN_WIDTH.min(available.saturating_sub(1));
-    let reserve = RIGHT_SPACE_MAX_WIDTH
-        .min(available.saturating_sub(min_main))
-        .max(1);
-    let main_w = available.saturating_sub(reserve).max(1);
-    (sidebar_w, main_w)
+    let max_right = available.saturating_sub(min_main).max(1);
+    let desired_right = prefs
+        .right_width
+        .map(|w| w.clamp(1, RIGHT_SPACE_MAX_WIDTH))
+        .unwrap_or(RIGHT_SPACE_MAX_WIDTH);
+    let right_w = desired_right.min(max_right).max(1);
+    let main_w = available.saturating_sub(right_w).max(1);
+    LayoutMetrics {
+        sidebar_w,
+        main_w,
+        right_w,
+    }
+}
+
+fn divider_hit_at(x: usize, cols: usize, prefs: &TuiLayoutPrefs) -> Option<ResizeHandle> {
+    let metrics = layout_metrics(cols, prefs);
+    if metrics.sidebar_w > 0 && x == metrics.sidebar_w + 1 {
+        return Some(ResizeHandle::Sidebar);
+    }
+    let main_x = if metrics.sidebar_w > 0 {
+        metrics.sidebar_w + 1
+    } else {
+        0
+    };
+    if x == main_x + metrics.main_w + 1 {
+        Some(ResizeHandle::Right)
+    } else {
+        None
+    }
+}
+
+fn layout_widths_with(cols: usize, prefs: &TuiLayoutPrefs) -> (usize, usize) {
+    let metrics = layout_metrics(cols, prefs);
+    (metrics.sidebar_w, metrics.main_w)
+}
+
+#[cfg(test)]
+fn layout_widths(cols: usize) -> (usize, usize) {
+    layout_widths_with(cols, &TuiLayoutPrefs::default())
+}
+
+fn tui_layout_prefs_path() -> PathBuf {
+    let dir = std::env::var_os("PI_CODING_AGENT_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dipi_core::config::home_dir().join(".pi").join("agent"));
+    dir.join("tui-layout.json")
+}
+
+fn load_layout_prefs_from(path: &Path) -> TuiLayoutPrefs {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_layout_prefs_to(path: &Path, prefs: &TuiLayoutPrefs) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    let raw = serde_json::to_string_pretty(prefs).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, raw).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("rename {}: {e}", path.display()))
+}
+
+fn load_layout_prefs() -> TuiLayoutPrefs {
+    load_layout_prefs_from(&tui_layout_prefs_path())
+}
+
+fn save_layout_prefs(prefs: &TuiLayoutPrefs) -> Result<(), String> {
+    save_layout_prefs_to(&tui_layout_prefs_path(), prefs)
 }
 
 fn sidebar_width_for(cols: usize) -> usize {
@@ -3223,9 +3384,9 @@ fn autocomplete_overlay_geometry(transcript_h: usize, item_count: usize) -> (usi
     (visible, transcript_h.saturating_sub(visible))
 }
 
-fn selection_pane_bounds(x: usize, cols: usize) -> (usize, usize) {
+fn selection_pane_bounds_with(x: usize, cols: usize, prefs: &TuiLayoutPrefs) -> (usize, usize) {
     let cols = cols.max(20);
-    let (sidebar_w, main_w) = layout_widths(cols);
+    let (sidebar_w, main_w) = layout_widths_with(cols, prefs);
     if sidebar_w == 0 {
         (1, main_w.min(cols))
     } else if x <= sidebar_w {
@@ -3235,6 +3396,11 @@ fn selection_pane_bounds(x: usize, cols: usize) -> (usize, usize) {
         let end = (sidebar_w + 1 + main_w).min(cols).max(start);
         (start, end)
     }
+}
+
+#[cfg(test)]
+fn selection_pane_bounds(x: usize, cols: usize) -> (usize, usize) {
+    selection_pane_bounds_with(x, cols, &TuiLayoutPrefs::default())
 }
 
 fn clamp_screen_pos(x: usize, y: usize) -> ScreenPos {
@@ -7072,5 +7238,75 @@ mod tests {
         phase.waiting_for_token = false;
         phase.stats.thinking_blocks = 1;
         assert_eq!(phase_activity_status(&phase, &[]), Some(("◌", "Thinking…")));
+    }
+
+    #[test]
+    fn layout_prefs_resize_both_dividers_and_persist_roundtrip() {
+        let mut prefs = TuiLayoutPrefs::default();
+        let defaults = layout_metrics(180, &prefs);
+        assert_eq!(
+            defaults,
+            LayoutMetrics {
+                sidebar_w: 28,
+                main_w: 119,
+                right_w: 32
+            }
+        );
+        assert_eq!(divider_hit_at(29, 180, &prefs), Some(ResizeHandle::Sidebar));
+        assert_eq!(divider_hit_at(149, 180, &prefs), Some(ResizeHandle::Right));
+        assert_eq!(divider_hit_at(50, 180, &prefs), None);
+
+        prefs.sidebar_width = Some(40);
+        prefs.right_width = Some(20);
+        let metrics = layout_metrics(180, &prefs);
+        assert_eq!(metrics.sidebar_w, 40);
+        assert_eq!(metrics.right_w, 20);
+        assert_eq!(metrics.main_w, 180 - 41 - 20);
+        assert_eq!(divider_hit_at(41, 180, &prefs), Some(ResizeHandle::Sidebar));
+        assert_eq!(divider_hit_at(161, 180, &prefs), Some(ResizeHandle::Right));
+
+        // User widths clamp to sane ranges and main content still keeps room.
+        prefs.sidebar_width = Some(999);
+        prefs.right_width = Some(999);
+        let clamped = layout_metrics(180, &prefs);
+        assert_eq!(clamped.sidebar_w, SIDEBAR_MAX_WIDTH);
+        assert_eq!(clamped.right_w, RIGHT_SPACE_MAX_WIDTH);
+        assert!(clamped.main_w > 0);
+        prefs.sidebar_width = Some(1);
+        prefs.right_width = Some(0);
+        let clamped = layout_metrics(180, &prefs);
+        assert_eq!(clamped.sidebar_w, SIDEBAR_MIN_WIDTH);
+        assert_eq!(clamped.right_w, 1);
+
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-tui-prefs-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = dir.join("tui-layout.json");
+        let saved = TuiLayoutPrefs {
+            sidebar_width: Some(36),
+            right_width: Some(18),
+        };
+        save_layout_prefs_to(&path, &saved).unwrap();
+        let loaded = load_layout_prefs_from(&path);
+        assert_eq!(loaded.sidebar_width, Some(36));
+        assert_eq!(loaded.right_width, Some(18));
+        // Selection bounds follow the resized panes and exclude both borders.
+        let metrics = layout_metrics(180, &loaded);
+        let main_start = metrics.sidebar_w + 2;
+        let main_end = metrics.sidebar_w + 1 + metrics.main_w;
+        assert_eq!(
+            selection_pane_bounds_with(main_start, 180, &loaded),
+            (main_start, main_end)
+        );
+        assert_eq!(
+            selection_pane_bounds_with(5, 180, &loaded),
+            (1, metrics.sidebar_w)
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -336,3 +336,14 @@ Manual/PTY smoke tests performed:
   `tool_search`, full rg/fd parity, image resizing, and richer TUI markdown (images,
   LaTeX, code syntax highlighting) remain out of scope or future work (`TODO.md` /
   `DECISIONS.md`).
+
+- TUI resizable vertical dividers: both vertical `│` lines (left sidebar separator and
+  right main-content border) are now mouse-draggable to resize the sidebar and the
+  right reserve (SGR mouse press/drag/release, prioritized over text selection when
+  pressing on a divider). Widths clamp to sidebar 8–60 cols and right reserve 1–32
+  cols (including its border) while keeping the main pane usable; the layout is saved
+  atomically to `<agent_dir>/tui-layout.json` (`PI_CODING_AGENT_DIR` or
+  `~/.pi/agent`) on mouse release and loaded on the next launch. Transcript wrapping,
+  editor width, autocomplete overlay, divider hit-testing, wheel pane routing, and
+  mouse selection bounds all use the resized layout. Unit tests cover default layout,
+  divider hit-testing, clamping, selection bounds, and prefs save/load roundtrip.
