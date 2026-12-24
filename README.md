@@ -88,6 +88,12 @@ request when the projected context exceeds the safety reserve or reaches
 records read/modified file operations in the checkpoint; manual `/compact` ignores
 the threshold and retains its original always-compact behavior.
 
+Command and MCP tool calls/results are folded per-call by default in both TUI and Web UI
+regardless of command/output length (summary shows status, duration, and output line
+count; expanding reveals wrapped call/arguments and output). This is independent of
+phase-level folding: even short one-line commands such as `echo hi` stay folded until
+explicitly expanded.
+
 The built-in `ask_user` tool lets the model ask a clarifying/confirmation question
 with optional choices. The TUI shows a selectable popup (Up/Down, Enter, mouse, Esc
 to cancel) with `✎ Other (type your own answer)` always as the last choice; the Web

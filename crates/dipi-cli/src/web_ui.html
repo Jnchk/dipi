@@ -115,6 +115,13 @@
   .thinking-label { font-size: 12px; margin-bottom: 3px; }
   .thinking-body { white-space: pre-wrap; word-break: break-word; margin: 0; font-family: var(--mono); }
   .tool-card { border: 1px solid var(--border); border-radius: 6px; padding: 6px 9px; background: #0a1017; }
+  .tool-fold { border: 1px solid var(--border); border-radius: 5px; background: #0a1017; }
+  .tool-fold > summary { cursor: pointer; padding: 5px 8px; color: var(--summary); list-style: none; user-select: none; overflow-wrap: anywhere; }
+  .tool-fold > summary::-webkit-details-marker { display: none; }
+  .tool-fold > summary::before { content: "▸ "; color: var(--muted); }
+  .tool-fold[open] > summary::before { content: "▾ "; }
+  .tool-fold-body { padding: 4px 8px 8px 8px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 5px; }
+  .tool-fold-body .tool-output { margin-top: 0; max-height: 420px; }
   .tool-head { color: var(--yellow); white-space: pre-wrap; word-break: break-word; }
   .tool-card.done .tool-head { color: var(--green); }
   .tool-card.error .tool-head { color: var(--red); }
@@ -273,6 +280,7 @@
   const phaseOpen = new Map();
   let pendingQuestion = null;
   let questionSubmitting = false;
+  const toolOpen = new Map();
 
   function escapeHtml(s) {
     return String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -741,22 +749,69 @@
     return `<div class="tool-card"><div class="tool-head">⚙ ${escapeHtml(name)}(${escapeHtml(argsText)}) [called]</div></div>`;
   }
 
-  function renderToolEntry(e) {
+  function isCommandOrMcpName(name) {
+    name = String(name || '');
+    return name === 'bash' || name === 'powershell' || name.startsWith('mcp__')
+      || ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'].includes(name);
+  }
+
+  function toolArgsText(args) {
+    const argsObj = parseArgs(args);
+    let text;
+    try { text = typeof argsObj === 'string' ? argsObj : JSON.stringify(argsObj); } catch { text = String(argsObj); }
+    return String(text ?? '').replace(/\n/g, ' ');
+  }
+
+  function outputLineCount(text) {
+    const s = String(text || '');
+    if (!s.trim()) return 0;
+    return s.split('\n').length;
+  }
+
+  function toolFoldKey(prefix, key) {
+    return prefix + '-' + String(key);
+  }
+
+  function renderToolEntry(e, key, call = null) {
     if (e.kind === 'tool') {
-      const argsObj = parseArgs(e.args);
-      let argsText;
-      try { argsText = typeof argsObj === 'string' ? argsObj : JSON.stringify(argsObj); } catch { argsText = String(argsObj); }
-      const icon = e.status === 'done' ? '✓' : e.status === 'error' ? '✗' : '⚙';
+      const argsText = toolArgsText(e.args);
+      const icon = e.status === 'done' ? '✓' : e.status === 'error' ? '✗' : (isCommandOrMcpName(e.name) ? (String(e.name).startsWith('mcp__') ? '◎' : '⌘') : '⚙');
       const dur = e.duration != null ? ` (${e.duration}ms)` : '';
       const statusLabel = e.status === 'called' ? 'called' : e.status;
       const output = e.output ? `<pre class="tool-output">${escapeHtml(e.output)}</pre>` : '';
+      if (isCommandOrMcpName(e.name)) {
+        const foldKey = toolFoldKey('tool', key);
+        const open = !!toolOpen.get(foldKey);
+        const outNote = outputLineCount(e.output) ? ` · ${outputLineCount(e.output)} line${outputLineCount(e.output) === 1 ? '' : 's'} output` : '';
+        const summary = `${icon} ${e.name}(${truncateText(argsText, 72)}) [${statusLabel || ''}${dur}]${outNote}`;
+        const body = `<div class="tool-fold-body"><div class="tool-head">${icon} ${escapeHtml(e.name || 'tool')}(${escapeHtml(argsText)}) [${escapeHtml(statusLabel || '')}${dur}]</div>${output}</div>`;
+        return `<details class="tool-fold" data-tool-key="${escapeHtml(foldKey)}"${open ? ' open' : ''}><summary>${escapeHtml(summary)}</summary>${body}</details>`;
+      }
       return `<div class="tool-card ${escapeHtml(e.status || '')}"><div class="tool-head">${icon} ${escapeHtml(e.name || 'tool')}(${escapeHtml(argsText)}) [${escapeHtml(statusLabel || '')}${dur}]</div>${output}</div>`;
     }
     if (e.kind === 'tool-result') {
       const output = e.content ? `<pre class="tool-output">${escapeHtml(e.content)}</pre>` : '';
+      if (isCommandOrMcpName(e.name)) {
+        const foldKey = toolFoldKey('result', key);
+        const open = !!toolOpen.get(foldKey);
+        const icon = e.isError ? '✗' : '↳';
+        const lines = outputLineCount(e.content);
+        const outNote = lines ? ` · ${lines} line${lines === 1 ? '' : 's'} output` : '';
+        const errNote = e.isError ? ' [error]' : '';
+        const callArgs = call ? `(${truncateText(toolArgsText(call.args), 72)})` : '';
+        const summary = `${icon} ${e.name || 'tool'}${callArgs} result${errNote}${outNote}`;
+        const callBody = call ? `<div class="tool-head">${isCommandOrMcpName(call.name) ? (String(call.name).startsWith('mcp__') ? '◎' : '⌘') : '⚙'} ${escapeHtml(call.name || 'tool')}(${escapeHtml(toolArgsText(call.args))}) [called]</div>` : '';
+        return `<details class="tool-fold" data-tool-key="${escapeHtml(foldKey)}"${open ? ' open' : ''}><summary>${escapeHtml(summary)}</summary><div class="tool-fold-body">${callBody}<div class="tool-result-head">↳ ${escapeHtml(e.name || 'tool')} result:</div>${output}</div></details>`;
+      }
       return `<div class="tool-result-card"><div class="tool-result-head">↳ ${escapeHtml(e.name || 'tool')} result:</div>${output}</div>`;
     }
     return '';
+  }
+
+  function truncateText(text, max) {
+    const s = String(text ?? '');
+    if (s.length <= max) return s;
+    return s.slice(0, Math.max(0, max - 1)) + '…';
   }
 
   function renderPhaseDetails(phase) {
@@ -777,11 +832,12 @@
       } else if (item.type === 'entry') {
         const e = item.entry;
         if (!e) continue;
-        if (e.kind === 'tool-result' && e.toolCallId) {
-          const call = phase.toolCalls.find(c => c.id === e.toolCallId);
-          if (call) html += renderSyntheticToolCall(call.name, call.args);
-        }
-        html += renderToolEntry(e);
+        const call = e.kind === 'tool-result' && e.toolCallId
+          ? phase.toolCalls.find(c => c.id === e.toolCallId)
+          : null;
+        if (call && !isCommandOrMcpName(e.name)) html += renderSyntheticToolCall(call.name, call.args);
+        const entryIndex = phase.items.indexOf(item);
+        html += renderToolEntry(e, `${phase.blockId ?? 'live'}-${entryIndex}`, call);
       }
     }
     return html;
@@ -1932,6 +1988,12 @@
     const key = details?.dataset?.key;
     if (key) phaseOpen.set(key, !details.open);
   });
+  transcriptEl.addEventListener('toggle', (e) => {
+    const el = e.target;
+    if (!el || !el.matches || !el.matches('details.tool-fold')) return;
+    const key = el.dataset?.toolKey;
+    if (key) toolOpen.set(key, !!el.open);
+  }, true);
   $('reloadBtn').addEventListener('click', async () => {
     try { await rpc('reload_resources', {}); entries.push({kind:'info', text:'Reloaded configuration and resources', level:'success'}); scheduleRender(); }
     catch (e) { entries.push({kind:'info', text:'Reload failed: ' + e.message, level:'error'}); scheduleRender(); }

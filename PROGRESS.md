@@ -392,3 +392,14 @@ Manual/PTY smoke tests performed:
   unit test for modal rows/custom input/narrow width, RPC integration test for
   ask_user → question_asked → live snapshot → answer_question → model receives answer,
   and PTY smoke against mock LLM selecting both an option and a typed custom answer.
+
+- All command/MCP calls and outputs fold by default regardless of length: TUI phase
+  expansion now verified with a short one-line `echo hi` command to show the
+  per-call `▸ ✓ bash(...) · 1 line output` summary and keep short output hidden until
+  clicked/Ctrl+O-expanded (no length threshold). Web UI gained the matching per-call
+  `<details class="tool-fold">` folding for `bash`/`powershell`/MCP tool entries and
+  results (including historical paired results), default collapsed with remembered
+  open state, status/icon/duration/output-line summary, compact args, and wrapped
+  expanded call/output body. Unit test covers TUI short-command fold/expand and the
+  serve integration test asserts the Web UI contains `tool-fold`; PTY smoke verified
+  the live short command remains folded when the phase is expanded.

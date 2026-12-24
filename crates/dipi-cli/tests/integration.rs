@@ -2606,6 +2606,10 @@ fn serve_uds_http_websocket_and_shared_sessions() {
         assert!(page.contains("id=\"sidebar\""), "web UI sidebar missing");
         assert!(page.contains("phase-fold"), "web UI fold blocks missing");
         assert!(
+            page.contains("tool-fold"),
+            "web UI per-call command/MCP fold missing"
+        );
+        assert!(
             page.contains("id=\"fileViewer\""),
             "web UI file viewer missing"
         );

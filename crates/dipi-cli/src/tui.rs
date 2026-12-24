@@ -7859,4 +7859,94 @@ mod tests {
             assert!(display_width(&line) <= 24, "{line:?}");
         }
     }
+
+    #[test]
+    fn short_command_and_one_line_output_are_folded_by_default_too() {
+        let entries = vec![
+            Entry::User {
+                text: "run".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::tool_call(
+                    "c1",
+                    "bash",
+                    json!({"command": "echo hi"}),
+                )],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 5,
+            },
+            Entry::Tool {
+                id: "c1".into(),
+                name: "bash".into(),
+                args: json!({"command": "echo hi"}),
+                status: "done".into(),
+                output: "hi".into(),
+                duration_ms: Some(1),
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::text("done")],
+                stop_reason: StopReason::Stop,
+                error_message: None,
+                streaming: false,
+                tokens: 5,
+            },
+        ];
+        let built = build_transcript_with_tool_overrides(
+            &entries,
+            80,
+            true,
+            &HashMap::new(),
+            &HashMap::new(),
+            false,
+        );
+        let text: String = built
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("▸ ✓ bash("), "{text}");
+        assert!(text.contains("1 line output"), "{text}");
+        assert!(
+            !text.lines().any(|l| l.trim() == "hi"),
+            "short output should stay folded: {text}"
+        );
+        let key = built
+            .tool_fold_lines
+            .iter()
+            .find_map(|(idx, key)| {
+                built
+                    .lines
+                    .get(*idx)
+                    .filter(|l| l.plain_text().contains("bash"))
+                    .map(|_| *key)
+            })
+            .expect("short bash fold line");
+        let mut overrides = HashMap::new();
+        overrides.insert(key, true);
+        let expanded = build_transcript_with_tool_overrides(
+            &entries,
+            80,
+            true,
+            &HashMap::new(),
+            &overrides,
+            false,
+        );
+        let expanded_text: String = expanded
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(expanded_text.contains("▾ ✓ bash("), "{expanded_text}");
+        assert!(
+            expanded_text
+                .lines()
+                .any(|l| l.trim() == "│   hi" || l.contains("hi")),
+            "{expanded_text}"
+        );
+    }
 }
