@@ -1,0 +1,95 @@
+# dipi 本轮改进汇总
+
+本轮从 `5572406 Initial commit: dipi Rust workspace` 开始，共完成 7 项功能/修复，每项独立验证并单独提交。最终发布构建已部署到 `~/.me/bin/dipi`（`0.1.0`）。
+
+## 提交列表
+
+| Commit | 内容 |
+|---|---|
+| `ddca3fb` | Add draggable persisted TUI dividers |
+| `c8aaa30` | Fix misleading zero modified-files summary |
+| `550b78c` | Add pinned scroll and jump-to-bottom control |
+| `b006644` | Add threshold-based smart auto compaction |
+| `c2c94c1` | Add ask_user model question popups |
+| `c4cbf83` | Fold all command and MCP calls by default |
+| `0e9a017` | Fix compaction responsiveness and context header refresh |
+
+## 1. 鼠标拖动左右竖线并持久化布局
+
+- 左右两条竖线（左侧 Sessions 侧栏分隔线、主内容右侧边框）均可用鼠标左键拖动改变宽度。
+- 拖动优先级高于文本选择；松手时原子写入 `<agent_dir>/tui-layout.json`（`--agent-dir` / `PI_CODING_AGENT_DIR` / `~/.pi/agent`），下次启动加载恢复。
+- 约束：侧栏 8–60 列；右侧预留 1–32 列（含右边框）；主内容始终保留可用空间。窄终端会按实际宽度钳制。
+- 转录换行、编辑器宽度、autocomplete 覆盖层、滚轮区域判断、鼠标选区边界全部使用调整后的布局；选区仍被限制在侧栏或主内容之一且不跨越 `│`。
+- 验证：单元测试覆盖默认布局、两条分隔线命中、宽度钳制、选区边界、prefs 存取 roundtrip。
+
+## 2. files modified 统计始终显示 0
+
+- 根因：只包含 assistant 文本（没有 thinking/tool/command/MCP 过程）的 phase 仅因带 token usage 也会输出折叠摘要，显示误导性的 `✎ 0 files modified`，看起来像统计永远为 0。
+- 现在只有存在真实过程（modified 文件、命令、MCP、其它工具、thinking）时才生成 phase 折叠摘要；最终纯文本回复不再附带 `0 files modified` 块。
+- `write`/`edit` 修改文件计数仍只统计成功执行（`status=done` / 非错误结果）的调用，按规范化路径（处理 `./`、`..`、重复 `/`、`\`）去重。
+- 验证：单元测试 + PTY/mock LLM 实际运行 `write`/`edit` 及历史恢复，摘要显示 `✎ 1 file modified` 且无多余 0 统计块；Web UI 同步修正。
+
+## 3. 跳转最下方与滚动时冻结内容
+
+- 用户向上滚动（PgUp / 鼠标滚轮）后，视口锚定到当前绝对行，新的流式内容只在下方增长，不再主动推动当前可见内容。
+- 回到最底部或主动跳转后恢复跟随最新输出。
+- 新增跳转入口：`Ctrl+G`、`Ctrl+End` 快捷键，以及向上滚动时底部出现可点击的 `↓ Bottom (Ctrl+G)` 按钮；发送新 prompt、新建/切换会话、`/clear` 也会回到最下方。
+- 验证：单元测试覆盖锚定行偏移在 transcript 增长后保持不变、跳转底部；PTY smoke 验证 PgUp 后出现按钮且旧内容固定，Ctrl+G 返回底部并隐藏按钮。
+
+## 4. 智能自动会话压缩（阈值百分比）
+
+- 新增 `compaction.thresholdPercent` 配置（默认 `90`，支持 `compaction.modelOverrides` 按模型覆盖）：下一次模型请求前，当估算上下文达到窗口的配置百分比，或触及既有 `reserveTokens` 安全余量（先到者）时自动压缩。
+- 自动压缩保留 `keepRecentTokens` 最近上下文，并继续把 read/modified 文件清单写入压缩 checkpoint；修复小窗口下总 token 小于 `keepRecentTokens` 时切点选最旧导致 “Nothing to compact” 失败的问题（改为选择最新的切点，仍可总结此前轮次）。
+- 手动 `/compact` 保持原有逻辑（`force_if_empty=true`，不受自动阈值影响）。
+- 额外修复：`set_auto_compaction(true)` 之前会被启动时 settings 的 enabled=false 阻塞，现在由运行时开关完全控制。
+- 验证：阈值/余量数学单元测试、切点 fallback 单元测试、mock LLM RPC 集成测试（两轮后触发自动压缩，校验 summary 请求、checkpoint 注入上下文以及手动 `/compact` 仍各自发起总结请求）。
+
+## 5. 模型提问 / 选择答案弹窗（ask_user）
+
+- 新增内置工具 `ask_user`（默认工具集包含）：参数为 `question` 和可选 `options`（最多 8 项），系统提示中带使用指引，用于模型在需要确认或补充信息时向用户提问。
+- 核心交互：`AgentSession` 特殊处理 `ask_user`，发出 `QuestionAsked` 事件并等待 `oneshot` 回答；RPC 新增 `answer_question`，支持正常回答与取消；`LiveState.question` 保存待回答问题，重新连接/刷新可恢复弹窗；生成取消/会话 abort 会正确终止等待。
+- TUI：主内容区居中弹窗，显示问题与选项；支持 `Up/Down`、`Enter`、`Esc` 取消、直接键入/粘贴自定义答案、鼠标点击选项/自定义行；**最后一项永远是** `✎ Other (type your own answer)`，选中后进入输入模式。
+- Web UI：对应 modal，包含选项按钮、永远存在的自定义输入框 + Send、Cancel、Esc 取消。
+- 验证：TUI 弹窗行渲染/CJK 宽度/自定义输入单元测试；RPC 集成测试覆盖 `ask_user` → `question_asked` → live snapshot → `answer_question` → 模型收到 `User answered: ...` 及重复回答报错；PTY smoke 分别验证选择已有选项与输入自定义答案两种流程。
+
+## 6. 默认折叠所有命令/MCP 调用及输出
+
+- TUI：`bash`/`powershell`/MCP 调用与结果在 phase 展开后仍逐调用默认折叠，不按命令或输出长度阈值判断；短命令（如 `echo hi`）也显示 `▸ ✓ bash(...) · 1 line output`，输出默认隐藏，点击/Ctrl+O 展开。
+- Web UI：新增 `<details class="tool-fold">` 逐调用折叠（包括历史 paired tool result），默认关闭并记忆展开状态；摘要包含状态图标、紧凑参数、耗时、输出行数/错误标记，展开显示完整调用与自动换行输出。
+- 验证：TUI 短命令单元测试与 PTY smoke（Ctrl+O 展开 phase 后短命令仍折叠、输出不可见）；serve 集成测试断言 Web UI 包含 `tool-fold`。
+
+## 7. 压缩时 TUI 不卡住 + header context 自动更新 + 压缩失败修复
+
+- **TUI 卡住根因 1**：`run_compaction_internal` 在总结 HTTP 请求期间一直持有 session mutex，导致 `get_session_stats` / `get_state` 等阻塞。现在仅在准备阶段和最终写回阶段短暂持锁，网络 summarization 在锁外执行，写回前校验 session id 未变化。
+- **TUI 卡住根因 2**：TUI `/compact` 在事件循环中 `await request("compact")`；现在改为后台任务发送 RPC，通过 `CompactionStart`/`CompactionEnd` 事件展示进度；同时 serve 的 `ConnHandler` 把 `compact` 放到独立任务中，使同一连接在压缩期间仍可处理状态/统计/输入等请求。
+- **header context 不更新根因**：`estimate_context_tokens` 会信任最后一条 assistant 的 usage，但压缩后保留的近期 assistant 是压缩前生成的，其 usage 是旧的巨大值（即使它出现在 compaction summary 之后）。现在只信任时间戳晚于最新 `CompactionSummary` 的 assistant usage，否则按压缩摘要 + 保留消息重新估算。压缩完成后 `CompactionEnd` 触发 header 刷新。
+- **压缩失败相关修复**：压缩并发保护（重复压缩返回 `Compaction already in progress`）；自动压缩切点 fallback 避免小窗口 “Nothing to compact”；修复 `AgentSettled` 与 `is_streaming=false` 的竞态（先清 streaming 状态再发送 settle），避免紧接着提交下一条 prompt 时偶发 `Agent is streaming`；压缩期间提交的新 prompt 等待压缩结束后再启动。
+- 验证：
+  - 单元测试：压缩后 stale assistant usage 忽略（含保留在 summary 之后的旧 assistant）、切点 fallback、阈值计算。
+  - RPC 集成测试：1.2s 慢 summary 期间 `get_session_stats` 在 900ms 内返回。
+  - PTY smoke：1.5s 延迟 summary 的 `/compact` 立即显示 `Compaction started`、期间可继续向 editor 输入，完成后显示 `Compaction complete: 50005 tokens before, ~21 after`，header 从 `ctx 39% 50k/128k` 更新为 `ctx 0% 21/128k`。
+
+## 修改文件清单（仓库相对路径）
+
+- `AGENTS.md`
+- `README.md`
+- `PROGRESS.md`
+- `SUMMARY.md`（本汇总）
+- `.gitignore`
+- `crates/dipi-core/src/agent.rs`
+- `crates/dipi-core/src/compaction.rs`
+- `crates/dipi-core/src/config.rs`
+- `crates/dipi-core/src/events.rs`
+- `crates/dipi-tools/src/ask.rs`（新增）
+- `crates/dipi-tools/src/lib.rs`
+- `crates/dipi-cli/src/tui.rs`
+- `crates/dipi-cli/src/server.rs`
+- `crates/dipi-cli/src/modes.rs`
+- `crates/dipi-cli/src/web_ui.html`
+- `crates/dipi-cli/tests/integration.rs`
+
+## 依赖与部署
+
+- 未新增第三方 crate；继续使用现有 `serde`/`serde_json`、`tokio`、`futures-util`、`unicode-width`、`base64` 等 workspace 依赖。新增 `ask_user` 工具实现在 `dipi-tools`，Agent 交互在 `dipi-core`。
+- 已通过 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --offline`、`cargo test --workspace --offline`（多次重复运行稳定）、`cargo build --release --offline`。
+- 发布二进制已安装：`~/.me/bin/dipi`，`dipi --version` → `0.1.0`。
