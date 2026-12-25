@@ -810,3 +810,7 @@ Manual/PTY smoke tests performed:
   for pre-attach protocol and TUI helper test; PTY smoke verified placeholder visible,
   typing ignored/does not create files, `Ctrl+N` creates a session in launch cwd, and
   `Ctrl+R` attaches an existing session without creating files. Docs synced.
+
+- Sidebar top padding: added one blank row above the `Sessions` heading and shifted
+  the `+ New session` line and session list/hit rows down by one row accordingly;
+  updated layout tests and docs.

@@ -395,3 +395,9 @@
 - 新建会话（包括选择新建和 `/new` 的空会话）立即写入 session JSONL header。
 - 交互式 TUI 改为未附着启动（方案 2，无独立首页）：不带会话参数打开 `dipi` 时不创建/不自动恢复会话，布局与现有 TUI 一致，仅在对话区正中间显示标题与快捷键（`Ctrl+N` 在启动目录新建、`Ctrl+R` 恢复最近会话、点击侧栏会话打开）；未选会话时编辑器不可输入，只支持选择会话/`Ctrl+N`（以及退出、调整布局/滚动/鼠标选择）。选中已有会话保留其持久化 cwd，新建会话默认使用启动目录。serve 增加 `init_client` 及未附着阶段的 `list_sessions`/`new_session`/`switch_session`。
 - 无名空会话的显示名改为创建时间 `Session MM-DD HH:MM:SS`（`sessionCreated` / `created`），不再显示 UUIDv7 id 前 8 位（同一约 65 秒窗口内多个新会话会显示相同 hash 前缀）。会话有首条用户消息时仍显示该消息。单元测试、文档更新，release 已重新部署。
+
+---
+
+## 侧栏顶部留白
+
+- 左上角 `Sessions` 标题上方增加一行空白，`+ New session` 和会话列表整体下移一行，点击命中区域同步调整。

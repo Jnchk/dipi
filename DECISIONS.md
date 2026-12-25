@@ -372,3 +372,7 @@
   (`Session MM-DD HH:MM:SS`) because UUIDv7 id prefixes share the timestamp high bits
   for ~65s and looked like identical hashes for new sessions; used sessions still
   prefer the first user message as their sidebar title.
+
+- Sidebar spacing adds one blank row above the `Sessions` heading for visual
+  breathing room; `+ New session` and session item/slot hit rows remain shifted
+  consistently with the rendered lines.

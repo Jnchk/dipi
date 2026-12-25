@@ -59,8 +59,8 @@ const COPIED_NOTICE: &str = "已复制所选内容";
 const AUTOCOMPLETE_MAX_ROWS: usize = 12;
 const SIDEBAR_SESSION_ITEM_HEIGHT: usize = 2;
 const STREAMING_SPINNER_FRAMES: [&str; 4] = ["⠋", "⠙", "⠹", "⠸"];
-const SIDEBAR_SESSIONS_TOP: usize = 4;
-const SIDEBAR_NEW_SESSION_LINE: usize = 2;
+const SIDEBAR_SESSIONS_TOP: usize = 5;
+const SIDEBAR_NEW_SESSION_LINE: usize = 3;
 const MAIN_CONTENT_MIN_WIDTH: usize = 64;
 const RIGHT_SPACE_DEFAULT_WIDTH: usize = 32;
 const SIDEBAR_MIN_WIDTH: usize = 8;
@@ -4022,7 +4022,10 @@ impl TuiApp {
         let mut session_hit_rows: HashMap<usize, PathBuf> = HashMap::new();
         let mut new_session_hit_row: Option<usize> = None;
         if sidebar_w > 0 && body_h > 0 {
-            sidebar_lines[0] = fixed_style(BOLD, " Sessions", sidebar_w);
+            // Leave one blank row above the Sessions heading.
+            if body_h > 1 {
+                sidebar_lines[1] = fixed_style(BOLD, " Sessions", sidebar_w);
+            }
             // Leave one blank row above + New session (matching the blank row
             // between session items) in normal-height sidebars.
             let sessions_top = if body_h > SIDEBAR_NEW_SESSION_LINE {
@@ -4030,6 +4033,10 @@ impl TuiApp {
                     fixed_style(CYAN, " + New session", sidebar_w);
                 new_session_hit_row = Some(SIDEBAR_NEW_SESSION_LINE + 2);
                 SIDEBAR_SESSIONS_TOP
+            } else if body_h > 2 {
+                sidebar_lines[2] = fixed_style(CYAN, " + New session", sidebar_w);
+                new_session_hit_row = Some(4);
+                3usize
             } else if body_h > 1 {
                 sidebar_lines[1] = fixed_style(CYAN, " + New session", sidebar_w);
                 new_session_hit_row = Some(3);
@@ -11006,11 +11013,11 @@ mod tests {
         .unwrap();
         assert!(parsed.streaming);
         assert_eq!(SIDEBAR_SESSION_ITEM_HEIGHT, 2);
-        assert_eq!(SIDEBAR_NEW_SESSION_LINE, 2);
-        assert_eq!(SIDEBAR_SESSIONS_TOP, 4);
+        assert_eq!(SIDEBAR_NEW_SESSION_LINE, 3);
+        assert_eq!(SIDEBAR_SESSIONS_TOP, 5);
         // A session title row plus its following blank separator row are both
         // clickable (terminal rows are 1-based + header offset 2).
-        assert_eq!(sidebar_session_hit_rows(4, 20), vec![6, 7]);
+        assert_eq!(sidebar_session_hit_rows(5, 20), vec![7, 8]);
         // The bottom edge clips the separator row if it falls outside the body.
         assert_eq!(sidebar_session_hit_rows(5, 6), vec![7]);
     }

@@ -157,8 +157,8 @@ changes in this repository unless the user explicitly overrides them.
   release, and show a temporary top-right popup `已复制所选内容` for 3 seconds. Plain
   click without drag keeps existing fold/sidebar click behavior.
 - **Session sidebar list**: the left sidebar lists sessions with one blank row between
-  items and one blank row above and below `+ New session` (same spacing as between
-  sessions). Each session occupies a two-row slot whose **entire slot is clickable**
+  items, one blank row above the `Sessions` heading, and one blank row above and below
+  `+ New session` (same spacing as between sessions). Each session occupies a two-row slot whose **entire slot is clickable**
   (title row + its blank separator row) to enlarge the selection target. Hovering over
   any clickable row of a session slot highlights that session row with a subtle
   background (`48;5;238`, combined with reverse/bold for current/unread) so the
