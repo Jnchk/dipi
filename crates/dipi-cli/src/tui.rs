@@ -18,6 +18,8 @@ const CYAN: &str = "\x1b[36m";
 const GREEN: &str = "\x1b[32m";
 const YELLOW: &str = "\x1b[33m";
 const RED: &str = "\x1b[31m";
+const LIGHT_RED: &str = "\x1b[38;5;203m"; // readable light red for failed commands/tools
+const LIGHT_ORANGE: &str = "\x1b[38;5;215m"; // readable light orange for cancelled commands/thinking
 const MAGENTA: &str = "\x1b[38;5;183m"; // readable light lavender for thinking blocks
 const ITALIC: &str = "\x1b[3m";
 const UNDERLINE: &str = "\x1b[4m";
@@ -1100,6 +1102,7 @@ struct TuiApp {
     cached_tool_fold_lines: HashMap<usize, usize>,
     cached_thinking_fold_lines: HashMap<usize, usize>,
     cached_fold_blocks: Vec<FoldBlockInfo>,
+    cached_child_folds: Vec<ChildFoldInfo>,
     cached_width: usize,
     cached_expanded: bool,
     fold_overrides: HashMap<usize, bool>,
@@ -1177,6 +1180,7 @@ impl TuiApp {
             cached_tool_fold_lines: HashMap::new(),
             cached_thinking_fold_lines: HashMap::new(),
             cached_fold_blocks: Vec::new(),
+            cached_child_folds: Vec::new(),
             cached_width: 0,
             cached_expanded: false,
             fold_overrides: HashMap::new(),
@@ -1975,6 +1979,7 @@ impl TuiApp {
                 duration_ms,
                 ..
             } => {
+                let output_text = result_content_text(&result);
                 if let Some(Entry::Tool {
                     status,
                     output,
@@ -1984,18 +1989,14 @@ impl TuiApp {
                     Entry::Tool { id, .. } => id == &tool_call_id,
                     _ => false,
                 }) {
-                    *status = if is_error {
-                        "error".into()
-                    } else {
-                        "done".into()
-                    };
-                    *output = result_content_text(&result);
+                    *status = tool_result_status(is_error, &output_text).into();
+                    *output = output_text;
                     *d = duration_ms;
                 }
                 self.sidebar_dirty = true;
             }
             SessionEvent::CompactionStart { reason } => {
-                self.info(format!("Compaction started ({reason})…"), "info");
+                self.info(format!("Compaction started ({reason}) …"), "info");
             }
             SessionEvent::CompactionEnd {
                 result,
@@ -2124,18 +2125,15 @@ impl TuiApp {
     }
 
     fn update_tool_result(&mut self, r: &dipi_ai::types::ToolResultMessage) {
+        let output_text = r.content_text();
         if let Some(Entry::Tool { status, output, .. }) =
             self.entries.iter_mut().rev().find(|e| match e {
                 Entry::Tool { id, .. } => id == &r.tool_call_id,
                 _ => false,
             })
         {
-            *output = r.content_text();
-            *status = if r.is_error {
-                "error".into()
-            } else {
-                "done".into()
-            };
+            *status = tool_result_status(r.is_error, &output_text).into();
+            *output = output_text;
             return;
         }
         self.entries.push(Entry::ToolResult {
@@ -2524,7 +2522,7 @@ impl TuiApp {
                 // via CompactionStart/CompactionEnd events, so the TUI keeps
                 // rendering and accepting input while the summary request is in flight.
                 let instructions = if arg.is_empty() { None } else { Some(arg) };
-                self.status_message = "Compacting conversation context…".into();
+                self.status_message = "Compacting conversation context …".into();
                 self.dirty = true;
                 let backend = self.backend.clone();
                 let args = json!({"customInstructions": instructions});
@@ -2849,7 +2847,7 @@ impl TuiApp {
                 })
             })
             .collect();
-        // Show the initial "Waiting for model…" placeholder immediately, before the
+        // Show the initial "Waiting for model …" placeholder immediately, before the
         // backend emits its first event.
         self.streaming = true;
         self.dirty = true;
@@ -2936,7 +2934,7 @@ impl TuiApp {
                     tokio::spawn(async move {
                         let _ = backend.request("abort", Value::Null).await;
                     });
-                    self.status_message = "Cancelling generation…".into();
+                    self.status_message = "Cancelling generation …".into();
                 } else if !self.editor.is_empty() {
                     self.editor.clear();
                     self.status_message = "Input cleared".into();
@@ -2950,7 +2948,7 @@ impl TuiApp {
                     tokio::spawn(async move {
                         let _ = backend.request("abort", Value::Null).await;
                     });
-                    self.status_message = "Cancelling generation…".into();
+                    self.status_message = "Cancelling generation …".into();
                 } else {
                     self.editor.clear();
                 }
@@ -2960,7 +2958,7 @@ impl TuiApp {
             }
             Key::CtrlP => {
                 self.pending_slash = Some("/model".into());
-                self.status_message = "Cycling model…".into();
+                self.status_message = "Cycling model …".into();
             }
             Key::CtrlR => {
                 self.clear_autocomplete();
@@ -2973,7 +2971,7 @@ impl TuiApp {
             }
             Key::ShiftTab => {
                 self.pending_slash = Some("/thinking".into());
-                self.status_message = "Cycling thinking level…".into();
+                self.status_message = "Cycling thinking level …".into();
             }
             Key::CtrlO => {
                 self.toggle_visible_folds();
@@ -3173,7 +3171,7 @@ impl TuiApp {
             answer,
             cancelled,
         });
-        self.status_message = "Submitting answer…".into();
+        self.status_message = "Submitting answer …".into();
         self.dirty = true;
     }
 
@@ -3256,7 +3254,7 @@ impl TuiApp {
                 if !action.cancelled {
                     self.status_message = "Answer sent".into();
                 } else {
-                    self.status_message = "Cancelling question…".into();
+                    self.status_message = "Cancelling question …".into();
                 }
             }
             Err(e) => {
@@ -3403,6 +3401,7 @@ impl TuiApp {
             self.cached_tool_fold_lines = built.tool_fold_lines;
             self.cached_thinking_fold_lines = built.thinking_fold_lines;
             self.cached_fold_blocks = built.fold_blocks;
+            self.cached_child_folds = built.child_folds;
             self.cached_width = main_w;
             self.cached_expanded = self.details_expanded;
             self.transcript_dirty = false;
@@ -3523,28 +3522,40 @@ impl TuiApp {
                 scroll_offset_for_pinned_top(len, transcript_h, top)
             };
             self.scroll_from_bottom = scroll_from_bottom;
-            let (view_start, view_end, sticky) = layout_viewport(
+            let (view_start, view_end, sticky_headers) = layout_viewport(
                 len,
                 &self.cached_fold_blocks,
+                &self.cached_child_folds,
                 transcript_h,
                 scroll_from_bottom,
             );
             self.last_view_top = view_end.saturating_sub(transcript_h);
-            if let Some(sticky_fold) = &sticky {
-                sticky_h = 1 + sticky_fold.summary_len;
-                if header_h < rows {
-                    put_main(&mut frame, header_h, String::new());
+            let mut sticky_row = header_h;
+            for sticky_header in &sticky_headers {
+                sticky_h += 1 + sticky_header.summary_len;
+                if sticky_row < rows.saturating_sub(1) {
+                    put_main(&mut frame, sticky_row, String::new());
                 }
-                for (j, line) in self.cached_rendered
-                    [sticky_fold.summary_start..sticky_fold.summary_start + sticky_fold.summary_len]
-                    .iter()
-                    .enumerate()
+                sticky_row += 1;
+                for line in &self.cached_rendered[sticky_header.summary_start
+                    ..sticky_header.summary_start + sticky_header.summary_len]
                 {
-                    let row = header_h + 1 + j;
-                    if row < rows.saturating_sub(1) {
-                        put_main(&mut frame, row, line.to_ansi(main_w));
-                        fold_hit_rows.insert(row + 1, sticky_fold.block_id);
+                    if sticky_row < rows.saturating_sub(1) {
+                        put_main(&mut frame, sticky_row, line.to_ansi(main_w));
+                        let y = sticky_row + 1;
+                        match sticky_header.kind {
+                            StickyKind::Fold(block_id) => {
+                                fold_hit_rows.insert(y, block_id);
+                            }
+                            StickyKind::Tool(key) => {
+                                tool_fold_hit_rows.insert(y, key);
+                            }
+                            StickyKind::Thinking(key) => {
+                                thinking_fold_hit_rows.insert(y, key);
+                            }
+                        }
                     }
+                    sticky_row += 1;
                 }
             }
             let content_row_start = header_h + sticky_h;
@@ -4486,7 +4497,7 @@ fn clamp_screen_pos(x: usize, y: usize) -> ScreenPos {
     }
 }
 
-/// Truncate a string to fit in `width` terminal cells, appending `…` when needed.
+/// Truncate a string to fit in `width` terminal cells, appending ` …` when needed.
 fn truncate_chars(text: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
@@ -4494,7 +4505,10 @@ fn truncate_chars(text: &str, width: usize) -> String {
     if display_width(text) <= width {
         return text.to_string();
     }
-    let budget = width.saturating_sub(1);
+    if width == 1 {
+        return "…".to_string();
+    }
+    let budget = width.saturating_sub(2);
     let mut out = String::new();
     let mut used = 0usize;
     for c in text.chars() {
@@ -4505,7 +4519,13 @@ fn truncate_chars(text: &str, width: usize) -> String {
         out.push(c);
         used += w;
     }
-    out.push('…');
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    if out.is_empty() {
+        return "…".to_string();
+    }
+    out.push_str(" …");
     out
 }
 
@@ -5311,6 +5331,7 @@ enum PhaseItem {
     Thinking {
         text: String,
         streaming: bool,
+        cancelled: bool,
         key: usize,
     },
     ToolCall {
@@ -5381,6 +5402,7 @@ impl Phase {
                             self.items.push(PhaseItem::Thinking {
                                 text: thinking.clone(),
                                 streaming: *streaming && last_visible_block == Some(block_index),
+                                cancelled: *stop_reason == StopReason::Aborted,
                                 key,
                             });
                         }
@@ -5467,6 +5489,8 @@ struct BuiltTranscript {
     thinking_fold_lines: HashMap<usize, usize>,
     /// Fold block ranges used to keep expanded summaries pinned when scrolled off.
     fold_blocks: Vec<FoldBlockInfo>,
+    /// Per-child fold ranges (thinking / command / MCP) for sticky child headers.
+    child_folds: Vec<ChildFoldInfo>,
 }
 
 #[derive(Debug, Clone)]
@@ -5479,52 +5503,89 @@ struct FoldBlockInfo {
     expanded: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StickyKind {
+    Fold(usize),
+    Tool(usize),
+    Thinking(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ChildFoldInfo {
+    kind: StickyKind,
+    summary_start: usize,
+    summary_len: usize,
+    /// Exclusive end of this child fold's summary + expanded body.
+    content_end: usize,
+    expanded: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct StickyFold {
-    block_id: usize,
+struct StickyHeader {
+    kind: StickyKind,
     summary_start: usize,
     summary_len: usize,
 }
 
-/// Compute the visible transcript slice; if an expanded fold summary scrolled off the
-/// top while still inside its phase, reserve a blank line + its summary at the top.
+/// Compute the visible transcript slice. Expanded outer phase summaries and expanded
+/// child (thinking/command/MCP) headers that scrolled above the viewport are pinned at
+/// the top while their own summary/body content still intersects the viewport. Each
+/// pinned header reserves one blank padding row plus its summary rows.
 fn layout_viewport(
     total_lines: usize,
     fold_blocks: &[FoldBlockInfo],
+    child_folds: &[ChildFoldInfo],
     transcript_h: usize,
     scroll_from_bottom: usize,
-) -> (usize, usize, Option<StickyFold>) {
+) -> (usize, usize, Vec<StickyHeader>) {
     let len = total_lines;
     let max_scroll = len.saturating_sub(transcript_h);
     let scroll = scroll_from_bottom.min(max_scroll);
     let view_end = len.saturating_sub(scroll);
     let initial_start = view_end.saturating_sub(transcript_h);
-    let find_sticky = |start: usize| {
-        fold_blocks.iter().rev().find(|block| {
+    let mut headers = Vec::new();
+    let mut reserved = 0usize;
+    if transcript_h >= 3
+        && let Some(block) = fold_blocks.iter().rev().find(|block| {
             block.expanded
                 && block.summary_len > 0
-                && block.summary_start + block.summary_len <= start
-                && start < block.content_end
+                && block.summary_start + block.summary_len <= initial_start
+                && initial_start < block.content_end
         })
-    };
-    if let Some(block) = find_sticky(initial_start) {
+    {
         let summary_len = block.summary_len.min(transcript_h.saturating_sub(2).max(1));
-        if transcript_h >= 3 && summary_len > 0 {
-            let sticky_h = 1 + summary_len;
-            let content_h = transcript_h.saturating_sub(sticky_h).max(1);
-            let view_start = view_end.saturating_sub(content_h);
-            return (
-                view_start,
-                view_end,
-                Some(StickyFold {
-                    block_id: block.block_id,
-                    summary_start: block.summary_start,
-                    summary_len,
-                }),
-            );
+        if summary_len > 0 {
+            headers.push(StickyHeader {
+                kind: StickyKind::Fold(block.block_id),
+                summary_start: block.summary_start,
+                summary_len,
+            });
+            reserved += 1 + summary_len;
         }
     }
-    (initial_start, view_end, None)
+    let probe_after_outer = view_end.saturating_sub(transcript_h.saturating_sub(reserved).max(1));
+    let remaining = transcript_h.saturating_sub(reserved);
+    if remaining >= 3
+        && let Some(child) = child_folds.iter().rev().find(|child| {
+            child.expanded
+                && child.summary_len > 0
+                && child.summary_start + child.summary_len <= probe_after_outer
+                && probe_after_outer < child.content_end
+        })
+    {
+        let summary_len = child.summary_len.min(remaining.saturating_sub(2).max(1));
+        if summary_len > 0 {
+            headers.push(StickyHeader {
+                kind: child.kind,
+                summary_start: child.summary_start,
+                summary_len,
+            });
+            reserved += 1 + summary_len;
+        }
+    }
+    let content_h = transcript_h.saturating_sub(reserved).max(1);
+    let view_start = view_end.saturating_sub(content_h);
+    (view_start, view_end, headers)
 }
 
 fn ensure_blank(out: &mut Vec<RenderedLine>) {
@@ -5543,36 +5604,36 @@ fn tool_activity_icon_label(name: &str, running: bool) -> (&'static str, &'stati
         (
             "⌘",
             if running {
-                "Executing command…"
+                "Executing command …"
             } else {
-                "Calling command…"
+                "Calling command …"
             },
         )
     } else if is_mcp {
         (
             "◎",
             if running {
-                "Executing MCP request…"
+                "Executing MCP request …"
             } else {
-                "Calling MCP request…"
+                "Calling MCP request …"
             },
         )
     } else if name == "write" || name == "edit" {
         (
             "✎",
             if running {
-                "Editing file…"
+                "Editing file …"
             } else {
-                "Calling file edit…"
+                "Calling file edit …"
             },
         )
     } else {
         (
             "⚙",
             if running {
-                "Executing tool…"
+                "Executing tool …"
             } else {
-                "Calling tool…"
+                "Calling tool …"
             },
         )
     }
@@ -5600,24 +5661,24 @@ fn phase_activity_status(phase: &Phase, entries: &[Entry]) -> Option<(&'static s
         return Some(tool_activity_icon_label(name, true));
     }
     if tool_running {
-        return Some(("⚙", "Executing tool…"));
+        return Some(("⚙", "Executing tool …"));
     }
     if !phase.streaming {
         return None;
     }
     if phase.waiting_for_token {
-        return Some(("⏳", "Waiting for model…"));
+        return Some(("⏳", "Waiting for model …"));
     }
     // Decide the activity from the *current* assistant message (latest block
     // first). Earlier completed tool calls in a multi-turn phase must not mask
-    // a new assistant's thinking/content stream as "Calling command…".
+    // a new assistant's thinking/content stream as "Calling command …".
     for block in phase.last_assistant_blocks.iter().rev() {
         match block {
             ContentBlock::Text { text, .. } if !text.trim().is_empty() => {
-                return Some(("●", "Generating response…"));
+                return Some(("●", "Generating response …"));
             }
             ContentBlock::Thinking { thinking, .. } if !thinking.trim().is_empty() => {
-                return Some(("◌", "Thinking…"));
+                return Some(("◌", "Thinking …"));
             }
             ContentBlock::ToolCall { name, .. } => {
                 return Some(tool_activity_icon_label(name, false));
@@ -5626,9 +5687,9 @@ fn phase_activity_status(phase: &Phase, entries: &[Entry]) -> Option<(&'static s
         }
     }
     if phase.stats.thinking_blocks > 0 && phase.texts.is_empty() {
-        return Some(("◌", "Thinking…"));
+        return Some(("◌", "Thinking …"));
     }
-    Some(("●", "Generating response…"))
+    Some(("●", "Generating response …"))
 }
 
 fn render_phase_texts(phase: &Phase, entries: &[Entry], width: usize, out: &mut Vec<RenderedLine>) {
@@ -5653,10 +5714,15 @@ fn render_phase_texts(phase: &Phase, entries: &[Entry], width: usize, out: &mut 
     if let Some(err) = &phase.error_message {
         if !err.is_empty() {
             ensure_blank(out);
+            let err_color = if phase.stop_reason == Some(StopReason::Aborted) {
+                LIGHT_ORANGE
+            } else {
+                RED
+            };
             for line in wrap_text(err, width.saturating_sub(CONTENT_COLUMN)) {
                 out.push(RenderedLine::plain(
                     format!("{}{line}", content_marker("✗")),
-                    RED,
+                    err_color,
                 ));
             }
         }
@@ -5702,6 +5768,40 @@ fn tool_category_icon(name: &str) -> &'static str {
     }
 }
 
+fn tool_error_is_cancelled(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("aborted") || lower.contains("cancelled") || lower.contains("canceled")
+}
+
+fn tool_result_status(is_error: bool, content: &str) -> &'static str {
+    if !is_error {
+        "done"
+    } else if tool_error_is_cancelled(content) {
+        "cancelled"
+    } else {
+        "error"
+    }
+}
+
+fn normalized_tool_status<'a>(status: &'a str, output: &str) -> &'a str {
+    if status == "error" && tool_error_is_cancelled(output) {
+        "cancelled"
+    } else if matches!(status, "running" | "done" | "error" | "cancelled") {
+        status
+    } else {
+        "running"
+    }
+}
+
+fn tool_status_icon_color(status: &str, name: &str) -> (&'static str, &'static str) {
+    match status {
+        "done" => ("✓", GREEN),
+        "error" => ("✗", LIGHT_RED),
+        "cancelled" => ("⊘", LIGHT_ORANGE),
+        _ => (tool_category_icon(name), YELLOW),
+    }
+}
+
 /// Stable fold key shared by a streaming generating tool call and its later
 /// running/done tool entry/result so expand/collapse state survives transitions.
 fn tool_fold_key(id: &str, name: &str) -> usize {
@@ -5722,19 +5822,38 @@ fn compact_args(args: &Value, max_chars: usize) -> String {
     truncate_chars(&raw, max_chars)
 }
 
-fn push_tool_fold_summary(
+#[allow(clippy::too_many_arguments)]
+fn push_child_fold_summary(
     out: &mut Vec<RenderedLine>,
-    tool_fold_lines: &mut HashMap<usize, usize>,
+    fold_lines: &mut HashMap<usize, usize>,
     key: usize,
     expanded: bool,
-    summary: &str,
+    icon: &str,
+    icon_style: &str,
+    body: &str,
+    body_style: &str,
     width: usize,
-) {
+) -> usize {
     let arrow = if expanded { "▾" } else { "▸" };
-    let line = truncate_chars(&format!("{NESTED_MARKER_INDENT}{arrow} {summary}"), width);
+    let prefix = format!("{NESTED_MARKER_INDENT}{arrow} {icon} ");
+    let body = truncate_chars(body, width.saturating_sub(display_width(&prefix)));
     let idx = out.len();
-    out.push(RenderedLine::plain(line, SUMMARY_STYLE));
-    tool_fold_lines.insert(idx, key);
+    let mut segments = Vec::new();
+    push_rendered_span(
+        &mut segments,
+        &format!("{NESTED_MARKER_INDENT}{arrow} "),
+        SUMMARY_STYLE,
+    );
+    push_rendered_span(&mut segments, icon, icon_style);
+    if !body.is_empty() {
+        push_rendered_span(&mut segments, &format!(" {body}"), body_style);
+    }
+    out.push(RenderedLine {
+        segments,
+        copy_prefix_width: 0,
+    });
+    fold_lines.insert(idx, key);
+    idx
 }
 
 fn render_tool_output_lines(
@@ -5793,6 +5912,7 @@ fn render_phase_details(
     thinking_overrides: &HashMap<usize, bool>,
     tool_fold_lines: &mut HashMap<usize, usize>,
     thinking_fold_lines: &mut HashMap<usize, usize>,
+    child_folds: &mut Vec<ChildFoldInfo>,
     out: &mut Vec<RenderedLine>,
 ) {
     let live_tool_ids: BTreeSet<String> = phase
@@ -5818,20 +5938,49 @@ fn render_phase_details(
             PhaseItem::Thinking {
                 text,
                 streaming,
+                cancelled,
                 key,
             } => {
                 ensure_blank(out);
                 let expanded = thinking_overrides.get(key).copied().unwrap_or(false);
-                let label = if *streaming {
-                    "Thinking…"
+                let (label, summary_style, body_style) = if *cancelled {
+                    ("Thinking [cancelled]", LIGHT_ORANGE, LIGHT_ORANGE)
                 } else {
-                    "Thinking"
+                    (
+                        if *streaming {
+                            "Thinking …"
+                        } else {
+                            "Thinking"
+                        },
+                        SUMMARY_STYLE,
+                        MAGENTA,
+                    )
                 };
-                let summary = format!("◌ {label}");
-                push_tool_fold_summary(out, thinking_fold_lines, *key, expanded, &summary, width);
+                let summary_start = push_child_fold_summary(
+                    out,
+                    thinking_fold_lines,
+                    *key,
+                    expanded,
+                    "◌",
+                    if *cancelled {
+                        LIGHT_ORANGE
+                    } else {
+                        SUMMARY_STYLE
+                    },
+                    label,
+                    summary_style,
+                    width,
+                );
                 if expanded {
-                    render_tool_output_lines(out, text, width, MAGENTA, usize::MAX);
+                    render_tool_output_lines(out, text, width, body_style, usize::MAX);
                 }
+                child_folds.push(ChildFoldInfo {
+                    kind: StickyKind::Thinking(*key),
+                    summary_start,
+                    summary_len: 1,
+                    content_end: out.len(),
+                    expanded,
+                });
                 ensure_blank(out);
             }
             PhaseItem::ToolCall { id, name, args } => {
@@ -5845,11 +5994,21 @@ fn render_phase_details(
                     let icon = tool_category_icon(name);
                     let args_preview = compact_args(args, 72);
                     let summary = if expanded {
-                        format!("{icon} {name} [generating]")
+                        format!("{name} [generating]")
                     } else {
-                        format!("{icon} {name}({args_preview}) [generating]")
+                        format!("{name}({args_preview}) [generating]")
                     };
-                    push_tool_fold_summary(out, tool_fold_lines, key, expanded, &summary, width);
+                    let summary_start = push_child_fold_summary(
+                        out,
+                        tool_fold_lines,
+                        key,
+                        expanded,
+                        icon,
+                        YELLOW,
+                        &summary,
+                        SUMMARY_STYLE,
+                        width,
+                    );
                     if expanded {
                         let call_text = format!("{name}({})", args.to_string().replace('\n', " "));
                         let call_start = out.len();
@@ -5865,6 +6024,13 @@ fn render_phase_details(
                             tool_fold_lines.insert(line_idx, key);
                         }
                     }
+                    child_folds.push(ChildFoldInfo {
+                        kind: StickyKind::Tool(key),
+                        summary_start,
+                        summary_len: 1,
+                        content_end: out.len(),
+                        expanded,
+                    });
                 } else {
                     render_synthetic_tool_call(name, args, width, out);
                 }
@@ -5887,11 +6053,8 @@ fn render_phase_details(
                     } if is_command_or_mcp_name(name) => {
                         let key = tool_fold_key(id, name);
                         let expanded = tool_overrides.get(&key).copied().unwrap_or(false);
-                        let (icon, color) = match status.as_str() {
-                            "done" => ("✓", GREEN),
-                            "error" => ("✗", RED),
-                            _ => (tool_category_icon(name), YELLOW),
-                        };
+                        let display_status = normalized_tool_status(status, output);
+                        let (icon, color) = tool_status_icon_color(display_status, name);
                         let dur = duration_ms.map(|d| format!(" ({d}ms)")).unwrap_or_default();
                         let out_lines = output.lines().count();
                         let out_note = if output.trim().is_empty() {
@@ -5903,19 +6066,22 @@ fn render_phase_details(
                             )
                         };
                         let summary = if expanded {
-                            format!("{icon} {name} [{status}{dur}]")
+                            format!("{name} [{display_status}{dur}]")
                         } else {
                             format!(
-                                "{icon} {name}({}) [{status}{dur}]{out_note}",
+                                "{name}({}) [{display_status}{dur}]{out_note}",
                                 compact_args(args, 72)
                             )
                         };
-                        push_tool_fold_summary(
+                        let summary_start = push_child_fold_summary(
                             out,
                             tool_fold_lines,
                             key,
                             expanded,
+                            icon,
+                            color,
                             &summary,
+                            SUMMARY_STYLE,
                             width,
                         );
                         if expanded {
@@ -5934,7 +6100,12 @@ fn render_phase_details(
                             for line_idx in call_start..out.len() {
                                 tool_fold_lines.insert(line_idx, key);
                             }
-                            let title_color = if status == "error" { RED } else { GRAY };
+                            let (title_color, output_color) = match display_status {
+                                "done" => (GRAY, GRAY),
+                                "error" => (LIGHT_RED, LIGHT_RED),
+                                "cancelled" => (LIGHT_ORANGE, LIGHT_ORANGE),
+                                _ => (GRAY, GRAY),
+                            };
                             let title_start = out.len();
                             push_wrapped_prefixed(
                                 out,
@@ -5947,8 +6118,15 @@ fn render_phase_details(
                             for line_idx in title_start..out.len() {
                                 tool_fold_lines.insert(line_idx, key);
                             }
-                            render_tool_output_lines(out, output, width, GRAY, 200);
+                            render_tool_output_lines(out, output, width, output_color, 200);
                         }
+                        child_folds.push(ChildFoldInfo {
+                            kind: StickyKind::Tool(key),
+                            summary_start,
+                            summary_len: 1,
+                            content_end: out.len(),
+                            expanded,
+                        });
                     }
                     Entry::ToolResult {
                         tool_call_id,
@@ -5968,16 +6146,18 @@ fn render_phase_details(
                         if is_command_or_mcp_name(display_name) {
                             let key = tool_fold_key(tool_call_id, display_name);
                             let expanded = tool_overrides.get(&key).copied().unwrap_or(false);
-                            let (icon, color) = if *is_error {
-                                ("✗", RED)
-                            } else {
-                                ("↳", GRAY)
-                            };
+                            let display_status = tool_result_status(*is_error, content);
+                            let (icon, color) =
+                                tool_status_icon_color(display_status, display_name);
                             let args_part = paired
                                 .map(|(_, _, args)| format!("({})", compact_args(args, 72)))
                                 .unwrap_or_default();
                             let out_lines = content.lines().count();
-                            let err_note = if *is_error { " [error]" } else { "" };
+                            let status_note = match display_status {
+                                "error" => " [error]",
+                                "cancelled" => " [cancelled]",
+                                _ => "",
+                            };
                             let out_note = if content.trim().is_empty() {
                                 String::new()
                             } else {
@@ -5987,19 +6167,19 @@ fn render_phase_details(
                                 )
                             };
                             let summary = if expanded {
-                                let status = if *is_error { "error" } else { "done" };
-                                format!("{icon} {display_name} [{status}]")
+                                format!("{display_name} [{display_status}]")
                             } else {
-                                format!(
-                                    "{icon} {display_name}{args_part} result{err_note}{out_note}"
-                                )
+                                format!("{display_name}{args_part} result{status_note}{out_note}")
                             };
-                            push_tool_fold_summary(
+                            let summary_start = push_child_fold_summary(
                                 out,
                                 tool_fold_lines,
                                 key,
                                 expanded,
+                                icon,
+                                color,
                                 &summary,
+                                SUMMARY_STYLE,
                                 width,
                             );
                             if expanded {
@@ -6009,6 +6189,12 @@ fn render_phase_details(
                                         call_args.to_string().replace('\n', " ")
                                     );
                                     let call_icon = tool_category_icon(call_name);
+                                    let call_color = match display_status {
+                                        "done" => GREEN,
+                                        "error" => LIGHT_RED,
+                                        "cancelled" => LIGHT_ORANGE,
+                                        _ => YELLOW,
+                                    };
                                     let call_start = out.len();
                                     push_wrapped_prefixed(
                                         out,
@@ -6016,12 +6202,18 @@ fn render_phase_details(
                                         &format!("{NESTED_CONTENT_INDENT}{call_icon} "),
                                         NESTED_CALL_CONTINUATION,
                                         width,
-                                        YELLOW,
+                                        call_color,
                                     );
                                     for line_idx in call_start..out.len() {
                                         tool_fold_lines.insert(line_idx, key);
                                     }
                                 }
+                                let (title_color, output_color) = match display_status {
+                                    "done" => (GRAY, GRAY),
+                                    "error" => (LIGHT_RED, LIGHT_RED),
+                                    "cancelled" => (LIGHT_ORANGE, LIGHT_ORANGE),
+                                    _ => (GRAY, GRAY),
+                                };
                                 let title_start = out.len();
                                 push_wrapped_prefixed(
                                     out,
@@ -6029,13 +6221,20 @@ fn render_phase_details(
                                     &format!("{NESTED_CONTENT_INDENT}↳ "),
                                     NESTED_CALL_CONTINUATION,
                                     width,
-                                    color,
+                                    title_color,
                                 );
                                 for line_idx in title_start..out.len() {
                                     tool_fold_lines.insert(line_idx, key);
                                 }
-                                render_tool_output_lines(out, content, width, color, 200);
+                                render_tool_output_lines(out, content, width, output_color, 200);
                             }
+                            child_folds.push(ChildFoldInfo {
+                                kind: StickyKind::Tool(key),
+                                summary_start,
+                                summary_len: 1,
+                                content_end: out.len(),
+                                expanded,
+                            });
                         } else {
                             if let Some((_, call_name, call_args)) = paired {
                                 render_synthetic_tool_call(call_name, call_args, width, out);
@@ -6112,6 +6311,7 @@ fn flush_phase(
                 thinking_overrides,
                 &mut out.tool_fold_lines,
                 &mut out.thinking_fold_lines,
+                &mut out.child_folds,
                 &mut out.lines,
             );
         }
@@ -6160,6 +6360,7 @@ fn build_transcript_with_tool_overrides(
         tool_fold_lines: HashMap::new(),
         thinking_fold_lines: HashMap::new(),
         fold_blocks: Vec::new(),
+        child_folds: Vec::new(),
     };
     let mut pending = Phase::default();
     let mut block_counter = 0usize;
@@ -6254,7 +6455,7 @@ fn build_transcript_with_tool_overrides(
         if waiting_before_assistant || tool_finished {
             ensure_blank(&mut out.lines);
             out.lines.push(RenderedLine::plain(
-                format!("{}Waiting for model…", content_marker("⏳")),
+                format!("{}Waiting for model …", content_marker("⏳")),
                 YELLOW,
             ));
             ensure_blank(&mut out.lines);
@@ -6370,10 +6571,15 @@ fn render_entry(entry: &Entry, width: usize, show_details: bool, out: &mut Vec<R
             }
             if let Some(err) = error_message {
                 if !err.is_empty() {
+                    let err_color = if *stop_reason == StopReason::Aborted {
+                        LIGHT_ORANGE
+                    } else {
+                        RED
+                    };
                     for line in wrap_text(err, width.saturating_sub(CONTENT_COLUMN)) {
                         out.push(RenderedLine::plain(
                             format!("{}{line}", content_marker("✗")),
-                            RED,
+                            err_color,
                         ));
                     }
                 }
@@ -6400,18 +6606,21 @@ fn render_entry(entry: &Entry, width: usize, show_details: bool, out: &mut Vec<R
             if !show_details {
                 return;
             }
-            let icon = match status.as_str() {
+            let display_status = normalized_tool_status(status, output);
+            let icon = match display_status {
                 "done" => "✓",
                 "error" => "✗",
+                "cancelled" => "⊘",
                 _ => "⚙",
             };
-            let color = match status.as_str() {
+            let color = match display_status {
                 "done" => GREEN,
-                "error" => RED,
+                "error" => LIGHT_RED,
+                "cancelled" => LIGHT_ORANGE,
                 _ => YELLOW,
             };
             let call_text = format!(
-                "{name}({}) [{status}{duration}]",
+                "{name}({}) [{display_status}{duration}]",
                 args.to_string().replace('\n', " "),
                 duration = duration_ms.map(|d| format!(" ({d}ms)")).unwrap_or_default(),
             );
@@ -6461,7 +6670,12 @@ fn render_entry(entry: &Entry, width: usize, show_details: bool, out: &mut Vec<R
             if !show_details {
                 return;
             }
-            let color = if *is_error { RED } else { GRAY };
+            let display_status = tool_result_status(*is_error, content);
+            let color = match display_status {
+                "error" => LIGHT_RED,
+                "cancelled" => LIGHT_ORANGE,
+                _ => GRAY,
+            };
             let title = format!("{name} result:");
             push_wrapped_prefixed(
                 out,
@@ -7369,7 +7583,7 @@ mod tests {
             .join("\n");
         assert!(text.contains("0 files modified"));
         assert!(!text.lines().any(|l| l.trim() == "…"));
-        assert!(text.contains(&format!("{}Thinking…", content_marker("◌"))));
+        assert!(text.contains(&format!("{}Thinking …", content_marker("◌"))));
         let expanded = build_transcript(&entries, 100, true, &HashMap::new(), false);
         let expanded_text = expanded
             .lines
@@ -7377,7 +7591,10 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(expanded_text.contains("  ▸ ◌ Thinking…"), "{expanded_text}");
+        assert!(
+            expanded_text.contains("  ▸ ◌ Thinking …"),
+            "{expanded_text}"
+        );
         assert!(!expanded_text.contains("thinking..."), "{expanded_text}");
     }
 
@@ -7486,7 +7703,7 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(waiting_text.contains(&format!("{}Waiting for model…", content_marker("⏳"))));
+        assert!(waiting_text.contains(&format!("{}Waiting for model …", content_marker("⏳"))));
         assert!(waiting_text.contains("> hello"));
         // Not shown when idle (e.g. old historical session ending with a user message).
         let idle = build_transcript(&user_entry, 100, false, &HashMap::new(), false);
@@ -7520,7 +7737,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert_eq!(
-            text.matches(&format!("{}Waiting for model…", content_marker("⏳")))
+            text.matches(&format!("{}Waiting for model …", content_marker("⏳")))
                 .count(),
             1,
             "{text:?}"
@@ -7547,7 +7764,7 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text2.contains(&format!("{}Thinking…", content_marker("◌"))));
+        assert!(text2.contains(&format!("{}Thinking …", content_marker("◌"))));
         assert!(!text2.contains("Waiting for model"));
     }
 
@@ -7755,26 +7972,41 @@ mod tests {
         assert_eq!(built.fold_blocks.len(), 1);
         assert!(built.fold_blocks[0].expanded);
         assert!(built.lines.len() > 40);
-        let transcript_h = 10;
-        // At the bottom of a long expanded phase, the summary is above the viewport.
-        let (view_start, view_end, sticky) =
-            layout_viewport(built.lines.len(), &built.fold_blocks, transcript_h, 0);
-        let sticky = sticky.expect("long expanded fold should pin its summary");
-        assert_eq!(sticky.block_id, 0);
-        assert!(sticky.summary_len >= 1);
-        // One blank padding row plus the summary rows are reserved above the content.
-        let reserved = 1 + sticky.summary_len;
+        let transcript_h = 20;
+        // At the bottom of a long expanded phase, both the outer summary and the
+        // expanded child command header have scrolled above the viewport.
+        let (view_start, view_end, sticky_headers) = layout_viewport(
+            built.lines.len(),
+            &built.fold_blocks,
+            &built.child_folds,
+            transcript_h,
+            0,
+        );
+        let outer_sticky = sticky_headers
+            .iter()
+            .find(|header| header.kind == StickyKind::Fold(0))
+            .expect("long expanded fold should pin its summary");
+        assert!(outer_sticky.summary_len >= 1);
+        assert!(
+            sticky_headers
+                .iter()
+                .any(|header| matches!(header.kind, StickyKind::Tool(_))),
+            "expanded child command header should pin too: {sticky_headers:?}"
+        );
+        // Each pinned header reserves one blank padding row plus its summary rows.
+        let reserved: usize = sticky_headers.iter().map(|h| 1 + h.summary_len).sum();
         assert_eq!(view_end - view_start, transcript_h - reserved);
         assert!(view_start > built.fold_blocks[0].summary_start + built.fold_blocks[0].summary_len);
-        // Scrolled to the top, the original summary is visible, so no pin needed.
+        // Scrolled to the top, the original summaries are visible, so no pin needed.
         let (top_start, _, top_sticky) = layout_viewport(
             built.lines.len(),
             &built.fold_blocks,
+            &built.child_folds,
             transcript_h,
             built.lines.len(),
         );
         assert_eq!(top_start, 0);
-        assert!(top_sticky.is_none());
+        assert!(top_sticky.is_empty());
         // Once the fold details bottom has scrolled above the viewport, the title
         // unpins even though later phase text is still on screen.
         let content_end = built.fold_blocks[0].content_end;
@@ -7788,24 +8020,26 @@ mod tests {
         let (at_end_start, _, sticky_at_end) = layout_viewport(
             built.lines.len(),
             &built.fold_blocks,
+            &built.child_folds,
             short_h,
             scroll_at_content_end,
         );
         assert_eq!(at_end_start, content_end);
         assert!(
-            sticky_at_end.is_none(),
+            sticky_at_end.is_empty(),
             "fold title must unpin once its content bottom is above the viewport"
         );
         let scroll_before_end = built.lines.len() - (content_end - 1 + short_h);
         let (before_end_start, _, sticky_before_end) = layout_viewport(
             built.lines.len(),
             &built.fold_blocks,
+            &built.child_folds,
             short_h,
             scroll_before_end,
         );
         let _ = before_end_start;
         assert!(
-            sticky_before_end.is_some(),
+            !sticky_before_end.is_empty(),
             "fold title should remain pinned while the last content line is visible"
         );
         // Collapsed folds never pin.
@@ -7813,10 +8047,11 @@ mod tests {
         let (_, _, collapsed_sticky) = layout_viewport(
             collapsed.lines.len(),
             &collapsed.fold_blocks,
+            &collapsed.child_folds,
             transcript_h,
             0,
         );
-        assert!(collapsed_sticky.is_none());
+        assert!(collapsed_sticky.is_empty());
     }
 
     #[test]
@@ -8075,7 +8310,8 @@ mod tests {
         assert_eq!(wrapped, vec!["你好世界", "abcdef"]);
         assert_eq!(display_width("中文输入"), 8);
         assert_eq!(clip_display("中文输入abc", 7), "中文输");
-        assert_eq!(truncate_chars("中文abc", 5), "中文…");
+        assert_eq!(truncate_chars("中文abc", 5), "中 …");
+        assert_eq!(truncate_chars("abcdef", 5), "abc …");
         assert_eq!(
             result_content_text(&serde_json::json!({"content":[{"type":"text","text":"hi"}]})),
             "hi"
@@ -8188,19 +8424,19 @@ mod tests {
     fn phase_status_icons_follow_activity() {
         assert_eq!(
             tool_activity_icon_label("bash", true),
-            ("⌘", "Executing command…")
+            ("⌘", "Executing command …")
         );
         assert_eq!(
             tool_activity_icon_label("mcp__github__search", true),
-            ("◎", "Executing MCP request…")
+            ("◎", "Executing MCP request …")
         );
         assert_eq!(
             tool_activity_icon_label("edit", false),
-            ("✎", "Calling file edit…")
+            ("✎", "Calling file edit …")
         );
         assert_eq!(
             tool_activity_icon_label("read", false),
-            ("⚙", "Calling tool…")
+            ("⚙", "Calling tool …")
         );
     }
     #[test]
@@ -8405,7 +8641,7 @@ mod tests {
             .join("\n");
         assert!(text.contains("0 files modified"), "{text}");
         assert!(text.contains("⌘ 1 command"), "{text}");
-        assert!(text.contains("Calling command…"), "{text}");
+        assert!(text.contains("Calling command …"), "{text}");
 
         let mut with_running_tool = entries;
         with_running_tool[1] = Entry::Assistant {
@@ -8443,7 +8679,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(text.contains("0 files modified"), "{text}");
-        assert!(text.contains("Executing command…"), "{text}");
+        assert!(text.contains("Executing command …"), "{text}");
     }
 
     #[test]
@@ -8609,7 +8845,10 @@ mod tests {
             streaming: true,
             tokens: 0,
         });
-        assert_eq!(phase_activity_status(&phase, &[]), Some(("◌", "Thinking…")));
+        assert_eq!(
+            phase_activity_status(&phase, &[]),
+            Some(("◌", "Thinking …"))
+        );
 
         // Once output text appears after thinking, show generating response.
         phase.add_assistant(&Entry::Assistant {
@@ -8624,7 +8863,7 @@ mod tests {
         });
         assert_eq!(
             phase_activity_status(&phase, &[]),
-            Some(("●", "Generating response…"))
+            Some(("●", "Generating response …"))
         );
 
         // Streaming MCP tool-call arguments show the MCP calling status.
@@ -8641,7 +8880,7 @@ mod tests {
         });
         assert_eq!(
             phase_activity_status(&phase, &[]),
-            Some(("◎", "Calling MCP request…"))
+            Some(("◎", "Calling MCP request …"))
         );
 
         // An actually running tool overrides the assistant streaming status.
@@ -8673,7 +8912,7 @@ mod tests {
         running_phase.tool_entry_indices.push(1);
         assert_eq!(
             phase_activity_status(&running_phase, &entries),
-            Some(("⌘", "Executing command…"))
+            Some(("⌘", "Executing command …"))
         );
         // Settled phases do not render an activity status.
         let idle_phase = Phase::default();
@@ -8689,11 +8928,14 @@ mod tests {
         };
         assert_eq!(
             phase_activity_status(&phase, &[]),
-            Some(("⏳", "Waiting for model…"))
+            Some(("⏳", "Waiting for model …"))
         );
         phase.waiting_for_token = false;
         phase.stats.thinking_blocks = 1;
-        assert_eq!(phase_activity_status(&phase, &[]), Some(("◌", "Thinking…")));
+        assert_eq!(
+            phase_activity_status(&phase, &[]),
+            Some(("◌", "Thinking …"))
+        );
     }
 
     #[test]
@@ -8900,18 +9142,18 @@ mod tests {
         let len = 100usize;
         let pinned_top = 50usize;
         let scroll = scroll_offset_for_pinned_top(len, transcript_h, pinned_top);
-        let (view_start, view_end, _) = layout_viewport(len, &[], transcript_h, scroll);
+        let (view_start, view_end, _) = layout_viewport(len, &[], &[], transcript_h, scroll);
         assert_eq!(view_start, pinned_top);
         assert_eq!(view_end - view_start, transcript_h);
 
         // New streamed output grows the transcript, but the viewport stays anchored.
         let grown = 130usize;
         let scroll_after = scroll_offset_for_pinned_top(grown, transcript_h, pinned_top);
-        let (view_start2, _, _) = layout_viewport(grown, &[], transcript_h, scroll_after);
+        let (view_start2, _, _) = layout_viewport(grown, &[], &[], transcript_h, scroll_after);
         assert_eq!(view_start2, pinned_top);
 
         // Explicit jump-to-bottom uses zero offset and follows new lines.
-        let (bottom_start, bottom_end, _) = layout_viewport(grown, &[], transcript_h, 0);
+        let (bottom_start, bottom_end, _) = layout_viewport(grown, &[], &[], transcript_h, 0);
         assert_eq!(bottom_start, grown - transcript_h);
         assert_eq!(bottom_end, grown);
         assert_eq!(transcript_height_for(40, 1), 36);
@@ -9161,13 +9403,13 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(live_text.contains("  ▸ ◌ Thinking…"), "{live_text}");
+        assert!(live_text.contains("  ▸ ◌ Thinking …"), "{live_text}");
         assert!(!live_text.contains("streamed thought"), "{live_text}");
         // The phase activity footer remains visible even while the expanded
-        // live thinking child row also shows Thinking….
-        assert_eq!(live_text.matches("Thinking…").count(), 2, "{live_text}");
+        // live thinking child row also shows Thinking ….
+        assert_eq!(live_text.matches("Thinking …").count(), 2, "{live_text}");
         assert!(
-            live_text.contains(&format!("{}Thinking…", content_marker("◌"))),
+            live_text.contains(&format!("{}Thinking …", content_marker("◌"))),
             "{live_text}"
         );
         let live_key = *live
@@ -9193,7 +9435,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            live_expanded_text.contains("  ▾ ◌ Thinking…"),
+            live_expanded_text.contains("  ▾ ◌ Thinking …"),
             "{live_expanded_text}"
         );
         assert!(
@@ -9201,7 +9443,7 @@ mod tests {
             "{live_expanded_text}"
         );
         assert_eq!(
-            live_expanded_text.matches("Thinking…").count(),
+            live_expanded_text.matches("Thinking …").count(),
             2,
             "expanded thinking child and phase activity footer should both show: {live_expanded_text}"
         );
@@ -9671,5 +9913,276 @@ mod tests {
         restore_editor_state(&mut editor, Vec::new(), 99, 99);
         assert_eq!(editor.text(), "");
         assert_eq!((editor.row, editor.col), (0, 0));
+    }
+
+    #[test]
+    fn expanded_child_thinking_header_pins_while_its_content_visible() {
+        let thought = (0..30)
+            .map(|i| format!("thought line {i:02}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let entries = vec![
+            Entry::User {
+                text: "think long".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::thinking(thought)],
+                stop_reason: StopReason::Stop,
+                error_message: None,
+                streaming: false,
+                tokens: 5,
+            },
+        ];
+        let built = build_transcript_expanded_tools(&entries, 100, true, &HashMap::new(), false);
+        let thinking_key = built
+            .child_folds
+            .iter()
+            .find_map(|child| match child.kind {
+                StickyKind::Thinking(key) => Some(key),
+                _ => None,
+            })
+            .expect("expanded thinking child fold metadata");
+        let transcript_h = 10;
+        let (_, _, headers) = layout_viewport(
+            built.lines.len(),
+            &built.fold_blocks,
+            &built.child_folds,
+            transcript_h,
+            0,
+        );
+        assert!(
+            headers
+                .iter()
+                .any(|header| header.kind == StickyKind::Thinking(thinking_key)),
+            "expanded thinking header should pin with its body visible: {headers:?}"
+        );
+        let (_, _, top_headers) = layout_viewport(
+            built.lines.len(),
+            &built.fold_blocks,
+            &built.child_folds,
+            transcript_h,
+            built.lines.len(),
+        );
+        assert!(top_headers.is_empty(), "{top_headers:?}");
+    }
+
+    #[test]
+    fn command_status_icons_colors_and_expanded_call_text_match_state() {
+        let entries = vec![
+            Entry::User {
+                text: "run".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![
+                    ContentBlock::tool_call("ok", "bash", serde_json::json!({"command": "true"})),
+                    ContentBlock::tool_call("bad", "bash", serde_json::json!({"command": "false"})),
+                    ContentBlock::tool_call(
+                        "stop",
+                        "bash",
+                        serde_json::json!({"command": "sleep"}),
+                    ),
+                ],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 10,
+            },
+            Entry::Tool {
+                id: "ok".into(),
+                name: "bash".into(),
+                args: serde_json::json!({"command": "true"}),
+                status: "done".into(),
+                output: "ok".into(),
+                duration_ms: Some(3),
+            },
+            Entry::Tool {
+                id: "bad".into(),
+                name: "bash".into(),
+                args: serde_json::json!({"command": "false"}),
+                status: "error".into(),
+                output: "command failed".into(),
+                duration_ms: Some(4),
+            },
+            Entry::Tool {
+                id: "stop".into(),
+                name: "bash".into(),
+                args: serde_json::json!({"command": "sleep"}),
+                status: "error".into(),
+                output: "Operation aborted".into(),
+                duration_ms: Some(5),
+            },
+        ];
+        let built = build_transcript_expanded_tools(&entries, 140, true, &HashMap::new(), false);
+        let has_segment = |needle: &str, text: &str, style: &str| {
+            built.lines.iter().any(|line| {
+                line.plain_text().contains(needle)
+                    && line
+                        .segments
+                        .iter()
+                        .any(|(segment, segment_style)| segment == text && segment_style == style)
+            })
+        };
+        assert!(has_segment("✓ bash", "✓", GREEN), "done icon missing green");
+        assert!(
+            has_segment("✗ bash", "✗", LIGHT_RED),
+            "error icon missing light red"
+        );
+        assert!(
+            has_segment("⊘ bash", "⊘", LIGHT_ORANGE),
+            "cancelled icon missing light orange"
+        );
+        let call_color = |command: &str| {
+            built
+                .lines
+                .iter()
+                .find(|line| {
+                    line.plain_text()
+                        .starts_with(&format!("{NESTED_CONTENT_INDENT}⌘ bash("))
+                        && line.plain_text().contains(command)
+                })
+                .unwrap_or_else(|| {
+                    panic!(
+                        "missing expanded call for {command}: {:?}",
+                        built
+                            .lines
+                            .iter()
+                            .map(|l| l.plain_text())
+                            .collect::<Vec<_>>()
+                    )
+                })
+                .segments
+                .first()
+                .map(|(_, style)| style.clone())
+                .unwrap()
+        };
+        assert_eq!(call_color("\"true\""), GREEN);
+        assert_eq!(call_color("\"false\""), LIGHT_RED);
+        assert_eq!(call_color("\"sleep\""), LIGHT_ORANGE);
+    }
+
+    #[test]
+    fn historical_command_results_use_status_icons_and_status_colors() {
+        let entries = vec![
+            Entry::User {
+                text: "run".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![
+                    ContentBlock::tool_call(
+                        "h1",
+                        "bash",
+                        serde_json::json!({"command": "echo ok"}),
+                    ),
+                    ContentBlock::tool_call("h2", "bash", serde_json::json!({"command": "false"})),
+                    ContentBlock::tool_call("h3", "bash", serde_json::json!({"command": "sleep"})),
+                ],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 10,
+            },
+            Entry::ToolResult {
+                tool_call_id: "h1".into(),
+                name: "bash".into(),
+                content: "ok".into(),
+                is_error: false,
+            },
+            Entry::ToolResult {
+                tool_call_id: "h2".into(),
+                name: "bash".into(),
+                content: "failed".into(),
+                is_error: true,
+            },
+            Entry::ToolResult {
+                tool_call_id: "h3".into(),
+                name: "bash".into(),
+                content: "Command aborted".into(),
+                is_error: true,
+            },
+        ];
+        let built = build_transcript_expanded_tools(&entries, 140, true, &HashMap::new(), false);
+        let has_segment = |needle: &str, text: &str, style: &str| {
+            built.lines.iter().any(|line| {
+                line.plain_text().contains(needle)
+                    && line
+                        .segments
+                        .iter()
+                        .any(|(segment, segment_style)| segment == text && segment_style == style)
+            })
+        };
+        assert!(has_segment("✓ bash", "✓", GREEN));
+        assert!(has_segment("✗ bash", "✗", LIGHT_RED));
+        assert!(has_segment("⊘ bash", "⊘", LIGHT_ORANGE));
+        let call_color = |command: &str| {
+            built
+                .lines
+                .iter()
+                .find(|line| {
+                    line.plain_text().contains("[called]") && line.plain_text().contains(command)
+                })
+                .unwrap_or_else(|| panic!("missing historical call {command}"))
+                .segments
+                .first()
+                .map(|(_, style)| style.clone())
+                .unwrap()
+        };
+        assert_eq!(call_color("echo ok"), GREEN);
+        assert_eq!(call_color("false"), LIGHT_RED);
+        assert_eq!(call_color("sleep"), LIGHT_ORANGE);
+    }
+
+    #[test]
+    fn cancelled_thinking_uses_light_orange_and_cancelled_label() {
+        let entries = vec![
+            Entry::User {
+                text: "think".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::thinking("partial thought")],
+                stop_reason: StopReason::Aborted,
+                error_message: Some("Request was aborted".into()),
+                streaming: false,
+                tokens: 0,
+            },
+        ];
+        let mut thinking_overrides = HashMap::new();
+        thinking_overrides.insert(0usize, true);
+        let built = build_transcript_with_tool_overrides(
+            &entries,
+            120,
+            true,
+            &HashMap::new(),
+            &HashMap::new(),
+            &thinking_overrides,
+            false,
+        );
+        let summary = built
+            .lines
+            .iter()
+            .find(|line| line.plain_text().contains("Thinking [cancelled]"))
+            .expect("cancelled thinking summary");
+        assert!(
+            summary
+                .segments
+                .iter()
+                .any(|(segment, style)| segment.contains("Thinking [cancelled]")
+                    && style == LIGHT_ORANGE),
+            "{:?}",
+            summary.segments
+        );
+        let body = built
+            .lines
+            .iter()
+            .find(|line| line.plain_text().contains("partial thought"))
+            .expect("cancelled thinking body");
+        assert!(
+            body.segments.iter().all(|(_, style)| style == LIGHT_ORANGE),
+            "{:?}",
+            body.segments
+        );
     }
 }

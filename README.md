@@ -244,18 +244,21 @@ TUI crate was available in the offline crate cache). It provides:
   background box with padding rows and a `>>> ` prompt prefix, clearly separating
   user turns from assistant replies.
 - Streaming activity status is derived from the **current** assistant/tool state with
-  explicit English labels: `⏳ Waiting for model…` (submitted/between turns before
-  content), `◌ Thinking…` (streaming thinking blocks), `● Generating response…`
-  (streaming text), `⌘ Calling command…` / `◎ Calling MCP request…` /
-  `✎ Calling file edit…` / `⚙ Calling tool…` (streaming tool-call arguments), and
-  `⌘ Executing command…` / `◎ Executing MCP request…` / `✎ Editing file…` /
-  `⚙ Executing tool…` (a tool is actually running). Activity for the latest
+  explicit English labels: `⏳ Waiting for model …` (submitted/between turns before
+  content), `◌ Thinking …` (streaming thinking blocks), `● Generating response …`
+  (streaming text), `⌘ Calling command …` / `◎ Calling MCP request …` /
+  `✎ Calling file edit …` / `⚙ Calling tool …` (streaming tool-call arguments), and
+  `⌘ Executing command …` / `◎ Executing MCP request …` / `✎ Editing file …` /
+  `⚙ Executing tool …` (a tool is actually running). Activity for the latest
   assistant message/block takes priority over earlier completed tool calls in the
-  same multi-turn phase. The `◌ Thinking…` activity footer remains visible while
-  expanded even when the live thinking child fold also shows `Thinking…`.
+  same multi-turn phase. The `◌ Thinking …` activity footer remains visible while
+  expanded even when the live thinking child fold also shows `Thinking …`.
+- All UI-generated ellipses keep one space before `…` when preceded by text
+  (`Thinking …`, `Calling command …`, truncated previews like `bash({"cmd …`); leading
+  ellipses such as `… N more lines` are unchanged.
 - Switching between sessions preserves live background runs; switching back to a
   session that is still streaming restores its live phase summary, activity status
-  (`Calling command…` / `Executing command…` / `Waiting for model…`), active tool
+  (`Calling command …` / `Executing command …` / `Waiting for model …`), active tool
   entries, and streaming assistant content from the server live-state snapshot
 - Header shows the session current working directory (`cwd ~/project`) and live
   context-window occupancy (`ctx 10% 12.3k/128k`) refreshed after session/model
@@ -276,20 +279,28 @@ TUI crate was available in the offline crate cache). It provides:
 - Transcript user prompts render with a `>>> ` prefix inside a full-width light orange
   background box; main text aligns at column 4 (prompt `>>>` and assistant `●` markers
   at column 0; activity/status at column 0).
-- Process detail indentation: outer phase fold summary has arrow at column 2 and
-  category icon `✎` at column 4 (summary text from 6). Child thinking/command/MCP fold
-  rows indent one step deeper: `    ▸ ◌ Thinking…` / `    ▸ ◌ Thinking` and
-  `    ▸ ✓ bash(...) [done (82ms)]` (arrow 4, icon 6, name/label 8). Expanded call/result
-  headers align with the child icon: `      ⌘ bash(...)`, `      ◎ mcp(...)`,
+- Process detail indentation and status icons: outer phase fold summary has arrow at
+  column 2 and category icon `✎` at column 4 (summary text from 6). Child
+  thinking/command/MCP fold rows indent one step deeper: `    ▸ ◌ Thinking …` /
+  `    ▸ ◌ Thinking`, `    ▸ ✓ bash(...) [done (82ms)]`, `    ▸ ✗ bash(...) [error
+  (82ms)]`, and `    ▸ ⊘ bash(...) [cancelled (82ms)]` (arrow 4, icon 6, name/label 8).
+  Successful commands use a green `✓`; failed commands use a light-red `✗` with the
+  expanded call text in light red; cancelled commands use a light-orange `⊘` with
+  cancelled status/call text. Historical `ToolResult` command/MCP rows use the same
+  status icons/colors (`✓` green / `✗` light red / `⊘` light orange) instead of a
+  generic `↳`; the `↳` marker remains only for expanded result-title lines. Expanded
+  call/result headers align with the child icon: `      ⌘ bash(...)`, `      ◎ mcp(...)`,
   `      ↳ bash result:` (icon 6, name 8). Thinking and command/MCP output bodies are
-  plain 10-space-indented text with **no vertical bar**.
+  plain 10-space-indented text with **no vertical bar**. Cancelled thinking blocks show
+  `    ▸ ◌ Thinking [cancelled]` and their summary/body in the same light orange.
 - Command/MCP calls are folded during generation too: streaming tool calls show
   `    ▸ ⌘ bash({partial args}) [generating]` by default (not auto-expanded) and share
   a stable fold key with the same call's running/done block. Expanded command/MCP
   blocks retain a compact header without args/output count — `    ▾ ✓ bash [done
   (82ms)]`, `    ▾ ⌘ bash [running]`, `    ▾ ⌘ bash [generating]` — followed by call /
   result headers and output; clicking the header (or call/result header) collapses it.
-  Historical result headers show `    ▾ ↳ bash [done]` / `[error]`. Collapsed summaries
+  Historical result headers show `    ▾ ✓ bash [done]` / `    ▾ ✗ bash [error]` /
+  `    ▾ ⊘ bash [cancelled]`. Collapsed summaries
   keep truncated args/result previews and output line count. Mouse selection copy strips
   UI prefixes from thinking/output rows while preserving content indentation (OSC 52).
 - Expanded details follow chronological timeline order (thinking/tool calls/results);
@@ -297,10 +308,13 @@ TUI crate was available in the offline crate cache). It provides:
   by `tool_call_id`.
 - Historical parallel tool calls are paired with their `ToolResult` by `tool_call_id`,
   showing call1 → result1 → call2 → result2 instead of all calls then all results
-- Expanded summaries stay pinned at the top of the transcript with blank padding while
-  the fold's summary/details content is still visible above the viewport, and remain
-  clickable to collapse; once the fold content bottom has scrolled above the viewport
-  (later assistant text or the next fold is arriving), the old title stops pinning
+- Expanded summaries and expanded child headers pin at the top of the transcript with
+  blank padding while their own summary/body content is still visible above the
+  viewport, and remain clickable to collapse/toggle; once the fold content bottom has
+  scrolled above the viewport (later assistant text or the next fold is arriving), the
+  old title/child header stops pinning. Pinned child headers work for thinking and
+  command/MCP folds (e.g. parent summary + expanded `bash` header stacked above the
+  visible output).
 - Individual folds toggle by clicking summary rows (SGR mouse); `Ctrl+O` toggles only
   the fold blocks currently visible on screen (outer phase folds plus visible child
   thinking/command/MCP folds), leaving off-screen folds unchanged;

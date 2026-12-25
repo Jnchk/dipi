@@ -20,21 +20,33 @@ changes in this repository unless the user explicitly overrides them.
   errors). Content produced by models/users may be any language. The sole explicit
   exception is the user-requested copy confirmation popup text `已复制所选内容`.
 - **Activity status labels/icons are fixed and category-specific**:
-  - `⏳ Waiting for model…` (immediately after submit / between turns before content)
-  - `◌ Thinking…` (streaming thinking blocks)
-  - `● Generating response…` (streaming assistant text)
-  - `⌘ Calling command…` / `◎ Calling MCP request…` / `✎ Calling file edit…` /
-    `⚙ Calling tool…` (streaming tool-call arguments, not yet executing)
-  - `⌘ Executing command…` / `◎ Executing MCP request…` / `✎ Editing file…` /
-    `⚙ Executing tool…` (a tool call is actually running)
+  - `⏳ Waiting for model …` (immediately after submit / between turns before content)
+  - `◌ Thinking …` (streaming thinking blocks)
+  - `● Generating response …` (streaming assistant text)
+  - `⌘ Calling command …` / `◎ Calling MCP request …` / `✎ Calling file edit …` /
+    `⚙ Calling tool …` (streaming tool-call arguments, not yet executing)
+  - `⌘ Executing command …` / `◎ Executing MCP request …` / `✎ Editing file …` /
+    `⚙ Executing tool …` (a tool call is actually running)
   - Status precedence: a running tool entry wins; otherwise only streaming phases show
     activity, chosen from the current latest assistant message's blocks in reverse order
     (text → Generating, thinking → Thinking, tool call → Calling category). Earlier
     completed tool calls accumulated in the same multi-turn phase must never mask a new
     assistant's thinking/content status. Settled phases show no activity status.
 - **Show an explicit initial state** immediately after prompt submission before any
-  model event arrives (`⏳ Waiting for model…`), and again while waiting for the next
+  model event arrives (`⏳ Waiting for model …`), and again while waiting for the next
   model response after tool execution.
+- **Ellipsis spacing**: every UI-generated `…` preceded by text keeps one space
+  between the text and the ellipsis (`Thinking …`, `Waiting for model …`,
+  `Calling command …`, truncated previews `text …`); leading ellipses like
+  `… N more lines` are unchanged. Do not alter model/user content.
+- **Tool/command and thinking status colors**: successful commands/tools use `✓` in
+  green (`GREEN`); failed commands/tools use `✗` in light red (`38;5;203`) with the
+  expanded call text also light red; cancelled commands use `⊘` in light orange
+  (`38;5;215`) with cancelled status/call text, and cancelled thinking uses the same
+  light orange for its `Thinking [cancelled]` summary/body. Historical `ToolResult`
+  command/MCP summaries use the same status icons/colors as live entries (not `↳`);
+  `↳` is reserved for result-title lines. Errors remain distinguishable from
+  cancelled/aborted outcomes (`Operation aborted`, `Command aborted`, `cancelled`).
 - **Add whitespace between distinct elements**: blank lines around fold summary blocks,
   thinking paragraphs, tool calls/outputs, assistant text, progress markers, and phase
   boundaries. Avoid duplicate blank lines and avoid elements sticking together.
@@ -159,39 +171,47 @@ changes in this repository unless the user explicitly overrides them.
     their overrides stay untouched;
   - Expanded details show thinking, tool call arguments/statuses, outputs/errors;
   - Summary arrows clearly indicate state (`▸` collapsed / `▾` expanded).
-- **Long expanded blocks keep their summary reachable only while content is visible**:
-  when scrolling/expanding pushes an expanded block's summary above the viewport while
-  the fold's summary/details content still intersects the viewport, pin the summary at
-  the top of the transcript area with one blank padding row above it; the pinned summary
-  remains clickable to collapse. Once the fold content bottom has scrolled above the
-  viewport (so later assistant text/next fold content is arriving), stop pinning the old
-  summary. Do not duplicate it when the original summary row is already visible.
+- **Long expanded blocks and child folds keep headers reachable only while content is
+  visible**: when scrolling/expanding pushes an expanded outer fold summary and/or an
+  expanded child thinking/command/MCP header above the viewport while its own
+  summary/body still intersects the viewport, pin each header at the top of the
+  transcript area with one blank padding row above it (outer then child, multiple sticky
+  headers if both are active). Pinned headers remain clickable to collapse/toggle. Once
+  that fold/child content bottom has scrolled above the viewport (so later assistant
+  text/next fold content is arriving), stop pinning the old header. Do not duplicate a
+  header when its original summary row is already visible.
 - **Thinking blocks fold individually**: inside an expanded phase fold, each thinking
   block defaults to a one-line child fold row one step deeper than the outer phase fold:
-  `    ▸ ◌ Thinking…` while streaming and `    ▸ ◌ Thinking` when complete (outer phase
-  fold arrow at column 2 / icon at 4; child fold arrow at column 4, circle at column 6,
-  label at column 8). Clicking the row toggles that individual thinking block; stable
-  per-block keys preserve state when `Thinking…` transitions to `Thinking`. Expanded
-  thinking body lines are plain 10-space-indented text with **no vertical bar**
-  (`          content...`). Always keep the phase activity footer/status (`◌ Thinking…`)
-  visible while thinking is streaming, including when the expanded thinking child fold
-  row also shows `Thinking…`; do not suppress it. Expanding an outer phase fold by
-  click does not auto-expand its thinking children; `Ctrl+O` toggles only visible fold
-  blocks (including visible thinking child rows) as described above.
+  `    ▸ ◌ Thinking …` while streaming, `    ▸ ◌ Thinking` when complete, and
+  `    ▸ ◌ Thinking [cancelled]` in light orange when aborted (outer phase fold arrow at
+  column 2 / icon at 4; child fold arrow at column 4, circle at column 6, label at
+  column 8). Clicking the row toggles that individual thinking block; stable per-block
+  keys preserve state when `Thinking …` transitions to `Thinking`. Expanded thinking
+  body lines are plain 10-space-indented text with **no vertical bar**
+  (`          content...`; cancelled bodies use light orange). Always keep the phase
+  activity footer/status (`◌ Thinking …`) visible while thinking is streaming,
+  including when the expanded thinking child fold row also shows `Thinking …`; do not
+  suppress it. Expanding an outer phase fold by click does not auto-expand its thinking
+  children; `Ctrl+O` toggles only visible fold blocks (including visible thinking child
+  rows) as described above.
 - **Process/tool indentation and expanded command/MCP blocks**: outer phase summary has
   fold arrow at column 2, `✎` category icon at column 4 and summary text from column 6.
-  Child thinking/command/MCP fold rows are `    ▸ ✓ bash(...)` / `    ▸ ↳ bash(...)
-  result` (arrow column 4, status/category icon column 6, name/label column 8).
-  Collapsed summaries preview truncated command/args + output line count. Streaming tool
-  calls (`generating`) are folded by default just like running/done blocks and use the
-  same stable key across `generating → running → done` transitions. **When expanded, keep
-  a compact header without args/output-count note**: `    ▾ ✓ bash [done (82ms)]`,
-  `    ▾ ⌘ bash [running]`, `    ▾ ⌘ bash [generating]` (historical results:
-  `    ▾ ↳ bash [done]` / `[error]`), followed by `      ⌘ bash(...)` / `      ◎ mcp(...)`,
-  `      ↳ bash result:`, and plain 10-space-indented output lines with **no vertical
-  bar**. Clicking the header/call/result line collapses the block again. Generic
-  non-command tool calls/results use the same icon-column-6 / name-column-8 headers and
-  10-space output body. No thinking/tool output body uses a `│` UI bar.
+  Child thinking/command/MCP fold rows are `    ▸ ✓ bash(...)` / `    ▸ ✗ bash(...)` /
+  `    ▸ ⊘ bash(...)` (arrow column 4, status/category icon column 6, name/label column
+  8). Historical `ToolResult` command/MCP rows use the same `✓`/`✗`/`⊘` status icons
+  and colors as live entries; `↳` is used only for result-title lines. Collapsed
+  summaries preview truncated command/args + output line count. Streaming tool calls
+  (`generating`) are folded by default just like running/done blocks and use the same
+  stable key across `generating → running → done` transitions. **When expanded, keep a
+  compact header without args/output-count note**: `    ▾ ✓ bash [done (82ms)]`,
+  `    ▾ ✗ bash [error (82ms)]`, `    ▾ ⊘ bash [cancelled (82ms)]`,
+  `    ▾ ⌘ bash [running]`, `    ▾ ⌘ bash [generating]` (historical results use the same
+  status icon + `[done]` / `[error]` / `[cancelled]`), followed by
+  `      ⌘ bash(...)` / `      ◎ mcp(...)`, `      ↳ bash result:`, and plain
+  10-space-indented output lines with **no vertical bar**. Clicking the header/call/result
+  line collapses the block again. Generic non-command tool calls/results use the same
+  icon-column-6 / name-column-8 headers and 10-space output body. No thinking/tool output
+  body uses a `│` UI bar.
 - **Clean text copy for thinking/output**: selection copy strips UI decoration prefixes
   from thinking and tool output rows (indent/bar/prefix tracked per rendered line via
   `copy_prefix_width`), preserving the content's own internal indentation; copied text
@@ -233,8 +253,8 @@ changes in this repository unless the user explicitly overrides them.
   `get_messages` returns `messages + liveState + isStreaming`. TUI `load_history()`
   merges the snapshot with persisted messages (deduping persisted assistant/tool
   results) to restore streaming header state, current assistant updates, running tool
-  entries, fold summary (`0 files modified…`), and `Calling command…` /
-  `Executing command…` when switching back to a running session.
+  entries, fold summary (`0 files modified…`), and `Calling command …` /
+  `Executing command …` when switching back to a running session.
 - **Session cwd is a persisted session attribute**: `AgentSession::set_cwd` updates
   `self.cwd`, SessionManager cwd/header, reloads ResourceLoader context/skills/prompts,
   rebuilds system-message `cwd` sections, and rewrites persisted session JSONL

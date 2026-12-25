@@ -206,7 +206,7 @@
       <footer id="composer">
         <div id="autocompleteMenu" class="autocomplete-menu hidden"></div>
         <div id="attachments" class="attachments hidden"></div>
-        <textarea id="prompt" placeholder="Message dipi…  (Enter send, Ctrl+J newline; paste or drop files)"></textarea>
+        <textarea id="prompt" placeholder="Message dipi …  (Enter send, Ctrl+J newline; paste or drop files)"></textarea>
         <input id="fileInput" type="file" multiple class="hidden">
         <div class="composer-controls">
           <button id="attachBtn" type="button" title="Attach images or text files">📎 Attach</button>
@@ -228,7 +228,7 @@
     <div id="questionText" class="question-text"></div>
     <div id="questionOptions" class="question-options"></div>
     <div class="question-custom">
-      <input id="questionInput" type="text" placeholder="Other — type your own answer…" autocomplete="off">
+      <input id="questionInput" type="text" placeholder="Other — type your own answer …" autocomplete="off">
       <button id="questionSubmit">Send answer</button>
     </div>
     <div class="row"><span class="spacer"></span><button id="questionCancel">Cancel</button></div>
@@ -550,7 +550,7 @@
         break;
       }
       case 'CompactionStart':
-        entries.push({kind: 'info', text: 'Compaction started…', level: 'info'});
+        entries.push({kind: 'info', text: 'Compaction started …', level: 'info'});
         break;
       case 'CompactionEnd':
         if (data?.result) {
@@ -811,7 +811,9 @@
   function truncateText(text, max) {
     const s = String(text ?? '');
     if (s.length <= max) return s;
-    return s.slice(0, Math.max(0, max - 1)) + '…';
+    if (max <= 1) return '…';
+    const body = s.slice(0, Math.max(0, max - 2)).trimEnd();
+    return body ? body + ' …' : '…';
   }
 
   function renderPhaseDetails(phase) {
@@ -860,11 +862,11 @@
     } else {
       const toolRunning = p.toolEntries.some(e => e.kind === 'tool' && e.status === 'running');
       if (p.streaming || toolRunning) {
-        let label = 'Generating response…';
-        if (toolRunning) label = 'Executing tool…';
-        else if (p.waitingForToken) label = 'Waiting for model…';
-        else if (p.toolCalls.length > 0 && p.texts.length === 0) label = 'Calling tool…';
-        else if (p.stats.thinkingBlocks > 0 && p.texts.length === 0) label = 'Thinking…';
+        let label = 'Generating response …';
+        if (toolRunning) label = 'Executing tool …';
+        else if (p.waitingForToken) label = 'Waiting for model …';
+        else if (p.toolCalls.length > 0 && p.texts.length === 0) label = 'Calling tool …';
+        else if (p.stats.thinkingBlocks > 0 && p.texts.length === 0) label = 'Thinking …';
         html += `<div class="streaming-row">⏳ ${label}</div>`;
       } else if (p.stopReason === 'length') {
         html += `<div class="info" style="color:var(--yellow)">(response truncated at output token limit)</div>`;
@@ -1448,7 +1450,7 @@
         lastRelevant.kind === 'tool-result'
       );
       if (waitingBefore || toolFinished) {
-        html += '<div class="streaming-row">⏳ Waiting for model…</div>';
+        html += '<div class="streaming-row">⏳ Waiting for model …</div>';
       }
     }
     transcriptEl.innerHTML = html;
@@ -1868,7 +1870,7 @@
       for (const [, p] of pending) p.reject(new Error('connection closed'));
       pending.clear();
       if (!manualClose) {
-        statusPill.textContent = 'reconnecting…';
+        statusPill.textContent = 'reconnecting …';
         statusPill.className = 'pill disconnected';
         clearTimeout(reconnectTimer);
         reconnectTimer = setTimeout(connectWs, 1500);

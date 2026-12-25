@@ -599,3 +599,21 @@ Manual/PTY smoke tests performed:
   empty editor/attachments. Restoring resets editor history navigation state without
   discarding global prompt history. Added unit test for editor state restore and PTY
   smoke verifying A/B drafts stay isolated across new-session and sidebar switches.
+
+- Child-fold sticky headers: expanded child thinking/command/MCP fold headers now pin
+  below a pinned outer phase summary (with blank padding, clickable hit rows) while
+  their own summary/body still intersects the viewport, and unpin once their content
+  bottom scrolls above it (`ChildFoldInfo` records kind/key/summary/content ranges).
+  Added layout tests for pinned child command + thinking headers and existing outer
+  bounds; PTY smoke verifies stacked sticky rendering.
+- Tool/command/thinking status visuals: unified historical `ToolResult` command/MCP
+  icons with live status icons (`✓` green done, `✗` light red error, `⊘` light orange
+  cancelled); error expanded call text/result/output use light red, done call text uses
+  green, cancelled status/thinking label (`Thinking [cancelled]`) and expanded command
+  text/body use light orange. The TUI detects aborted/cancelled tool results
+  (`Operation aborted` / `Command aborted` / `cancelled`) and normalizes live status to
+  `cancelled`; `/help` and status labels updated.
+- Ellipsis spacing: all TUI-generated ellipses now have one space before `…` when
+  preceded by text (activity labels like `Thinking …`, truncated previews from
+  `truncate_chars`, status messages, Web UI labels/truncateText); leading ellipsis
+  strings (`… N more lines`) unchanged. Updated unit tests for truncation/status labels.

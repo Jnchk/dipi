@@ -195,3 +195,22 @@
   session-key change and restores the target draft (or clears input for a new session).
   Editor prompt history stays in `Editor` and remains global; only draft contents,
   cursor, attachments, and history navigation reset are per-session.
+
+- Child sticky headers: `BuiltTranscript` stores `ChildFoldInfo` for expanded thinking and
+  command/MCP folds (summary/body range + sticky kind/key). `layout_viewport` pins the
+  active outer summary and then the active child header (using the content-area top
+  after outer padding), reserves one blank row + summary rows per pinned header, and
+  reports kinds so rendered pinned rows map back to the correct click hit map. A child
+  unpins when its own content bottom leaves the viewport, independent of the outer
+  phase remainder.
+
+- Tool visual states: success/error/cancel use explicit icon+color helpers
+  (`✓`/green, `✗`/light red, `⊘`/light orange); cancelled is inferred for error outputs
+  containing aborted/cancelled markers and stored as a normalized status. Historical
+  `ToolResult` rows use the same status visual as live entries; `↳` is only the
+  result-title prefix. Cancelled thinking is detected from `StopReason::Aborted` and
+  rendered with a `[cancelled]` label and light-orange summary/body.
+
+- Ellipsis spacing: `truncate_chars` now reserves 2 cells for ` …` (falling back to `…`
+  when no text fits) and UI status labels include the space before `…`; leading
+  ellipses are left untouched. Web UI `truncateText` matches the same rule.
