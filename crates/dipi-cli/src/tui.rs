@@ -42,16 +42,16 @@ const BOLD_CYAN: &str = "\x1b[1;36m";
 // Light orange background with dark text for user prompt blocks.
 const PROMPT_STYLE: &str = "\x1b[1;38;5;235;48;5;215m";
 const CONTENT_COLUMN: usize = 4;
-// Nested command/MCP fold blocks indent one full step (their arrow aligns with
-// the outer phase fold's content icon), and use the same arrow-to-icon spacing.
-const NESTED_MARKER_INDENT: &str = "    ";
-const NESTED_CONTENT_INDENT: &str = "        ";
-const NESTED_CALL_CONTINUATION: &str = "          ";
-const NESTED_OUTPUT_PREFIX: &str = "            │ ";
-const NESTED_OUTPUT_MORE_PREFIX: &str = "            └ ";
-const NESTED_OUTPUT_CONTINUATION: &str = "              ";
-const OUTPUT_PREFIX: &str = "      │ ";
-const OUTPUT_MORE_PREFIX: &str = "      └ ";
+// Process detail icon column: fold arrows at 2, status/tool icons at 4 and
+// names/labels at 6 (aligned with outer phase summary). Output/thinking body
+// lines are plain 8-space-indented text with no vertical bar decoration.
+const NESTED_CONTENT_INDENT: &str = "    ";
+const NESTED_CALL_CONTINUATION: &str = "      ";
+const NESTED_OUTPUT_PREFIX: &str = "        ";
+const NESTED_OUTPUT_MORE_PREFIX: &str = "        ";
+const NESTED_OUTPUT_CONTINUATION: &str = "        ";
+const OUTPUT_PREFIX: &str = "        ";
+const OUTPUT_MORE_PREFIX: &str = "        ";
 const OUTPUT_CONTINUATION: &str = "        ";
 
 fn content_marker(icon: &str) -> String {
@@ -958,6 +958,7 @@ struct TuiApp {
     question_hit_rows: HashMap<usize, usize>,
     pending_question_answer: Option<QuestionAction>,
     hover_divider: Option<HoverDivider>,
+    last_copy_prefix_ends: Vec<usize>,
 }
 
 impl TuiApp {
@@ -1030,6 +1031,7 @@ impl TuiApp {
             question_hit_rows: HashMap::new(),
             pending_question_answer: None,
             hover_divider: None,
+            last_copy_prefix_ends: Vec::new(),
         }
     }
 
@@ -2739,7 +2741,11 @@ impl TuiApp {
                     self.selection = None;
                     self.handle_click(raw.col, raw.row);
                 } else {
-                    let text = extract_selected_text(&self.prev_frame, &selection);
+                    let text = extract_selected_text_with_prefixes(
+                        &self.prev_frame,
+                        &selection,
+                        &self.last_copy_prefix_ends,
+                    );
                     if text.is_empty() {
                         self.selection = None;
                     } else {
@@ -3159,6 +3165,7 @@ impl TuiApp {
         let mut fold_hit_rows: HashMap<usize, usize> = HashMap::new();
         let mut tool_fold_hit_rows: HashMap<usize, usize> = HashMap::new();
         let mut thinking_fold_hit_rows: HashMap<usize, usize> = HashMap::new();
+        let mut copy_prefix_ends = vec![0usize; rows];
         let mut sticky_h = 0usize;
         {
             let len = self.cached_rendered.len();
@@ -3206,6 +3213,9 @@ impl TuiApp {
                     let row = content_row_start + i;
                     if row < header_h + transcript_h && row < rows.saturating_sub(1) {
                         put_main(&mut frame, row, line.to_ansi(main_w));
+                        if line.copy_prefix_width > 0 {
+                            copy_prefix_ends[row] = (main_x + 1) + line.copy_prefix_width;
+                        }
                         if let Some(block) = self.cached_fold_lines.get(&(view_start + i)) {
                             fold_hit_rows.insert(row + 1, *block);
                         }
@@ -3455,6 +3465,7 @@ impl TuiApp {
         self.session_hit_rows = session_hit_rows;
         self.new_session_hit_row = new_session_hit_row;
         self.autocomplete_hit_rows = autocomplete_hit_rows;
+        self.last_copy_prefix_ends = copy_prefix_ends;
         self.question_hit_rows = question_hit_rows;
     }
 }
@@ -3943,7 +3954,16 @@ fn strip_ansi_sequences(text: &str) -> String {
     out
 }
 
+#[cfg(test)]
 fn extract_selected_text(frame: &[String], selection: &TextSelection) -> String {
+    extract_selected_text_with_prefixes(frame, selection, &[])
+}
+
+fn extract_selected_text_with_prefixes(
+    frame: &[String],
+    selection: &TextSelection,
+    copy_prefix_ends: &[usize],
+) -> String {
     let (start, end) = selection.normalized();
     let mut lines = Vec::new();
     for row in start.row..=end.row {
@@ -3961,13 +3981,19 @@ fn extract_selected_text(frame: &[String], selection: &TextSelection) -> String 
         } else {
             selection.max_col
         };
+        // Absolute 1-based screen column before which characters are pure UI
+        // decoration (indentation/bar/prefix) and should not be copied.
+        let exclude_before = copy_prefix_ends
+            .get(row.saturating_sub(1))
+            .copied()
+            .unwrap_or(0);
         let mut row_text = String::new();
         let mut col = 1usize;
         for ch in plain.chars() {
             let w = char_display_width(ch).max(1);
             let cell_start = col;
             let cell_end = col.saturating_add(w).saturating_sub(1);
-            if cell_end >= start_col && cell_start <= end_col {
+            if cell_end >= start_col && cell_start <= end_col && cell_start >= exclude_before {
                 row_text.push(ch);
             }
             col = col.saturating_add(w);
@@ -4216,6 +4242,9 @@ fn editor_visible_slice(line: &[char], cursor_col: Option<usize>, width: usize) 
 #[derive(Clone, Debug)]
 struct RenderedLine {
     segments: Vec<(String, String)>,
+    /// Leading display columns in the main pane that are pure UI decoration
+    /// (indent/bar/prefix) and must be stripped when copying text.
+    copy_prefix_width: usize,
 }
 
 impl RenderedLine {
@@ -4225,12 +4254,18 @@ impl RenderedLine {
         if text.is_empty() {
             Self {
                 segments: Vec::new(),
+                copy_prefix_width: 0,
             }
         } else {
             Self {
                 segments: vec![(text, style)],
+                copy_prefix_width: 0,
             }
         }
+    }
+    fn with_copy_prefix(mut self, width: usize) -> Self {
+        self.copy_prefix_width = width;
+        self
     }
     fn prepend(&mut self, text: &str, style: &str) {
         if text.is_empty() {
@@ -4422,6 +4457,7 @@ fn wrap_spans(spans: &[(String, String)], width: usize) -> Vec<RenderedLine> {
                 chunk.clear();
                 lines.push(RenderedLine {
                     segments: std::mem::take(&mut current),
+                    copy_prefix_width: 0,
                 });
                 used = 0;
             }
@@ -4431,7 +4467,10 @@ fn wrap_spans(spans: &[(String, String)], width: usize) -> Vec<RenderedLine> {
         push_rendered_span(&mut current, &chunk, style);
     }
     if !current.is_empty() || lines.is_empty() {
-        lines.push(RenderedLine { segments: current });
+        lines.push(RenderedLine {
+            segments: current,
+            copy_prefix_width: 0,
+        });
     }
     lines
 }
@@ -5350,10 +5389,7 @@ fn push_tool_fold_summary(
     width: usize,
 ) {
     let arrow = if expanded { "▾" } else { "▸" };
-    let line = truncate_chars(
-        &format!("{NESTED_MARKER_INDENT}{}{summary}", content_marker(arrow)),
-        width,
-    );
+    let line = truncate_chars(&format!("{}{summary}", indented_marker(arrow)), width);
     let idx = out.len();
     out.push(RenderedLine::plain(line, SUMMARY_STYLE));
     tool_fold_lines.insert(idx, key);
@@ -5375,10 +5411,10 @@ fn render_tool_output_lines(
             line,
             width.saturating_sub(display_width(NESTED_OUTPUT_PREFIX)),
         ) {
-            out.push(RenderedLine::plain(
-                format!("{NESTED_OUTPUT_PREFIX}{part}"),
-                color,
-            ));
+            out.push(
+                RenderedLine::plain(format!("{NESTED_OUTPUT_PREFIX}{part}"), color)
+                    .with_copy_prefix(display_width(NESTED_OUTPUT_PREFIX)),
+            );
         }
     }
     if lines.len() > max_lines {
@@ -5396,7 +5432,14 @@ fn render_tool_output_lines(
 
 fn render_synthetic_tool_call(name: &str, args: &Value, width: usize, out: &mut Vec<RenderedLine>) {
     let call_text = format!("{name}({}) [called]", args.to_string().replace('\n', " "));
-    push_wrapped_prefixed(out, &call_text, "  ⚙ ", "    ", width, YELLOW);
+    push_wrapped_prefixed(
+        out,
+        &call_text,
+        &format!("{NESTED_CONTENT_INDENT}⚙ "),
+        NESTED_CALL_CONTINUATION,
+        width,
+        YELLOW,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5492,20 +5535,23 @@ fn render_phase_details(
                             compact_args(args, 72)
                         );
                         let key = *idx;
-                        push_tool_fold_summary(
-                            out,
-                            tool_fold_lines,
-                            key,
-                            expanded,
-                            &summary,
-                            width,
-                        );
-                        if expanded {
+                        if !expanded {
+                            push_tool_fold_summary(
+                                out,
+                                tool_fold_lines,
+                                key,
+                                false,
+                                &summary,
+                                width,
+                            );
+                        } else {
+                            // Expanded: omit summary; clicking the call line collapses.
                             let call_text = format!(
                                 "{name}({}) [{status}{dur}]",
                                 args.to_string().replace('\n', " ")
                             );
                             let icon = tool_category_icon(name);
+                            let call_start = out.len();
                             push_wrapped_prefixed(
                                 out,
                                 &call_text,
@@ -5514,6 +5560,22 @@ fn render_phase_details(
                                 width,
                                 color,
                             );
+                            for line_idx in call_start..out.len() {
+                                tool_fold_lines.insert(line_idx, key);
+                            }
+                            let title_color = if status == "error" { RED } else { GRAY };
+                            let title_start = out.len();
+                            push_wrapped_prefixed(
+                                out,
+                                &format!("{name} result:"),
+                                &format!("{NESTED_CONTENT_INDENT}↳ "),
+                                NESTED_CALL_CONTINUATION,
+                                width,
+                                title_color,
+                            );
+                            for line_idx in title_start..out.len() {
+                                tool_fold_lines.insert(line_idx, key);
+                            }
                             render_tool_output_lines(out, output, width, GRAY, 200);
                         }
                     }
@@ -5556,21 +5618,23 @@ fn render_phase_details(
                                 "{icon} {display_name}{args_part} result{err_note}{out_note}"
                             );
                             let key = *idx;
-                            push_tool_fold_summary(
-                                out,
-                                tool_fold_lines,
-                                key,
-                                expanded,
-                                &summary,
-                                width,
-                            );
-                            if expanded {
+                            if !expanded {
+                                push_tool_fold_summary(
+                                    out,
+                                    tool_fold_lines,
+                                    key,
+                                    false,
+                                    &summary,
+                                    width,
+                                );
+                            } else {
                                 if let Some((_, call_name, call_args)) = paired {
                                     let call_text = format!(
                                         "{call_name}({}) [called]",
                                         call_args.to_string().replace('\n', " ")
                                     );
                                     let call_icon = tool_category_icon(call_name);
+                                    let call_start = out.len();
                                     push_wrapped_prefixed(
                                         out,
                                         &call_text,
@@ -5579,7 +5643,11 @@ fn render_phase_details(
                                         width,
                                         YELLOW,
                                     );
+                                    for line_idx in call_start..out.len() {
+                                        tool_fold_lines.insert(line_idx, key);
+                                    }
                                 }
+                                let title_start = out.len();
                                 push_wrapped_prefixed(
                                     out,
                                     &format!("{name} result:"),
@@ -5588,6 +5656,9 @@ fn render_phase_details(
                                     width,
                                     color,
                                 );
+                                for line_idx in title_start..out.len() {
+                                    tool_fold_lines.insert(line_idx, key);
+                                }
                                 render_tool_output_lines(out, content, width, color, 200);
                             }
                         } else {
@@ -5972,14 +6043,24 @@ fn render_entry(entry: &Entry, width: usize, show_details: bool, out: &mut Vec<R
                 args.to_string().replace('\n', " "),
                 duration = duration_ms.map(|d| format!(" ({d}ms)")).unwrap_or_default(),
             );
-            push_wrapped_prefixed(out, &call_text, &format!("  {icon} "), "    ", width, color);
+            push_wrapped_prefixed(
+                out,
+                &call_text,
+                &format!("{NESTED_CONTENT_INDENT}{icon} "),
+                NESTED_CALL_CONTINUATION,
+                width,
+                color,
+            );
             if !output.trim().is_empty() {
                 let lines: Vec<&str> = output.lines().collect();
                 let max_lines = if show_details { 200 } else { 4 };
                 for line in lines.iter().take(max_lines) {
                     for part in wrap_text(line, width.saturating_sub(display_width(OUTPUT_PREFIX)))
                     {
-                        out.push(RenderedLine::plain(format!("{OUTPUT_PREFIX}{part}"), GRAY));
+                        out.push(
+                            RenderedLine::plain(format!("{OUTPUT_PREFIX}{part}"), GRAY)
+                                .with_copy_prefix(display_width(OUTPUT_PREFIX)),
+                        );
                     }
                 }
                 if lines.len() > max_lines {
@@ -6010,12 +6091,22 @@ fn render_entry(entry: &Entry, width: usize, show_details: bool, out: &mut Vec<R
             }
             let color = if *is_error { RED } else { GRAY };
             let title = format!("{name} result:");
-            push_wrapped_prefixed(out, &title, "  ↳ ", "    ", width, color);
+            push_wrapped_prefixed(
+                out,
+                &title,
+                &format!("{NESTED_CONTENT_INDENT}↳ "),
+                NESTED_CALL_CONTINUATION,
+                width,
+                color,
+            );
             let max_lines = if show_details { 200 } else { 4 };
             let lines: Vec<&str> = content.lines().collect();
             for line in lines.iter().take(max_lines) {
                 for part in wrap_text(line, width.saturating_sub(display_width(OUTPUT_PREFIX))) {
-                    out.push(RenderedLine::plain(format!("{OUTPUT_PREFIX}{part}"), color));
+                    out.push(
+                        RenderedLine::plain(format!("{OUTPUT_PREFIX}{part}"), color)
+                            .with_copy_prefix(display_width(OUTPUT_PREFIX)),
+                    );
                 }
             }
             if lines.len() > max_lines {
@@ -6557,10 +6648,7 @@ mod tests {
             .join("\n");
         // Thinking blocks are folded by default even after expanding the phase.
         assert!(!all_expanded.contains("secret thought"), "{all_expanded}");
-        assert!(
-            all_expanded.contains("    ▸   ◌ Thinking"),
-            "{all_expanded}"
-        );
+        assert!(all_expanded.contains("  ▸ ◌ Thinking"), "{all_expanded}");
         assert!(all_expanded.contains("tool output secret"));
         assert!(all_expanded.contains("▾"));
         assert!(all_expanded.contains("∑ 150 tokens"));
@@ -6589,7 +6677,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            all_with_thought.contains("    ▾   ◌ Thinking"),
+            all_with_thought.contains("  ▾ ◌ Thinking"),
             "{all_with_thought}"
         );
         assert!(
@@ -6597,7 +6685,7 @@ mod tests {
             "{all_with_thought}"
         );
         assert!(
-            all_with_thought.contains(&format!("{NESTED_OUTPUT_PREFIX}secret thought")),
+            all_with_thought.contains(&format!("{OUTPUT_PREFIX}secret thought")),
             "{all_with_thought}"
         );
     }
@@ -6910,10 +6998,7 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(
-            expanded_text.contains("    ▸   ◌ Thinking…"),
-            "{expanded_text}"
-        );
+        assert!(expanded_text.contains("  ▸ ◌ Thinking…"), "{expanded_text}");
         assert!(!expanded_text.contains("thinking..."), "{expanded_text}");
     }
 
@@ -6991,14 +7076,14 @@ mod tests {
             .position(|t| t.contains("1 thinking block"))
             .unwrap();
         let think = e.iter().position(|t| t.contains("purple thought")).unwrap();
-        let think_summary = e.iter().position(|t| t.contains("▾   ◌ Thinking")).unwrap();
+        let think_summary = e.iter().position(|t| t.contains("▾ ◌ Thinking")).unwrap();
         let ans = e.iter().position(|t| t.contains("answer body")).unwrap();
         assert!(
             e[think_summary - 1].trim().is_empty(),
             "blank before thinking fold: {e:?}"
         );
         assert!(
-            e[think - 1].contains("▾   ◌ Thinking"),
+            e[think - 1].contains("▾ ◌ Thinking"),
             "thinking body directly under summary: {e:?}"
         );
         assert!(
@@ -7379,43 +7464,38 @@ mod tests {
                 .find(|l| l.contains(needle))
                 .unwrap_or_else(|| panic!("missing {needle} in {lines:?}"))
         };
-        // Expanded thinking body aligns with command output body: bar at col 12,
-        // text at col 14.
+        // Expanded thinking body and command output are plain 8-space indented
+        // text with no vertical bar.
         assert!(
-            find("think first").starts_with(&format!("{NESTED_OUTPUT_PREFIX}think first")),
+            find("think first").starts_with(&format!("{OUTPUT_PREFIX}think first")),
             "{:?}",
             find("think first")
         );
         let bash_line = find("bash(");
         assert!(
-            bash_line.starts_with("    ▾   ✓ bash("),
+            bash_line.starts_with("    ⌘ bash("),
             "{bash_line:?}\n{lines:?}"
         );
         let mcp_line_summary = find("mcp__srv__call(");
         assert!(
-            mcp_line_summary.starts_with("    ▾   ✓ mcp__srv__call("),
+            mcp_line_summary.starts_with("    ◎ mcp__srv__call("),
             "{mcp_line_summary:?}\n{lines:?}"
         );
-        // Nested command/MCP call icon aligns under the nested fold icon; output
-        // is slightly deeper than the call (bar at column 12, text at column 14).
-        assert!(
-            lines.iter().any(|l| l.starts_with("        ⌘ bash(")),
-            "{lines:?}"
-        );
+        // Expanded command/MCP summary row is hidden.
         assert!(
             lines
                 .iter()
-                .any(|l| l.starts_with("        ◎ mcp__srv__call(")),
+                .all(|l| !l.contains("✓ bash(") && !l.contains("✓ mcp__srv__call(")),
             "{lines:?}"
         );
         let out_line = find("out line");
         assert!(
-            out_line.starts_with(&format!("{NESTED_OUTPUT_PREFIX}out line")),
+            out_line.starts_with(&format!("{OUTPUT_PREFIX}out line")),
             "{out_line:?}"
         );
         let mcp_line = find("mcp out");
         assert!(
-            mcp_line.starts_with(&format!("{NESTED_OUTPUT_PREFIX}mcp out")),
+            mcp_line.starts_with(&format!("{OUTPUT_PREFIX}mcp out")),
             "{mcp_line:?}"
         );
         // Historical ToolResult titles use the same icon column and body indentation.
@@ -7431,7 +7511,7 @@ mod tests {
         assert!(
             result_text
                 .iter()
-                .any(|l| l.starts_with("  ↳ mcp__srv__call result:")),
+                .any(|l| l.starts_with("    ↳ mcp__srv__call result:")),
             "{result_text:?}"
         );
         assert!(
@@ -7512,11 +7592,7 @@ mod tests {
         let normalized: String = built
             .lines
             .iter()
-            .map(|l| {
-                let text = l.plain_text();
-                let trimmed = text.trim_start();
-                trimmed.strip_prefix("│ ").unwrap_or(trimmed).to_string()
-            })
+            .map(|l| l.plain_text().trim_start().to_string())
             .collect();
         assert!(normalized.contains("ARG_END"), "{normalized}");
         assert!(normalized.contains("OUT_START"), "{normalized}");
@@ -7537,7 +7613,7 @@ mod tests {
         let output_rows = built
             .lines
             .iter()
-            .filter(|l| l.plain_text().contains("│ "))
+            .filter(|l| l.plain_text().starts_with(OUTPUT_PREFIX))
             .count();
         assert!(
             output_rows > 4,
@@ -7769,8 +7845,8 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains("    ▸   ✓ bash("), "{text}");
-        assert!(text.contains("    ▸   ✓ mcp__srv__search("), "{text}");
+        assert!(text.contains("  ▸ ✓ bash("), "{text}");
+        assert!(text.contains("  ▸ ✓ mcp__srv__search("), "{text}");
         assert!(text.contains("1 line output"), "{text}");
         assert!(!text.contains("secret-command-output"), "{text}");
         assert!(!text.contains("secret-mcp-output"), "{text}");
@@ -8526,7 +8602,7 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains("    ▸   ✓ bash("), "{text}");
+        assert!(text.contains("  ▸ ✓ bash("), "{text}");
         assert!(text.contains("1 line output"), "{text}");
         assert!(
             !text.lines().any(|l| l.trim() == "hi"),
@@ -8560,9 +8636,9 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(expanded_text.contains("    ▾   ✓ bash("), "{expanded_text}");
+        assert!(expanded_text.contains("    ⌘ bash("), "{expanded_text}");
         assert!(
-            expanded_text.contains(&format!("{NESTED_OUTPUT_PREFIX}hi")),
+            expanded_text.contains(&format!("{OUTPUT_PREFIX}hi")),
             "{expanded_text}"
         );
     }
@@ -8671,7 +8747,7 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(live_text.contains("    ▸   ◌ Thinking…"), "{live_text}");
+        assert!(live_text.contains("  ▸ ◌ Thinking…"), "{live_text}");
         assert!(!live_text.contains("streamed thought"), "{live_text}");
         // Phase-level duplicate thinking status is suppressed while the live
         // thinking summary row is visible.
@@ -8699,13 +8775,19 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            live_expanded_text.contains("    ▾   ◌ Thinking…"),
+            live_expanded_text.contains("  ▾ ◌ Thinking…"),
             "{live_expanded_text}"
         );
         assert!(
-            live_expanded_text.contains(&format!("{NESTED_OUTPUT_PREFIX}streamed thought")),
+            live_expanded_text.contains(&format!("{OUTPUT_PREFIX}streamed thought")),
             "{live_expanded_text}"
         );
+        let body_line = live_expanded
+            .lines
+            .iter()
+            .find(|l| l.plain_text().contains("streamed thought"))
+            .unwrap();
+        assert_eq!(body_line.copy_prefix_width, display_width(OUTPUT_PREFIX));
 
         let done_entries = vec![
             Entry::User {
@@ -8727,7 +8809,7 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(done_text.contains("    ▸   ◌ Thinking"), "{done_text}");
+        assert!(done_text.contains("  ▸ ◌ Thinking"), "{done_text}");
         assert!(!done_text.contains("streamed thought"), "{done_text}");
         // Same stable key expands the completed block after streaming finished.
         let done_expanded = build_transcript_with_tool_overrides(
@@ -8746,12 +8828,45 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            done_expanded_text.contains("    ▾   ◌ Thinking"),
+            done_expanded_text.contains("  ▾ ◌ Thinking"),
             "{done_expanded_text}"
         );
         assert!(
-            done_expanded_text.contains(&format!("{NESTED_OUTPUT_PREFIX}streamed thought")),
+            done_expanded_text.contains(&format!("{OUTPUT_PREFIX}streamed thought")),
             "{done_expanded_text}"
+        );
+    }
+
+    #[test]
+    fn selection_copy_strips_ui_prefix_without_destroying_content_indent() {
+        let frame = vec![
+            "        First line".to_string(),
+            "        second line".to_string(),
+            "            indented share".to_string(),
+        ];
+        let selection = TextSelection {
+            anchor: ScreenPos { row: 1, col: 1 },
+            focus: ScreenPos { row: 3, col: 40 },
+            finished: false,
+            min_col: 1,
+            max_col: 40,
+        };
+        // Main content starts at screen column 1 in this fixture; UI prefix width 8
+        // means columns 1..=8 are decoration and content starts at column 9.
+        let prefixes = vec![9, 9, 9];
+        let text = extract_selected_text_with_prefixes(&frame, &selection, &prefixes);
+        assert_eq!(text, "First line\nsecond line\n    indented share");
+        // Starting the selection inside the content does not eat its leading chars.
+        let inner = TextSelection {
+            anchor: ScreenPos { row: 1, col: 10 },
+            focus: ScreenPos { row: 1, col: 19 },
+            finished: false,
+            min_col: 1,
+            max_col: 40,
+        };
+        assert_eq!(
+            extract_selected_text_with_prefixes(&frame, &inner, &prefixes),
+            "irst line"
         );
     }
 }

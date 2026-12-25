@@ -148,34 +148,29 @@ changes in this repository unless the user explicitly overrides them.
   pinned summary remains clickable to collapse. Do not duplicate it when the original
   summary row is already visible.
 - **Thinking blocks fold individually**: inside an expanded phase fold, each thinking
-  block defaults to a one-line nested fold row using the same nesting as command/MCP
-  folds: `    ▸   ◌ Thinking…` while streaming and `    ▸   ◌ Thinking` when complete
-  (arrow column 4, circle column 8, label column 10). Clicking the summary row toggles
-  that individual thinking block; stable per-block keys preserve expand/collapse state
-  when `Thinking…` transitions to `Thinking`. Expanded thinking body lines use the same
-  nested output prefix as commands (`            │ ...`, bar column 12, text column 14).
-  While the phase fold itself is collapsed or a live thinking fold row is not visible,
-  keep the phase-level `◌ Thinking…` activity status; suppress the duplicate status when
-  the live thinking summary row is visible. Do not automatically expand thinking content
-  when the phase fold or `Ctrl+O` is toggled; per-block overrides reset with tool overrides.
-- **Indentation hierarchy aligned to prompt**: main content text aligns at column 4
-  (matching the `>>> ` prompt text column). Prompt `>>>` and assistant `●` start at
-  column 0; thinking `◌` and outer phase fold arrows `▸/▾` sit at **column 2** with one
-  separating space so their following text/content stays at column 4 (closer to text and
-  away from the left divider hit edge); outer fold category/pencil icon is at column 4;
-  activity/error/info markers sit at column 0 with display-width-aware padding so text
-  lands at column 4.
-  **Command/MCP fold blocks are nested one full step deeper**: the nested fold row is
-  `    ▸   ✓ name(...)` (fold arrow at column 4 aligned with the outer `✎`, same 3-space
-  arrow-to-icon offset, status icon at column 8, tool name at column 10). Expanded
-  call/result lines align their icon with the nested fold icon: `        ⌘ name(...)` /
-  `        ↳ name result:` (icon/marker at column 8, name at column 10), continuation at
-  column 10. Command/MCP output is slightly deeper than its command call: bar marker at
-  column 12 and body text at column 14 (`            │ output`), wrapped lines repeat the
-  bar prefix, and `… more lines` uses `            └ ` with continuation at column 14.
-  Historical command/MCP `ToolResult` entries follow the same nested rules. Non-command
-  tool entries keep call icon at column 2 / name at column 4 and output bar at column 6 /
-  body at column 8.
+  block defaults to a one-line fold row using the process-detail hierarchy:
+  `  ▸ ◌ Thinking…` while streaming and `  ▸ ◌ Thinking` when complete (fold arrow
+  column 2, circle column 4, label column 6). Clicking the row toggles that individual
+  thinking block; stable per-block keys preserve state when `Thinking…` transitions to
+  `Thinking`. Expanded thinking body lines are plain 8-space-indented text with **no
+  vertical bar** (`        content...`). While the phase fold is collapsed or the live
+  thinking row is not visible, keep phase-level `◌ Thinking…`; suppress the duplicate
+  when the live row is visible. `Ctrl+O`/phase toggle does not auto-expand thinking.
+- **Process/tool indentation and expanded command/MCP blocks**: outer phase summary,
+  thinking summary and command/MCP fold rows share fold arrow column 2, status/category
+  icon column 4 and name/label column 6. Nested fold summaries are `  ▸ ✓ bash(...)` /
+  `  ▸ ↳ bash(...) result`; collapsed summaries preview truncated command/args + output
+  line count. **When expanded, the command/MCP summary row disappears**, showing only
+  `    ⌘ bash(...)` / `    ◎ mcp(...)`, `    ↳ bash result:`, and plain 8-space-indented
+  output lines with **no vertical bar**. Clicking the expanded call or result header
+  collapses the block again. Generic non-command tool calls/results use the same
+  icon-column-4/name-column-6 headers and 8-space output body. No thinking/tool output
+  body uses a `│` UI bar.
+- **Clean text copy for thinking/output**: selection copy strips UI decoration prefixes
+  from thinking and tool output rows (indent/bar/prefix tracked per rendered line via
+  `copy_prefix_width`), preserving the content's own internal indentation; copied text
+  must be plain content, not UI scaffolding. Other selections keep normal extracted
+  text.
 - **Expanded tool/command/MCP calls and results wrap** to terminal display width
   (no truncation with `…`); keep indent/prefix alignment on continuation rows and handle
   CJK display width correctly. Only collapsed summaries/previews may compact content.

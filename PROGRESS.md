@@ -532,3 +532,16 @@ Manual/PTY smoke tests performed:
   stable-key expansion, blank spacing and timeline order; PTY smoke with delayed
   streaming verified live `Thinking…` folded, completion transition to `Thinking`, and
   click-to-expand showing the thought body.
+
+- TUI process details layout/copy refinement: outer fold arrows and thinking summaries
+  use the process-detail columns (fold arrow 2, icon 4, name/label 6); thinking summary
+  is `  ▸ ◌ Thinking…`/`  ▸ ◌ Thinking`. Expanded thinking and tool/command/MCP output
+  bodies are now plain 8-space-indented text with no `│` UI bar. Expanded command/MCP
+  folds omit the redundant summary row and show `    ⌘ bash(...)` / `    ◎ mcp(...)`,
+  `    ↳ bash result:`, and output directly (click call/result header to collapse);
+  collapsed rows keep the truncated preview and output line count. Mouse selection copy
+  now records per-rendered-line `copy_prefix_width` and strips UI indentation/bar/prefix
+  for thinking and output rows while preserving content indentation. Added unit tests
+  for expanded summary hiding and clean copy extraction; PTY smoke verified layout and
+  OSC52 copy producing exactly `THINK_LINE_1\nTHINK_LINE_2` and
+  `OUT_LINE_1\nOUT_LINE_2` without UI prefixes.

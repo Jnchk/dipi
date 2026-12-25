@@ -273,6 +273,12 @@ TUI crate was available in the offline crate cache). It provides:
 - Thinking blocks inside an expanded phase are individually folded by default:
   `    ▸   ◌ Thinking…` while streaming, `    ▸   ◌ Thinking` when complete, click to
   toggle; expanded bodies use the nested output block indentation (`            │ ...`).
+- Thinking blocks inside an expanded phase fold individually: `  ▸ ◌ Thinking…`
+  (streaming) / `  ▸ ◌ Thinking` (complete), click to toggle; expanded bodies use plain
+  8-space indentation without vertical bars. Expanded command/MCP blocks hide their
+  summary row and show `⌘` call / `↳` result headers directly with plain 8-space output;
+  thinking and command-output mouse copy strips UI prefixes while preserving content
+  indentation.
 - Expanded details follow chronological timeline order (thinking/tool calls/results);
   expanded output blocks are indented under their tool call, wrapped with a `│` bar
   aligned in the output column, and long tool/MCP results wrap instead of truncating
