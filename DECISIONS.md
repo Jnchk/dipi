@@ -342,3 +342,11 @@
   displaying `✎ 0 files modified` after an earlier phase actually modified files; the
   only zero fallback is an in-flight file tool call with no other statistics, which
   shows `0 files modified` until its result resolves the count.
+
+- TLS/static builds use `rustls + ring` via reqwest's `rustls-no-provider` feature
+  rather than `native-tls`/OpenSSL, following `mcp-gateway`: `dipi-ai` installs the
+  process-wide ring `CryptoProvider` once (`install_crypto_provider()`) before any
+  reqwest client is created (model streaming, MCP HTTP transport, CLI startup).
+  Linux production binaries are built for `x86_64-unknown-linux-musl` with release
+  `lto = "thin"`, `codegen-units = 1`, and symbol stripping, yielding a fully static
+  `static-pie` binary that does not depend on system OpenSSL/libc.

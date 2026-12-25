@@ -368,5 +368,14 @@
 
 - 原因：修改文件后的后续 assistant 阶段（例如仅包含 thinking 的最终回复）之前仍会输出 `✎ 0 files modified · …`，看起来像修改文件统计永远为 0。
 - 修复：阶段摘要只显示计数大于 0 的类别（保持 files modified → commands → MCP → other tools → thinking blocks 的固定顺序），`∑ tokens` 始终最后；只有尚未完成的文件工具调用且没有其它活动时才保留 `0 files modified` 占位。
-- 写入/编辑完成的阶段继续显示真实 `✎ 1 file modified` 等；后续 thinking-only 阶段不再出现误导性的 0。
 - 单元测试与文档同步更新；release 已部署。
+
+---
+
+## 构建（静态 musl + rustls/ring，无 OpenSSL 依赖）
+
+- 参考 `~/workspace/mcp-gateway` 的做法，将 `reqwest` 从 `native-tls` 切换为 `rustls-no-provider`，并直接依赖 `rustls 0.23`（只启用 `ring`、`std`、`tls12`、`logging`）。
+- `dipi-ai` 提供 `install_crypto_provider()`，通过 `Once` 安装进程级 `ring` crypto provider；在模型流式请求、MCP HTTP transport 创建客户端前以及 `dipi` 主函数启动时调用。
+- release profile 增加 `lto = "thin"`、`codegen-units = 1`、`strip = "symbols"`。
+- `cargo build --release --target x86_64-unknown-linux-musl` 产出 `target/x86_64-unknown-linux-musl/release/dipi`：约 9.9 MB、`static-pie linked`、stripped，`ldd` 显示 `statically linked`，运行 `--version` 正常。
+- 已部署到 `~/.me/bin/dipi`，并通过 `systemctl --user enable --now dipi-serve.service` 在默认 UDS `/run/user/1000/dipi/serve.sock` 启动。

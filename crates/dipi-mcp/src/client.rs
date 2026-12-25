@@ -161,6 +161,7 @@ impl McpClient {
                 (Transport::Stdio(stdio), LATEST_PROTOCOL_VERSION.to_string())
             }
             ResolvedTransport::Http { url, headers } => {
+                dipi_ai::install_crypto_provider();
                 let client = reqwest::Client::builder().build().map_err(|e| {
                     RpcFailure::Transport(format!("Failed to create HTTP client: {e}"))
                 })?;

@@ -390,8 +390,13 @@ changes in this repository unless the user explicitly overrides them.
   (columns, prefixes, labels) match the implementation. Keep `PARITY.md` and `TODO.md`
   updated when scope/parity changes. A task is not done until docs, tests, release
   deployment, and commit are all complete.
-- Deploy release builds to `~/.me/bin/dipi` (`install -m 755 target/release/dipi
-  ~/.me/bin/dipi`) and verify with `~/.me/bin/dipi --version`; never deploy debug builds
-  or a GUI binary (desktop GUI removed).
+- Deploy release builds to `~/.me/bin/dipi` and verify with `~/.me/bin/dipi --version`;
+  never deploy debug builds or a GUI binary (desktop GUI removed). Linux production
+  binaries use the static musl target (`cargo build --release --target
+  x86_64-unknown-linux-musl`, binary at
+  `target/x86_64-unknown-linux-musl/release/dipi`); TLS is `rustls + ring` through
+  `reqwest`'s `rustls-no-provider` feature with
+  `dipi_ai::install_crypto_provider()` called before creating HTTP clients — do not
+  reintroduce `native-tls`/OpenSSL.
 - Completion reports must list repo-relative modified files, explain the current
   behavior/principle, and state relevant dependencies + deployment status.

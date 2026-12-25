@@ -7,8 +7,8 @@ local reference repository (`../pi`) and its docs/tests.
 
 ## Build
 
-Requirements: stable Rust (edition 2024; tested with Rust 1.100), Cargo, OpenSSL
-development libraries for `reqwest` native TLS in this environment.
+Requirements: stable Rust (edition 2024; tested with Rust 1.100) and Cargo.
+TLS uses `rustls + ring` (no OpenSSL dependency).
 
 ```sh
 cargo build --release
@@ -17,9 +17,20 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets
 ```
 
-The release binary is `target/release/dipi`. In this restricted environment the
-lockfile resolves against crates already cached locally; `--offline` is optional
-once `Cargo.lock` is present.
+The release binary is `target/release/dipi`.
+
+For a fully static Linux release binary (`static-pie`, no system OpenSSL/libc
+dependency), install the musl target and compiler and build:
+
+```sh
+rustup target add x86_64-unknown-linux-musl
+sudo apt-get install -y musl-tools
+cargo build --release --target x86_64-unknown-linux-musl
+# static binary: target/x86_64-unknown-linux-musl/release/dipi
+```
+
+In this restricted environment the lockfile resolves against crates already cached
+locally; `--offline` is optional once `Cargo.lock` is present.
 
 ## Run
 

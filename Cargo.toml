@@ -21,7 +21,8 @@ serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "io-util", "sync", "time", "process", "fs", "signal", "io-std"] }
 futures-util = "0.3"
 bytes = "1"
-reqwest = { version = "0.13.5", default-features = false, features = ["json", "native-tls"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 chrono = { version = "0.4", features = ["serde", "clock"] }
 uuid = { version = "1", features = ["v4", "v7"] }
 base64 = "0.23"
@@ -31,3 +32,8 @@ walkdir = "2"
 libc = "0.2"
 async-trait = "0.1"
 tracing = "0.1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

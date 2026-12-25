@@ -72,6 +72,7 @@ impl EventSink {
 /// Dispatch a streaming request by `model.api`. Provider errors are normalized into an
 /// `AssistantMessage` with `stopReason: error` / `aborted` so callers share one contract.
 pub async fn stream_model(req: StreamRequest, sink: EventSink) -> AssistantMessage {
+    crate::install_crypto_provider();
     let api = req.model.api.clone();
     let requested_thinking = req.thinking_level;
     let result = match api.as_str() {

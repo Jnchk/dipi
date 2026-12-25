@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 fn main() {
+    dipi_ai::install_crypto_provider();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

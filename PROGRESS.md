@@ -758,6 +758,17 @@ Manual/PTY smoke tests performed:
   extraction; PTY smoke selects a wrapped two-paragraph thinking block and verifies
   OSC 52 copies exact original text; docs updated.
 
+- Static rustls release build: replaced reqwest `native-tls` (system/vendored
+  OpenSSL) with `rustls-no-provider` + `rustls 0.23` (`ring`, `std`, `tls12`,
+  `logging`), following the sibling `mcp-gateway` setup. `dipi-ai` exposes
+  `install_crypto_provider()` (once via `Once`) and calls it before streaming,
+  HTTP MCP transports, and CLI startup. Added `[profile.release]` `lto = "thin"`,
+  `codegen-units = 1`, `strip = "symbols"`. Built
+  `cargo build --release --target x86_64-unknown-linux-musl`: `dipi` is a 9.9 MB
+  stripped `static-pie` ELF with `ldd` reporting "statically linked"; deployed to
+  `~/.me/bin/dipi` and running as `systemctl --user dipi-serve.service` on the
+  default UDS `/run/user/1000/dipi/serve.sock`.
+
 - Summary zero-count omission: `ProcessStats::summary_text` now includes only
   nonzero categories in fixed order (files modified, commands, MCP requests, other
   tools, thinking blocks) plus `∑ tokens` always last. Phases with only thinking/text
