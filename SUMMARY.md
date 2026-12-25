@@ -361,3 +361,12 @@
 - 源内容中的真实换行和空行段落分隔保持不变；例如长段落 + 空行 + 第二段，复制后就是“整段第一段 + 空行 + 整段第二段”。
 - 通过精确记录 thinking 内容宽度，复制时排除界面 padding，同时不误删软换行边界上的真实空格。
 - 单元测试、PTY OSC 52 复制 smoke 与文档同步更新；release 已部署。
+
+---
+
+## 修复（阶段摘要仍显示 `✎ 0 files modified`）
+
+- 原因：修改文件后的后续 assistant 阶段（例如仅包含 thinking 的最终回复）之前仍会输出 `✎ 0 files modified · …`，看起来像修改文件统计永远为 0。
+- 修复：阶段摘要只显示计数大于 0 的类别（保持 files modified → commands → MCP → other tools → thinking blocks 的固定顺序），`∑ tokens` 始终最后；只有尚未完成的文件工具调用且没有其它活动时才保留 `0 files modified` 占位。
+- 写入/编辑完成的阶段继续显示真实 `✎ 1 file modified` 等；后续 thinking-only 阶段不再出现误导性的 0。
+- 单元测试与文档同步更新；release 已部署。

@@ -202,16 +202,21 @@ changes in this repository unless the user explicitly overrides them.
 - **Phases split on user-facing text**: consecutive process activity since the last
   user-facing output forms one collapsible block; assistant text is displayed **below**
   its fold block. Later process activity starts a new, non-overlapping fold block.
-- **Summary order is fixed left-to-right**:
-  1. modified files (`✎ N file(s) modified`): count unique normalized paths only from
-     successful `write`/`edit` outcomes (`Entry::Tool` status `done` or paired
-     `ToolResult` with `is_error=false`); accept object or JSON-string arguments; trim
-     paths, normalize backslashes, strip leading `./`, collapse duplicate `/`; ignore
-     partial streaming args, `(unknown)`, running/aborted/failed calls, and pending calls
-  2. commands (`⌘ N command(s)`, `bash`/`powershell`)
-  3. MCP requests (`◎ N MCP request(s)`, `mcp__*` and MCP resource tools)
-  4. other tools (`⚙ N other tool(s)`, optional when > 0)
-  5. thinking blocks (`◌ N thinking block(s)`, optional when > 0)
+- **Summary order is fixed left-to-right**; zero-valued categories are omitted from
+  the summary (a thinking-only or later text phase must never emit a spurious
+  `✎ 0 files modified`), except that an in-flight file tool call with no other stats
+  keeps a `0 files modified` placeholder until its result arrives:
+  1. modified files (`✎ N file(s) modified`, shown when > 0): count unique normalized
+     paths only from successful `write`/`edit` outcomes (`Entry::Tool` status `done` or
+     paired `ToolResult` with `is_error=false`); accept object or JSON-string
+     arguments; trim paths, normalize backslashes, strip leading `./`, collapse
+     duplicate `/`; ignore partial streaming args, `(unknown)`, running/aborted/failed
+     calls, and pending calls
+  2. commands (`⌘ N command(s)`, shown when > 0; `bash`/`powershell`)
+  3. MCP requests (`◎ N MCP request(s)`, shown when > 0; `mcp__*` and MCP resource
+     tools)
+  4. other tools (`⚙ N other tool(s)`, shown when > 0)
+  5. thinking blocks (`◌ N thinking block(s)`, shown when > 0)
   6. tokens (`∑ N tokens`) **always last**
 - Use correct English singular/plural labels and compact token formatting (`1.2k`, `1.2M`).
 - **Expanded details must follow the chronological timeline**, not grouped by type:

@@ -757,3 +757,11 @@ Manual/PTY smoke tests performed:
   `trim_end` behavior. Added unit tests for render metadata and mixed join/paragraph
   extraction; PTY smoke selects a wrapped two-paragraph thinking block and verifies
   OSC 52 copies exact original text; docs updated.
+
+- Summary zero-count omission: `ProcessStats::summary_text` now includes only
+  nonzero categories in fixed order (files modified, commands, MCP requests, other
+  tools, thinking blocks) plus `∑ tokens` always last. Phases with only thinking/text
+  after an earlier write/edit phase no longer emit a misleading `✎ 0 files modified`
+  row; an in-flight file tool call with no other stats still shows the 0-file
+  placeholder until its result arrives. Updated affected streaming/restored summaries
+  and added a multi-phase write+thinking regression test; docs synced.

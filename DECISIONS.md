@@ -336,3 +336,9 @@
   source line/paragraph get normal newline separation. Exact `copy_content_ends` values
   let extraction cap at real content width so frame padding is not copied and actual
   trailing spaces at wrap boundaries are preserved.
+
+- Phase summaries omit zero-valued categories (preserving fixed order among present
+  groups, with tokens always last). This prevents a later thinking-only phase from
+  displaying `✎ 0 files modified` after an earlier phase actually modified files; the
+  only zero fallback is an in-flight file tool call with no other statistics, which
+  shows `0 files modified` until its result resolves the count.

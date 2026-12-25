@@ -6030,15 +6030,24 @@ impl ProcessStats {
         }
         let plural = |n: usize| if n == 1 { "" } else { "s" };
         let files = self.modified_files.len();
-        let mut parts = vec![
-            format!("✎ {files} file{} modified", plural(files)),
-            format!("⌘ {} command{}", self.commands, plural(self.commands)),
-            format!(
+        let mut parts = Vec::new();
+        if files > 0 {
+            parts.push(format!("✎ {files} file{} modified", plural(files)));
+        }
+        if self.commands > 0 {
+            parts.push(format!(
+                "⌘ {} command{}",
+                self.commands,
+                plural(self.commands)
+            ));
+        }
+        if self.mcp_requests > 0 {
+            parts.push(format!(
                 "◎ {} MCP request{}",
                 self.mcp_requests,
                 plural(self.mcp_requests)
-            ),
-        ];
+            ));
+        }
         if self.other_tools > 0 {
             parts.push(format!(
                 "⚙ {} other tool{}",
@@ -6052,6 +6061,12 @@ impl ProcessStats {
                 self.thinking_blocks,
                 plural(self.thinking_blocks)
             ));
+        }
+        if parts.is_empty() {
+            // Keep a visible process summary for in-flight file tool calls; once a
+            // phase has any real activity, zero-valued categories stay omitted so
+            // later thinking/text phases never show a spurious modified-files zero.
+            parts.push(format!("✎ {files} file{} modified", plural(files)));
         }
         parts.push(format!("∑ {} tokens", format_tokens(self.tokens)));
         let icon = if expanded { "▾" } else { "▸" };
@@ -8490,7 +8505,8 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains("0 files modified"));
+        assert!(!text.contains("files modified"), "{text}");
+        assert!(text.contains("◌ 1 thinking block"), "{text}");
         assert!(!text.lines().any(|l| l.trim() == "…"));
         assert!(text.contains(&format!("{}Thinking", activity_status_marker("◌"))));
         let expanded = build_transcript(&entries, 100, true, &HashMap::new(), false);
@@ -9604,7 +9620,7 @@ mod tests {
             .map(|line| line.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains("0 files modified"), "{text}");
+        assert!(!text.contains("files modified"), "{text}");
         assert!(text.contains("⌘ 1 command"), "{text}");
         assert!(text.contains("Calling command"), "{text}");
 
@@ -9643,7 +9659,7 @@ mod tests {
             .map(|line| line.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains("0 files modified"), "{text}");
+        assert!(!text.contains("files modified"), "{text}");
         assert!(text.contains("Executing command"), "{text}");
     }
 
@@ -10011,6 +10027,55 @@ mod tests {
             (1, metrics.sidebar_w)
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn later_thinking_phase_does_not_emit_spurious_zero_modified_summary() {
+        let entries = vec![
+            Entry::User {
+                text: "write".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![
+                    ContentBlock::text("writing"),
+                    ContentBlock::tool_call("c1", "write", json!({"path": "a.txt"})),
+                ],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 4,
+            },
+            Entry::Tool {
+                id: "c1".into(),
+                name: "write".into(),
+                args: json!({"path": "a.txt"}),
+                status: "done".into(),
+                output: "ok".into(),
+                duration_ms: Some(1),
+            },
+            Entry::Assistant {
+                blocks: vec![
+                    ContentBlock::thinking("finish thought"),
+                    ContentBlock::text("final answer"),
+                ],
+                stop_reason: StopReason::Stop,
+                error_message: None,
+                streaming: false,
+                tokens: 3,
+            },
+        ];
+        let built = build_transcript(&entries, 120, false, &HashMap::new(), false);
+        let text: String = built
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("✎ 1 file modified"), "{text}");
+        assert!(!text.contains("0 files modified"), "{text}");
+        assert!(text.contains("◌ 1 thinking block"), "{text}");
+        assert!(text.contains("final answer"), "{text}");
     }
 
     #[test]

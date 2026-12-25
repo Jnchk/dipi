@@ -304,7 +304,10 @@ TUI crate was available in the offline crate cache). It provides:
   and assistant text displayed below its fold block. `✎ N file(s) modified` counts
   unique normalized paths from successful `write`/`edit` tool results (live
   `Entry::Tool` done or paired non-error `ToolResult`), ignoring partial streaming
-  arguments and failed/cancelled edits
+  arguments and failed/cancelled edits. Zero-valued categories are omitted from the
+  summary (so a later thinking-only phase does not show a spurious `0 files modified`),
+  except that an in-flight file tool call with no other statistics keeps the
+  `0 files modified` placeholder until its result arrives; `∑ tokens` is always shown
 - Transcript user prompts render with a `>>> ` prefix inside a full-width light orange
   background box; main text aligns at column 4 (prompt `>>>` and assistant `●` markers
   at column 0). Activity status lines indent their icon to column 2 and place exactly
