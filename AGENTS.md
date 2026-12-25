@@ -161,13 +161,16 @@ changes in this repository unless the user explicitly overrides them.
   fold arrow at column 2, `✎` category icon at column 4 and summary text from column 6.
   Child thinking/command/MCP fold rows are `    ▸ ✓ bash(...)` / `    ▸ ↳ bash(...)
   result` (arrow column 4, status/category icon column 6, name/label column 8).
-  Collapsed summaries preview truncated command/args + output line count. **When
-  expanded, the command/MCP summary row disappears**, showing only `      ⌘ bash(...)` /
-  `      ◎ mcp(...)`, `      ↳ bash result:`, and plain 10-space-indented output lines
-  with **no vertical bar**. Clicking an expanded call or result header collapses the
-  block again. Generic non-command tool calls/results use the same icon-column-6 /
-  name-column-8 headers and 10-space output body. No thinking/tool output body uses a
-  `│` UI bar.
+  Collapsed summaries preview truncated command/args + output line count. Streaming tool
+  calls (`generating`) are folded by default just like running/done blocks and use the
+  same stable key across `generating → running → done` transitions. **When expanded, keep
+  a compact header without args/output-count note**: `    ▾ ✓ bash [done (82ms)]`,
+  `    ▾ ⌘ bash [running]`, `    ▾ ⌘ bash [generating]` (historical results:
+  `    ▾ ↳ bash [done]` / `[error]`), followed by `      ⌘ bash(...)` / `      ◎ mcp(...)`,
+  `      ↳ bash result:`, and plain 10-space-indented output lines with **no vertical
+  bar**. Clicking the header/call/result line collapses the block again. Generic
+  non-command tool calls/results use the same icon-column-6 / name-column-8 headers and
+  10-space output body. No thinking/tool output body uses a `│` UI bar.
 - **Clean text copy for thinking/output**: selection copy strips UI decoration prefixes
   from thinking and tool output rows (indent/bar/prefix tracked per rendered line via
   `copy_prefix_width`), preserving the content's own internal indentation; copied text

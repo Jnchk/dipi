@@ -558,3 +558,14 @@ Manual/PTY smoke tests performed:
   and `AGENTS.md`: every change must update affected docs (`README.md`, `PROGRESS.md`,
   `SUMMARY.md`, `DECISIONS.md`, `AGENTS.md`) in the same commit, remove stale/duplicate
   sections, and verify examples match implemented behavior.
+
+- Command/MCP generation/running/done states unified: streaming synthetic tool calls
+  for bash/powershell/MCP are now folded by default as
+  `    ▸ ⌘ bash({partial args}) [generating]` instead of rendering an unfolded synthetic
+  call; they share a stable hash fold key with the subsequent running/done `Entry::Tool`
+  so click-expanded state survives transitions. Expanded command/MCP blocks now keep a
+  compact header row instead of dropping it: `    ▾ ✓ bash [done (82ms)]`,
+  `    ▾ ⌘ bash [running]`, `    ▾ ⌘ bash [generating]`, followed by call/result headers
+  and plain 10-space output; clicking header/call/result toggles collapse. Added unit
+  test covering generating folded-by-default, stable key across generating→running→done,
+  expanded headers and collapsed preview; PTY layout/copy smoke re-run.

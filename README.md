@@ -268,16 +268,19 @@ TUI crate was available in the offline crate cache). It provides:
 - Process detail indentation: outer phase fold summary has arrow at column 2 and
   category icon `✎` at column 4 (summary text from 6). Child thinking/command/MCP fold
   rows indent one step deeper: `    ▸ ◌ Thinking…` / `    ▸ ◌ Thinking` and
-  `    ▸ ✓ bash(...)` / `    ▸ ↳ bash(...) result` (arrow 4, icon 6, name/label 8).
-  Expanded call/result headers align with the child icon: `      ⌘ bash(...)`,
-  `      ◎ mcp(...)`, `      ↳ bash result:` (icon 6, name 8). Thinking and command/MCP
-  output bodies are plain 10-space-indented text with **no vertical bar**.
-- Thinking blocks inside an expanded phase fold individually and stay collapsed by
-  default; click the row to toggle. Expanded command/MCP blocks hide their collapsed
-  summary row and show call/result headers + output directly; clicking a call/result
-  header collapses them again. Collapsed command/MCP summaries keep a truncated
-  args/result preview and output line count. Mouse selection copy strips UI prefixes
-  from thinking/output rows while preserving content indentation (OSC 52).
+  `    ▸ ✓ bash(...) [done (82ms)]` (arrow 4, icon 6, name/label 8). Expanded call/result
+  headers align with the child icon: `      ⌘ bash(...)`, `      ◎ mcp(...)`,
+  `      ↳ bash result:` (icon 6, name 8). Thinking and command/MCP output bodies are
+  plain 10-space-indented text with **no vertical bar**.
+- Command/MCP calls are folded during generation too: streaming tool calls show
+  `    ▸ ⌘ bash({partial args}) [generating]` by default (not auto-expanded) and share
+  a stable fold key with the same call's running/done block. Expanded command/MCP
+  blocks retain a compact header without args/output count — `    ▾ ✓ bash [done
+  (82ms)]`, `    ▾ ⌘ bash [running]`, `    ▾ ⌘ bash [generating]` — followed by call /
+  result headers and output; clicking the header (or call/result header) collapses it.
+  Historical result headers show `    ▾ ↳ bash [done]` / `[error]`. Collapsed summaries
+  keep truncated args/result previews and output line count. Mouse selection copy strips
+  UI prefixes from thinking/output rows while preserving content indentation (OSC 52).
 - Expanded details follow chronological timeline order (thinking/tool calls/results);
   expanded output wraps without truncation and pairs historical parallel calls/results
   by `tool_call_id`.

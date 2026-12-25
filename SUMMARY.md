@@ -181,3 +181,11 @@
 
 - `../AGENTS.md` 作为 `pi-work` 工作目录的统一规则文件（自动加载）；`dipi/AGENTS.md` 保存 dipi 仓库专用约束，两者规则变更时同步维护。
 - 每次修改必须同步更新对应文档并纳入同一提交：`README.md`、`PROGRESS.md`、`SUMMARY.md`、`DECISIONS.md`、`AGENTS.md`；检查文档示例中的列位置/前缀/标签与代码一致，禁止残留过期或重复段落。
+
+---
+
+## 追加改进（generating 状态与展开保留命令头）
+
+- 流式生成中的 bash/MCP 调用默认折叠为 `    ▸ ⌘ bash({args}) [generating]`，不再自动展开；与后续 running/done 块共享稳定 fold key，展开状态可跨状态保持。
+- 展开命令折叠块后保留紧凑头部：`    ▾ ✓ bash [done (82ms)]` / `    ▾ ⌘ bash [running]` / `    ▾ ⌘ bash [generating]`，下面再显示 `⌘` 调用、`↳` 结果标题和输出；点击头部可折叠。
+- 单元测试与 PTY 布局/复制 smoke 通过；release 已部署。

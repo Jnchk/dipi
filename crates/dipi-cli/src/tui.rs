@@ -5378,6 +5378,21 @@ fn tool_category_icon(name: &str) -> &'static str {
     }
 }
 
+/// Stable fold key shared by a streaming generating tool call and its later
+/// running/done tool entry/result so expand/collapse state survives transitions.
+fn tool_fold_key(id: &str, name: &str) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    if id.is_empty() {
+        "synthetic".hash(&mut hasher);
+        name.hash(&mut hasher);
+    } else {
+        id.hash(&mut hasher);
+    }
+    let key = hasher.finish() as usize;
+    if key == 0 { 1 } else { key }
+}
+
 fn compact_args(args: &Value, max_chars: usize) -> String {
     let raw = args.to_string().replace('\n', " ");
     truncate_chars(&raw, max_chars)
@@ -5500,7 +5515,35 @@ fn render_phase_details(
                     continue;
                 }
                 ensure_blank(out);
-                render_synthetic_tool_call(name, args, width, out);
+                if is_command_or_mcp_name(name) {
+                    let key = tool_fold_key(id, name);
+                    let expanded = tool_overrides.get(&key).copied().unwrap_or(false);
+                    let icon = tool_category_icon(name);
+                    let args_preview = compact_args(args, 72);
+                    let summary = if expanded {
+                        format!("{icon} {name} [generating]")
+                    } else {
+                        format!("{icon} {name}({args_preview}) [generating]")
+                    };
+                    push_tool_fold_summary(out, tool_fold_lines, key, expanded, &summary, width);
+                    if expanded {
+                        let call_text = format!("{name}({})", args.to_string().replace('\n', " "));
+                        let call_start = out.len();
+                        push_wrapped_prefixed(
+                            out,
+                            &call_text,
+                            &format!("{NESTED_CONTENT_INDENT}{icon} "),
+                            NESTED_CALL_CONTINUATION,
+                            width,
+                            YELLOW,
+                        );
+                        for line_idx in call_start..out.len() {
+                            tool_fold_lines.insert(line_idx, key);
+                        }
+                    }
+                } else {
+                    render_synthetic_tool_call(name, args, width, out);
+                }
                 ensure_blank(out);
             }
             PhaseItem::ToolEntry(idx) => {
@@ -5510,6 +5553,7 @@ fn render_phase_details(
                 ensure_blank(out);
                 match entry {
                     Entry::Tool {
+                        id,
                         name,
                         args,
                         status,
@@ -5517,7 +5561,8 @@ fn render_phase_details(
                         duration_ms,
                         ..
                     } if is_command_or_mcp_name(name) => {
-                        let expanded = tool_overrides.get(idx).copied().unwrap_or(false);
+                        let key = tool_fold_key(id, name);
+                        let expanded = tool_overrides.get(&key).copied().unwrap_or(false);
                         let (icon, color) = match status.as_str() {
                             "done" => ("✓", GREEN),
                             "error" => ("✗", RED),
@@ -5533,32 +5578,31 @@ fn render_phase_details(
                                 if out_lines == 1 { "" } else { "s" }
                             )
                         };
-                        let summary = format!(
-                            "{icon} {name}({}) [{status}{dur}]{out_note}",
-                            compact_args(args, 72)
-                        );
-                        let key = *idx;
-                        if !expanded {
-                            push_tool_fold_summary(
-                                out,
-                                tool_fold_lines,
-                                key,
-                                false,
-                                &summary,
-                                width,
-                            );
+                        let summary = if expanded {
+                            format!("{icon} {name} [{status}{dur}]")
                         } else {
-                            // Expanded: omit summary; clicking the call line collapses.
-                            let call_text = format!(
-                                "{name}({}) [{status}{dur}]",
-                                args.to_string().replace('\n', " ")
-                            );
-                            let icon = tool_category_icon(name);
+                            format!(
+                                "{icon} {name}({}) [{status}{dur}]{out_note}",
+                                compact_args(args, 72)
+                            )
+                        };
+                        push_tool_fold_summary(
+                            out,
+                            tool_fold_lines,
+                            key,
+                            expanded,
+                            &summary,
+                            width,
+                        );
+                        if expanded {
+                            let call_text =
+                                format!("{name}({})", args.to_string().replace('\n', " "));
+                            let call_icon = tool_category_icon(name);
                             let call_start = out.len();
                             push_wrapped_prefixed(
                                 out,
                                 &call_text,
-                                &format!("{NESTED_CONTENT_INDENT}{icon} "),
+                                &format!("{NESTED_CONTENT_INDENT}{call_icon} "),
                                 NESTED_CALL_CONTINUATION,
                                 width,
                                 color,
@@ -5598,7 +5642,8 @@ fn render_phase_details(
                             .map(|(_, call_name, _)| call_name.as_str())
                             .unwrap_or(name.as_str());
                         if is_command_or_mcp_name(display_name) {
-                            let expanded = tool_overrides.get(idx).copied().unwrap_or(false);
+                            let key = tool_fold_key(tool_call_id, display_name);
+                            let expanded = tool_overrides.get(&key).copied().unwrap_or(false);
                             let (icon, color) = if *is_error {
                                 ("✗", RED)
                             } else {
@@ -5617,20 +5662,23 @@ fn render_phase_details(
                                     if out_lines == 1 { "" } else { "s" }
                                 )
                             };
-                            let summary = format!(
-                                "{icon} {display_name}{args_part} result{err_note}{out_note}"
-                            );
-                            let key = *idx;
-                            if !expanded {
-                                push_tool_fold_summary(
-                                    out,
-                                    tool_fold_lines,
-                                    key,
-                                    false,
-                                    &summary,
-                                    width,
-                                );
+                            let summary = if expanded {
+                                let status = if *is_error { "error" } else { "done" };
+                                format!("{icon} {display_name} [{status}]")
                             } else {
+                                format!(
+                                    "{icon} {display_name}{args_part} result{err_note}{out_note}"
+                                )
+                            };
+                            push_tool_fold_summary(
+                                out,
+                                tool_fold_lines,
+                                key,
+                                expanded,
+                                &summary,
+                                width,
+                            );
+                            if expanded {
                                 if let Some((_, call_name, call_args)) = paired {
                                     let call_text = format!(
                                         "{call_name}({}) [called]",
@@ -8870,6 +8918,173 @@ mod tests {
         assert_eq!(
             extract_selected_text_with_prefixes(&frame, &inner, &prefixes),
             "irst line"
+        );
+    }
+
+    #[test]
+    fn command_block_has_generating_running_done_headers_and_keeps_expanded_header() {
+        let generating_entries = vec![
+            Entry::User {
+                text: "run".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::tool_call(
+                    "g1",
+                    "bash",
+                    json!({"command": "echo hi"}),
+                )],
+                stop_reason: StopReason::Pending,
+                error_message: None,
+                streaming: true,
+                tokens: 0,
+            },
+        ];
+        let built = build_transcript(&generating_entries, 120, true, &HashMap::new(), false);
+        let text: String = built
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text.contains("    ▸ ⌘ bash({\"command\":\"echo hi\"}) [generating]"),
+            "{text}"
+        );
+        assert!(
+            !text
+                .lines()
+                .any(|l| l.starts_with(&format!("{NESTED_CONTENT_INDENT}⌘ bash("))),
+            "generating call must not auto-expand: {text}"
+        );
+        let key = *built
+            .tool_fold_lines
+            .values()
+            .next()
+            .expect("generating fold key");
+        let mut overrides = HashMap::new();
+        overrides.insert(key, true);
+        let expanded = build_transcript_with_tool_overrides(
+            &generating_entries,
+            120,
+            true,
+            &HashMap::new(),
+            &overrides,
+            &HashMap::new(),
+            false,
+        );
+        let expanded_text: String = expanded
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            expanded_text.contains("    ▾ ⌘ bash [generating]"),
+            "{expanded_text}"
+        );
+        assert!(
+            expanded_text
+                .lines()
+                .any(|l| l.starts_with("      ⌘ bash({\"command\":\"echo hi\"})")),
+            "{expanded_text}"
+        );
+
+        let with_tool = |status: &str, duration_ms: Option<u64>, output: &str| {
+            vec![
+                Entry::User {
+                    text: "run".into(),
+                    image_count: 0,
+                },
+                Entry::Assistant {
+                    blocks: vec![ContentBlock::tool_call(
+                        "g1",
+                        "bash",
+                        json!({"command": "echo hi"}),
+                    )],
+                    stop_reason: StopReason::ToolUse,
+                    error_message: None,
+                    streaming: false,
+                    tokens: 5,
+                },
+                Entry::Tool {
+                    id: "g1".into(),
+                    name: "bash".into(),
+                    args: json!({"command": "echo hi"}),
+                    status: status.into(),
+                    output: output.into(),
+                    duration_ms,
+                },
+            ]
+        };
+        let running_entries = with_tool("running", None, "");
+        let running = build_transcript_with_tool_overrides(
+            &running_entries,
+            120,
+            true,
+            &HashMap::new(),
+            &overrides,
+            &HashMap::new(),
+            false,
+        );
+        let running_text: String = running
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            running_text.contains("    ▾ ⌘ bash [running]"),
+            "{running_text}"
+        );
+        assert_eq!(
+            running
+                .tool_fold_lines
+                .values()
+                .next()
+                .copied()
+                .expect("running key"),
+            key,
+            "generating/running keys should match"
+        );
+
+        let done_entries = with_tool("done", Some(82), "hi");
+        let done = build_transcript_with_tool_overrides(
+            &done_entries,
+            120,
+            true,
+            &HashMap::new(),
+            &overrides,
+            &HashMap::new(),
+            false,
+        );
+        let done_text: String = done
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            done_text.contains("    ▾ ✓ bash [done (82ms)]"),
+            "{done_text}"
+        );
+        assert!(done_text.contains("      ↳ bash result:"), "{done_text}");
+        assert!(
+            done_text.contains(&format!("{OUTPUT_PREFIX}hi")),
+            "{done_text}"
+        );
+
+        let collapsed = build_transcript(&done_entries, 120, true, &HashMap::new(), false);
+        let collapsed_text: String = collapsed
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            collapsed_text
+                .contains("    ▸ ✓ bash({\"command\":\"echo hi\"}) [done (82ms)] · 1 line output"),
+            "{collapsed_text}"
         );
     }
 }
