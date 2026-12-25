@@ -11,7 +11,9 @@ use std::collections::HashMap;
 use std::io::IsTerminal;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
 use tokio::sync::mpsc;
@@ -108,22 +110,32 @@ fn response_error(id: Option<Value>, command: &str, error: impl Into<String>) ->
 
 struct EventBroadcaster {
     subscribers: Mutex<Vec<mpsc::UnboundedSender<Value>>>,
+    last_active: Mutex<Instant>,
 }
 
 impl Default for EventBroadcaster {
     fn default() -> Self {
         Self {
             subscribers: Mutex::new(Vec::new()),
+            last_active: Mutex::new(Instant::now()),
         }
     }
 }
 
 impl EventBroadcaster {
+    fn touch(&self) {
+        if let Ok(mut last) = self.last_active.lock() {
+            *last = Instant::now();
+        }
+    }
+
     fn subscribe(&self, tx: mpsc::UnboundedSender<Value>) {
         let mut subs = self.subscribers.lock().unwrap();
         if !subs.iter().any(|existing| existing.same_channel(&tx)) {
             subs.push(tx);
         }
+        drop(subs);
+        self.touch();
     }
 
     fn unsubscribe(&self, tx: &mpsc::UnboundedSender<Value>) {
@@ -131,15 +143,52 @@ impl EventBroadcaster {
             .lock()
             .unwrap()
             .retain(|existing| !existing.same_channel(tx));
+        self.touch();
+    }
+
+    fn active_subscriber_count(&self) -> usize {
+        let mut subs = self.subscribers.lock().unwrap();
+        subs.retain(|tx| !tx.is_closed());
+        subs.len()
+    }
+
+    fn is_idle_for(&self, ttl: Duration) -> bool {
+        if self.active_subscriber_count() > 0 {
+            return false;
+        }
+        self.last_active
+            .lock()
+            .map(|last| last.elapsed() >= ttl)
+            .unwrap_or(false)
     }
 
     fn emit(&self, event: SessionEvent) {
+        let trim_after = matches!(
+            event,
+            SessionEvent::AgentSettled { .. } | SessionEvent::CompactionEnd { .. }
+        );
         let event_value = serde_json::to_value(&event).unwrap_or(Value::Null);
         let frame = json!({"type": "event", "event": event_value});
-        let mut subs = self.subscribers.lock().unwrap();
-        subs.retain(|tx| tx.send(frame.clone()).is_ok());
+        {
+            let mut subs = self.subscribers.lock().unwrap();
+            subs.retain(|tx| tx.send(frame.clone()).is_ok());
+        }
+        self.touch();
+        if trim_after {
+            release_free_memory();
+        }
     }
 }
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn release_free_memory() {
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn release_free_memory() {}
 
 struct SessionEntry {
     session: Arc<AgentSession>,
@@ -448,12 +497,44 @@ impl SessionHub {
         }
         out
     }
+
+    /// Drop idle live sessions that no client is attached to and that are not
+    /// streaming/compacting. Sessions are persisted on disk, so a later switch
+    /// simply reloads them; keeping every session ever opened in memory caused
+    /// steady RSS growth in long-lived serve processes.
+    fn prune_inactive(&self, ttl: Duration) -> usize {
+        let snapshot = self.entries.lock().unwrap().clone();
+        let mut keep = Vec::with_capacity(snapshot.len());
+        let mut removed = 0usize;
+        for entry in snapshot {
+            let busy =
+                entry.session.is_streaming() || entry.session.is_compacting.load(Ordering::SeqCst);
+            if busy || !entry.broadcaster.is_idle_for(ttl) {
+                keep.push(entry);
+            } else {
+                removed += 1;
+            }
+        }
+        if removed > 0 {
+            *self.entries.lock().unwrap() = keep;
+            release_free_memory();
+        }
+        removed
+    }
 }
 
 struct ConnHandler {
     hub: Arc<SessionHub>,
     out_tx: mpsc::UnboundedSender<Value>,
     entry: Option<Arc<SessionEntry>>,
+}
+
+impl Drop for ConnHandler {
+    fn drop(&mut self) {
+        if let Some(entry) = self.entry.take() {
+            entry.broadcaster.unsubscribe(&self.out_tx);
+        }
+    }
 }
 
 impl ConnHandler {
@@ -1199,6 +1280,22 @@ async fn handle_http_connection(mut stream: TcpStream, hub: Arc<SessionHub>, tok
     }
 }
 
+fn idle_session_ttl() -> Duration {
+    let secs = std::env::var("DIPI_IDLE_SESSION_TTL_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(120);
+    Duration::from_secs(secs.max(1))
+}
+
+fn prune_interval() -> Duration {
+    let ms = std::env::var("DIPI_PRUNE_INTERVAL_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(30_000);
+    Duration::from_millis(ms.max(50))
+}
+
 pub async fn run_serve(args: &[String]) -> i32 {
     let opts = match parse_serve_options(args) {
         Ok(opts) => opts,
@@ -1287,6 +1384,20 @@ pub async fn run_serve(args: &[String]) -> i32 {
     println!("dipi serve listening on {}", socket.display());
     let _ = std::io::Write::flush(&mut std::io::stdout());
 
+    // Periodically evict idle, unattached sessions and return freed heap memory.
+    let hub_prune = hub.clone();
+    tokio::spawn(async move {
+        let interval = prune_interval();
+        let ttl = idle_session_ttl();
+        loop {
+            tokio::time::sleep(interval).await;
+            let removed = hub_prune.prune_inactive(ttl);
+            if removed > 0 {
+                release_free_memory();
+            }
+        }
+    });
+
     loop {
         match uds_listener.accept().await {
             Ok((stream, _peer)) => {
@@ -1307,12 +1418,23 @@ mod tests {
     #[test]
     fn broadcaster_deduplicates_and_unsubscribes() {
         let broadcaster = EventBroadcaster::default();
-        let (tx, _rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::unbounded_channel();
         broadcaster.subscribe(tx.clone());
         broadcaster.subscribe(tx.clone());
         assert_eq!(broadcaster.subscribers.lock().unwrap().len(), 1);
+        assert_eq!(broadcaster.active_subscriber_count(), 1);
+        assert!(!broadcaster.is_idle_for(Duration::from_millis(1)));
         broadcaster.unsubscribe(&tx);
         assert!(broadcaster.subscribers.lock().unwrap().is_empty());
+        assert_eq!(broadcaster.active_subscriber_count(), 0);
+        // Dropped receivers are cleaned up lazily by active_subscriber_count.
+        let (dead_tx, dead_rx) = mpsc::unbounded_channel();
+        broadcaster.subscribe(dead_tx);
+        drop(dead_rx);
+        assert_eq!(broadcaster.active_subscriber_count(), 0);
+        drop(rx);
+        std::thread::sleep(Duration::from_millis(2));
+        assert!(broadcaster.is_idle_for(Duration::from_millis(1)));
     }
 
     #[test]

@@ -201,6 +201,13 @@ returns a `parse` error response; client stdin EOF triggers orderly shutdown.
 
 ### TUI
 
+`dipi serve` keeps only currently attached/streaming sessions in memory: idle,
+unattached live sessions are evicted after `DIPI_IDLE_SESSION_TTL_SECS` (default 120s,
+sweep interval `DIPI_PRUNE_INTERVAL_MS`, default 30000ms) and reloaded from JSONL on
+demand. Stats/compaction checks estimate context tokens directly from session entries
+without cloning/parsing the whole conversation, JSONL loading streams lines with owned
+conversion, and glibc freed heap pages are trimmed after settle/compaction/prune.
+
 The interactive terminal UI is implemented directly with ANSI/termios (no external
 TUI crate was available in the offline crate cache). It provides:
 

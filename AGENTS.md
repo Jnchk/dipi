@@ -213,6 +213,11 @@ changes in this repository unless the user explicitly overrides them.
 - Shared session events broadcast to all subscribers; attach returns state/messages
   snapshot; shutdown/connection closure must be clean; user-private socket
   permissions (`0700` dir / `0600` socket/token files).
+- Keep long-lived `dipi serve` memory bounded: unsubscribe connections on close, evict
+  idle unattached live sessions (persisted JSONL reloads on demand), avoid cloning full
+  entry/message projections on hot stats/header paths, stream JSONL loading, and trim
+  glibc free heap after settle/compaction/prune. Treat memory scaling with the actively
+  loaded session history as expected.
 
 ## Engineering workflow
 

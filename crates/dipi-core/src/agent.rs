@@ -1,6 +1,6 @@
 use crate::compaction::{
-    CompactionResult, estimate_context_tokens, finalize_compaction, generate_summary,
-    prepare_compaction, should_auto_compact,
+    CompactionResult, finalize_compaction, generate_summary, prepare_compaction,
+    should_auto_compact,
 };
 use crate::config::{AppPaths, Settings};
 use crate::context::{ResourceLoader, SystemPromptInput, build_system_prompt};
@@ -929,13 +929,7 @@ impl AgentSession {
                 let threshold = self
                     .settings
                     .compaction_threshold_percent(&model.provider, &model.id);
-                let messages = self
-                    .session
-                    .lock()
-                    .await
-                    .build_session_context(None)
-                    .messages;
-                let tokens = estimate_context_tokens(&messages);
+                let tokens = self.session.lock().await.estimate_context_tokens_fast();
                 if should_auto_compact(tokens, model.context_window, reserve, threshold) {
                     let _ = self.run_compaction_internal("threshold", None, false).await;
                 }
@@ -1776,8 +1770,7 @@ impl AgentSession {
     pub async fn get_session_stats(&self) -> Value {
         let model = self.model.read().await.clone();
         let session = self.session.lock().await;
-        let context = session.build_session_context(None);
-        let tokens = estimate_context_tokens(&context.messages);
+        let tokens = session.estimate_context_tokens_fast();
         let window = if model.context_window > 0 {
             Some(model.context_window)
         } else {

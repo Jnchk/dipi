@@ -463,3 +463,33 @@ Manual/PTY smoke tests performed:
     prompt background escape, long input wrapping onto consecutive rows, hover hints
     and glyphs, horizontal/sidebar/right-border drag persistence (right width 61 > 32),
     and drag using the expanded ±2 hit zone.
+
+- Serve memory usage investigation and fixes:
+  - Found no unbounded event/subscriber leak, but real growth sources: (1) `SessionHub.entries`
+    retained every idle/unattached session ever opened (each carrying its session JSONL
+    entries, resources, model registry, and MCP manager); (2) frequent
+    `get_session_stats`/auto-compaction checks built full cloned projections
+    (`SessionEntry` clones + `normalize_message_value` + `AgentMessage` parsing) for every
+    message on every refresh; (3) `SessionManager::open` loaded the whole JSONL file string
+    and then cloned every parsed `Value` into entries; (4) dead connection subscribers were
+    only lazily removed on the next event; (5) glibc retained freed high-water heap pages.
+    The live serve also had a 12.6 MB / 1983-message session loaded, which is expected to
+    hold substantial memory while active.
+  - Added idle live-session eviction (`SessionHub::prune_inactive`): sessions with no active
+    subscribers and no streaming/compaction are dropped after `DIPI_IDLE_SESSION_TTL_SECS`
+    (default 120s), swept every `DIPI_PRUNE_INTERVAL_MS` (default 30s); persisted session
+    files reload on later switch. `ConnHandler` now unsubscribes on drop, broadcaster tracks
+    active subscribers/last activity, and pruning/AgentSettled/CompactionEnd call
+    `malloc_trim(0)` on glibc.
+  - Optimized hot paths: reference-based path/context projection (no full `SessionEntry`
+    clones), reference-based entry edits map, conditional message normalization (avoid
+    double clone), streaming JSONL loader + owned entry conversion (no duplicate `Value`
+    tree), and `estimate_context_tokens_fast`/role-based `compute_stats` avoiding full
+    message parsing for header stats and auto-compaction checks. `append_raw` no longer
+    clones all entry IDs into a `HashSet` on every append.
+  - Tests: unit test asserts fast context estimate equals full message projection before and
+    after compaction; broadcaster active-subscriber/idle tests; serve integration test with
+    shortened TTL verifies idle session is pruned while attached session remains. Manual
+    temp-serve test loading the 0.93 MB large-session fixture held stable RSS across 20
+    stats calls and dropped from 24 MB to 13 MB after pruning the detached session
+    (baseline no-session serve 7 MB). Production service was not restarted.

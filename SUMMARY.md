@@ -107,3 +107,14 @@
 - **用户提示词样式**：转录中的用户提示词改为 `>>> ` 前缀，并使用全宽浅橙色背景框（256 色 `48;5;215` 背景 + 深色粗体文字），框上下各增加一行同底色留白，使每段用户提示词清晰分隔各轮聊天。
 - **验证**：新增/更新单元测试（换行/CJK 光标映射、扩展命中区、无限右宽钳制、输入高度持久化、提示词框样式/前缀、鼠标 motion 解析、maxTurns 默认无限）；PTY smoke 实测提示词背景转义、长输入跨行、竖线/横线悬停提示与符号、横线/侧栏/右栏拖动持久化（右栏拉大到 61 列）以及 ±2 命中区拖动。
 - **提交**：`08b38d1` Remove default max turns cap；其余 TUI 改动单独提交。
+
+---
+
+## 追加改进（serve 内存检查与优化）
+
+- **排查结论**：当前 serve 内同时缓存了 3 个 live session，其中 `dipi dev` 为 12.6MB / 1983 条消息的活跃会话；另外发现几处真实内存增长来源：空闲/断开连接的 live session 永不回收；每次 header 刷新/自动压缩检查都会完整克隆并反序列化整段会话；JSONL 加载先读整文件再克隆每行 `Value`；断线订阅者未及时移除；glibc 释放的高水位内存未归还 OS。
+- **优化**：
+  - 空闲且无订阅者、非 streaming/compacting 的 session 自动回收（默认 120s，`DIPI_IDLE_SESSION_TTL_SECS`/`DIPI_PRUNE_INTERVAL_MS` 可调）；连接关闭时显式取消订阅；prune / AgentSettled / CompactionEnd 后调用 `malloc_trim(0)`。
+  - 统计/自动压缩检查改用 `estimate_context_tokens_fast`（直接遍历 entry JSON，不再克隆整段会话为 `AgentMessage`）；`compute_stats` 直接按消息 Value role 统计。
+  - 路径/投影改为引用遍历，避免克隆全部 `SessionEntry`；条件跳过消息规范化二次克隆；JSONL 流式加载 + `from_value_owned` 避免重复 Value 树；append 不再每次克隆全部 entry id。
+- **验证**：快速估算与完整投影 token 估算在压缩前后完全一致；serve 集成测试验证空闲 session 会被回收且当前附着 session 保留；临时 serve 实测加载 0.93MB large-session fixture 后连续 20 次 stats 内存稳定，切换新会话触发回收后 RSS 从 24MB 降到 13MB（无会话基线 7MB）。生产 serve 未重启，新二进制已部署。

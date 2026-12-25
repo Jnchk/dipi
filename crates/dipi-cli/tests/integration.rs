@@ -2305,6 +2305,98 @@ fn auto_compaction_does_not_block_stats_or_freeze_session() {
 }
 
 #[test]
+fn serve_prunes_idle_unattached_sessions() {
+    run_async(async {
+        let env = TestEnv::new("serve_prune_idle");
+        env.write_models("http://127.0.0.1:1", "openai-completions");
+        env.default_settings();
+        let socket_path = env.root.join("serve.sock");
+        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_dipi"))
+            .arg("serve")
+            .arg("--socket")
+            .arg(&socket_path)
+            .arg("--agent-dir")
+            .arg(&env.agent_dir)
+            .current_dir(&env.cwd)
+            .env("HOME", &env.home)
+            .env("DIPI_IDLE_SESSION_TTL_SECS", "1")
+            .env("DIPI_PRUNE_INTERVAL_MS", "50")
+            .env_remove("PI_CODING_AGENT_DIR")
+            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stream = None;
+        for _ in 0..100 {
+            if let Ok(s) = tokio::net::UnixStream::connect(&socket_path).await {
+                stream = Some(s);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        let stream = stream.expect("serve socket did not become ready");
+        let (reader, mut writer) = stream.into_split();
+        let mut reader = BufReader::new(reader);
+        let create = uds_rpc(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({
+                "type": "create_session",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(create["success"], true, "{create}");
+        let first_id = create["data"]["state"]["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let second = uds_rpc(&mut reader, &mut writer, 2, json!({"type": "new_session"})).await;
+        assert_eq!(second["success"], true, "{second}");
+        let second_id = second["data"]["state"]["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(first_id, second_id);
+        // Wait for the idle first session to be pruned; the attached second stays.
+        let mut pruned = false;
+        for _ in 0..40 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let list = uds_rpc(
+                &mut reader,
+                &mut writer,
+                3,
+                json!({"type": "list_live_sessions"}),
+            )
+            .await;
+            let sessions = list["data"]["sessions"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let ids: Vec<&str> = sessions
+                .iter()
+                .filter_map(|s| s["sessionId"].as_str())
+                .collect();
+            assert!(
+                ids.contains(&second_id.as_str()),
+                "attached session pruned: {ids:?}"
+            );
+            if !ids.contains(&first_id.as_str()) {
+                pruned = true;
+                break;
+            }
+        }
+        assert!(pruned, "idle session was not pruned");
+        let _ = child.start_kill();
+        let _ = child.wait().await;
+    });
+}
+
+#[test]
 fn rpc_ask_user_question_popup_flow_and_custom_answer() {
     run_async(async {
         let env = TestEnv::new("ask_user");

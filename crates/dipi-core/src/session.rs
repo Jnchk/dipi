@@ -14,11 +14,11 @@ pub fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
-fn generate_id(existing: &HashSet<String>) -> String {
+fn generate_id(mut exists: impl FnMut(&str) -> bool) -> String {
     for _ in 0..100 {
         let id = Uuid::new_v4().to_string().replace('-', "");
         let short = id[..8].to_string();
-        if !existing.contains(&short) {
+        if !exists(&short) {
             return short;
         }
     }
@@ -199,6 +199,31 @@ impl SessionEntry {
         Value::Object(map)
     }
 
+    pub fn from_value_owned(mut value: Value) -> Option<Self> {
+        let obj = value.as_object_mut()?;
+        let kind = obj.remove("type")?.as_str()?.to_string();
+        if kind == "session" {
+            return None;
+        }
+        let id = obj.remove("id")?.as_str()?.to_string();
+        let parent_id = match obj.remove("parentId") {
+            Some(Value::String(s)) => Some(s),
+            _ => None,
+        };
+        let timestamp = match obj.remove("timestamp") {
+            Some(Value::String(s)) => s,
+            _ => String::new(),
+        };
+        let fields = std::mem::take(obj);
+        Some(Self {
+            kind,
+            id,
+            parent_id,
+            timestamp,
+            fields,
+        })
+    }
+
     pub fn get(&self, key: &str) -> Option<&Value> {
         self.fields.get(key)
     }
@@ -261,16 +286,222 @@ pub fn normalize_message_value(value: &Value) -> Value {
     v
 }
 
+fn message_value_needs_normalization(value: &Value) -> bool {
+    let Some(obj) = value.as_object() else {
+        return true;
+    };
+    let role = obj.get("role").and_then(|v| v.as_str()).unwrap_or("");
+    if role == "system" && obj.get("content").is_none_or(|c| c.is_null()) {
+        return true;
+    }
+    if matches!(role, "user" | "assistant" | "toolResult")
+        && obj.get("content").is_none_or(|c| c.is_null())
+    {
+        return true;
+    }
+    if role == "assistant" {
+        for key in [
+            "usage",
+            "stopReason",
+            "api",
+            "provider",
+            "model",
+            "timestamp",
+        ] {
+            if obj.get(key).is_none() {
+                return true;
+            }
+        }
+    }
+    matches!(role, "user" | "toolResult") && obj.get("timestamp").is_none()
+}
+
 pub fn parse_agent_message_value(value: &Value) -> Option<AgentMessage> {
-    let normalized = normalize_message_value(value);
-    serde_json::from_value::<AgentMessage>(normalized).ok()
+    // Avoid cloning twice for already-normalized session JSONL entries.
+    if message_value_needs_normalization(value) {
+        let normalized = normalize_message_value(value);
+        serde_json::from_value::<AgentMessage>(normalized).ok()
+    } else {
+        serde_json::from_value::<AgentMessage>(value.clone()).ok()
+    }
+}
+
+fn message_value_role(value: &Value) -> Option<&str> {
+    value.get("role").and_then(|v| v.as_str())
+}
+
+fn entry_message_role(entry: &SessionEntry) -> Option<&str> {
+    entry.get("message").and_then(|m| message_value_role(m))
+}
+
+fn usage_total_value(usage: &Value) -> u64 {
+    if let Some(total) = usage.get("totalTokens").and_then(Value::as_u64)
+        && total > 0
+    {
+        return total;
+    }
+    ["input", "output", "cacheRead", "cacheWrite"]
+        .iter()
+        .map(|key| usage.get(*key).and_then(Value::as_u64).unwrap_or(0))
+        .sum()
+}
+
+fn estimate_block_chars_value(block: &Value) -> usize {
+    match block.get("type").and_then(Value::as_str) {
+        Some("text") => block
+            .get("text")
+            .and_then(Value::as_str)
+            .map(|s| s.chars().count())
+            .unwrap_or(0),
+        Some("thinking") => block
+            .get("thinking")
+            .and_then(Value::as_str)
+            .map(|s| s.chars().count())
+            .unwrap_or(0),
+        Some("image") => 4800,
+        Some("toolCall") => {
+            let name_len = block
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::len)
+                .unwrap_or(0);
+            let args_len = block
+                .get("arguments")
+                .and_then(|v| serde_json::to_string(v).ok())
+                .map(|s| s.len())
+                .unwrap_or(0);
+            name_len + args_len
+        }
+        _ => 0,
+    }
+}
+
+fn estimate_content_chars_value(content: &Value) -> usize {
+    match content {
+        Value::String(s) => s.chars().count(),
+        Value::Array(blocks) => blocks.iter().map(estimate_block_chars_value).sum(),
+        _ => 0,
+    }
+}
+
+fn system_text_chars_value(value: &Value) -> usize {
+    match value.get("content") {
+        Some(Value::String(s)) if !s.is_empty() => s.chars().count(),
+        Some(Value::Array(blocks)) => {
+            let parts: Vec<&str> = blocks
+                .iter()
+                .filter_map(|b| b.get("text").and_then(Value::as_str))
+                .collect();
+            parts.join("\n").chars().count()
+        }
+        _ => value
+            .get("sections")
+            .and_then(Value::as_object)
+            .map(|sections| {
+                let mut parts: Vec<&str> = Vec::new();
+                if let Some(preamble) = sections.get("preamble").and_then(Value::as_str) {
+                    parts.push(preamble);
+                }
+                for (name, section) in sections {
+                    if name == "preamble" {
+                        continue;
+                    }
+                    if let Some(text) = section.as_str() {
+                        parts.push(text);
+                    }
+                }
+                parts.join("\n\n").chars().count()
+            })
+            .unwrap_or(0),
+    }
+}
+
+pub(crate) fn estimate_tokens_message_value(value: &Value) -> u64 {
+    match message_value_role(value).unwrap_or("") {
+        "system" => system_text_chars_value(value).div_ceil(4) as u64 + 4,
+        "user" | "assistant" | "custom" => {
+            estimate_content_chars_value(value.get("content").unwrap_or(&Value::Null)).div_ceil(4)
+                as u64
+                + 4
+        }
+        "toolResult" => {
+            let content = value.get("content").and_then(Value::as_array);
+            let chars: usize = content
+                .map(|blocks| {
+                    blocks
+                        .iter()
+                        .map(|block| match block.get("type").and_then(Value::as_str) {
+                            Some("text") => block
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .map(|s| s.chars().count())
+                                .unwrap_or(0),
+                            Some("image") => 4800,
+                            _ => 0,
+                        })
+                        .sum()
+                })
+                .unwrap_or_else(|| {
+                    estimate_content_chars_value(value.get("content").unwrap_or(&Value::Null))
+                });
+            chars.div_ceil(4) as u64 + 4
+        }
+        "bashExecution" => {
+            let chars = value
+                .get("output")
+                .and_then(Value::as_str)
+                .map(|s| s.chars().count())
+                .unwrap_or(0);
+            chars.div_ceil(4) as u64 + 10
+        }
+        "branchSummary" | "compactionSummary" => {
+            let chars = value
+                .get("summary")
+                .and_then(Value::as_str)
+                .map(|s| s.chars().count())
+                .unwrap_or(0);
+            chars.div_ceil(4) as u64 + 10
+        }
+        _ => 0,
+    }
+}
+
+fn estimate_tokens_entry_value(entry: &SessionEntry) -> u64 {
+    match entry.kind.as_str() {
+        "message" => entry
+            .get("message")
+            .map(estimate_tokens_message_value)
+            .unwrap_or(0),
+        "custom_message" => {
+            estimate_content_chars_value(entry.get("content").unwrap_or(&Value::Null)).div_ceil(4)
+                as u64
+                + 4
+        }
+        "branch_summary" => entry
+            .get_str("summary")
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().count().div_ceil(4) as u64 + 10)
+            .unwrap_or(0),
+        "compaction" => {
+            let mut total = 0u64;
+            if let Some(system) = entry.get("systemMessage") {
+                total += estimate_tokens_message_value(system);
+            }
+            if let Some(summary) = entry.get_str("summary") {
+                total += summary.chars().count().div_ceil(4) as u64 + 10;
+            }
+            total
+        }
+        _ => 0,
+    }
 }
 
 /// Load raw JSON lines from a session file and migrate v1/v2 entries to v3 values.
 pub fn load_raw_entries(path: &Path) -> Result<Vec<Value>, String> {
-    let raw = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut values = Vec::new();
-    for line in raw.lines() {
+    for line in std::io::BufRead::lines(std::io::BufReader::new(file)) {
+        let line = line.map_err(|e| format!("{}: {e}", path.display()))?;
         let line = line.trim();
         if line.is_empty() {
             continue;
@@ -318,7 +549,7 @@ pub fn migrate_entries_to_current(values: &mut [Value]) -> bool {
                 continue;
             };
             if !obj.contains_key("id") {
-                let id = generate_id(&ids);
+                let id = generate_id(|candidate| ids.contains(candidate));
                 ids.insert(id.clone());
                 obj.insert("id".into(), json!(id));
                 obj.insert(
@@ -479,9 +710,9 @@ impl SessionManager {
             ..header
         };
         let entries: Vec<SessionEntry> = values
-            .iter()
+            .into_iter()
             .skip(1)
-            .filter_map(SessionEntry::from_value)
+            .filter_map(SessionEntry::from_value_owned)
             .collect();
         let leaf_id = entries.last().map(|e| e.id.clone());
         let cwd = if header.cwd.is_empty() {
@@ -544,11 +775,7 @@ impl SessionManager {
 
     fn has_conversation(&self) -> bool {
         self.entries.iter().any(|e| {
-            e.kind == "message"
-                && matches!(
-                    e.message().as_ref().map(|m| m.role()),
-                    Some("user" | "assistant")
-                )
+            e.kind == "message" && matches!(entry_message_role(e), Some("user" | "assistant"))
         })
     }
 
@@ -622,8 +849,7 @@ impl SessionManager {
         kind: &str,
         fields: Map<String, Value>,
     ) -> Result<SessionEntry, String> {
-        let existing: HashSet<String> = self.entries.iter().map(|e| e.id.clone()).collect();
-        let id = generate_id(&existing);
+        let id = generate_id(|candidate| self.entries.iter().any(|entry| entry.id == candidate));
         let entry = SessionEntry {
             kind: kind.to_string(),
             id,
@@ -716,8 +942,7 @@ impl SessionManager {
         details: Option<Value>,
         system_message: Option<Value>,
     ) -> Result<SessionEntry, String> {
-        let existing: HashSet<String> = self.entries.iter().map(|e| e.id.clone()).collect();
-        let id = generate_id(&existing);
+        let id = generate_id(|candidate| self.entries.iter().any(|entry| entry.id == candidate));
         let mut fields = Map::new();
         fields.insert("summary".into(), json!(summary));
         fields.insert("firstKeptEntryId".into(), json!(id));
@@ -831,66 +1056,122 @@ impl SessionManager {
         self.entries.iter().map(|e| (e.id.clone(), e)).collect()
     }
 
-    pub fn build_path(&self, leaf_id: Option<&str>) -> Vec<SessionEntry> {
-        let index = self.by_id();
+    fn build_path_refs(&self, leaf_id: Option<&str>) -> Vec<&SessionEntry> {
+        let index: HashMap<&str, &SessionEntry> = self
+            .entries
+            .iter()
+            .map(|entry| (entry.id.as_str(), entry))
+            .collect();
         let leaf = match leaf_id {
-            Some(l) => index.get(l).copied(),
-            None => self.leaf_id.as_ref().and_then(|l| index.get(l).copied()),
+            Some(id) => index.get(id).copied(),
+            None => self
+                .leaf_id
+                .as_deref()
+                .and_then(|id| index.get(id).copied()),
         };
         let mut path = Vec::new();
         let mut current = leaf;
         let mut guard = 0;
         while let Some(entry) = current {
-            path.push(entry.clone());
+            path.push(entry);
             guard += 1;
             if guard > 100_000 {
                 break;
             }
-            current = entry.parent_id.as_ref().and_then(|p| index.get(p).copied());
+            current = entry
+                .parent_id
+                .as_deref()
+                .and_then(|parent| index.get(parent).copied());
         }
         path.reverse();
         path
+    }
+
+    pub fn build_path(&self, leaf_id: Option<&str>) -> Vec<SessionEntry> {
+        self.build_path_refs(leaf_id).into_iter().cloned().collect()
     }
 
     pub fn get_branch(&self, leaf_id: &str) -> Vec<SessionEntry> {
         self.build_path(Some(leaf_id))
     }
 
-    pub fn build_context_entries(&self, leaf_id: Option<&str>) -> Vec<SessionEntry> {
-        let path = self.build_path(leaf_id);
-        let mut latest_compaction: Option<usize> = None;
-        for (i, entry) in path.iter().enumerate() {
-            if entry.kind == "compaction" {
-                latest_compaction = Some(i);
-            }
-        }
+    fn context_entry_refs_from_path<'a>(
+        &self,
+        path: &[&'a SessionEntry],
+    ) -> (Vec<&'a SessionEntry>, usize) {
+        let latest_compaction = path.iter().rposition(|entry| entry.kind == "compaction");
         let Some(compaction_idx) = latest_compaction else {
-            return path;
+            return (path.to_vec(), 0);
         };
-        let compaction = &path[compaction_idx];
-        let first_kept = compaction
-            .get_str("firstKeptEntryId")
-            .unwrap_or("")
-            .to_string();
-        let mut context = vec![compaction.clone()];
+        let compaction = path[compaction_idx];
+        let first_kept = compaction.get_str("firstKeptEntryId").unwrap_or("");
+        let mut context = vec![compaction];
         let mut found = false;
         for entry in &path[..compaction_idx] {
             if entry.id == first_kept {
                 found = true;
             }
             if found {
-                let is_system_message = entry.kind == "message"
-                    && entry
-                        .message()
-                        .map(|m| m.role() == "system")
-                        .unwrap_or(false);
+                let is_system_message =
+                    entry.kind == "message" && entry_message_role(entry) == Some("system");
                 if !is_system_message {
-                    context.push(entry.clone());
+                    context.push(entry);
                 }
             }
         }
-        context.extend(path[compaction_idx + 1..].iter().cloned());
+        let fresh_start = context.len();
+        context.extend(path[compaction_idx + 1..].iter().copied());
+        (context, fresh_start)
+    }
+
+    pub fn build_context_entries(&self, leaf_id: Option<&str>) -> Vec<SessionEntry> {
+        let path = self.build_path_refs(leaf_id);
+        let (context, _) = self.context_entry_refs_from_path(&path);
+        context.into_iter().cloned().collect()
+    }
+
+    /// Estimate projected context tokens directly from JSONL entries without
+    /// cloning/parsing the full conversation into `AgentMessage` values. Used by
+    /// frequent stats/header refreshes and the auto-compaction threshold check.
+    pub fn estimate_context_tokens_fast(&self) -> u64 {
+        let path = self.build_path_refs(None);
+        let (context, fresh_start) = self.context_entry_refs_from_path(&path);
+        let last_usage =
+            context
+                .iter()
+                .enumerate()
+                .skip(fresh_start)
+                .rev()
+                .find_map(|(index, entry)| {
+                    if entry.kind != "message" {
+                        return None;
+                    }
+                    let message = entry.get("message")?;
+                    if message_value_role(message) != Some("assistant") {
+                        return None;
+                    }
+                    let stop_reason = message
+                        .get("stopReason")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if matches!(stop_reason, "aborted" | "error") {
+                        return None;
+                    }
+                    let usage = message.get("usage")?;
+                    let total = usage_total_value(usage);
+                    (total > 0).then_some((index, total))
+                });
+        if let Some((index, usage_total)) = last_usage {
+            let mut total = usage_total;
+            for entry in &context[index + 1..] {
+                total += estimate_tokens_entry_value(entry);
+            }
+            return total;
+        }
         context
+            .iter()
+            .map(|entry| estimate_tokens_entry_value(entry))
+            .sum()
     }
 
     pub fn entry_to_context_messages(entry: &SessionEntry) -> Vec<AgentMessage> {
@@ -960,7 +1241,7 @@ impl SessionManager {
         &self,
         leaf_id: Option<&str>,
     ) -> (Vec<AgentMessage>, String, Option<(String, String)>) {
-        let path = self.build_path(leaf_id);
+        let path = self.build_path_refs(leaf_id);
         let mut thinking_level = "off".to_string();
         let mut model: Option<(String, String)> = None;
         for entry in &path {
@@ -978,20 +1259,32 @@ impl SessionManager {
                     }
                 }
                 "message" => {
-                    if let Some(AgentMessage::Assistant(a)) = entry.message() {
-                        model = Some((a.provider.clone(), a.model.clone()));
+                    if let Some(message) = entry.get("message")
+                        && message_value_role(message) == Some("assistant")
+                    {
+                        let provider = message
+                            .get("provider")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let model_id = message
+                            .get("model")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        model = Some((provider, model_id));
                     }
                 }
                 _ => {}
             }
         }
-        let context_entries = self.build_context_entries(leaf_id);
-        let mut edits: HashMap<String, &SessionEntry> = HashMap::new();
+        let (context_entries, _) = self.context_entry_refs_from_path(&path);
+        let mut edits: HashMap<&str, &SessionEntry> = HashMap::new();
         for entry in &context_entries {
             if entry.kind == "context_edit"
                 && let Some(target) = entry.get_str("targetId")
             {
-                edits.insert(target.to_string(), entry);
+                edits.insert(target, entry);
             }
         }
         let mut messages = Vec::new();
@@ -1000,7 +1293,7 @@ impl SessionManager {
                 continue;
             }
             let mut projected = Self::entry_to_context_messages(entry);
-            if let Some(edit) = edits.get(&entry.id) {
+            if let Some(edit) = edits.get(entry.id.as_str()) {
                 let replacement = edit.get("replacement");
                 match replacement {
                     None | Some(Value::Null) => projected.clear(),
@@ -1182,23 +1475,41 @@ impl SessionManager {
         for entry in &self.entries {
             match entry.kind.as_str() {
                 "message" => {
-                    if let Some(msg) = entry.message() {
+                    if let Some(msg) = entry.get("message") {
                         total_messages += 1;
-                        match msg {
-                            AgentMessage::User(_) => user_messages += 1,
-                            AgentMessage::Assistant(a) => {
+                        match message_value_role(msg).unwrap_or("") {
+                            "user" => user_messages += 1,
+                            "assistant" => {
                                 assistant_messages += 1;
-                                tool_calls += a
-                                    .content
-                                    .iter()
-                                    .filter(|b| matches!(b, ContentBlock::ToolCall { .. }))
-                                    .count() as u64;
-                                add_usage(&mut tokens, &a.usage);
+                                tool_calls +=
+                                    msg.get("content")
+                                        .and_then(Value::as_array)
+                                        .map(|blocks| {
+                                            blocks
+                                                .iter()
+                                                .filter(|b| {
+                                                    matches!(
+                                                        b.get("type").and_then(Value::as_str),
+                                                        Some("toolCall" | "tool_call")
+                                                    )
+                                                })
+                                                .count()
+                                        })
+                                        .unwrap_or(0) as u64;
+                                if let Some(usage) = msg.get("usage")
+                                    && let Ok(parsed) =
+                                        serde_json::from_value::<Usage>(usage.clone())
+                                {
+                                    add_usage(&mut tokens, &parsed);
+                                }
                             }
-                            AgentMessage::ToolResult(r) => {
+                            "toolResult" => {
                                 tool_results += 1;
-                                if let Some(u) = &r.usage {
-                                    add_usage(&mut tokens, u);
+                                if let Some(usage) = msg.get("usage")
+                                    && let Ok(parsed) =
+                                        serde_json::from_value::<Usage>(usage.clone())
+                                {
+                                    add_usage(&mut tokens, &parsed);
                                 }
                             }
                             _ => {}
@@ -1353,9 +1664,9 @@ impl SessionManager {
             raw_version_missing: false,
         };
         let entries: Vec<SessionEntry> = values
-            .iter()
+            .into_iter()
             .skip(1)
-            .filter_map(SessionEntry::from_value)
+            .filter_map(SessionEntry::from_value_owned)
             .collect();
         if let Some(parent) = new_file.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
@@ -1856,5 +2167,86 @@ compacted summary",
     fn manager_assistant(mgr: &mut SessionManager, assistant: AssistantMessage) {
         mgr.append_message(&AgentMessage::Assistant(assistant))
             .unwrap();
+    }
+
+    #[test]
+    fn fast_context_token_estimate_matches_message_projection() {
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-session-fast-estimate-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let agent_dir = dir.join("agent");
+        let cwd = dir.join("project");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let mut mgr = SessionManager::create(&cwd, &agent_dir, None, false, None, None).unwrap();
+        let model = &dipi_ai::models::builtin_models()[0];
+        mgr.append_message(&AgentMessage::User(UserMessage::text("hello world")))
+            .unwrap();
+        let mut assistant = AssistantMessage::empty(model);
+        assistant.stop_reason = dipi_ai::StopReason::ToolUse;
+        assistant.content = vec![
+            ContentBlock::thinking("think about it"),
+            ContentBlock::text("answer text"),
+            ContentBlock::tool_call("c1", "bash", json!({"command": "echo hi"})),
+        ];
+        assistant.usage.total_tokens = 120;
+        mgr.append_message(&AgentMessage::Assistant(assistant))
+            .unwrap();
+        mgr.append_message(&AgentMessage::ToolResult(ToolResultMessage {
+            tool_call_id: "c1".into(),
+            tool_name: "bash".into(),
+            content: vec![ContentBlock::text("output result")],
+            details: Some(json!({})),
+            usage: None,
+            nested_calls: None,
+            is_error: false,
+            duration_ms: Some(1),
+            timestamp: now_ms(),
+        }))
+        .unwrap();
+        let regular =
+            crate::compaction::estimate_context_tokens(&mgr.build_session_context(None).messages);
+        let fast = mgr.estimate_context_tokens_fast();
+        assert_eq!(regular, fast);
+
+        let mut compacted =
+            SessionManager::create(&cwd, &agent_dir, None, false, None, None).unwrap();
+        compacted
+            .append_message(&AgentMessage::User(UserMessage::text("old question")))
+            .unwrap();
+        let mut old_assistant = AssistantMessage::empty(model);
+        old_assistant.stop_reason = dipi_ai::StopReason::Stop;
+        old_assistant.content = vec![ContentBlock::text("old answer")];
+        old_assistant.usage.total_tokens = 5000;
+        compacted
+            .append_message(&AgentMessage::Assistant(old_assistant))
+            .unwrap();
+        let usage = Usage {
+            input: 100,
+            output: 20,
+            total_tokens: 120,
+            ..Default::default()
+        };
+        compacted
+            .append_compaction_retain_none(
+                "compacted summary text",
+                120,
+                Some(&usage),
+                Some(json!({"readFiles": [], "modifiedFiles": []})),
+                None,
+            )
+            .unwrap();
+        compacted
+            .append_message(&AgentMessage::User(UserMessage::text("new question")))
+            .unwrap();
+        let regular2 = crate::compaction::estimate_context_tokens(
+            &compacted.build_session_context(None).messages,
+        );
+        let fast2 = compacted.estimate_context_tokens_fast();
+        assert_eq!(regular2, fast2);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
