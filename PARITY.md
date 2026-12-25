@@ -21,7 +21,7 @@ Reference source: `/home/jinchk/jinchk/pi-work/pi` (read-only). Behavior extract
 | Prompt templates & arg substitution | `docs/prompt-templates.md`, `core/prompt-templates.ts` | `dipi-skills` | Implemented and tested |
 | MCP client: stdio + Streamable HTTP, initialize/list/call, resources, prompts, headers/env expansion, timeout, crash isolation, naming, 20KB truncation | `docs/mcp.md`, `packages/mcp/src/*` | `dipi-mcp` | Implemented; mock stdio + HTTP integration tests pass |
 | TUI: scrolling/wheel/click, streaming + waiting status marks, header context-window usage (`ctx % used/window`) + `/context`, Markdown/tables/code, phase folds + summaries, sticky expanded summaries, timeline/tool-call pairing, indented wrapped tool output, multiline CJK/IME editor, cancel, slash commands, model/session switching, row-diff rendering, resize/cleanup | `docs/tui.md`, `keybindings.md`, `packages/tui/src/*` | `dipi-cli::tui` | Implemented with ANSI/termios + `unicode-width` (offline crate constraint); unit tests + PTY smoke tests cover interactive rendering/input/folds/mouse/sticky summaries |
-| Shared daemon / remote clients: `dipi serve` UDS JSON protocol, multi-session hub, shared live sessions/broadcast, HTTP+WebSocket Web UI, token auth, TUI thin client shell (connects to existing UDS daemon, no auto-spawn/embedded fallback), remote Web UI from any OS browser | New architecture beyond Pi CLI (transport-independent protocol; shares core `AgentSession`) | `dipi-cli::{server,backend,web_ui.html}`, `dipi-core::events` | Implemented on Unix; integration + PTY tested. Web UI has TUI-style phase folds, session/file sidebar with inline rename/delete and directory navigation, file viewer (TUI sidebar is sessions-only with `+ New session` / `Ctrl+N` / `/new`), dynamic model selector, prompt-width composer with model/thinking below, clipboard/drop/picker image+text attachments (TUI `/attach` `/detach`), and `/` command + `@` path autocomplete in both UIs. Windows native TUI/serve deferred; remote Web UI usable from Windows browser. |
+| Shared daemon: `dipi serve` UDS JSON protocol, multi-session hub, shared live sessions/broadcast, optional HTTP+WebSocket transport with token auth (`/health`, `/ws`), TUI thin client shell (connects to existing UDS daemon, no auto-spawn/embedded fallback) | New architecture beyond Pi CLI (transport-independent protocol; shares core `AgentSession`) | `dipi-cli::{server,backend}`, `dipi-core::events` | Implemented on Unix; integration + PTY tested. Browser Web UI page (`web_ui.html`, `/`) removed per user request; HTTP/WebSocket server interface retained for future remote TUI clients. Windows native TUI/serve deferred. |
 | Extension API / package manager / extension host / custom TUI extensions | `docs/extensions.md`, `packages.md` | `dipi-core::extensions` traits only | **Deferred by scope** |
 
 ## Explicitly deferred (architecture boundaries kept)
@@ -32,8 +32,8 @@ Reference source: `/home/jinchk/jinchk/pi-work/pi` (read-only). Behavior extract
 - Image generation / classifier APIs, Bedrock/Vertex SigV4, OpenAI Codex OAuth transport.
 - Full ripgrep/fd parity (uses Rust native search with gitignore approximation); image auto-resize pixel processing (images are passed through base64).
 - `pi-web` and unrelated monorepo apps.
-- Native Windows TUI and serve process: deferred; remote Web UI works from Windows.
-  Windows local IPC (named pipes/loopback+token) is future work.
+- Native Windows TUI and serve process: deferred; future remote TUI clients can use the
+  preserved HTTP/WebSocket endpoint; Windows local IPC (named pipes) is future work.
 
 ## Verification commands
 

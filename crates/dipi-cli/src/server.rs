@@ -18,8 +18,6 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
 use tokio::sync::mpsc;
 
-const WEB_UI_HTML: &str = include_str!("web_ui.html");
-
 #[derive(Debug, Clone)]
 struct ServeOptions {
     socket: PathBuf,
@@ -30,7 +28,7 @@ struct ServeOptions {
 }
 
 fn serve_help() -> &'static str {
-    "dipi serve - shared session daemon for dipi TUI, Web UI and remote clients
+    "dipi serve - shared Unix-socket session daemon for dipi TUI and remote clients
 
 Usage:
   dipi serve [options]
@@ -38,17 +36,19 @@ Usage:
 Options:
   --socket <path>    Unix domain socket path (default: $DIPI_SOCKET or
                      $XDG_RUNTIME_DIR/dipi/serve.sock)
-  --http <addr>      Enable HTTP + WebSocket listener (e.g. 127.0.0.1:8765)
+  --http <addr>      Enable HTTP + WebSocket listener for remote clients (e.g.
+                     127.0.0.1:8765); the browser Web UI is not served
   --token <token>    Auth token for HTTP/WebSocket clients (default: env
                      DIPI_SERVE_TOKEN or persisted socket.token file)
-  --agent-dir <dir>  Default config directory for Web/remote sessions
+  --agent-dir <dir>  Default config directory for remote sessions
   -h, --help         Show this help
 
 Notes:
   Local TUI clients connect to the Unix socket and never spawn or embed the server.
   Run this daemon explicitly (for example as a systemd --user service). HTTP/WebSocket
-  is disabled unless --http is given. Bind to 127.0.0.1 and use an SSH tunnel or TLS
-  reverse proxy for remote access."
+  is disabled unless --http is given. /health reports readiness and /ws speaks the JSON
+  protocol with token auth; no browser Web UI page is included. Bind to 127.0.0.1 and
+  use an SSH tunnel or TLS reverse proxy for remote access."
 }
 
 fn parse_serve_options(args: &[String]) -> Result<ServeOptions, String> {
@@ -1296,15 +1296,6 @@ async fn handle_http_connection(mut stream: TcpStream, hub: Arc<SessionHub>, tok
         return;
     }
     match route {
-        "/" | "/index.html" => {
-            let _ = write_http_response(
-                &mut stream,
-                "200 OK",
-                "text/html; charset=utf-8",
-                WEB_UI_HTML,
-            )
-            .await;
-        }
         "/health" => {
             let _ = write_http_response(
                 &mut stream,
@@ -1439,7 +1430,7 @@ pub async fn run_serve(args: &[String]) -> i32 {
             addr.parse()
                 .unwrap_or_else(|_| std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
         });
-        println!("Web UI: http://{local_addr}/?token={token}");
+        println!("HTTP/WebSocket: http://{local_addr}/health");
         if std::io::stdout().is_terminal() {
             println!("Token: {token}");
         }

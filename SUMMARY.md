@@ -216,3 +216,12 @@
 - 统一历史与实时命令/MCP 折叠状态图标：成功绿色 `✓`、失败浅红色 `✗`（展开命令文本也浅红）、取消浅橙色 `⊘`；取消的思考显示橙色 `Thinking [cancelled]` 与橙色正文；历史结果不再用 `↳` 作为状态图标（`↳` 只用于结果标题行）。
 - 所有 UI 生成的 `…` 在前有字符串时保留一个空格（如 `Thinking …`、`Calling command …`、截断预览 `text …`）；开头省略号 `… N more` 保持不变。
 - 单元测试、PTY smoke、workspace 测试通过；release 已部署。
+
+---
+
+## 移除 Web UI 页面（保留 HTTP/WebSocket 服务端接口）
+
+- 按用户要求删除浏览器 Web UI 本身：移除 `crates/dipi-cli/src/web_ui.html` 及 `/`/`/index.html` 页面响应（现在返回 404）；交互界面只保留 TUI。
+- 保留 `dipi serve` 的 HTTP/WebSocket 服务端接口：`--http`/`--listen`、`--token`/`DIPI_SERVE_TOKEN`/socket token 文件、`/health`、RFC6455 `/ws`、token 认证与相关集成测试，供后期 TUI 远程连接/远程协议客户端使用；启动时打印 HTTP/WebSocket health URL。
+- 更新 `README.md`、`AGENTS.md`、`../AGENTS.md`、`PARITY.md`、`TODO.md`、`DECISIONS.md`、`PROGRESS.md`，明确删除 Web UI 页面但保留 HTTP/WebSocket 服务端接口。
+- 单元测试、serve 集成测试（UDS + HTTP health/404 + WS/token + shared sessions）、PTY smoke、workspace 测试通过；release 已部署。

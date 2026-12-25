@@ -214,3 +214,18 @@
 - Ellipsis spacing: `truncate_chars` now reserves 2 cells for ` …` (falling back to `…`
   when no text fits) and UI status labels include the space before `…`; leading
   ellipses are left untouched. Web UI `truncateText` matches the same rule.
+
+## Web UI removal (HTTP/WebSocket server retained)
+
+- Per explicit user request, the browser Web UI itself has been removed: embedded
+  `web_ui.html`, its `/`/`/index.html` HTML response, and browser-UI tests are gone.
+  `GET /` now returns `404 Not Found`.
+- The server-side HTTP/WebSocket interface is intentionally retained for future remote
+  TUI/remote protocol clients: `serve --http <addr>` / `--listen`, `--token`,
+  `DIPI_SERVE_TOKEN`, persisted `<socket>.token`, `/health`, RFC6455 `/ws`, token auth,
+  and related integration tests remain. `dipi serve` is still UDS-first for local TUI
+  thin clients.
+- Supported interactive UI is now TUI only (+ CLI print/JSON/RPC modes). Earlier
+  DECISIONS/PROGRESS entries describing the Web UI page/client are historical; the
+  transport/protocol decisions remain valid. `export_html` session export remains a
+  CLI/RPC session feature, not a browser UI.

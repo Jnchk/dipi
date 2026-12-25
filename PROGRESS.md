@@ -617,3 +617,14 @@ Manual/PTY smoke tests performed:
   preceded by text (activity labels like `Thinking …`, truncated previews from
   `truncate_chars`, status messages, Web UI labels/truncateText); leading ellipsis
   strings (`… N more lines`) unchanged. Updated unit tests for truncation/status labels.
+
+- Removed the browser Web UI per user request: deleted `crates/dipi-cli/src/web_ui.html`
+  and its `/`/`/index.html` HTML response; kept the server-side HTTP/WebSocket
+  interface intact (`serve --http`/`--listen`, `--token`/`DIPI_SERVE_TOKEN`/socket
+  token file, `web/http` request parsing, `/health`, RFC6455 `/ws`, token auth) for
+  future remote TUI/protocol clients. Startup now prints the HTTP/WebSocket health URL
+  rather than a Web UI URL. Integration test keeps `/health`, 401 `/ws`, WebSocket
+  ping, UDS/shared session checks and asserts `/` returns 404. Docs (`README.md`,
+  `AGENTS.md`, `../AGENTS.md`, `PARITY.md`, `TODO.md`, `DECISIONS.md`, `SUMMARY.md`)
+  now state Web UI page removal with HTTP/WebSocket transport retained and TUI-only
+  interactive scope.

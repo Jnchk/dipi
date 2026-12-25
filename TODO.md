@@ -18,16 +18,20 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 5. **Custom TUI components**: extension UI request/response records over JSONL
    (see Pi's RPC extension UI protocol) rendered by `dipi-cli::tui`.
 
-## Serve / remote / Windows
+## Serve / Windows
 
 - Native Windows TUI and `dipi serve`: add Windows terminal input layer (VT/console)
-  and local IPC via named pipes (preferred) or loopback TCP + token; Windows service/
-  task-scheduler lifecycle and single-instance naming.
-- Desktop GUI was removed per user request; TUI and browser Web UI are the supported
-  interfaces.
-- Built-in TLS termination for `dipi serve --http` (currently reverse proxy/SSH
-  tunnel), multi-token/per-client permissions or read-only tokens, browser Origin
-  allowlist and CSRF hardening.
+  and local IPC via named pipes/Windows native IPC; Windows service/task-scheduler
+  lifecycle and single-instance naming.
+- Desktop GUI and browser Web UI were removed per user request; the TUI (+ CLI
+  print/JSON/RPC and the `serve` daemon for shared TUI sessions) is the supported
+  interface. Preserve the optional HTTP/WebSocket server transport (`--http`/`--token`,
+  `/health`, `/ws`) for future remote TUI clients; do not serve a browser Web UI page.
+- Remote TUI client over the preserved HTTP/WebSocket protocol: connection/reconnect,
+  token handling, and session attach UX.
+- Built-in TLS termination for `dipi serve --http` (currently reverse proxy/SSH tunnel),
+  multi-token/per-client permissions or read-only tokens, browser Origin allowlist and
+  CSRF hardening for future remote clients.
 - Live attach snapshot completeness while a turn is mid-stream; per-client event replay
   cursor/resume buffer beyond current snapshot+live broadcast.
 - `dipi serve --stop` / status CLI convenience wrapper.
@@ -46,15 +50,13 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - Session parity: branch summarization (`/tree` navigation with LLM summary),
   full `/export` themes, `context_edit` recovery edge cases, labels/usage in
   HTML export.
-- RPC/TUI: extension UI subprotocol, richer markdown rendering in TUI/Web UI
-  (images, LaTeX, syntax highlighting in code blocks), command autocomplete, keyboard
-  navigation for sidebar lists. Native Windows TUI/serve deferred as noted above; browser Web UI works remotely.
-- Web UI sidebar file browser: add a full expandable tree/search/filter view; currently
-  navigates one directory at a time (with `../`) and hides build/VCS/dependency dirs.
-  (TUI intentionally uses a sessions-only sidebar.)
+- RPC/TUI: extension UI subprotocol, richer markdown rendering in TUI (images, LaTeX,
+  syntax highlighting in code blocks), command autocomplete, keyboard navigation for
+  sidebar lists. Native Windows TUI/serve deferred as noted above; Windows CLI
+  print/JSON/RPC remains available.
 - Attachments follow-ups: image resizing/compression for large screenshots, richer
   previews/thumbnails, and TUI clipboard image capture where the terminal supports it
-  (currently Web UI handles paste/drop and TUI uses `/attach <path>`).
+  (currently TUI uses `/attach <path>`).
 - Abort semantics: continue queued messages after abort like Pi; provider-level
   streaming timeout configuration parity.
 - Add `pi mcp add/remove/list/login/logout` and `pi auth` CLI subcommands.

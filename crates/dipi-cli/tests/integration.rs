@@ -2864,24 +2864,22 @@ fn serve_uds_http_websocket_and_shared_sessions() {
             .unwrap();
         let stdout = child.stdout.take().unwrap();
         let mut stdout_reader = BufReader::new(stdout);
-        let mut web_line = String::new();
+        let mut http_line = String::new();
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            stdout_reader.read_line(&mut web_line),
+            stdout_reader.read_line(&mut http_line),
         )
         .await
         .unwrap()
         .unwrap();
-        assert!(web_line.starts_with("Web UI: http://"), "{web_line}");
-        let url = web_line
+        assert!(
+            http_line.starts_with("HTTP/WebSocket: http://"),
+            "{http_line}"
+        );
+        let addr = http_line
             .trim()
-            .trim_start_matches("Web UI: ")
-            .split("?token=")
-            .next()
-            .unwrap();
-        let addr = url
-            .trim_start_matches("http://")
-            .trim_end_matches('/')
+            .trim_start_matches("HTTP/WebSocket: http://")
+            .trim_end_matches("/health")
             .to_string();
         // Wait until the UDS socket is connectable.
         let mut uds_stream = None;
@@ -2894,31 +2892,16 @@ fn serve_uds_http_websocket_and_shared_sessions() {
         }
         let uds = uds_stream.expect("UDS listener did not become ready");
 
-        // HTTP health + static page + unauthorized WS check.
+        // HTTP/WebSocket transport remains for remote clients, but the browser
+        // Web UI page is gone and "/" must not serve HTML.
         let health = http_get(&addr, "/health").await;
         assert!(health.contains("200 OK"), "{health}");
         assert!(health.contains("dipi-serve"), "{health}");
-        let page = http_get(&addr, "/?token=test-token").await;
-        assert!(page.contains("200 OK"), "{page}");
-        assert!(
-            page.contains("dipi remote"),
-            "{}",
-            &page[..page.len().min(400)]
-        );
-        assert!(page.contains("id=\"sidebar\""), "web UI sidebar missing");
-        assert!(page.contains("phase-fold"), "web UI fold blocks missing");
-        assert!(
-            page.contains("tool-fold"),
-            "web UI per-call command/MCP fold missing"
-        );
-        assert!(
-            page.contains("id=\"fileViewer\""),
-            "web UI file viewer missing"
-        );
+        let root = http_get(&addr, "/?token=test-token").await;
+        assert!(root.contains("404 Not Found"), "{root}");
+        assert!(!root.contains("<!doctype html>"), "{root}");
         let unauthorized = http_get(&addr, "/ws?token=wrong").await;
         assert!(unauthorized.contains("401 Unauthorized"), "{unauthorized}");
-
-        // WebSocket handshake + ping request/response over RFC6455 frames.
         let ws_frame = ws_ping_roundtrip(&addr, "test-token").await;
         assert_eq!(ws_frame["success"], true, "{ws_frame}");
         assert_eq!(ws_frame["data"]["pong"], true, "{ws_frame}");
@@ -3268,7 +3251,6 @@ async fn uds_rpc(
     }
     panic!("no response for id {id}");
 }
-
 async fn http_get(addr: &str, path: &str) -> String {
     let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
     let req = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");

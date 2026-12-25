@@ -283,7 +283,7 @@ Tools and resources:
 
 Other:
   serve [options]                Start shared session daemon (Unix socket; optional
-                                 --http <addr> + --token <token> for Web UI)
+                                 --http <addr> + --token <token> for remote clients)
   --export <input> [output]      Export a session file to HTML and exit
   -h, --help                     Show this help
   -v, --version                  Show version

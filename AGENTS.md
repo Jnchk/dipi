@@ -5,6 +5,12 @@ changes in this repository unless the user explicitly overrides them.
 
 ## Scope and safety
 
+- **TUI-only interactive scope**: the browser Web UI page/client (`web_ui.html` and
+  `/` HTML response) was removed per user request; the TUI is the only interactive UI
+  for now. **Retain the `dipi serve` HTTP/WebSocket server interface** (`--http`/
+  `--listen`, `--token`, `/health`, `/ws`, token auth) for future remote TUI clients
+  and remote protocol access; do not reintroduce a browser Web UI page/HTML unless
+  explicitly requested.
 - Reference Pi source at `/home/jinchk/jinchk/pi-work/pi` is read-only. Never modify it.
 - Never modify or restart existing system services (`pi-web` port 10240, `mcp-gateway`
   port 8930, nginx/systemd) or the real `~/.pi/agent/` configuration/session files.
@@ -111,7 +117,7 @@ changes in this repository unless the user explicitly overrides them.
   (`:---`, `---:`, `:---:`), auto-shrink to terminal width, and narrow-width fallback.
   Inline/block markup must not leak raw markers like `**`, backticks, or `|---|`.
 - **Model questions (`ask_user`)**: provide a built-in `ask_user` tool so the model can
-  ask for confirmation or missing information. TUI/Web UI must show a modal/popup with
+  ask for confirmation or missing information. TUI must show a modal/popup with
   the question and selectable options; the **last option is always the user's own
   free-text input**. Support keyboard selection (Up/Down, Enter, Esc cancel), typing a
   custom answer, and mouse clicks; persist the pending question in `LiveState` so
@@ -266,18 +272,20 @@ changes in this repository unless the user explicitly overrides them.
   context usage `ctx <percent>% <used>/<window>`, refreshed after state/session changes;
   `/context` prints detailed usage/remaining/window and `/session` includes cwd/context.
 - Transport must stay decoupled from session protocol: newline-delimited JSON over
-  Unix socket locally; optional explicit `serve --http <addr>` enables HTTP Web UI +
-  WebSocket using the same request/response/event frames. HTTP must remain opt-in and
-  authenticated (token) — default is loopback + UDS only. Remote access guidance:
-  SSH tunnel or TLS reverse proxy; never expose unauthenticated tools.
-- Desktop GUI has been removed: supported interfaces are TUI and the browser Web UI
-  (plus CLI print/JSON/RPC). Remote Web UI must work from any OS browser (including
-  Windows) against a Linux serve; Windows native TUI/serve are intentionally out of
-  scope for now (future: named pipes or loopback TCP+token plus Windows terminal layer).
-  Do not let Unix-only serve/TUI work block remote Web UI usage.
+  Unix sockets locally; optional explicit `serve --http <addr>` enables the HTTP +
+  WebSocket transport using the same request/response/event frames for remote clients
+  and future remote TUI support. Keep `--token` / `DIPI_SERVE_TOKEN` / persisted
+  `<socket>.token` auth and `/health` + `/ws`; do not serve a browser Web UI page (`/`
+  returns 404). HTTP remains opt-in and authenticated — default is UDS only. Remote
+  access guidance: SSH tunnel or TLS reverse proxy; never expose unauthenticated tools.
+- Desktop GUI and browser Web UI have both been removed; supported interactive
+  interface is the TUI (plus CLI print/JSON/RPC and UDS/HTTP-WebSocket serve
+  transport). Future remote TUI clients may connect over the preserved HTTP/WebSocket
+  endpoint; Windows native TUI/serve are intentionally out of scope for now (future:
+  named pipes or loopback IPC plus a Windows terminal layer).
 - Shared session events broadcast to all subscribers; attach returns state/messages
-  snapshot; shutdown/connection closure must be clean; user-private socket
-  permissions (`0700` dir / `0600` socket/token files).
+  snapshot; shutdown/connection closure must be clean; user-private permissions
+  (`0700` dir / `0600` socket/token files).
 - Keep long-lived `dipi serve` memory bounded: unsubscribe connections on close, evict
   idle unattached live sessions (persisted JSONL reloads on demand), avoid cloning full
   entry/message projections on hot stats/header paths, stream JSONL loading, and trim

@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 /// Model-facing tool definition for asking the user a clarifying question.
 /// Execution is special-cased by `AgentSession`, which emits `QuestionAsked`,
-/// waits for the TUI/Web UI answer via RPC, and returns the answer as tool output.
+/// waits for the TUI answer via RPC, and returns the answer as tool output.
 pub struct AskUserTool;
 
 #[async_trait]

@@ -23,9 +23,7 @@ fn main() {
 async fn async_main() -> i32 {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     if raw_args.first().map(|s| s.as_str()) == Some("gui") {
-        eprintln!(
-            "Error: the desktop GUI has been removed. Use `dipi` for the terminal UI or `dipi serve --http` for the Web UI."
-        );
+        eprintln!("Error: the desktop GUI has been removed. Use `dipi` for the terminal UI.");
         return 1;
     }
     if raw_args.first().map(|s| s.as_str()) == Some("serve") {
@@ -36,7 +34,7 @@ async fn async_main() -> i32 {
         #[cfg(not(unix))]
         {
             eprintln!(
-                "Error: `dipi serve` (Unix socket daemon) is not available on Windows yet. Use `-p` / `--mode json` / `--mode rpc` or the remote Web UI."
+                "Error: `dipi serve` (Unix socket daemon) is not available on Windows yet. Use `-p` / `--mode json` / `--mode rpc`, or connect a remote client to a Unix/Linux `dipi serve --http` endpoint."
             );
             return 1;
         }
@@ -181,7 +179,7 @@ async fn async_main() -> i32 {
         #[cfg(not(unix))]
         {
             eprintln!(
-                "Error: the terminal TUI is not available on Windows yet. Use `-p` / `--mode json` / `--mode rpc` or the remote Web UI."
+                "Error: the terminal TUI is not available on Windows yet. Use `-p` / `--mode json` / `--mode rpc`, or connect a remote client to a Unix/Linux `dipi serve --http` endpoint."
             );
             return 1;
         }

@@ -34,16 +34,15 @@ dipi --mode json "Inspect src/main.rs"
 # RPC JSONL server on stdin/stdout
 dipi --mode rpc --no-session
 
-# Interactive TUI (connects to shared `dipi serve`; auto-starts a local UDS server)
+# Interactive TUI (thin client; requires an existing `dipi serve` UDS daemon)
 dipi
 
-# Shared daemon (foreground; optional explicit start)
+# Shared Unix-socket session daemon (foreground; optional HTTP/WebSocket endpoint
+# for remote clients, no browser Web UI page)
 dipi serve
 
-# Shared daemon + Web UI / WebSocket (explicit opt-in)
+# Optional HTTP + WebSocket endpoint (token auth; /health and /ws only)
 dipi serve --http 127.0.0.1:8765 --token <token>
-# or let the server generate/persist a token and print the URL:
-dipi serve --http 127.0.0.1:8765
 ```
 
 Common options (see `dipi --help`):
@@ -91,11 +90,11 @@ request when the projected context exceeds the safety reserve or reaches
 records read/modified file operations in the checkpoint; manual `/compact` ignores
 the threshold and retains its original always-compact behavior. Compaction runs
 without holding the session lock during the summarization request and the server
-handles `compact` concurrently, so TUI/Web UI stats, rendering, and input remain
+handles `compact` concurrently, so TUI stats, rendering, and input remain
 responsive; the header context usage updates from a post-compaction estimate that
 ignores stale pre-compaction assistant usage.
 
-Command and MCP tool calls/results are folded per-call by default in both TUI and Web UI
+Command and MCP tool calls/results are folded per-call by default in the TUI
 regardless of command/output length (summary shows status, duration, and output line
 count; expanding reveals wrapped call/arguments and output). This is independent of
 phase-level folding: even short one-line commands such as `echo hi` stay folded until
@@ -103,8 +102,7 @@ explicitly expanded.
 
 The built-in `ask_user` tool lets the model ask a clarifying/confirmation question
 with optional choices. The TUI shows a selectable popup (Up/Down, Enter, mouse, Esc
-to cancel) with `✎ Other (type your own answer)` always as the last choice; the Web
-UI shows a modal with the same always-available custom answer input. Answers are
+to cancel) with `✎ Other (type your own answer)` always as the last choice. Answers are
 returned to the model as the tool result via `QuestionAsked`/`QuestionAnswered`
 events and the `answer_question` RPC command.
 
@@ -339,36 +337,35 @@ TUI crate was available in the offline crate cache). It provides:
   the session, `Ctrl+P` cycles the model, and `Shift+Tab` cycles the thinking level
 - `Esc`/`Ctrl+C` cancel generation; `Ctrl+Q` or empty `Ctrl+C` quits
 
-## Shared serve and Web UI
+## Shared serve
 
 `dipi` (TUI) and `dipi serve` are separate processes:
 
 ```text
   TUI terminal A ─┐
   TUI terminal B ─┼─ Unix socket (JSONL) ─▶ dipi serve
-  Web browser ────┴─ HTTP + WebSocket ─────▶ (optional --http listener)
+  Remote client ──┴─ HTTP + WebSocket ────▶ (optional --http listener)
                                             sessions / events / tools / MCP
 ```
 
 - The TUI is a thin client shell of a shared `dipi serve` daemon. It connects to the
   existing local Unix socket and never spawns a server or falls back to an embedded
   session; if the daemon is unavailable it exits with a clear error.
-- Run the daemon as a `systemd --user` service (UDS only, no TCP listener):
+- Run the daemon as a `systemd --user` service:
   copy `packaging/dipi-serve.service` to `~/.config/systemd/user/`, then
   `systemctl --user daemon-reload && systemctl --user enable --now dipi-serve.service`.
-  The unit runs `dipi serve --socket %t/dipi/serve.sock` (no `--http`) and bounds
-  glibc arena fragmentation (`MALLOC_ARENA_MAX=2`, trim/mmap thresholds) to keep
-  resident memory low.
+  The unit runs `dipi serve --socket %t/dipi/serve.sock` and bounds glibc arena
+  fragmentation (`MALLOC_ARENA_MAX=2`, trim/mmap thresholds) to keep resident memory low.
 - Default Unix socket path: `$DIPI_SOCKET` if set, else
   `$XDG_RUNTIME_DIR/dipi/serve.sock`, else `<temp>/dipi-<uid>/serve.sock`.
   Socket/agent runtime directories are user-private (`0700`/`0600`).
-- Multiple TUI/Web clients share the same serve. Different clients normally create
+- Multiple TUI clients share the same serve. Different clients normally create
   independent sessions; clients opening/attaching the same session share the live
   `AgentSession` and receive broadcast events. The serve process is the only writer of
   session JSONL files.
 - TUI `Ctrl+Q` detaches from a shared remote session without aborting active work so
   other clients/reconnecting clients are unaffected; `Esc`/`Ctrl+C` explicitly aborts.
-- Protocol is transport-agnostic JSON frames: requests `{id,type,...}` -> responses
+- Protocol is transport-neutral JSON frames: requests `{id,type,...}` -> responses
   `{type:"response",id,success,data|error}` and session events
   `{type:"event",event:<serialized SessionEvent>}`. Connections start with
   `create_session` or `attach_session`, then reuse the RPC command set plus TUI helper
@@ -376,34 +373,27 @@ TUI crate was available in the offline crate cache). It provides:
   `resolve_session`). `list_live_sessions` and `shutdown` control the daemon.
 - `dipi serve` flags: `--socket <path>`, `--http <addr>` (alias `--listen`),
   `--token <token>`, `--agent-dir <dir>`, `-h/--help`.
-- HTTP/WebSocket is disabled unless `--http` is given. When enabled:
-  - `GET /` serves the built-in single-page Web UI (works from Windows/macOS/Linux
-    browsers against a Linux serve host);
-  - `GET /health` returns service health;
-  - `GET /ws?token=...` upgrades to a WebSocket using the same JSON protocol
-    (supports masked text frames, fragmentation, ping/pong, close; auth also accepts
+- HTTP/WebSocket is disabled unless `--http` is given. The transport remains for
+  remote clients (including future remote TUI clients); the browser Web UI page has
+  been removed. When enabled:
+  - `GET /health` returns `{"ok":true,"service":"dipi-serve"}`;
+  - `GET /ws?token=...` upgrades to a WebSocket speaking the same JSON protocol
+    (masked text frames, fragmentation, ping/pong, close; auth also accepts
     `Authorization: Bearer <token>`);
+  - `GET /` and `/index.html` return `404 Not Found` — no HTML/Web UI is served;
   - `--token` / `DIPI_SERVE_TOKEN` / persisted `<socket>.token` (`0600`) supplies
-    the auth token. Without an explicit token a random token is generated and printed
-    with the Web UI URL.
-- Web UI provides streaming transcript, Markdown rendering (headings/emphasis/code/
-  links/lists/quotes/tables), collapsible thinking/tool cards with status/outputs,
-  prompt/stop, model & thinking pickers, session list/open/new, compact/reload,
-  working-directory input for new sessions, auto-reconnect with live-session attach,
-  and token login.
+    the auth token. Without an explicit token a random token is generated and written
+    to `<socket>.token`; startup prints the HTTP/WebSocket health URL and, when
+    attached to a TTY, the token.
 - **Security**: `--http` binds exactly the address you pass (default examples use
   loopback). The service can execute shell tools and modify files as your user, so do
-  not expose it unauthenticated. Remote access should use an SSH tunnel
-  (`ssh -L 8765:127.0.0.1:8765 host`) or a TLS-terminating reverse proxy (Caddy/nginx)
-  and a strong token; bind `0.0.0.0` only when intentionally exposing a secured TLS
-  front.
-- **Windows status**: a cross-compiled Windows x64 CLI build is available (`dipi.exe`,
-  see `dist/dipi-windows-x64.zip`). `dipi serve` (Unix socket daemon) and the native
-  terminal TUI are deferred as Windows-native processes; CLI print/JSON/RPC modes work.
-  Windows can use the remote Web UI in any browser against a Unix/Linux
-  `dipi serve --http` server. Windows local IPC for `serve` is planned around named
-  pipes or loopback TCP+token.
-
+  not expose it unauthenticated. Remote access should use an SSH tunnel or a
+  TLS-terminating reverse proxy and a strong token; bind `0.0.0.0` only when
+  intentionally exposing a secured TLS front. Keep UDS socket/dir user-private
+  (`0700`/`0600`).
+- **Windows status**: CLI print/JSON/RPC modes work from the Windows build; native
+  Windows TUI and `dipi serve` are deferred (Unix termios/socket first). Future remote
+  TUI clients can use the preserved `--http`/WebSocket protocol.
 
 ## Architecture
 
@@ -421,8 +411,8 @@ crates/
                     concurrent initialization, model-facing content conversion
   dipi-skills/  skill discovery/frontmatter/formatting/commands and prompt templates
   dipi-cli/     argument parser, runtime assembly, print/JSON/RPC/TUI modes,
-                    shared serve daemon (`serve`, UDS/HTTP/WebSocket/Web UI),
-                    remote TUI client backend, binary `dipi`
+                    shared Unix-socket serve daemon (`serve`), TUI client backend,
+                    binary `dipi`
 ```
 
 The agent loop is provider-agnostic: providers emit normalized
@@ -453,4 +443,4 @@ persistence/events sit behind `EventBus`. Extension integration is reserved via
   pairing, waiting/status markers, and footer stability. PTY smoke tests cover
   streaming, waiting placeholders, scrolling, clicks, and sticky-summary collapse.
   Integration also covers `dipi serve` UDS protocol, shared-session broadcast,
-  HTTP Web UI/health/401 auth, and raw RFC6455 WebSocket ping round-trip.
+  TUI smoke/layout flows.
