@@ -493,3 +493,12 @@ Manual/PTY smoke tests performed:
     temp-serve test loading the 0.93 MB large-session fixture held stable RSS across 20
     stats calls and dropped from 24 MB to 13 MB after pruning the detached session
     (baseline no-session serve 7 MB). Production service was not restarted.
+
+- Unified TUI indentation hierarchy: all top-level markers now align at column 0 with
+  content text at column 4 matching the `>>> ` prompt text column: assistant `●` (via
+  markdown base), thinking `◌`, phase summary arrows `▸/▾`, activity/error/info markers
+  (display-width-aware for wide emoji), and tool fold summaries (`▸ ✓ name` arrow 0,
+  icon 2, name 4). Command/tool call details use `  ⌘ name(...)` / `  ↳ name result:`
+  (icon/marker 2, name 4); command/MCP output bars now sit at column 6 with body text at
+  column 8 (`      │ output`), visually deeper than the command call, with `      └ `
+  overflow prefix. Updated unit tests and PTY layout smoke.

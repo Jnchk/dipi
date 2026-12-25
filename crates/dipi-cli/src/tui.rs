@@ -41,6 +41,17 @@ const AUTO_EDITOR_MAX_ROWS: usize = 8;
 const BOLD_CYAN: &str = "\x1b[1;36m";
 // Light orange background with dark text for user prompt blocks.
 const PROMPT_STYLE: &str = "\x1b[1;38;5;235;48;5;215m";
+const CONTENT_COLUMN: usize = 4;
+const OUTPUT_PREFIX: &str = "      │ ";
+const OUTPUT_MORE_PREFIX: &str = "      └ ";
+const OUTPUT_CONTINUATION: &str = "        ";
+
+fn content_marker(icon: &str) -> String {
+    format!(
+        "{icon}{}",
+        " ".repeat(CONTENT_COLUMN.saturating_sub(display_width(icon)))
+    )
+}
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -3161,7 +3172,7 @@ impl TuiApp {
                     content_row_start,
                     styled_line(
                         DIM,
-                        "  Start typing a message, or /help for commands.",
+                        "    Start typing a message, or /help for commands.",
                         main_w,
                     ),
                 );
@@ -4853,7 +4864,7 @@ impl ProcessStats {
         }
         parts.push(format!("∑ {} tokens", format_tokens(self.tokens)));
         let icon = if expanded { "▾" } else { "▸" };
-        Some(format!("  {icon} {}", parts.join(" · ")))
+        Some(format!("{}{}", content_marker(icon), parts.join(" · ")))
     }
 }
 
@@ -5180,17 +5191,23 @@ fn render_phase_texts(phase: &Phase, entries: &[Entry], width: usize, out: &mut 
     if let Some(err) = &phase.error_message {
         if !err.is_empty() {
             ensure_blank(out);
-            for line in wrap_text(err, width.saturating_sub(4)) {
-                out.push(RenderedLine::plain(format!("  ✗ {line}"), RED));
+            for line in wrap_text(err, width.saturating_sub(CONTENT_COLUMN)) {
+                out.push(RenderedLine::plain(
+                    format!("{}{line}", content_marker("✗")),
+                    RED,
+                ));
             }
         }
     } else if let Some((icon, label)) = phase_activity_status(phase, entries) {
         ensure_blank(out);
-        out.push(RenderedLine::plain(format!("  {icon} {label}"), YELLOW));
+        out.push(RenderedLine::plain(
+            format!("{}{label}", content_marker(icon)),
+            YELLOW,
+        ));
     } else if phase.stop_reason == Some(StopReason::Length) {
         ensure_blank(out);
         out.push(RenderedLine::plain(
-            "  (response truncated at output token limit)",
+            "    (response truncated at output token limit)",
             YELLOW,
         ));
     }
@@ -5237,7 +5254,7 @@ fn push_tool_fold_summary(
     width: usize,
 ) {
     let arrow = if expanded { "▾" } else { "▸" };
-    let line = truncate_chars(&format!("  {arrow} {summary}"), width);
+    let line = truncate_chars(&format!("{arrow} {summary}"), width);
     let idx = out.len();
     out.push(RenderedLine::plain(line, SUMMARY_STYLE));
     tool_fold_lines.insert(idx, key);
@@ -5255,13 +5272,20 @@ fn render_tool_output_lines(
     }
     let lines: Vec<&str> = output.lines().collect();
     for line in lines.iter().take(max_lines) {
-        for part in wrap_text(line, width.saturating_sub(8)) {
-            out.push(RenderedLine::plain(format!("    │   {part}"), color));
+        for part in wrap_text(line, width.saturating_sub(display_width(OUTPUT_PREFIX))) {
+            out.push(RenderedLine::plain(format!("{OUTPUT_PREFIX}{part}"), color));
         }
     }
     if lines.len() > max_lines {
         let more = format!("… {} more lines", lines.len() - max_lines);
-        push_wrapped_prefixed(out, &more, "    └   ", "        ", width, DIM);
+        push_wrapped_prefixed(
+            out,
+            &more,
+            OUTPUT_MORE_PREFIX,
+            OUTPUT_CONTINUATION,
+            width,
+            DIM,
+        );
     }
 }
 
@@ -5300,8 +5324,16 @@ fn render_phase_details(
         match item {
             PhaseItem::Thinking(thinking) => {
                 ensure_blank(out);
-                for line in wrap_text(thinking, width.saturating_sub(6)) {
-                    out.push(RenderedLine::plain(format!("  ◌ {line}"), MAGENTA));
+                for (i, line) in wrap_text(thinking, width.saturating_sub(CONTENT_COLUMN))
+                    .into_iter()
+                    .enumerate()
+                {
+                    let prefix = if i == 0 {
+                        content_marker("◌")
+                    } else {
+                        "    ".to_string()
+                    };
+                    out.push(RenderedLine::plain(format!("{prefix}{line}"), MAGENTA));
                 }
                 ensure_blank(out);
             }
@@ -5361,7 +5393,15 @@ fn render_phase_details(
                                 "{name}({}) [{status}{dur}]",
                                 args.to_string().replace('\n', " ")
                             );
-                            push_wrapped_prefixed(out, &call_text, "    ", "      ", width, color);
+                            let icon = tool_category_icon(name);
+                            push_wrapped_prefixed(
+                                out,
+                                &call_text,
+                                &format!("  {icon} "),
+                                "    ",
+                                width,
+                                color,
+                            );
                             render_tool_output_lines(out, output, width, GRAY, 200);
                         }
                     }
@@ -5422,8 +5462,8 @@ fn render_phase_details(
                                     push_wrapped_prefixed(
                                         out,
                                         &call_text,
-                                        &format!("    {call_icon} "),
-                                        "      ",
+                                        &format!("  {call_icon} "),
+                                        "    ",
                                         width,
                                         YELLOW,
                                     );
@@ -5431,8 +5471,8 @@ fn render_phase_details(
                                 push_wrapped_prefixed(
                                     out,
                                     &format!("{name} result:"),
-                                    "    ↳ ",
-                                    "      ",
+                                    "  ↳ ",
+                                    "    ",
                                     width,
                                     color,
                                 );
@@ -5648,8 +5688,10 @@ fn build_transcript_with_tool_overrides(
         ) || matches!(last_relevant, Some(Entry::ToolResult { .. }));
         if waiting_before_assistant || tool_finished {
             ensure_blank(&mut out.lines);
-            out.lines
-                .push(RenderedLine::plain("  ⏳ Waiting for model…", YELLOW));
+            out.lines.push(RenderedLine::plain(
+                format!("{}Waiting for model…", content_marker("⏳")),
+                YELLOW,
+            ));
             ensure_blank(&mut out.lines);
         }
     }
@@ -5736,11 +5778,17 @@ fn render_entry(entry: &Entry, width: usize, show_details: bool, out: &mut Vec<R
                         if !show_details {
                             continue;
                         }
-                        let prefix = if first { "◌ " } else { "  " };
+                        let first_prefix = if first {
+                            content_marker("◌")
+                        } else {
+                            "    ".to_string()
+                        };
                         first = false;
-                        for line in
-                            wrap_text(thinking, width.saturating_sub(display_width(prefix) + 2))
+                        for (i, line) in wrap_text(thinking, width.saturating_sub(CONTENT_COLUMN))
+                            .into_iter()
+                            .enumerate()
                         {
+                            let prefix = if i == 0 { &first_prefix } else { "    " };
                             out.push(RenderedLine::plain(format!("{prefix}{line}"), MAGENTA));
                         }
                     }
@@ -5751,21 +5799,24 @@ fn render_entry(entry: &Entry, width: usize, show_details: bool, out: &mut Vec<R
                         let _ = arguments;
                     }
                     ContentBlock::Image { .. } => {
-                        out.push(RenderedLine::plain("  [image]", DIM));
+                        out.push(RenderedLine::plain("    [image]", DIM));
                     }
                 }
             }
             if let Some(err) = error_message {
                 if !err.is_empty() {
-                    for line in wrap_text(err, width.saturating_sub(4)) {
-                        out.push(RenderedLine::plain(format!("  ✗ {line}"), RED));
+                    for line in wrap_text(err, width.saturating_sub(CONTENT_COLUMN)) {
+                        out.push(RenderedLine::plain(
+                            format!("{}{line}", content_marker("✗")),
+                            RED,
+                        ));
                     }
                 }
             } else if *streaming && (show_details || out.len() > start_len) {
-                out.push(RenderedLine::plain("  …", DIM));
+                out.push(RenderedLine::plain("    …", DIM));
             } else if *stop_reason == StopReason::Length {
                 out.push(RenderedLine::plain(
-                    "  (response truncated at output token limit)",
+                    "    (response truncated at output token limit)",
                     YELLOW,
                 ));
             }
@@ -5804,8 +5855,9 @@ fn render_entry(entry: &Entry, width: usize, show_details: bool, out: &mut Vec<R
                 let lines: Vec<&str> = output.lines().collect();
                 let max_lines = if show_details { 200 } else { 4 };
                 for line in lines.iter().take(max_lines) {
-                    for part in wrap_text(line, width.saturating_sub(8)) {
-                        out.push(RenderedLine::plain(format!("    │   {part}"), GRAY));
+                    for part in wrap_text(line, width.saturating_sub(display_width(OUTPUT_PREFIX)))
+                    {
+                        out.push(RenderedLine::plain(format!("{OUTPUT_PREFIX}{part}"), GRAY));
                     }
                 }
                 if lines.len() > max_lines {
@@ -5813,7 +5865,14 @@ fn render_entry(entry: &Entry, width: usize, show_details: bool, out: &mut Vec<R
                         "… {} more lines (Ctrl+O to toggle)",
                         lines.len() - max_lines
                     );
-                    push_wrapped_prefixed(out, &more, "    └   ", "        ", width, DIM);
+                    push_wrapped_prefixed(
+                        out,
+                        &more,
+                        OUTPUT_MORE_PREFIX,
+                        OUTPUT_CONTINUATION,
+                        width,
+                        DIM,
+                    );
                 }
             }
             out.push(RenderedLine::plain("", ""));
@@ -5829,17 +5888,24 @@ fn render_entry(entry: &Entry, width: usize, show_details: bool, out: &mut Vec<R
             }
             let color = if *is_error { RED } else { GRAY };
             let title = format!("{name} result:");
-            push_wrapped_prefixed(out, &title, "    ↳ ", "      ", width, color);
+            push_wrapped_prefixed(out, &title, "  ↳ ", "    ", width, color);
             let max_lines = if show_details { 200 } else { 4 };
             let lines: Vec<&str> = content.lines().collect();
             for line in lines.iter().take(max_lines) {
-                for part in wrap_text(line, width.saturating_sub(8)) {
-                    out.push(RenderedLine::plain(format!("    │   {part}"), color));
+                for part in wrap_text(line, width.saturating_sub(display_width(OUTPUT_PREFIX))) {
+                    out.push(RenderedLine::plain(format!("{OUTPUT_PREFIX}{part}"), color));
                 }
             }
             if lines.len() > max_lines {
                 let more = format!("… {} more lines", lines.len() - max_lines);
-                push_wrapped_prefixed(out, &more, "    └   ", "        ", width, DIM);
+                push_wrapped_prefixed(
+                    out,
+                    &more,
+                    OUTPUT_MORE_PREFIX,
+                    OUTPUT_CONTINUATION,
+                    width,
+                    DIM,
+                );
             }
             out.push(RenderedLine::plain("", ""));
         }
@@ -5849,8 +5915,11 @@ fn render_entry(entry: &Entry, width: usize, show_details: bool, out: &mut Vec<R
                 "success" => GREEN,
                 _ => DIM,
             };
-            for line in wrap_text(text, width.saturating_sub(4)) {
-                out.push(RenderedLine::plain(format!("  ℹ {line}"), color));
+            for line in wrap_text(text, width.saturating_sub(CONTENT_COLUMN)) {
+                out.push(RenderedLine::plain(
+                    format!("{}{line}", content_marker("ℹ")),
+                    color,
+                ));
             }
             out.push(RenderedLine::plain("", ""));
         }
@@ -6663,7 +6732,7 @@ mod tests {
             .join("\n");
         assert!(text.contains("0 files modified"));
         assert!(!text.lines().any(|l| l.trim() == "…"));
-        assert!(text.contains("◌ Thinking…"));
+        assert!(text.contains(&format!("{}Thinking…", content_marker("◌"))));
         let expanded = build_transcript(&entries, 100, true, &HashMap::new(), false);
         let expanded_text = expanded
             .lines
@@ -6671,7 +6740,7 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(expanded_text.contains("◌ Thinking…"));
+        assert!(expanded_text.contains(&format!("{}Thinking…", content_marker("◌"))));
     }
 
     #[test]
@@ -6763,7 +6832,7 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(waiting_text.contains("⏳ Waiting for model…"));
+        assert!(waiting_text.contains(&format!("{}Waiting for model…", content_marker("⏳"))));
         assert!(waiting_text.contains("> hello"));
         // Not shown when idle (e.g. old historical session ending with a user message).
         let idle = build_transcript(&user_entry, 100, false, &HashMap::new(), false);
@@ -6796,7 +6865,12 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert_eq!(text.matches("⏳ Waiting for model…").count(), 1, "{text:?}");
+        assert_eq!(
+            text.matches(&format!("{}Waiting for model…", content_marker("⏳")))
+                .count(),
+            1,
+            "{text:?}"
+        );
         assert!(!text.contains("Generating response"));
         // Once content starts streaming the placeholder switches to the specific stage.
         let entries2 = vec![
@@ -6819,7 +6893,7 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text2.contains("◌ Thinking…"));
+        assert!(text2.contains(&format!("{}Thinking…", content_marker("◌"))));
         assert!(!text2.contains("Waiting for model"));
     }
 
@@ -7115,24 +7189,30 @@ mod tests {
                 .find(|l| l.contains(needle))
                 .unwrap_or_else(|| panic!("missing {needle} in {lines:?}"))
         };
-        // All process icons sit at column 2 (two leading spaces).
-        assert!(find("think first").starts_with("  ◌ think first"));
+        // Top-level markers align at column 0; content aligns at column 4.
+        assert!(find("think first").starts_with(&format!("{}think first", content_marker("◌"))));
         let bash_line = find("bash(");
         assert!(
-            bash_line.starts_with("  ▾ ✓ bash("),
+            bash_line.starts_with("▾ ✓ bash("),
             "{bash_line:?}\n{lines:?}"
         );
         let mcp_line_summary = find("mcp__srv__call(");
         assert!(
-            mcp_line_summary.starts_with("  ▾ ✓ mcp__srv__call("),
+            mcp_line_summary.starts_with("▾ ✓ mcp__srv__call("),
             "{mcp_line_summary:?}\n{lines:?}"
         );
-        // Output block is indented one level under the call: bar at column 4
-        // (under the tool name) and content at column 8, deeper than thinking text.
+        // Output is slightly deeper than the command call (bar at column 6,
+        // body text at column 8).
         let out_line = find("out line");
-        assert!(out_line.starts_with("    │   out line"), "{out_line:?}");
+        assert!(
+            out_line.starts_with(&format!("{OUTPUT_PREFIX}out line")),
+            "{out_line:?}"
+        );
         let mcp_line = find("mcp out");
-        assert!(mcp_line.starts_with("    │   mcp out"), "{mcp_line:?}");
+        assert!(
+            mcp_line.starts_with(&format!("{OUTPUT_PREFIX}mcp out")),
+            "{mcp_line:?}"
+        );
         // Historical ToolResult titles use the same icon column and body indentation.
         let result_entry = Entry::ToolResult {
             tool_call_id: String::new(),
@@ -7146,13 +7226,13 @@ mod tests {
         assert!(
             result_text
                 .iter()
-                .any(|l| l.starts_with("    ↳ mcp__srv__call result:")),
+                .any(|l| l.starts_with("  ↳ mcp__srv__call result:")),
             "{result_text:?}"
         );
         assert!(
             result_text
                 .iter()
-                .any(|l| l.starts_with("    │   history result")),
+                .any(|l| l.starts_with(&format!("{OUTPUT_PREFIX}history result"))),
             "{result_text:?}"
         );
     }
@@ -7523,7 +7603,11 @@ mod tests {
             expanded_text.contains("secret-command-output"),
             "{expanded_text}"
         );
-        assert!(expanded_text.contains("end-marker"), "{expanded_text}");
+        let compact: String = expanded_text
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        assert!(compact.contains("end-marker"), "{expanded_text}");
     }
 
     #[test]

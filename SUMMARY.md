@@ -118,3 +118,11 @@
   - 统计/自动压缩检查改用 `estimate_context_tokens_fast`（直接遍历 entry JSON，不再克隆整段会话为 `AgentMessage`）；`compute_stats` 直接按消息 Value role 统计。
   - 路径/投影改为引用遍历，避免克隆全部 `SessionEntry`；条件跳过消息规范化二次克隆；JSONL 流式加载 + `from_value_owned` 避免重复 Value 树；append 不再每次克隆全部 entry id。
 - **验证**：快速估算与完整投影 token 估算在压缩前后完全一致；serve 集成测试验证空闲 session 会被回收且当前附着 session 保留；临时 serve 实测加载 0.93MB large-session fixture 后连续 20 次 stats 内存稳定，切换新会话触发回收后 RSS 从 24MB 降到 13MB（无会话基线 7MB）。生产 serve 未重启，新二进制已部署。
+
+---
+
+## 追加改进（TUI 缩进统一）
+
+- 顶层内容标记统一从第 0 列开始，正文对齐到第 4 列（与 `>>> ` 提示词正文一致）：助手 `●`、思考 `◌`、折叠箭头 `▸/▾`、状态/错误/信息标记（按显示宽度处理宽 emoji），以及命令/MCP 折叠摘要（`▸ ✓ 命令`：箭头 0、状态图标 2、命令名 4）。
+- 工具/命令详情：`  ⌘ 命令(...)` 与 `  ↳ 命令 result:` 标记在第 2 列、名称在第 4 列；命令输出缩进略深于命令，竖线在第 6 列、正文第 8 列（`      │ output`），更多行提示用 `      └ `。
+- 验证：更新 TUI 单元测试断言并通过 workspace 全量测试，PTY 布局 smoke 确认提示词、助手、摘要、命令及输出的列对齐。

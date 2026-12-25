@@ -145,13 +145,16 @@ changes in this repository unless the user explicitly overrides them.
   summary at the top of the transcript area with one blank padding row above it; the
   pinned summary remains clickable to collapse. Do not duplicate it when the original
   summary row is already visible.
-- **Expanded tool/MCP output hierarchy**: tool call icons (`⚙`/`✓`/`✗`) and thinking
-  markers share the same icon column (two leading spaces). Output blocks are indented one
-  level deeper under the call: the `↳` / `│` marker sits at column 4 (under the tool name
-  text), and body content is indented further to column 8 (`    │   output`). Wrapped
-  output lines repeat the bar prefix so it is obvious which call they belong to and where
-  the output starts/ends. Historical `ToolResult` entries render `    ↳ name result:` then
-  `    │   ...` body rows.
+- **Indentation hierarchy aligned to prompt**: top-level content markers align at column
+  0 and main text aligns at column 4 (matching the `>>> ` prompt text column). This
+  applies to assistant `●`, thinking `◌`, phase fold arrows `▸/▾`, activity/error/info
+  markers (with display-width-aware padding for wide emoji icons), and per-call summaries
+  (`▸ ✓ name(...)` has arrow 0, status icon 2, tool name 4; expanded calls use
+  `  ⌘ name(...)` at icon 2/name 4; result titles use `  ↳ name result:` at marker 2/name
+  4). Command/MCP output is indented slightly deeper than its command call: bar marker at
+  column 6 and body text at column 8 (`      │ output`), with wrapped output lines
+  repeating the bar prefix; `… more lines` uses `      └ ` and continuation at column 8.
+  Historical `ToolResult` entries follow the same `  ↳ name result:` / `      │ ...` rules.
 - **Expanded tool/command/MCP calls and results wrap** to terminal display width
   (no truncation with `…`); keep indent/prefix alignment on continuation rows and handle
   CJK display width correctly. Only collapsed summaries/previews may compact content.
