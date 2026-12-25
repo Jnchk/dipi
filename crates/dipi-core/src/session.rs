@@ -674,7 +674,7 @@ impl SessionManager {
             extra: Map::new(),
             raw_version_missing: false,
         };
-        Ok(Self {
+        let mut manager = Self {
             cwd,
             session_dir,
             session_file,
@@ -687,7 +687,17 @@ impl SessionManager {
             migrated: false,
             agent_dir: agent_dir.to_path_buf(),
             custom_session_dir: custom,
-        })
+        };
+        manager.persist_new_header()?;
+        Ok(manager)
+    }
+
+    fn persist_new_header(&mut self) -> Result<(), String> {
+        if self.persist {
+            self.rewrite_file()?;
+            self.flushed = true;
+        }
+        Ok(())
     }
 
     pub fn open(
@@ -1049,6 +1059,7 @@ impl SessionManager {
         self.leaf_id = None;
         self.flushed = false;
         self.migrated = false;
+        self.persist_new_header()?;
         Ok(())
     }
 
@@ -1803,15 +1814,9 @@ pub fn parse_session_info(path: &Path) -> Option<SessionInfo> {
 }
 
 pub fn list_sessions_in_dir(dir: &Path) -> Vec<SessionInfo> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return vec![];
-    };
     let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|e| e.to_str()) == Some("jsonl")
-            && let Some(info) = parse_session_info(&path)
-        {
+    for path in list_jsonl_files(dir, true) {
+        if let Some(info) = parse_session_info(&path) {
             out.push(info);
         }
     }
@@ -1819,19 +1824,27 @@ pub fn list_sessions_in_dir(dir: &Path) -> Vec<SessionInfo> {
     out
 }
 
+/// Human-readable fallback title for an unnamed/empty session.
+pub fn default_session_title(created: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(created)
+        .map(|dt| {
+            dt.with_timezone(&chrono::Local)
+                .format("Session %m-%d %H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_else(|_| "Session".into())
+}
+
 pub fn list_all_session_files(
     agent_dir: &Path,
     custom_session_dir: Option<&Path>,
-    cwd: &Path,
+    _cwd: &Path,
 ) -> Vec<PathBuf> {
     let mut files = Vec::new();
     if let Some(custom) = custom_session_dir {
-        files.extend(list_jsonl_files(custom, false));
+        files.extend(list_jsonl_files(custom, true));
     } else {
-        files.extend(list_jsonl_files(
-            &default_session_dir(agent_dir, cwd),
-            false,
-        ));
+        files.extend(list_jsonl_files(&agent_dir.join("sessions"), true));
     }
     files
 }
@@ -1869,7 +1882,6 @@ pub fn resolve_session_path(
     if let Some(custom) = custom_session_dir {
         roots.push(normalize_path(custom, cwd));
     } else {
-        roots.push(default_session_dir(agent_dir, cwd));
         roots.push(agent_dir.join("sessions"));
     }
     let mut candidates = Vec::new();
@@ -1889,12 +1901,12 @@ pub fn resolve_session_path(
 pub fn find_most_recent_session(
     agent_dir: &Path,
     custom_session_dir: Option<&Path>,
-    cwd: &Path,
+    _cwd: &Path,
 ) -> Option<PathBuf> {
     let sessions = if let Some(custom) = custom_session_dir {
         list_sessions_in_dir(custom)
     } else {
-        list_sessions_in_dir(&default_session_dir(agent_dir, cwd))
+        list_sessions_in_dir(&agent_dir.join("sessions"))
     };
     sessions.into_iter().next().map(|s| s.path)
 }
@@ -2015,6 +2027,67 @@ mod tests {
             let manager = SessionManager::open(&large, Path::new("/tmp"), None, false).unwrap();
             assert!(manager.entries.len() > 2);
         }
+    }
+
+    #[test]
+    fn empty_sessions_persist_and_are_listed_and_resumed_across_cwds() {
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-session-global-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        let agent_dir = dir.join("agent");
+        let cwd1 = dir.join("project-a");
+        let cwd2 = dir.join("project-b");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd1).unwrap();
+        std::fs::create_dir_all(&cwd2).unwrap();
+        let mut first = SessionManager::create(&cwd1, &agent_dir, None, true, None, None).unwrap();
+        let path1 = PathBuf::from(first.path_string().unwrap());
+        assert!(path1.exists(), "empty session header should be persisted at create");
+        assert_eq!(parse_session_info(&path1).unwrap().message_count, 0);
+        let sessions = list_sessions_in_dir(&agent_dir.join("sessions"));
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(
+            find_most_recent_session(&agent_dir, None, &cwd2),
+            Some(path1.clone())
+        );
+        assert_eq!(
+            resolve_session_path(&first.session_id, &agent_dir, None, &cwd2),
+            Some(path1.clone())
+        );
+        first.new_session(Some("second-session"), None).unwrap();
+        let path2 = PathBuf::from(first.path_string().unwrap());
+        assert!(path2.exists(), "empty /new session should be persisted immediately");
+        assert_ne!(path1, path2);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let mut other = SessionManager::create(&cwd2, &agent_dir, None, true, None, None).unwrap();
+        other
+            .append_message(&AgentMessage::User(UserMessage::text("from cwd2")))
+            .unwrap();
+        let path3 = PathBuf::from(other.path_string().unwrap());
+        assert_ne!(path1, path3);
+        let sessions = list_sessions_in_dir(&agent_dir.join("sessions"));
+        assert_eq!(sessions.len(), 3);
+        assert_eq!(
+            find_most_recent_session(&agent_dir, None, &cwd1),
+            Some(path3.clone())
+        );
+        assert_eq!(
+            resolve_session_path(&other.session_id, &agent_dir, None, &cwd1),
+            Some(path3)
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn default_session_title_is_readable_and_time_based() {
+        let a = default_session_title("2026-12-25T14:17:52.429Z");
+        let b = default_session_title("2026-12-25T14:17:53.429Z");
+        assert!(a.starts_with("Session "), "{a}");
+        assert!(b.starts_with("Session "), "{b}");
+        assert_ne!(a, b);
+        assert_eq!(default_session_title("bad"), "Session");
     }
 
     #[test]

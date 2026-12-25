@@ -386,3 +386,11 @@
 - `dipi` 默认 agent 目录从 `~/.pi/agent` 改为 `~/.dipi`（`--agent-dir` / `PI_CODING_AGENT_DIR` 仍可覆盖）；本机配置已迁移到 `~/.dipi`，旧的 `~/.pi` 明文配置已删除。
 - 本机配置只定义 `opencode-go/deepseek-v4.1-flash` 这一个模型，并将默认 provider/model 设为它，thinking level 为 `high`；补齐模型 baseUrl、compat、thinkingLevelMap。
 - 不在 `models.json` / `auth.json` 保存明文 API key：通过 `apiKey` 的 `!command` 调用 `systemd-creds decrypt --user "$HOME/.dipi/opencode-go.cred" -` 读取，密文保存在 `~/.dipi/opencode-go.cred`（0600）。文档同步，release 重新部署并重启 `dipi-serve.service`。
+
+---
+
+## 会话跨目录恢复、空会话持久化与默认名称
+
+- 会话列表/恢复/按 id 解析统一递归扫描 `<agent_dir>/sessions` 下所有工作目录子目录，`/sessions` 与 TUI 侧栏在任何启动 cwd 下都显示同一份 newest-first 会话列表，`-c/--continue`、`-r/--resume`、`/resume` 都能跨目录找到并加载会话。
+- 新建会话（包括启动时和 `/new` 的空会话）立即写入 session JSONL header；交互式 TUI 默认启动不再每次新建，而是恢复最近会话（即使上次会话未使用/为空），只有 `/new`、`Ctrl+N`、`+ New session`、RPC `new_session` 才新建。
+- 无名空会话的显示名改为创建时间 `Session MM-DD HH:MM:SS`（`sessionCreated` / `created`），不再显示 UUIDv7 id 前 8 位（同一约 65 秒窗口内多个新会话会显示相同 hash 前缀）。会话有首条用户消息时仍显示该消息。单元测试、文档更新，release 已重新部署。

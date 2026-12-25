@@ -991,9 +991,10 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
         }
         "list_sessions" => {
             let file = session.session_file().await;
-            let dir = file
-                .as_ref()
-                .and_then(|f| Path::new(f).parent().map(|p| p.to_path_buf()))
+            let dir = session
+                .paths
+                .session_dir
+                .clone()
                 .unwrap_or_else(|| session.paths.agent_dir.join("sessions"));
             let current_id = session.session_id().await;
             let current_streaming = session.is_streaming();
@@ -1009,6 +1010,7 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
                         "id": info.id,
                         "cwd": info.cwd,
                         "name": info.name,
+                        "created": info.created,
                         "messageCount": info.message_count,
                         "firstMessage": info.first_message,
                         "streaming": is_current && current_streaming,
@@ -1034,6 +1036,7 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
                     "sessionName": state.get("sessionName"),
                     "sessionFile": state.get("sessionFile"),
                     "cwd": state.get("cwd"),
+                    "created": state.get("sessionCreated"),
                     "isStreaming": state.get("isStreaming"),
                     "messageCount": state.get("messageCount"),
                 }));
@@ -1052,7 +1055,7 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
             let path = dipi_core::session::resolve_session_path(
                 &query,
                 &session.paths.agent_dir,
-                None,
+                session.paths.session_dir.as_deref(),
                 &cwd,
             );
             Ok(response_success(

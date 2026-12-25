@@ -784,3 +784,16 @@ Manual/PTY smoke tests performed:
   `models.json` `apiKey` resolving `systemd-creds decrypt --user` from encrypted
   `~/.dipi/opencode-go.cred` (no plaintext key on disk); removed legacy `~/.pi`
   plaintext config created earlier. Docs synced.
+
+- Session cwd/resume/name fixes: session discovery (`list_sessions_in_dir`,
+  `list_all_session_files`, `find_most_recent_session`, `resolve_session_path`,
+  modes `list_sessions`, runtime lookup) now scans `<agent_dir>/sessions`
+  recursively across all launch cwds; `/sessions` lists all sessions newest-first.
+  New/empty sessions persist their JSONL header immediately (`SessionManager::create`
+  and `new_session`), and interactive TUI startup without explicit session flags
+  sends `resume` so reopening attaches the most recent session (including an unused
+  empty one) from any cwd while explicit `/new`/RPC `new_session` still create fresh
+  sessions. Unnamed empty sessions now show a creation-time title
+  (`Session MM-DD HH:MM:SS`, from `sessionCreated`/`created`) instead of the first
+  8 chars of the UUIDv7 id, which stayed identical across sessions created in the
+  same ~65s window. Added core + TUI unit tests; docs synced; release deployed.

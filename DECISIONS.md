@@ -357,3 +357,14 @@
   `models.json`; provider `apiKey` already supports `!command` and `$VAR`, so config
   can call `systemd-creds decrypt --user` on an encrypted credential file while the
   ciphertext stays in `~/.dipi` mode 0600.
+
+- Session storage remains per-cwd on disk (`sessions/--encoded-cwd--/`) for
+  compatibility, but all discovery/resume/list paths scan the whole
+  `<agent_dir>/sessions` tree recursively; the interactive TUI defaults to resuming
+  the newest session regardless of launch cwd. Creating a session persists its JSONL
+  header immediately so an empty unused session survives serve eviction/restart and
+  is reused on the next open instead of spawning another empty session. Unnamed empty
+  sessions are labeled from their creation timestamp (`Session MM-DD HH:MM:SS`)
+  because UUIDv7 id prefixes share the timestamp high bits for ~65s and looked like
+  identical hashes for new sessions; used sessions still prefer the first user
+  message as their sidebar title.

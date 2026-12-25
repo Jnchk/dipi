@@ -6,7 +6,7 @@ use dipi_core::context::{ResourceLoader, ResourceLoaderOptions, resolve_prompt_a
 use dipi_core::extensions::NoopExtensionHost;
 use dipi_core::model_registry::ModelRegistry;
 use dipi_core::session::{
-    SessionManager, default_session_dir, find_most_recent_session, resolve_session_path,
+    SessionManager, find_most_recent_session, resolve_session_path,
 };
 use dipi_core::tools_registry::resolve_tool_selection;
 use dipi_mcp::{McpManager, load_mcp_config, resolve_servers};
@@ -69,10 +69,7 @@ fn find_session_by_id(
     let dirs = if let Some(custom) = custom_session_dir {
         vec![custom.to_path_buf()]
     } else {
-        vec![
-            default_session_dir(agent_dir, cwd),
-            agent_dir.join("sessions"),
-        ]
+        vec![agent_dir.join("sessions")]
     };
     for dir in dirs {
         for path in list_files_recursive(&dir) {

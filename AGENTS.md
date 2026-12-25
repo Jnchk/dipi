@@ -194,7 +194,11 @@ changes in this repository unless the user explicitly overrides them.
   sidebar session rows (and activity footer while a turn runs).
   Poll `list_live_sessions` periodically so background session streaming state updates
   without restarting; `list_sessions` includes the `streaming` field and `/sessions`
-  prints `[streaming]`/`[unread]` tags too.
+  prints `[streaming]`/`[unread]` tags too. Session lists scan all working-directory
+  folders under `<agent_dir>/sessions` recursively (newest first), so every launch cwd
+  sees the same sessions; unnamed sessions show first user message, or a
+  creation-time label (`Session MM-DD HH:MM:SS`) when empty — never a session-id/UUID
+  prefix that stays identical across newly created UUIDv7 sessions.
 - **Focus/terminal cleanup**: restore raw mode, cursor visibility, mouse tracking,
   bracketed paste, and leave alternate screen on exit (RAII guard); cancel active work
   cleanly on exit.
@@ -313,6 +317,14 @@ changes in this repository unless the user explicitly overrides them.
   same live session shared via session id/path with event broadcast and single-writer
   session JSONL. Remote TUI detach (Ctrl+Q) must not abort shared generation; explicit
   Esc/Ctrl+C abort does.
+- **Global session resume and empty-session persistence**: interactive TUI startup
+  (when no `--session`/`--session-id`/`--fork`/`--continue`/`--resume`/`--no-session`
+  is given) resumes the most recent session across all working directories instead of
+  creating a new one; `-c/--continue` and `/resume` likewise search all cwd folders.
+  New sessions (including empty ones from startup or `/new`) persist their JSONL
+  header immediately, so reopening reuses an unused session instead of accumulating
+  empty sessions. Explicit `/new`, `Ctrl+N`, `+ New session`, and RPC `new_session`
+  still create fresh sessions.
 - **Switching/new sessions must not abort a running session**: the serve hub keeps
   separate `SessionEntry` objects; `new_session` creates a fresh entry using the source
   entry's options/current model/thinking/cwd, and `switch_session` attaches an existing

@@ -165,7 +165,17 @@ async fn async_main() -> i32 {
                 }
             };
             let socket = backend::default_socket_path();
-            let init = match backend::connect_remote_session(&args, &cwd, &socket).await {
+            let mut remote_args = args.clone();
+            if !remote_args.continue_session
+                && !remote_args.resume
+                && remote_args.session.is_none()
+                && remote_args.session_id.is_none()
+                && remote_args.fork.is_none()
+                && !remote_args.no_session
+            {
+                remote_args.resume = true;
+            }
+            let init = match backend::connect_remote_session(&remote_args, &cwd, &socket).await {
                 Ok(init) => init,
                 Err(e) => {
                     eprintln!("Error: {e}");

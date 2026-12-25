@@ -718,8 +718,26 @@ struct SessionChoice {
     message_count: usize,
     #[serde(default, alias = "firstMessage")]
     first_message: String,
+    #[serde(default, alias = "createdAt")]
+    created: String,
     #[serde(default, alias = "isStreaming")]
     streaming: bool,
+}
+
+fn session_display_title(session: &SessionChoice) -> String {
+    if let Some(name) = session
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        return name.to_string();
+    }
+    let first = session.first_message.trim();
+    if !first.is_empty() && first != "(no messages)" {
+        return first.chars().take(40).collect();
+    }
+    dipi_core::session::default_session_title(&session.created)
 }
 
 fn sidebar_session_hit_rows(title_line_idx: usize, body_h: usize) -> Vec<usize> {
@@ -768,16 +786,7 @@ fn sidebar_session_text(
     spinner: &str,
     hovered: bool,
 ) -> (String, &'static str) {
-    let raw_title = session
-        .name
-        .clone()
-        .filter(|name| !name.trim().is_empty())
-        .unwrap_or_else(|| session.first_message.chars().take(40).collect());
-    let title = if raw_title.trim().is_empty() {
-        session.id.chars().take(8).collect()
-    } else {
-        raw_title
-    };
+    let title = session_display_title(session);
     let marker = if is_current { "●" } else { "○" };
     let mut flags = String::new();
     if session.streaming {
@@ -1698,9 +1707,13 @@ impl TuiApp {
             self.workspace_cwd = cwd.to_string();
             self.dirty = true;
         }
+        let created = state
+            .get("sessionCreated")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         self.current_session_label = match name {
             Some(n) => n,
-            None => id.chars().take(8).collect(),
+            None => dipi_core::session::default_session_title(created),
         };
         self.refresh_context_usage().await;
     }
@@ -2592,11 +2605,7 @@ impl TuiApp {
                             msg.push_str(&format!(
                                 "  {}. {} [{}]{} {} ({} msgs) {}\n",
                                 i + 1,
-                                info.name.clone().unwrap_or_else(|| info
-                                    .first_message
-                                    .chars()
-                                    .take(40)
-                                    .collect()),
+                                session_display_title(info),
                                 info.id,
                                 tag_text,
                                 info.cwd,
@@ -10804,6 +10813,7 @@ mod tests {
             name: Some("A very long session title".into()),
             message_count: 3,
             first_message: "hello".into(),
+            created: String::new(),
             streaming: true,
         };
         let flags = "⠋ •";
@@ -10887,6 +10897,26 @@ mod tests {
     }
 
     #[test]
+    fn empty_unnamed_session_title_uses_creation_time_not_id_prefix() {
+        let session = SessionChoice {
+            path: PathBuf::from("/tmp/sessions/session.jsonl"),
+            id: "01a2adad-7a44-7301-9af8-ad73758ae6da".into(),
+            cwd: "/tmp".into(),
+            name: None,
+            message_count: 0,
+            first_message: "(no messages)".into(),
+            created: "2026-12-25T14:17:52.429Z".into(),
+            streaming: false,
+        };
+        let title = session_display_title(&session);
+        assert!(title.starts_with("Session "), "{title}");
+        assert!(!title.contains("01a2adad"), "{title}");
+        let (text, _) = sidebar_session_text(&session, 40, true, false, "", false);
+        assert!(text.contains("Session "), "{text:?}");
+        assert!(!text.contains("01a2adad"), "{text:?}");
+    }
+
+    #[test]
     fn sidebar_spinner_uses_footer_amber_without_changing_glyph_or_width() {
         let session = SessionChoice {
             path: PathBuf::from("/tmp/sessions/session.jsonl"),
@@ -10895,6 +10925,7 @@ mod tests {
             name: Some("Streaming session".into()),
             message_count: 2,
             first_message: "hello".into(),
+            created: String::new(),
             streaming: true,
         };
         let spinner = "⠋";
@@ -10958,6 +10989,7 @@ mod tests {
             name: None,
             message_count,
             first_message: "hello".into(),
+            created: String::new(),
             streaming,
         };
         let mut unread = HashSet::new();
@@ -11086,6 +11118,7 @@ mod tests {
             name: None,
             message_count,
             first_message: "hello".into(),
+            created: String::new(),
             streaming,
         };
         let mut state = TuiState::default();
@@ -11187,6 +11220,7 @@ mod tests {
             name: None,
             message_count,
             first_message: "hello".into(),
+            created: String::new(),
             streaming,
         };
         let mut state = TuiState::default();
@@ -11248,6 +11282,7 @@ mod tests {
             name: None,
             message_count: 1,
             first_message: "hello".into(),
+            created: String::new(),
             streaming: false,
         };
         // list_sessions order is newest-first.

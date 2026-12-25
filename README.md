@@ -190,7 +190,14 @@ full instructions as a user message. Prompt templates expand `/name args` with
 
 Sessions are append-only JSONL tree files at
 `<agent-dir>/sessions/--<encoded-cwd>--/<timestamp>_<session-id>.jsonl`
-(or directly under `--session-dir`). Compatible with Pi session v3 entries:
+(or directly under `--session-dir`). New/empty sessions persist their header
+immediately, and discovery, `/sessions`, `/resume`, `/delete <id>`, `-c/--continue`,
+and the interactive TUI's default startup resume scan all directories under
+`<agent-dir>/sessions` (not just the current working directory), so the same session
+list and most recent session are available from any launch cwd. The TUI starts a new
+session only when none exists yet or when explicitly requested (`/new`, `Ctrl+N`,
+`+ New session`); reopening reuses the most recent session, including an unused empty
+one. Compatible with Pi session v3 entries:
 `session` header, `message`, `model_change`, `thinking_level_change`,
 `compaction`, `branch_summary`, `custom`, `custom_message`, `context_edit`,
 `label`, `session_info`, `usage`. v1/v2 sessions are migrated on load. Supported
@@ -278,7 +285,9 @@ TUI crate was available in the offline crate cache). It provides:
   persisted unread marks and detects sessions that gained messages while the TUI was
   closed; sessions with no saved entry are baselined as read on first sight. Live
   streaming state is refreshed periodically from `list_live_sessions`; `/sessions`
-  prints matching `[streaming]`/`[unread]` tags.
+  lists sessions from all working directories (newest first) with matching
+  `[streaming]`/`[unread]` tags. Unnamed sessions show their first user message as the
+  title, or a creation-time label (not a session-id/UUID prefix) when empty.
 - Input editor auto-wraps by display width (CJK-aware) and grows vertically with
   wrapped rows (capped at 8 auto rows; manual separator drag overrides the height).
   Unsent input drafts and pending attachments are isolated per session: switching
@@ -315,7 +324,8 @@ TUI crate was available in the offline crate cache). It provides:
   when unfinished tool calls remain).
 - Header shows the version, session current working directory (`cwd ~/project`), live
   context-window occupancy (`ctx 10% 12.3k/128k`), model, thinking level, and session
-  name; it does not show a streaming/idle indicator or spinner (the session sidebar is
+  name (or a creation-time label such as `Session 12-25 22:34:36` for unnamed
+  sessions); it does not show a streaming/idle indicator or spinner (the session sidebar is
   the canonical streaming status display). Header fields are refreshed after session/model
   changes; the working directory can be changed dynamically without restarting or
   creating a session via `/cd <dir>` (or `/new <dir>` to open a fresh session there)

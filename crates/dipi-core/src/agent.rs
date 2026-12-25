@@ -1746,6 +1746,7 @@ impl AgentSession {
             map.insert("sessionFile".into(), json!(file.to_string_lossy()));
         }
         map.insert("sessionId".into(), json!(session.session_id));
+        map.insert("sessionCreated".into(), json!(session.header.timestamp));
         if let Some(name) = session.get_session_name() {
             map.insert("sessionName".into(), json!(name));
         }

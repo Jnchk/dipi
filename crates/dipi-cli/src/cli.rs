@@ -255,7 +255,7 @@ Models:
   --list-models [search]         List available models and exit
 
 Sessions:
-  -c, --continue                 Continue the most recent session for the current directory
+  -c, --continue                 Continue the most recent session (all directories)
   -r, --resume                   Resume the most recent session
   --session <path|id>            Open a session by file path or full/partial ID
   --session-id <id>              Open/create the session with this ID
