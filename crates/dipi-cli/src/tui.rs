@@ -936,13 +936,16 @@ struct TuiApp {
     cached_rendered: Vec<RenderedLine>,
     cached_fold_lines: HashMap<usize, usize>,
     cached_tool_fold_lines: HashMap<usize, usize>,
+    cached_thinking_fold_lines: HashMap<usize, usize>,
     cached_fold_blocks: Vec<FoldBlockInfo>,
     cached_width: usize,
     cached_expanded: bool,
     fold_overrides: HashMap<usize, bool>,
     tool_overrides: HashMap<usize, bool>,
+    thinking_overrides: HashMap<usize, bool>,
     fold_hit_rows: HashMap<usize, usize>,
     tool_fold_hit_rows: HashMap<usize, usize>,
+    thinking_fold_hit_rows: HashMap<usize, usize>,
     selection: Option<TextSelection>,
     pending_clipboard_escape: Option<String>,
     copied_notice_until: Option<std::time::Instant>,
@@ -1005,13 +1008,16 @@ impl TuiApp {
             cached_rendered: Vec::new(),
             cached_fold_lines: HashMap::new(),
             cached_tool_fold_lines: HashMap::new(),
+            cached_thinking_fold_lines: HashMap::new(),
             cached_fold_blocks: Vec::new(),
             cached_width: 0,
             cached_expanded: false,
             fold_overrides: HashMap::new(),
             tool_overrides: HashMap::new(),
+            thinking_overrides: HashMap::new(),
             fold_hit_rows: HashMap::new(),
             tool_fold_hit_rows: HashMap::new(),
+            thinking_fold_hit_rows: HashMap::new(),
             selection: None,
             pending_clipboard_escape: None,
             copied_notice_until: None,
@@ -1280,6 +1286,7 @@ impl TuiApp {
                 self.jump_to_bottom();
                 self.fold_overrides.clear();
                 self.tool_overrides.clear();
+                self.thinking_overrides.clear();
                 self.selection = None;
                 self.pending_images.clear();
                 self.pending_text_files.clear();
@@ -1326,6 +1333,7 @@ impl TuiApp {
         self.entries.clear();
         self.fold_overrides.clear();
         self.tool_overrides.clear();
+        self.thinking_overrides.clear();
         self.selection = None;
         self.current_assistant = None;
         self.streaming = false;
@@ -1826,6 +1834,7 @@ impl TuiApp {
                 self.jump_to_bottom();
                 self.fold_overrides.clear();
                 self.tool_overrides.clear();
+                self.thinking_overrides.clear();
                 self.selection = None;
                 self.pending_images.clear();
                 self.pending_text_files.clear();
@@ -2627,6 +2636,7 @@ impl TuiApp {
                 self.details_expanded = !self.details_expanded;
                 self.fold_overrides.clear();
                 self.tool_overrides.clear();
+                self.thinking_overrides.clear();
                 self.transcript_dirty = true;
                 self.status_message = if self.details_expanded {
                     "Details expanded (thinking, tools, outputs)".into()
@@ -2986,6 +2996,15 @@ impl TuiApp {
             } else {
                 "Command/MCP output expanded (click to collapse)".into()
             };
+        } else if let Some(key) = self.thinking_fold_hit_rows.get(&y).copied() {
+            let current = self.thinking_overrides.get(&key).copied().unwrap_or(false);
+            self.thinking_overrides.insert(key, !current);
+            self.transcript_dirty = true;
+            self.status_message = if current {
+                "Thinking block folded (click to expand)".into()
+            } else {
+                "Thinking block expanded (click to collapse)".into()
+            };
         }
     }
 
@@ -3015,11 +3034,13 @@ impl TuiApp {
                 self.details_expanded,
                 &self.fold_overrides,
                 &self.tool_overrides,
+                &self.thinking_overrides,
                 self.streaming,
             );
             self.cached_rendered = built.lines;
             self.cached_fold_lines = built.fold_lines;
             self.cached_tool_fold_lines = built.tool_fold_lines;
+            self.cached_thinking_fold_lines = built.thinking_fold_lines;
             self.cached_fold_blocks = built.fold_blocks;
             self.cached_width = main_w;
             self.cached_expanded = self.details_expanded;
@@ -3137,6 +3158,7 @@ impl TuiApp {
 
         let mut fold_hit_rows: HashMap<usize, usize> = HashMap::new();
         let mut tool_fold_hit_rows: HashMap<usize, usize> = HashMap::new();
+        let mut thinking_fold_hit_rows: HashMap<usize, usize> = HashMap::new();
         let mut sticky_h = 0usize;
         {
             let len = self.cached_rendered.len();
@@ -3189,6 +3211,9 @@ impl TuiApp {
                         }
                         if let Some(key) = self.cached_tool_fold_lines.get(&(view_start + i)) {
                             tool_fold_hit_rows.insert(row + 1, *key);
+                        }
+                        if let Some(key) = self.cached_thinking_fold_lines.get(&(view_start + i)) {
+                            thinking_fold_hit_rows.insert(row + 1, *key);
                         }
                     }
                 }
@@ -3426,6 +3451,7 @@ impl TuiApp {
         }
         self.fold_hit_rows = fold_hit_rows;
         self.tool_fold_hit_rows = tool_fold_hit_rows;
+        self.thinking_fold_hit_rows = thinking_fold_hit_rows;
         self.session_hit_rows = session_hit_rows;
         self.new_session_hit_row = new_session_hit_row;
         self.autocomplete_hit_rows = autocomplete_hit_rows;
@@ -4899,7 +4925,11 @@ impl ProcessStats {
 }
 
 enum PhaseItem {
-    Thinking(String),
+    Thinking {
+        text: String,
+        streaming: bool,
+        key: usize,
+    },
     ToolCall {
         id: String,
         name: String,
@@ -4924,7 +4954,13 @@ struct Phase {
 }
 
 impl Phase {
+    #[cfg(test)]
     fn add_assistant(&mut self, entry: &Entry) {
+        let mut key = 0usize;
+        self.add_assistant_with_keys(entry, &mut key);
+    }
+
+    fn add_assistant_with_keys(&mut self, entry: &Entry, next_thinking_key: &mut usize) {
         if let Entry::Assistant {
             blocks,
             stop_reason,
@@ -4948,11 +4984,22 @@ impl Phase {
             {
                 self.error_message = Some(err.clone());
             }
-            for block in blocks {
+            let last_visible_block = blocks.iter().rposition(|block| match block {
+                ContentBlock::Text { text, .. } => !text.is_empty(),
+                ContentBlock::Thinking { thinking, .. } => !thinking.trim().is_empty(),
+                ContentBlock::ToolCall { .. } | ContentBlock::Image { .. } => true,
+            });
+            for (block_index, block) in blocks.iter().enumerate() {
                 match block {
                     ContentBlock::Thinking { thinking, .. } => {
+                        let key = *next_thinking_key;
+                        *next_thinking_key += 1;
                         if !thinking.trim().is_empty() {
-                            self.items.push(PhaseItem::Thinking(thinking.clone()));
+                            self.items.push(PhaseItem::Thinking {
+                                text: thinking.clone(),
+                                streaming: *streaming && last_visible_block == Some(block_index),
+                                key,
+                            });
                         }
                     }
                     ContentBlock::ToolCall {
@@ -5033,6 +5080,8 @@ struct BuiltTranscript {
     fold_lines: HashMap<usize, usize>,
     /// Map rendered line index -> tool entry index for command/MCP output folds.
     tool_fold_lines: HashMap<usize, usize>,
+    /// Map rendered line index -> thinking block key for per-thinking folds.
+    thinking_fold_lines: HashMap<usize, usize>,
     /// Fold block ranges used to keep expanded summaries pinned when scrolled off.
     fold_blocks: Vec<FoldBlockInfo>,
 }
@@ -5199,7 +5248,13 @@ fn phase_activity_status(phase: &Phase, entries: &[Entry]) -> Option<(&'static s
     Some(("●", "Generating response…"))
 }
 
-fn render_phase_texts(phase: &Phase, entries: &[Entry], width: usize, out: &mut Vec<RenderedLine>) {
+fn render_phase_texts(
+    phase: &Phase,
+    entries: &[Entry],
+    width: usize,
+    details_visible: bool,
+    out: &mut Vec<RenderedLine>,
+) {
     let mut first_text = true;
     for text in &phase.texts {
         let prefix = if first_text { "● " } else { "  " };
@@ -5229,11 +5284,22 @@ fn render_phase_texts(phase: &Phase, entries: &[Entry], width: usize, out: &mut 
             }
         }
     } else if let Some((icon, label)) = phase_activity_status(phase, entries) {
-        ensure_blank(out);
-        out.push(RenderedLine::plain(
-            format!("{}{label}", content_marker(icon)),
-            YELLOW,
-        ));
+        let live_thinking = phase.items.iter().any(|item| {
+            matches!(
+                item,
+                PhaseItem::Thinking {
+                    streaming: true,
+                    ..
+                }
+            )
+        });
+        if !(details_visible && live_thinking && icon == "◌") {
+            ensure_blank(out);
+            out.push(RenderedLine::plain(
+                format!("{}{label}", content_marker(icon)),
+                YELLOW,
+            ));
+        }
     } else if phase.stop_reason == Some(StopReason::Length) {
         ensure_blank(out);
         out.push(RenderedLine::plain(
@@ -5333,12 +5399,15 @@ fn render_synthetic_tool_call(name: &str, args: &Value, width: usize, out: &mut 
     push_wrapped_prefixed(out, &call_text, "  ⚙ ", "    ", width, YELLOW);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_phase_details(
     phase: &Phase,
     entries: &[Entry],
     width: usize,
     tool_overrides: &HashMap<usize, bool>,
+    thinking_overrides: &HashMap<usize, bool>,
     tool_fold_lines: &mut HashMap<usize, usize>,
+    thinking_fold_lines: &mut HashMap<usize, usize>,
     out: &mut Vec<RenderedLine>,
 ) {
     let live_tool_ids: BTreeSet<String> = phase
@@ -5361,18 +5430,22 @@ fn render_phase_details(
         .collect();
     for item in &phase.items {
         match item {
-            PhaseItem::Thinking(thinking) => {
+            PhaseItem::Thinking {
+                text,
+                streaming,
+                key,
+            } => {
                 ensure_blank(out);
-                for (i, line) in wrap_text(thinking, width.saturating_sub(CONTENT_COLUMN))
-                    .into_iter()
-                    .enumerate()
-                {
-                    let prefix = if i == 0 {
-                        indented_marker("◌")
-                    } else {
-                        "    ".to_string()
-                    };
-                    out.push(RenderedLine::plain(format!("{prefix}{line}"), MAGENTA));
+                let expanded = thinking_overrides.get(key).copied().unwrap_or(false);
+                let label = if *streaming {
+                    "Thinking…"
+                } else {
+                    "Thinking"
+                };
+                let summary = format!("◌ {label}");
+                push_tool_fold_summary(out, thinking_fold_lines, *key, expanded, &summary, width);
+                if expanded {
+                    render_tool_output_lines(out, text, width, MAGENTA, usize::MAX);
                 }
                 ensure_blank(out);
             }
@@ -5540,6 +5613,7 @@ fn flush_phase(
     global_expanded: bool,
     overrides: &HashMap<usize, bool>,
     tool_overrides: &HashMap<usize, bool>,
+    thinking_overrides: &HashMap<usize, bool>,
     block_counter: &mut usize,
     out: &mut BuiltTranscript,
 ) {
@@ -5589,7 +5663,9 @@ fn flush_phase(
                 entries,
                 width,
                 tool_overrides,
+                thinking_overrides,
                 &mut out.tool_fold_lines,
+                &mut out.thinking_fold_lines,
                 &mut out.lines,
             );
         }
@@ -5598,8 +5674,7 @@ fn flush_phase(
     } else {
         false
     };
-    let _ = expanded;
-    render_phase_texts(&phase, entries, width, &mut out.lines);
+    render_phase_texts(&phase, entries, width, expanded, &mut out.lines);
     if out.lines.len() > start_len {
         ensure_blank(&mut out.lines);
     }
@@ -5622,6 +5697,7 @@ fn build_transcript(
         global_expanded,
         overrides,
         &HashMap::new(),
+        &HashMap::new(),
         active_streaming,
     )
 }
@@ -5632,16 +5708,19 @@ fn build_transcript_with_tool_overrides(
     global_expanded: bool,
     overrides: &HashMap<usize, bool>,
     tool_overrides: &HashMap<usize, bool>,
+    thinking_overrides: &HashMap<usize, bool>,
     active_streaming: bool,
 ) -> BuiltTranscript {
     let mut out = BuiltTranscript {
         lines: Vec::new(),
         fold_lines: HashMap::new(),
         tool_fold_lines: HashMap::new(),
+        thinking_fold_lines: HashMap::new(),
         fold_blocks: Vec::new(),
     };
     let mut pending = Phase::default();
     let mut block_counter = 0usize;
+    let mut next_thinking_key = 0usize;
     let mut i = 0usize;
     while i < entries.len() {
         match &entries[i] {
@@ -5653,6 +5732,7 @@ fn build_transcript_with_tool_overrides(
                     global_expanded,
                     overrides,
                     tool_overrides,
+                    thinking_overrides,
                     &mut block_counter,
                     &mut out,
                 );
@@ -5667,6 +5747,7 @@ fn build_transcript_with_tool_overrides(
                     global_expanded,
                     overrides,
                     tool_overrides,
+                    thinking_overrides,
                     &mut block_counter,
                     &mut out,
                 );
@@ -5674,7 +5755,7 @@ fn build_transcript_with_tool_overrides(
                 i += 1;
             }
             Entry::Assistant { .. } => {
-                pending.add_assistant(&entries[i]);
+                pending.add_assistant_with_keys(&entries[i], &mut next_thinking_key);
                 let mut j = i + 1;
                 while j < entries.len()
                     && matches!(entries[j], Entry::Tool { .. } | Entry::ToolResult { .. })
@@ -5691,6 +5772,7 @@ fn build_transcript_with_tool_overrides(
                         global_expanded,
                         overrides,
                         tool_overrides,
+                        thinking_overrides,
                         &mut block_counter,
                         &mut out,
                     );
@@ -5711,6 +5793,7 @@ fn build_transcript_with_tool_overrides(
         global_expanded,
         overrides,
         tool_overrides,
+        thinking_overrides,
         &mut block_counter,
         &mut out,
     );
@@ -6172,11 +6255,16 @@ mod tests {
             global_expanded,
             overrides,
             &HashMap::new(),
+            &HashMap::new(),
             active_streaming,
         );
         let mut tool_overrides = HashMap::new();
         for key in first.tool_fold_lines.values() {
             tool_overrides.insert(*key, true);
+        }
+        let mut thinking_overrides = HashMap::new();
+        for key in first.thinking_fold_lines.values() {
+            thinking_overrides.insert(*key, true);
         }
         build_transcript_with_tool_overrides(
             entries,
@@ -6184,6 +6272,7 @@ mod tests {
             global_expanded,
             overrides,
             &tool_overrides,
+            &thinking_overrides,
             active_streaming,
         )
     }
@@ -6466,10 +6555,51 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(all_expanded.contains("secret thought"));
+        // Thinking blocks are folded by default even after expanding the phase.
+        assert!(!all_expanded.contains("secret thought"), "{all_expanded}");
+        assert!(
+            all_expanded.contains("    ▸   ◌ Thinking"),
+            "{all_expanded}"
+        );
         assert!(all_expanded.contains("tool output secret"));
         assert!(all_expanded.contains("▾"));
         assert!(all_expanded.contains("∑ 150 tokens"));
+        // Expanding the individual thinking fold reveals the content.
+        let mut thinking_overrides = HashMap::new();
+        let thinking_key = expanded_built
+            .thinking_fold_lines
+            .values()
+            .next()
+            .copied()
+            .expect("thinking fold key");
+        thinking_overrides.insert(thinking_key, true);
+        let with_thought = build_transcript_with_tool_overrides(
+            &entries,
+            200,
+            true,
+            &HashMap::new(),
+            &HashMap::new(),
+            &thinking_overrides,
+            false,
+        );
+        let all_with_thought: String = with_thought
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            all_with_thought.contains("    ▾   ◌ Thinking"),
+            "{all_with_thought}"
+        );
+        assert!(
+            all_with_thought.contains("secret thought"),
+            "{all_with_thought}"
+        );
+        assert!(
+            all_with_thought.contains(&format!("{NESTED_OUTPUT_PREFIX}secret thought")),
+            "{all_with_thought}"
+        );
     }
 
     #[test]
@@ -6533,6 +6663,7 @@ mod tests {
             &partial,
             100,
             false,
+            &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),
             true,
@@ -6779,7 +6910,11 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(expanded_text.contains(&format!("{}Thinking…", content_marker("◌"))));
+        assert!(
+            expanded_text.contains("    ▸   ◌ Thinking…"),
+            "{expanded_text}"
+        );
+        assert!(!expanded_text.contains("thinking..."), "{expanded_text}");
     }
 
     #[test]
@@ -6838,17 +6973,33 @@ mod tests {
 
         let mut overrides = HashMap::new();
         overrides.insert(0usize, true);
-        let expanded = build_transcript(&entries, 120, false, &overrides, false).lines;
+        let mut thinking_overrides = HashMap::new();
+        thinking_overrides.insert(0usize, true);
+        let expanded = build_transcript_with_tool_overrides(
+            &entries,
+            120,
+            false,
+            &overrides,
+            &HashMap::new(),
+            &thinking_overrides,
+            false,
+        )
+        .lines;
         let e: Vec<String> = expanded.iter().map(|l| l.plain_text()).collect();
         let sum = e
             .iter()
             .position(|t| t.contains("1 thinking block"))
             .unwrap();
         let think = e.iter().position(|t| t.contains("purple thought")).unwrap();
+        let think_summary = e.iter().position(|t| t.contains("▾   ◌ Thinking")).unwrap();
         let ans = e.iter().position(|t| t.contains("answer body")).unwrap();
         assert!(
-            e[think - 1].trim().is_empty(),
-            "blank before thinking: {e:?}"
+            e[think_summary - 1].trim().is_empty(),
+            "blank before thinking fold: {e:?}"
+        );
+        assert!(
+            e[think - 1].contains("▾   ◌ Thinking"),
+            "thinking body directly under summary: {e:?}"
         );
         assert!(
             e[think + 1].trim().is_empty(),
@@ -6991,7 +7142,7 @@ mod tests {
                 tokens: 10,
             },
         ];
-        let built = build_transcript(&entries, 160, true, &HashMap::new(), false);
+        let built = build_transcript_expanded_tools(&entries, 160, true, &HashMap::new(), false);
         let lines: Vec<String> = built.lines.iter().map(|l| l.plain_text()).collect();
         let find = |needle: &str| {
             lines
@@ -7228,8 +7379,13 @@ mod tests {
                 .find(|l| l.contains(needle))
                 .unwrap_or_else(|| panic!("missing {needle} in {lines:?}"))
         };
-        // Thinking marker sits at column 2 with text still at column 4.
-        assert!(find("think first").starts_with(&format!("{}think first", indented_marker("◌"))));
+        // Expanded thinking body aligns with command output body: bar at col 12,
+        // text at col 14.
+        assert!(
+            find("think first").starts_with(&format!("{NESTED_OUTPUT_PREFIX}think first")),
+            "{:?}",
+            find("think first")
+        );
         let bash_line = find("bash(");
         assert!(
             bash_line.starts_with("    ▾   ✓ bash("),
@@ -7604,6 +7760,7 @@ mod tests {
             true,
             &HashMap::new(),
             &HashMap::new(),
+            &HashMap::new(),
             false,
         );
         let text: String = built
@@ -7640,6 +7797,7 @@ mod tests {
             true,
             &HashMap::new(),
             &overrides,
+            &HashMap::new(),
             false,
         );
         let expanded_text: String = expanded
@@ -7746,6 +7904,7 @@ mod tests {
             false,
             &HashMap::new(),
             &HashMap::new(),
+            &HashMap::new(),
             true,
         );
         let text: String = built
@@ -7782,6 +7941,7 @@ mod tests {
             &with_running_tool,
             100,
             false,
+            &HashMap::new(),
             &HashMap::new(),
             &HashMap::new(),
             true,
@@ -8357,6 +8517,7 @@ mod tests {
             true,
             &HashMap::new(),
             &HashMap::new(),
+            &HashMap::new(),
             false,
         );
         let text: String = built
@@ -8390,6 +8551,7 @@ mod tests {
             true,
             &HashMap::new(),
             &overrides,
+            &HashMap::new(),
             false,
         );
         let expanded_text: String = expanded
@@ -8485,5 +8647,111 @@ mod tests {
         let sep = divider_line_ansi(5, Some(2));
         assert!(strip_ansi_sequences(&sep).contains("↕"));
         assert_eq!(display_width(&strip_ansi_sequences(&sep)), 5);
+    }
+
+    #[test]
+    fn thinking_blocks_fold_individually_with_live_and_done_labels() {
+        let streaming_entries = vec![
+            Entry::User {
+                text: "think".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::thinking("streamed thought")],
+                stop_reason: StopReason::Pending,
+                error_message: None,
+                streaming: true,
+                tokens: 0,
+            },
+        ];
+        let live = build_transcript(&streaming_entries, 120, true, &HashMap::new(), false);
+        let live_text: String = live
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(live_text.contains("    ▸   ◌ Thinking…"), "{live_text}");
+        assert!(!live_text.contains("streamed thought"), "{live_text}");
+        // Phase-level duplicate thinking status is suppressed while the live
+        // thinking summary row is visible.
+        assert_eq!(live_text.matches("Thinking…").count(), 1, "{live_text}");
+        let live_key = *live
+            .thinking_fold_lines
+            .values()
+            .next()
+            .expect("live thinking key");
+        let mut thinking_overrides = HashMap::new();
+        thinking_overrides.insert(live_key, true);
+        let live_expanded = build_transcript_with_tool_overrides(
+            &streaming_entries,
+            120,
+            true,
+            &HashMap::new(),
+            &HashMap::new(),
+            &thinking_overrides,
+            false,
+        );
+        let live_expanded_text: String = live_expanded
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            live_expanded_text.contains("    ▾   ◌ Thinking…"),
+            "{live_expanded_text}"
+        );
+        assert!(
+            live_expanded_text.contains(&format!("{NESTED_OUTPUT_PREFIX}streamed thought")),
+            "{live_expanded_text}"
+        );
+
+        let done_entries = vec![
+            Entry::User {
+                text: "think".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::thinking("streamed thought")],
+                stop_reason: StopReason::Stop,
+                error_message: None,
+                streaming: false,
+                tokens: 10,
+            },
+        ];
+        let done = build_transcript(&done_entries, 120, true, &HashMap::new(), false);
+        let done_text: String = done
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(done_text.contains("    ▸   ◌ Thinking"), "{done_text}");
+        assert!(!done_text.contains("streamed thought"), "{done_text}");
+        // Same stable key expands the completed block after streaming finished.
+        let done_expanded = build_transcript_with_tool_overrides(
+            &done_entries,
+            120,
+            true,
+            &HashMap::new(),
+            &HashMap::new(),
+            &thinking_overrides,
+            false,
+        );
+        let done_expanded_text: String = done_expanded
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            done_expanded_text.contains("    ▾   ◌ Thinking"),
+            "{done_expanded_text}"
+        );
+        assert!(
+            done_expanded_text.contains(&format!("{NESTED_OUTPUT_PREFIX}streamed thought")),
+            "{done_expanded_text}"
+        );
     }
 }

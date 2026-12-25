@@ -147,6 +147,17 @@ changes in this repository unless the user explicitly overrides them.
   summary at the top of the transcript area with one blank padding row above it; the
   pinned summary remains clickable to collapse. Do not duplicate it when the original
   summary row is already visible.
+- **Thinking blocks fold individually**: inside an expanded phase fold, each thinking
+  block defaults to a one-line nested fold row using the same nesting as command/MCP
+  folds: `    ▸   ◌ Thinking…` while streaming and `    ▸   ◌ Thinking` when complete
+  (arrow column 4, circle column 8, label column 10). Clicking the summary row toggles
+  that individual thinking block; stable per-block keys preserve expand/collapse state
+  when `Thinking…` transitions to `Thinking`. Expanded thinking body lines use the same
+  nested output prefix as commands (`            │ ...`, bar column 12, text column 14).
+  While the phase fold itself is collapsed or a live thinking fold row is not visible,
+  keep the phase-level `◌ Thinking…` activity status; suppress the duplicate status when
+  the live thinking summary row is visible. Do not automatically expand thinking content
+  when the phase fold or `Ctrl+O` is toggled; per-block overrides reset with tool overrides.
 - **Indentation hierarchy aligned to prompt**: main content text aligns at column 4
   (matching the `>>> ` prompt text column). Prompt `>>>` and assistant `●` start at
   column 0; thinking `◌` and outer phase fold arrows `▸/▾` sit at **column 2** with one

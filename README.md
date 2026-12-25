@@ -270,6 +270,9 @@ TUI crate was available in the offline crate cache). It provides:
   column 8, tool name at column 10; expanded calls/results use icon/marker column 8 +
   name column 10; command/MCP output bars sit at column 12 with body text at column 14,
   keeping output visually subordinate to its command call.
+- Thinking blocks inside an expanded phase are individually folded by default:
+  `    ▸   ◌ Thinking…` while streaming, `    ▸   ◌ Thinking` when complete, click to
+  toggle; expanded bodies use the nested output block indentation (`            │ ...`).
 - Expanded details follow chronological timeline order (thinking/tool calls/results);
   expanded output blocks are indented under their tool call, wrapped with a `│` bar
   aligned in the output column, and long tool/MCP results wrap instead of truncating

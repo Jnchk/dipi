@@ -519,3 +519,16 @@ Manual/PTY smoke tests performed:
   right divider on the border + two right-panel columns; main-content columns adjacent
   to either border never start a divider drag. Verified by updated unit tests and PTY
   click smoke (clicking the phase arrow toggles details without writing layout prefs).
+
+- Per-thinking-block folds inside expanded phases: each thinking block now has its own
+  nested fold summary matching command/MCP hierarchy (`    ▸   ◌ Thinking…` while
+  streaming, `    ▸   ◌ Thinking` when complete) and is collapsed by default even when
+  the overall process fold or `Ctrl+O` expands details. Stable per-block keys preserve
+  expanded state across streaming updates; clicking the summary toggles it; expanded
+  bodies render with nested output indentation (`            │ ...`, bar col 12, text col
+  14). The phase-level `◌ Thinking…` status is suppressed only while the live thinking
+  summary row is visible to avoid duplicate labels, and remains for collapsed phases.
+  Web UI left unchanged as requested. Tests cover live/done labels, default folding,
+  stable-key expansion, blank spacing and timeline order; PTY smoke with delayed
+  streaming verified live `Thinking…` folded, completion transition to `Thinking`, and
+  click-to-expand showing the thought body.
