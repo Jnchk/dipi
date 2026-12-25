@@ -511,3 +511,11 @@ Manual/PTY smoke tests performed:
   command/MCP output bars move to column 12 with body text at column 14
   (`            │ output`), preserving the slightly-deeper-than-command relationship.
   Unit tests and PTY layout smoke updated and passing.
+
+- TUI fold marker/click-zone refinement: outer phase fold arrows `▸/▾` and thinking `◌`
+  now sit at column 2 with one space before the unchanged column-4 content, moving them
+  closer to text and outside the left-divider hit zone. Vertical divider hit zones are
+  now asymmetric: the left divider is hittable on the border + two sidebar columns, the
+  right divider on the border + two right-panel columns; main-content columns adjacent
+  to either border never start a divider drag. Verified by updated unit tests and PTY
+  click smoke (clicking the phase arrow toggles details without writing layout prefs).

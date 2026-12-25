@@ -51,12 +51,14 @@ changes in this repository unless the user explicitly overrides them.
   autocomplete overlay, cursor clamping, and main-pane mouse selection must all use this
   bordered content width; header/footer remain full-width status bars.
 - **Mouse-draggable layout**: SGR mouse tracking includes motion (`1003`) for hover.
-  Both vertical `│` dividers and the horizontal line above the input are draggable;
-  vertical hit zones are border ±2 columns and horizontal hit zones are ±1 row, while
-  the drawn line keeps its 1-cell visual width. Hovering a draggable line replaces the
-  glyph at the pointer with `↔`/`↕` (and shows a header hint). Sidebar 8–60 cols, right
-  reserve default 32 and user-widenable, input height 1..rows-4 rows; all persist to
-  `<agent_dir>/tui-layout.json`.
+  Both vertical `│` dividers and the horizontal line above the input are draggable.
+  Vertical divider hit zones expand two columns into the **non-main side only** (left
+  divider: border + two sidebar columns; right divider: border + two right-panel
+  columns), so clicks on main content near a border never start a resize; horizontal
+  hit zones are ±1 row while the drawn line keeps its 1-cell visual width. Hovering a
+  draggable line replaces the glyph at the pointer with `↔`/`↕` (and shows a header
+  hint). Sidebar 8–60 cols, right reserve default 32 and user-widenable, input height
+  1..rows-4 rows; all persist to `<agent_dir>/tui-layout.json`.
 - **Prompt input wrapping and transcript prompt box**: the input editor wraps by
   terminal display width (CJK-aware) and auto-grows up to 8 rows (manual height override
   from the horizontal divider wins). Transcript user prompts use a `>>> ` prefix and a
@@ -145,10 +147,13 @@ changes in this repository unless the user explicitly overrides them.
   summary at the top of the transcript area with one blank padding row above it; the
   pinned summary remains clickable to collapse. Do not duplicate it when the original
   summary row is already visible.
-- **Indentation hierarchy aligned to prompt**: top-level content markers align at column
-  0 and main text aligns at column 4 (matching the `>>> ` prompt text column): assistant
-  `●`, thinking `◌`, outer phase fold arrows `▸/▾` (pencil/category icon at column 4),
-  and activity/error/info markers (display-width-aware padding for wide emoji).
+- **Indentation hierarchy aligned to prompt**: main content text aligns at column 4
+  (matching the `>>> ` prompt text column). Prompt `>>>` and assistant `●` start at
+  column 0; thinking `◌` and outer phase fold arrows `▸/▾` sit at **column 2** with one
+  separating space so their following text/content stays at column 4 (closer to text and
+  away from the left divider hit edge); outer fold category/pencil icon is at column 4;
+  activity/error/info markers sit at column 0 with display-width-aware padding so text
+  lands at column 4.
   **Command/MCP fold blocks are nested one full step deeper**: the nested fold row is
   `    ▸   ✓ name(...)` (fold arrow at column 4 aligned with the outer `✎`, same 3-space
   arrow-to-icon offset, status icon at column 8, tool name at column 10). Expanded

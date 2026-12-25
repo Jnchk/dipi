@@ -220,8 +220,10 @@ TUI crate was available in the offline crate cache). It provides:
   separator fit inside that bordered content column, leaving the right side blank for
   future panels. The default right reserve is no longer a hard cap: dragging can grow
   it larger while preserving the main content floor. Both vertical `│` dividers and
-  the horizontal line above the prompt input box are mouse-draggable (vertical lines
-  have a ±2 cell hit zone, horizontal line ±1 row; visual line width stays 1 cell) and
+  the horizontal line above the prompt input box are mouse-draggable (vertical line hit
+  zones expand 2 cells into the non-main side only — sidebar side for the left divider,
+  right-panel side for the right divider — horizontal line ±1 row; visual line width
+  stays 1 cell) and
   positions persist to `<agent_dir>/tui-layout.json` and restore on the next launch
   (sidebar 8–60 cols, right reserve ≥1, input height 1..rows-4 rows). Hovering a
   draggable line shows the horizontal (`↔`) / vertical (`↕`) resize glyph on that row
@@ -261,12 +263,13 @@ TUI crate was available in the offline crate cache). It provides:
   `Entry::Tool` done or paired non-error `ToolResult`), ignoring partial streaming
   arguments and failed/cancelled edits
 - Transcript user prompts render with a `>>> ` prefix inside a full-width light orange
-  background box; top-level markers align at column 0 with main text at column 4
-  (assistant `●`, thinking `◌`, outer fold arrows, activity/status). Command/MCP fold
-  blocks are nested one step deeper: nested fold arrow at column 4 (aligned with the
-  outer `✎`), status icon at column 8, tool name at column 10; expanded calls/results use
-  icon/marker column 8 + name column 10; command/MCP output bars sit at column 12 with
-  body text at column 14, keeping output visually subordinate to its command call.
+  background box; main text aligns at column 4 (prompt `>>>` and assistant `●` markers
+  at column 0; thinking `◌` and outer fold arrows `▸/▾` at column 2 with text still at
+  column 4; activity/status at column 0). Command/MCP fold blocks are nested one step
+  deeper: nested fold arrow at column 4 (aligned with the outer `✎`), status icon at
+  column 8, tool name at column 10; expanded calls/results use icon/marker column 8 +
+  name column 10; command/MCP output bars sit at column 12 with body text at column 14,
+  keeping output visually subordinate to its command call.
 - Expanded details follow chronological timeline order (thinking/tool calls/results);
   expanded output blocks are indented under their tool call, wrapped with a `│` bar
   aligned in the output column, and long tool/MCP results wrap instead of truncating

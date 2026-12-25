@@ -61,6 +61,24 @@ fn content_marker(icon: &str) -> String {
     )
 }
 
+/// Single-cell markers such as outer fold arrows and thinking circles sit at
+/// column 2 with one separating space, keeping following text at column 4 while
+/// moving them away from the left divider edge.
+fn indented_marker(icon: &str) -> String {
+    const MARKER_COLUMN: usize = 2;
+    let width = display_width(icon);
+    if MARKER_COLUMN + width < CONTENT_COLUMN {
+        format!(
+            "{}{}{}",
+            " ".repeat(MARKER_COLUMN),
+            icon,
+            " ".repeat(CONTENT_COLUMN - MARKER_COLUMN - width)
+        )
+    } else {
+        content_marker(icon)
+    }
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TuiLayoutPrefs {
@@ -3488,15 +3506,19 @@ fn divider_hit_at(
         0
     };
     // Vertical dividers are only hittable on the body rows (not header/footer).
+    // Expand the hit zone into the non-main side only: sidebar divider is hittable
+    // on two sidebar columns + border; right divider on border + two right-panel
+    // columns. This keeps all main-content columns (including fold arrows/text)
+    // from being mistaken for a divider drag.
     if y >= 2 && y <= rows.saturating_sub(1) {
         if metrics.sidebar_w > 0 {
             let border = metrics.sidebar_w + 1;
-            if x.abs_diff(border) <= DIVIDER_HIT_HALF_WIDTH {
+            if x >= border.saturating_sub(DIVIDER_HIT_HALF_WIDTH) && x <= border {
                 return Some(ResizeHandle::Sidebar);
             }
         }
         let border = main_x + metrics.main_w + 1;
-        if x.abs_diff(border) <= DIVIDER_HIT_HALF_WIDTH {
+        if x >= border && x <= border.saturating_add(DIVIDER_HIT_HALF_WIDTH) {
             return Some(ResizeHandle::Right);
         }
     }
@@ -4872,7 +4894,7 @@ impl ProcessStats {
         }
         parts.push(format!("∑ {} tokens", format_tokens(self.tokens)));
         let icon = if expanded { "▾" } else { "▸" };
-        Some(format!("{}{}", content_marker(icon), parts.join(" · ")))
+        Some(format!("{}{}", indented_marker(icon), parts.join(" · ")))
     }
 }
 
@@ -5346,7 +5368,7 @@ fn render_phase_details(
                     .enumerate()
                 {
                     let prefix = if i == 0 {
-                        content_marker("◌")
+                        indented_marker("◌")
                     } else {
                         "    ".to_string()
                     };
@@ -5796,7 +5818,7 @@ fn render_entry(entry: &Entry, width: usize, show_details: bool, out: &mut Vec<R
                             continue;
                         }
                         let first_prefix = if first {
-                            content_marker("◌")
+                            indented_marker("◌")
                         } else {
                             "    ".to_string()
                         };
@@ -7206,8 +7228,8 @@ mod tests {
                 .find(|l| l.contains(needle))
                 .unwrap_or_else(|| panic!("missing {needle} in {lines:?}"))
         };
-        // Top-level markers align at column 0; content aligns at column 4.
-        assert!(find("think first").starts_with(&format!("{}think first", content_marker("◌"))));
+        // Thinking marker sits at column 2 with text still at column 4.
+        assert!(find("think first").starts_with(&format!("{}think first", indented_marker("◌"))));
         let bash_line = find("bash(");
         assert!(
             bash_line.starts_with("    ▾   ✓ bash("),
@@ -8036,7 +8058,9 @@ mod tests {
                 right_w: 32
             }
         );
-        // Vertical divider hit zone is 5 columns wide (border +/- 2).
+        // Vertical divider hit zones expand only into the non-main side:
+        // sidebar border (29) + 2 sidebar columns; right border (149) + 2 right
+        // panel columns. Main columns right next to a border never resize.
         assert_eq!(
             divider_hit_at(29, 10, 180, 40, 2, &prefs),
             Some(ResizeHandle::Sidebar)
@@ -8045,15 +8069,13 @@ mod tests {
             divider_hit_at(27, 10, 180, 40, 2, &prefs),
             Some(ResizeHandle::Sidebar)
         );
-        assert_eq!(
-            divider_hit_at(31, 10, 180, 40, 2, &prefs),
-            Some(ResizeHandle::Sidebar)
-        );
+        assert_eq!(divider_hit_at(31, 10, 180, 40, 2, &prefs), None);
         assert_eq!(divider_hit_at(25, 10, 180, 40, 2, &prefs), None);
         assert_eq!(
             divider_hit_at(149, 10, 180, 40, 2, &prefs),
             Some(ResizeHandle::Right)
         );
+        assert_eq!(divider_hit_at(147, 10, 180, 40, 2, &prefs), None);
         assert_eq!(
             divider_hit_at(151, 10, 180, 40, 2, &prefs),
             Some(ResizeHandle::Right)
