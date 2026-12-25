@@ -822,17 +822,26 @@ fn sidebar_session_text(
     (text, sidebar_session_style(is_current, unread, hovered))
 }
 
-/// Apply the row style while overriding only the streaming spinner's foreground
-/// color with the footer scanner's active amber. Glyphs and rotation are unchanged.
-fn styled_sidebar_session_text(
-    text: &str,
-    base_style: &str,
-    spinner: &str,
-    spinner_style: &str,
-) -> String {
+/// Spinner color for a sidebar row. Normally use the footer scanner's active
+/// foreground amber (`38;5;226`). When the row itself uses reverse video (the
+/// current session), reverse swaps foreground/background, so set the background
+/// to a warmer trail amber (`48;5;172`) to keep the dots amber instead of
+/// producing a yellow block with dark dots.
+fn sidebar_spinner_style(base_style: &str) -> &'static str {
+    if base_style == REVERSE || base_style == SIDEBAR_CURRENT_HOVER_STYLE {
+        "\x1b[48;5;172m"
+    } else {
+        ACTIVITY_TRAIL_STYLES[0]
+    }
+}
+
+/// Apply the row style while overriding only the streaming spinner's color with
+/// the footer scanner palette. Glyphs and rotation are unchanged.
+fn styled_sidebar_session_text(text: &str, base_style: &str, spinner: &str) -> String {
     let Some(idx) = text.rfind(spinner) else {
         return format!("{base_style}{text}{RESET}");
     };
+    let spinner_style = sidebar_spinner_style(base_style);
     let before = &text[..idx];
     let after = &text[idx + spinner.len()..];
     format!("{base_style}{before}{spinner_style}{spinner}{RESET}{base_style}{after}{RESET}")
@@ -3976,7 +3985,7 @@ impl TuiApp {
                         session, sidebar_w, is_current, unread, spinner, hovered,
                     );
                     sidebar_lines[line_idx] = if session.streaming {
-                        styled_sidebar_session_text(&text, style, spinner, ACTIVITY_TRAIL_STYLES[0])
+                        styled_sidebar_session_text(&text, style, spinner)
                     } else {
                         fixed_style(style, &text, sidebar_w)
                     };
@@ -10690,13 +10699,39 @@ mod tests {
         };
         let spinner = "⠋";
         let (text, style) = sidebar_session_text(&session, 28, false, false, spinner, false);
-        let styled = styled_sidebar_session_text(&text, style, spinner, ACTIVITY_TRAIL_STYLES[0]);
+        let styled = styled_sidebar_session_text(&text, style, spinner);
         assert_eq!(strip_ansi_sequences(&styled), text);
         assert!(
             styled.contains(&format!("{}{}", ACTIVITY_TRAIL_STYLES[0], spinner)),
             "{styled:?}"
         );
         assert_eq!(display_width(&strip_ansi_sequences(&styled)), 28);
+
+        // Current rows use reverse video; the spinner must stay amber dots rather
+        // than becoming a yellow cell with dark dots.
+        let (current_text, current_style) =
+            sidebar_session_text(&session, 28, true, false, spinner, false);
+        assert_eq!(current_style, REVERSE);
+        let current_styled = styled_sidebar_session_text(&current_text, current_style, spinner);
+        assert_eq!(strip_ansi_sequences(&current_styled), current_text);
+        assert!(
+            current_styled.contains(&format!("\x1b[48;5;172m{spinner}")),
+            "{current_styled:?}"
+        );
+        assert!(
+            !current_styled.contains(&format!("{}{}", ACTIVITY_TRAIL_STYLES[0], spinner)),
+            "{current_styled:?}"
+        );
+        let (hovered_current_text, hovered_current_style) =
+            sidebar_session_text(&session, 28, true, false, spinner, true);
+        assert_eq!(hovered_current_style, SIDEBAR_CURRENT_HOVER_STYLE);
+        let hovered_current_styled =
+            styled_sidebar_session_text(&hovered_current_text, hovered_current_style, spinner);
+        assert!(
+            hovered_current_styled.contains(&format!("\x1b[48;5;172m{spinner}")),
+            "{hovered_current_styled:?}"
+        );
+
         // Non-streaming rows never gain the spinner color escape.
         let idle = SessionChoice {
             streaming: false,
@@ -10704,7 +10739,7 @@ mod tests {
         };
         let (idle_text, idle_style) = sidebar_session_text(&idle, 28, false, false, spinner, false);
         let idle_styled = if idle.streaming {
-            styled_sidebar_session_text(&idle_text, idle_style, spinner, ACTIVITY_TRAIL_STYLES[0])
+            styled_sidebar_session_text(&idle_text, idle_style, spinner)
         } else {
             fixed_style(idle_style, &idle_text, 28)
         };

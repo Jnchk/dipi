@@ -323,3 +323,9 @@
   normal prompt submission. User-facing TUI terminology is `queue` (no `follow-up`
   strings); pending counts render as `Pending: N steer · M queue`, and streaming footer
   hints show `Enter steer · Alt+Enter queue`.
+
+- Sidebar spinner coloring must account for SGR reverse video: current rows use
+  `REVERSE` / reverse hover styles, so applying foreground `38;5;226` swaps into a
+  yellow background with dark dots. `sidebar_spinner_style()` detects those styles
+  and uses background `48;5;172` (footer trail amber) instead, yielding amber dots on
+  the reversed row background; normal rows keep foreground `38;5;226`.

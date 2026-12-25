@@ -740,3 +740,10 @@ Manual/PTY smoke tests performed:
   empty. Added unit tests for delivery/payload mapping and updated footer test; PTY
   smoke verifies Enter steer, Alt+Enter queue, pending status, steer-before-queue
   delivery order, and idle Alt+Enter submit; docs updated.
+
+- Sidebar current-row spinner color fix: reverse-video current session rows turned
+  `38;5;226` into a yellow background with dark dots because SGR reverse swaps
+  foreground/background. `sidebar_spinner_style()` now uses the footer trail amber
+  `48;5;172` for `REVERSE` / `SIDEBAR_CURRENT_HOVER_STYLE` rows (so after reverse it
+  renders amber dots on the row background), while non-reversed rows keep
+  `38;5;226`. Added current/hovered-current assertions; docs updated.

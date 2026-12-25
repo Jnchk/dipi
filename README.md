@@ -237,7 +237,9 @@ TUI crate was available in the offline crate cache). It provides:
   Rows show `●` for the current session / `○`
   otherwise. While a live session is streaming, the animated Braille spinner
   (`⠋`/`⠙`/`⠹`/`⠸`, same 80ms rotation, replacing the old `[streaming]` text) is
-  rendered in the footer scanner's active warm amber (`38;5;226`), and a
+  rendered in the footer scanner's active warm amber (`38;5;226`; on reverse-video
+  current rows the color is encoded through `48;5;172` so the dots stay amber on the
+  row background instead of turning into a yellow cell with dark dots), and a
   `•` unread marker appears after a turn completes; both status icons are right-aligned
   near the sidebar's right edge with 2 columns of trailing padding (reduced only on
   very narrow sidebars), never appended directly to the session title. Unread is

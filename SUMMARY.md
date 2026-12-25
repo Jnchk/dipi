@@ -344,3 +344,11 @@
   - idle 时两者都按普通消息提交。
 - Footer 在 streaming 时提示 `Enter steer · Alt+Enter queue`；Pending 状态显示 `Pending: N steer · M queue`，清空后自动清除。
 - 单元测试、PTY 端到端验证（steer 先于 queue 被模型收到）与文档同步更新；release 已部署。
+
+---
+
+## 修复（当前 session 的 spinner 黄底黑点）
+
+- 原因：当前 session 行使用 SGR reverse video，直接叠加 `38;5;226` 会被反转成黄底黑点。
+- 修复：非 reverse 行继续用 `38;5;226` 暖黄色点；当前/hover 当前行改用 reverse-aware 的 `48;5;172`，反转后仍显示为琥珀色点落在行背景上，而不是亮黄色色块。
+- 字符形状、旋转方式、右侧对齐与留白不变；单元测试与文档同步更新。

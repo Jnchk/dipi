@@ -162,7 +162,10 @@ changes in this repository unless the user explicitly overrides them.
   `●` for the current session / `○` otherwise. While a session is streaming show the
   animated Braille spinner (`⠋`/`⠙`/`⠹`/`⠸`, not `[streaming]` text, 80ms rotation)
   at the **right edge** of the sidebar row, colored with the footer scanner's active
-  warm amber (`38;5;226`) while keeping the spinner glyphs/rotation unchanged; show
+  warm amber (`38;5;226`; reverse-video current rows use the reverse-aware
+  `48;5;172` background encoding so dots stay amber on the row background rather than
+  becoming a yellow block with dark dots) while keeping the spinner glyphs/rotation
+  unchanged; show
   `•` for an unread session there too
   (spinner then `•` when both); reserve a right margin of 2 spaces before the sidebar
   divider (adaptive 1/0 only when the sidebar is too narrow), keep at least one space
