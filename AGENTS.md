@@ -151,9 +151,13 @@ changes in this repository unless the user explicitly overrides them.
   any clickable row of a session slot highlights that session row with a subtle
   background (`48;5;238`, combined with reverse/bold for current/unread) so the
   clickable range has immediate visual feedback. Each row shows
-  `●` for the current session / `○` otherwise, appends the same animated header
-  spinner (`⠋`/`⠙`/`⠹`/`⠸`) while that live session is streaming (not `[streaming]`
-  text), and appends `•` for an unread session. Unread is client-local per TUI:
+  `●` for the current session / `○` otherwise. While a session is streaming show the
+  same animated header spinner (`⠋`/`⠙`/`⠹`/`⠸`, not `[streaming]` text) at the
+  **right edge** of the sidebar row, and show `•` for an unread session there too
+  (spinner then `•` when both); reserve a right margin of 2 spaces before the sidebar
+  divider (adaptive 1/0 only when the sidebar is too narrow), keep at least one space
+  between the title and status group, and never append status icons directly after
+  the session name. Unread is client-local per TUI:
   initial load is read; a non-current session becomes unread only when streaming ends
   (turn completion) or messages grow while already idle — never on message-count growth
   or transient state transitions during an active stream — and is cleared when

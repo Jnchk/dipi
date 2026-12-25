@@ -65,6 +65,8 @@ const MAIN_CONTENT_MIN_WIDTH: usize = 64;
 const RIGHT_SPACE_DEFAULT_WIDTH: usize = 32;
 const SIDEBAR_MIN_WIDTH: usize = 8;
 const SIDEBAR_MAX_WIDTH: usize = 60;
+const SIDEBAR_RIGHT_PADDING: usize = 2;
+const SIDEBAR_FLAG_GAP: usize = 1;
 const DIVIDER_HIT_HALF_WIDTH: usize = 2;
 const DIVIDER_HIT_HALF_HEIGHT: usize = 1;
 const EDITOR_PREFIX_WIDTH: usize = 2;
@@ -750,17 +752,44 @@ fn sidebar_session_text(
     let marker = if is_current { "●" } else { "○" };
     let mut flags = String::new();
     if session.streaming {
-        flags.push_str(&format!(" {spinner}"));
+        flags.push_str(spinner);
     }
     if unread {
-        flags.push_str(" •");
+        if !flags.is_empty() {
+            flags.push(' ');
+        }
+        flags.push('•');
     }
     let prefix = format!(" {marker} ");
-    let max_title = width
-        .saturating_sub(display_width(&prefix) + display_width(&flags))
-        .max(1);
+    let prefix_width = display_width(&prefix);
+    let flag_width = display_width(&flags);
+    let flag_gap = if flags.is_empty() {
+        0
+    } else {
+        SIDEBAR_FLAG_GAP
+    };
+    let min_right = prefix_width + flag_gap + flag_width;
+    // Keep the status icons right-aligned with breathing room before the sidebar
+    // divider; shrink the margin only on very narrow sidebars.
+    let right_padding = if width >= min_right + 1 + SIDEBAR_RIGHT_PADDING {
+        SIDEBAR_RIGHT_PADDING
+    } else if width > min_right + 1 {
+        1
+    } else {
+        0
+    };
+    let flags_end = width.saturating_sub(right_padding);
+    let max_title = flags_end.saturating_sub(prefix_width + flag_gap + flag_width);
     let title = truncate_chars(&title, max_title);
-    let text = truncate_chars(&format!("{prefix}{title}{flags}"), width);
+    let left_width = prefix_width + display_width(&title);
+    let gap = flags_end.saturating_sub(left_width + flag_width);
+    let mut text = String::new();
+    text.push_str(&prefix);
+    text.push_str(&title);
+    text.push_str(&" ".repeat(gap));
+    text.push_str(&flags);
+    text.push_str(&" ".repeat(right_padding));
+    let text = pad_display(&text, width);
     (text, sidebar_session_style(is_current, unread, hovered))
 }
 
@@ -10050,25 +10079,62 @@ mod tests {
             first_message: "hello".into(),
             streaming: true,
         };
+        let flags = "⠋ •";
         let (streaming_unread, _) = sidebar_session_text(&session, 28, false, true, "⠋", false);
-        assert!(display_width(&streaming_unread) <= 28, "{streaming_unread}");
-        assert!(streaming_unread.starts_with(" ○ "), "{streaming_unread}");
-        assert!(streaming_unread.contains(" ⠋"), "{streaming_unread}");
+        assert_eq!(display_width(&streaming_unread), 28, "{streaming_unread:?}");
+        assert!(streaming_unread.starts_with(" ○ "), "{streaming_unread:?}");
+        assert!(
+            streaming_unread.ends_with(&format!("{flags}  ")),
+            "{streaming_unread:?}"
+        );
         assert!(
             !streaming_unread.contains("[streaming]"),
-            "{streaming_unread}"
+            "{streaming_unread:?}"
         );
-        assert!(streaming_unread.ends_with(" •"), "{streaming_unread}");
+        let spinner_col = display_width(&streaming_unread[..streaming_unread.find('⠋').unwrap()]);
+        assert_eq!(spinner_col, 28 - 2 - display_width(flags));
+
+        let short = SessionChoice {
+            name: Some("Hi".into()),
+            ..session.clone()
+        };
+        let (short_text, _) = sidebar_session_text(&short, 28, false, true, "⠋", false);
+        assert!(short_text.starts_with(" ○ Hi "), "{short_text:?}");
+        assert!(!short_text.contains("Hi⠋"), "{short_text:?}");
+        assert!(
+            short_text.ends_with(&format!("{flags}  ")),
+            "{short_text:?}"
+        );
+        let short_spinner_col = display_width(&short_text[..short_text.find('⠋').unwrap()]);
+        assert_eq!(short_spinner_col, 28 - 2 - display_width(flags));
+
+        let (stream_only, _) = sidebar_session_text(&session, 28, false, false, "⠋", false);
+        assert!(stream_only.ends_with("⠋  "), "{stream_only:?}");
+        assert_eq!(
+            display_width(&stream_only[..stream_only.find('⠋').unwrap()]),
+            28 - 2 - 1
+        );
+        let (unread_only, _) = sidebar_session_text(&session, 28, false, true, "⠋", false);
+        assert!(unread_only.ends_with("•  "), "{unread_only:?}");
+        assert_eq!(
+            display_width(&unread_only[..unread_only.find('•').unwrap()]),
+            28 - 2 - 1
+        );
+
+        let (narrow, _) = sidebar_session_text(&session, 8, false, true, "⠋", false);
+        assert_eq!(display_width(&narrow), 8, "{narrow:?}");
+        assert!(narrow.contains('⠋') && narrow.contains('•'), "{narrow:?}");
 
         let current = SessionChoice {
             streaming: false,
             ..session.clone()
         };
         let (current_text, _) = sidebar_session_text(&current, 28, true, false, "⠋", false);
-        assert!(current_text.starts_with(" ● "), "{current_text}");
-        assert!(!current_text.contains('⠋'), "{current_text}");
-        assert!(!current_text.contains("[streaming]"), "{current_text}");
-        assert!(!current_text.contains('•'), "{current_text}");
+        assert_eq!(display_width(&current_text), 28, "{current_text:?}");
+        assert!(current_text.starts_with(" ● "), "{current_text:?}");
+        assert!(!current_text.contains('⠋'), "{current_text:?}");
+        assert!(!current_text.contains("[streaming]"), "{current_text:?}");
+        assert!(!current_text.contains('•'), "{current_text:?}");
         let (_, hovered_style) = sidebar_session_text(&current, 28, false, false, "⠋", true);
         assert_eq!(hovered_style, SIDEBAR_HOVER_STYLE);
         let (_, current_hovered_style) = sidebar_session_text(&current, 28, true, false, "⠋", true);

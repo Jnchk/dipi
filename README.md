@@ -233,9 +233,12 @@ TUI crate was available in the offline crate cache). It provides:
   highlights that session row with a subtle gray background (while preserving the
   current/unread emphasis), so the switchable hit range is visible before clicking.
   Rows show `●` for the current session / `○`
-  otherwise, append the same animated spinner (`⠋`/`⠙`/`⠹`/`⠸`) used in the header
-  while that live session is streaming (replacing the old `[streaming]` text), and
-  append a `•` unread marker after a turn completes. Initial load is read; a
+  otherwise. The same animated spinner (`⠋`/`⠙`/`⠹`/`⠸`) used in the header is shown
+  while that live session is streaming (replacing the old `[streaming]` text), and a
+  `•` unread marker appears after a turn completes; both status icons are right-aligned
+  near the sidebar's right edge with 2 columns of trailing padding (reduced only on
+  very narrow sidebars), never appended directly to the session title. Initial load
+  is read; a
   non-current session is marked unread only after streaming ends/turn completion (or
   idle message growth), never from message-count growth during streaming/state
   transitions, and is cleared when viewed. Live streaming state is refreshed

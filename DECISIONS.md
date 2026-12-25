@@ -277,3 +277,11 @@
   from the left sidebar border and from the status label (3 spaces after a 1-column
   icon, 2 after a 2-column emoji-like icon). Scanner blocks follow one space after the
   label.
+
+- Sidebar status markers are right-aligned as a group rather than following the
+  session title: reserve `SIDEBAR_RIGHT_PADDING = 2` columns before the sidebar divider
+  (shrink adaptively to 1/0 on narrow widths) and `SIDEBAR_FLAG_GAP = 1` column
+  between the truncated title and the `⠋`/`•` group. The left `●`/`○` current-session
+  marker and title remain left-aligned, while the title truncation budget is computed
+  from the available width minus prefix, status group, and right padding so the icons
+  stay pinned near the right edge for both short and long titles.

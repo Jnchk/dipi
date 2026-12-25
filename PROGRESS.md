@@ -683,3 +683,12 @@ Manual/PTY smoke tests performed:
   preserving the 3-cell gap after a 1-column icon (and 2 cells after a 2-column icon)
   while giving clear separation from the left sidebar border. Updated waiting/thinking
   alignment tests, scanner test and docs.
+
+- Sidebar status icon alignment: streaming spinner (`⠋/⠙/⠹/⠸`) and unread `•` are now
+  right-aligned inside the sidebar session row instead of appended after the session
+  title. `sidebar_session_text` reserves 2 trailing columns before the divider
+  (adaptive 1/0 for narrow widths), keeps at least `SIDEBAR_FLAG_GAP=1` space between
+  title and status group, and right-aligns the combined `⠋ •` group; long titles
+  truncate with the existing ` …` rule so icons stay fixed near the right edge.
+  Updated sidebar marker unit tests (full-width, short/long titles, streaming-only,
+  unread-only, narrow width) and docs.
