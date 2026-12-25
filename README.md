@@ -290,9 +290,12 @@ TUI crate was available in the offline crate cache). It provides:
   status icons/colors (`✓` green / `✗` light red / `⊘` light orange) instead of a
   generic `↳`; the `↳` marker remains only for expanded result-title lines. Expanded
   call/result headers align with the child icon: `      ⌘ bash(...)`, `      ◎ mcp(...)`,
-  `      ↳ bash result:` (icon 6, name 8). Thinking and command/MCP output bodies are
-  plain 10-space-indented text with **no vertical bar**. Cancelled thinking blocks show
-  `    ▸ ◌ Thinking [cancelled]` and their summary/body in the same light orange.
+  `      ↳ bash result:` (icon 6, name 8). Expanded thinking bodies use a vertical
+  guide aligned under the child fold icon and text one space after it, aligned with the
+  `Thinking`/`bash` label (`      │ thought`), with the bar repeated on wrapped lines.
+  Command/MCP output bodies remain plain 10-space-indented text with no vertical bar.
+  Cancelled thinking blocks show `    ▸ ◌ Thinking [cancelled]` and their summary/body
+  (including the `│` guide) in the same light orange.
 - Command/MCP calls are folded during generation too: streaming tool calls show
   `    ▸ ⌘ bash({partial args}) [generating]` by default (not auto-expanded) and share
   a stable fold key with the same call's running/done block. Expanded command/MCP

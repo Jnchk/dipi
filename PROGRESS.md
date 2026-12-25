@@ -635,3 +635,12 @@ Manual/PTY smoke tests performed:
   clickable (title row + following blank separator row) via
   `sidebar_session_hit_rows`, doubling the vertical selection target without overlap.
   Added helper/constants unit assertions and PTY verification.
+
+- Thinking body guide restoration: expanded thinking rows now render with
+  `NESTED_THINKING_PREFIX = "      │ "` — the `│` guide aligns with the child fold icon
+  column (`◌`, column 6) and thinking text aligns with the `Thinking`/`bash` label
+  column (column 8), mirroring `⌘ bash` / `↳ bash result:` icon-to-text spacing. Wrapped
+  rows repeat the guide; cancelled thinking keeps the same guide/body in light orange.
+  Command/MCP output lines stay plain 10-space text. Copy-prefix width for thinking is
+  now 8 columns and strips the guide + space while preserving content indentation.
+  Added alignment assertions (◌/│ column and Thinking/text column) and updated docs.

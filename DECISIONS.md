@@ -235,3 +235,10 @@
   2-row click target without overlapping the next session. `+ New session` is moved to
   sidebar line 2 with a blank line above it and line 3 blank below it, matching inter-
   session spacing; small sidebars fall back to the compact layout.
+
+- Thinking body guide: expanded thinking uses `NESTED_THINKING_PREFIX = "      │ "` so
+  the bar sits in the same column as the child-fold icon (`◌`/`⌘`/`↳`) and thinking text
+  starts in the label/name column (`Thinking`/`bash`). The prefix repeats on wrapped
+  rows and is recorded in `copy_prefix_width` so clean copy strips UI decoration but
+  preserves content indentation. Command/MCP output lines remain plain 10-space text
+  without a bar.

@@ -55,6 +55,9 @@ const CONTENT_COLUMN: usize = 4;
 const NESTED_MARKER_INDENT: &str = "    ";
 const NESTED_CONTENT_INDENT: &str = "      ";
 const NESTED_CALL_CONTINUATION: &str = "        ";
+// Thinking body guide: vertical bar aligns with the child fold icon (◌/⌘/↳)
+// and text starts one space after it, aligning with the Thinking/bash label.
+const NESTED_THINKING_PREFIX: &str = "      │ ";
 const NESTED_OUTPUT_PREFIX: &str = "          ";
 const NESTED_OUTPUT_MORE_PREFIX: &str = "          ";
 const NESTED_OUTPUT_CONTINUATION: &str = "          ";
@@ -5913,6 +5916,23 @@ fn render_tool_output_lines(
     }
 }
 
+fn render_thinking_lines(out: &mut Vec<RenderedLine>, output: &str, width: usize, color: &str) {
+    if output.trim().is_empty() {
+        return;
+    }
+    for line in output.lines() {
+        for part in wrap_text(
+            line,
+            width.saturating_sub(display_width(NESTED_THINKING_PREFIX)),
+        ) {
+            out.push(
+                RenderedLine::plain(format!("{NESTED_THINKING_PREFIX}{part}"), color)
+                    .with_copy_prefix(display_width(NESTED_THINKING_PREFIX)),
+            );
+        }
+    }
+}
+
 fn render_synthetic_tool_call(name: &str, args: &Value, width: usize, out: &mut Vec<RenderedLine>) {
     let call_text = format!("{name}({}) [called]", args.to_string().replace('\n', " "));
     push_wrapped_prefixed(
@@ -5994,7 +6014,7 @@ fn render_phase_details(
                     width,
                 );
                 if expanded {
-                    render_tool_output_lines(out, text, width, body_style, usize::MAX);
+                    render_thinking_lines(out, text, width, body_style);
                 }
                 child_folds.push(ChildFoldInfo {
                     kind: StickyKind::Thinking(*key),
@@ -7300,7 +7320,7 @@ mod tests {
             "{all_with_thought}"
         );
         assert!(
-            all_with_thought.contains(&format!("{OUTPUT_PREFIX}secret thought")),
+            all_with_thought.contains(&format!("{NESTED_THINKING_PREFIX}secret thought")),
             "{all_with_thought}"
         );
     }
@@ -8135,12 +8155,29 @@ mod tests {
                 .find(|l| l.contains(needle))
                 .unwrap_or_else(|| panic!("missing {needle} in {lines:?}"))
         };
-        // Expanded thinking body and command output are plain 8-space indented
-        // text with no vertical bar.
+        // Thinking body has a vertical guide aligned under the child fold icon,
+        // with text one space after the bar (aligned with the Thinking/bash label).
+        let think_first = find("think first");
+        let summary_line = find("Thinking");
         assert!(
-            find("think first").starts_with(&format!("{OUTPUT_PREFIX}think first")),
-            "{:?}",
-            find("think first")
+            think_first.starts_with(&format!("{NESTED_THINKING_PREFIX}think first")),
+            "{think_first:?}"
+        );
+        let column_of = |line: &str, needle: char| {
+            line.chars()
+                .take_while(|c| *c != needle)
+                .map(char_display_width)
+                .sum::<usize>()
+        };
+        assert_eq!(
+            column_of(summary_line, '◌'),
+            column_of(think_first, '│'),
+            "thinking bar should align with the ◌ icon: summary={summary_line:?} body={think_first:?}"
+        );
+        assert_eq!(
+            column_of(summary_line, 'T'),
+            column_of(think_first, 't'),
+            "thinking body text should align with Thinking label: summary={summary_line:?} body={think_first:?}"
         );
         let bash_line = find("bash(");
         assert!(
@@ -9461,7 +9498,7 @@ mod tests {
             "{live_expanded_text}"
         );
         assert!(
-            live_expanded_text.contains(&format!("{OUTPUT_PREFIX}streamed thought")),
+            live_expanded_text.contains(&format!("{NESTED_THINKING_PREFIX}streamed thought")),
             "{live_expanded_text}"
         );
         assert_eq!(
@@ -9474,7 +9511,10 @@ mod tests {
             .iter()
             .find(|l| l.plain_text().contains("streamed thought"))
             .unwrap();
-        assert_eq!(body_line.copy_prefix_width, display_width(OUTPUT_PREFIX));
+        assert_eq!(
+            body_line.copy_prefix_width,
+            display_width(NESTED_THINKING_PREFIX)
+        );
 
         let done_entries = vec![
             Entry::User {
@@ -9519,7 +9559,7 @@ mod tests {
             "{done_expanded_text}"
         );
         assert!(
-            done_expanded_text.contains(&format!("{OUTPUT_PREFIX}streamed thought")),
+            done_expanded_text.contains(&format!("{NESTED_THINKING_PREFIX}streamed thought")),
             "{done_expanded_text}"
         );
     }
