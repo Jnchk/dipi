@@ -123,6 +123,14 @@ changes in this repository unless the user explicitly overrides them.
   Autocomplete (`/` and `@`) overlays the bottom transcript rows above the editor
   (up to 12 visible items, up to 50 candidates) without shrinking/reflowing the
   transcript or shifting history rows.
+  **Steer/queue semantics**: while streaming, `Enter` submits with
+  `streamingBehavior: "steer"` (delivered after the current assistant turn/tool calls
+  before the next LLM request) and `Alt+Enter` (`ESC CR`/`ESC LF`) submits the
+  follow-up queue with `streamingBehavior: "followUp"` (delivered after the current task
+  finishes); when idle both submit a normal prompt. User-facing TUI terminology calls
+  the follow-up queue **queue**, never `follow-up`; pending `QueueUpdate` status is
+  `Pending: N steer · M queue`, and streaming footer hints show
+  `Enter steer · Alt+Enter queue`. Keep wire/RPC `followUp`/`follow_up` compatibility.
 - **Markdown support**: render headings, bold/italic/strike, inline code, fenced code
   blocks (verbatim content), links, lists, blockquotes, horizontal rules, and pipe
   tables as aligned box-drawing tables with display-width-aware columns, alignment

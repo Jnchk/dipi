@@ -316,3 +316,10 @@
   cadence, but its foreground is overridden at render time with the footer scanner's
   active amber (`ACTIVITY_TRAIL_STYLES[0]`) while preserving the base row style,
   right alignment, padding, and unread marker.
+
+- While streaming, `Enter` maps to `PromptDelivery::Steer`
+  (`streamingBehavior: "steer"`) and `Alt+Enter` maps to `PromptDelivery::Queue`
+  (`streamingBehavior: "followUp"` to preserve pi/RPC compatibility); idle both map to
+  normal prompt submission. User-facing TUI terminology is `queue` (no `follow-up`
+  strings); pending counts render as `Pending: N steer · M queue`, and streaming footer
+  hints show `Enter steer · Alt+Enter queue`.

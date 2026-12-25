@@ -332,3 +332,15 @@
 - header 不再显示 `⠋ streaming` / `● idle` 状态段，只保留版本、cwd、context、模型、thinking、session 名等；streaming 状态只依赖左侧 session 列表（以及 transcript 底部活动状态）。
 - session 列表中的 streaming 旋转图标仍使用 `⠋/⠙/⠹/⠸` 和原有 80ms 旋转顺序，但颜色改为 footer 扫描器同款的 active 暖黄色（`38;5;226`）。
 - 仅改变颜色：字符形状、旋转方式、右侧对齐与留白、未读 `•` 均保持不变；单元测试、PTY smoke 与文档同步更新。
+
+---
+
+## 功能（支持 steer 与 queue）
+
+- 术语统一：TUI 中不再显示 `follow-up`，队列模式统一称为 **queue**；底层 RPC/pi 兼容字段仍使用 `streamingBehavior: "followUp"` / `follow_up`。
+- streaming 中：
+  - `Enter`：发送 **steer** 消息，在当前 assistant turn/tool calls 完成后、下一次模型请求前插入，用于调整当前任务方向。
+  - `Alt+Enter`：发送 **queue** 消息，等当前任务完成后再执行。
+  - idle 时两者都按普通消息提交。
+- Footer 在 streaming 时提示 `Enter steer · Alt+Enter queue`；Pending 状态显示 `Pending: N steer · M queue`，清空后自动清除。
+- 单元测试、PTY 端到端验证（steer 先于 queue 被模型收到）与文档同步更新；release 已部署。

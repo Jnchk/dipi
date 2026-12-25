@@ -729,3 +729,14 @@ Manual/PTY smoke tests performed:
   `styled_sidebar_session_text` with the footer scanner's active warm amber
   (`ACTIVITY_TRAIL_STYLES[0]`, `38;5;226`), preserving row style/padding/width.
   Added unit test for spinner color override/plain width/IDLE no-color and docs sync.
+
+- Steer/queue input support: added `PromptDelivery` (`Normal`/`Steer`/`Queue`) and
+  `prompt_request_payload`; `Enter` while streaming sends
+  `streamingBehavior: "steer"` (guides after current assistant/tool turn), `Alt+Enter`
+  queues with `streamingBehavior: "followUp"` (wire-compatible pi name), and idle both
+  submit normally. `ESC CR/LF` now parses as `Key::AltEnter`; TUI wording renames
+  follow-up to `queue` (`Pending: N steer · M queue` status, streaming footer
+  `Enter steer · Alt+Enter queue`, updated `/help`), clearing pending status when queues
+  empty. Added unit tests for delivery/payload mapping and updated footer test; PTY
+  smoke verifies Enter steer, Alt+Enter queue, pending status, steer-before-queue
+  delivery order, and idle Alt+Enter submit; docs updated.

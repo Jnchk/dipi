@@ -190,7 +190,9 @@ JSONL commands on stdin, responses and events on stdout (see
 commands include: `prompt`, `steer`, `follow_up`, `abort`, `clear_queue`,
 `new_session`, `get_state`, `get_messages`, `set_model`, `cycle_model`,
 `get_available_models`, `set_thinking_level`, `cycle_thinking_level`,
-`get_available_thinking_levels`, `set_steering_mode`, `set_follow_up_mode`,
+`get_available_thinking_levels`, `set_steering_mode`, `set_follow_up_mode`
+(the TUI labels this follow-up queue behavior as `queue`; the wire names
+`followUp` / `follow_up` remain pi-compatible),
 `compact`, `set_auto_compaction`, `set_auto_retry`, `abort_retry`, `bash`,
 `abort_bash`, `get_session_stats`, `export_html`, `switch_session`, `fork`,
 `clone`, `get_fork_messages`, `get_entries`, `get_tree`,
@@ -363,6 +365,13 @@ TUI crate was available in the offline crate cache). It provides:
 - Markdown rendering: headings, bold/italic/strikethrough, inline code, links, lists,
   blockquotes, horizontal rules, fenced code blocks (verbatim), and pipe tables as
   aligned box-drawing tables that shrink to terminal width
+- While the agent is streaming, `Enter` sends a **steer** message
+  (`streamingBehavior: "steer"`; delivered after the current assistant turn and its
+  tool calls, before the next model call), while `Alt+Enter` sends a **queue** message
+  (`streamingBehavior: "followUp"` wire name; delivered after the current task
+  finishes). When idle both keys submit normally. The footer switches to
+  `Enter steer · Alt+Enter queue` while streaming, and pending queue updates appear as
+  `Pending: N steer · M queue`.
 - Slash commands: `/help`, `/clear`, `/new [dir]`, `/cd [dir]` / `/cwd`, `/sessions`,
   `/resume`, `/delete [n|id|path]`, `/model`, `/models`, `/thinking`, `/compact`,
   `/context`, `/name`, `/session`, `/skills`, `/mcp`, `/reload`, `/quit`,

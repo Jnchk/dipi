@@ -191,6 +191,7 @@ enum Key {
     Char(char),
     Paste(String),
     Enter,
+    AltEnter,
     Newline,
     Backspace,
     Delete,
@@ -399,7 +400,7 @@ fn parse_escape() -> Option<Key> {
         return Some(Key::Esc);
     };
     if next == b'\r' || next == b'\n' {
-        return Some(Key::Newline);
+        return Some(Key::AltEnter);
     }
     if next != b'[' {
         return Some(Key::Esc);
@@ -1287,6 +1288,49 @@ struct DeleteConfirmModal {
     path: PathBuf,
     label: String,
     selected: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PromptDelivery {
+    Normal,
+    Steer,
+    Queue,
+}
+
+impl PromptDelivery {
+    fn streaming_behavior(self) -> Option<&'static str> {
+        match self {
+            PromptDelivery::Normal => None,
+            PromptDelivery::Steer => Some("steer"),
+            // Wire/pi-compatible name for the queue/follow-up behavior.
+            PromptDelivery::Queue => Some("followUp"),
+        }
+    }
+}
+
+fn prompt_delivery_for(streaming: bool, as_queue: bool) -> PromptDelivery {
+    if !streaming {
+        PromptDelivery::Normal
+    } else if as_queue {
+        PromptDelivery::Queue
+    } else {
+        PromptDelivery::Steer
+    }
+}
+
+fn prompt_request_payload(
+    message: String,
+    images: Vec<serde_json::Value>,
+    behavior: Option<&str>,
+) -> serde_json::Value {
+    let mut payload = json!({
+        "message": message,
+        "images": images,
+    });
+    if let Some(behavior) = behavior {
+        payload["streamingBehavior"] = json!(behavior);
+    }
+    payload
 }
 
 #[derive(Debug, Clone)]
@@ -2370,11 +2414,18 @@ impl TuiApp {
                 steering,
                 follow_up,
             } => {
-                self.status_message = format!(
-                    "Queued: {} steering, {} follow-up",
-                    steering.len(),
-                    follow_up.len()
-                );
+                if steering.is_empty() && follow_up.is_empty() {
+                    if self.status_message.starts_with("Pending:") {
+                        self.status_message.clear();
+                    }
+                } else {
+                    self.status_message = format!(
+                        "Pending: {} steer · {} queue",
+                        steering.len(),
+                        follow_up.len()
+                    );
+                }
+                self.dirty = true;
             }
             SessionEvent::QuestionAsked {
                 question_id,
@@ -2447,7 +2498,7 @@ impl TuiApp {
         match command {
             "/help" => {
                 self.info(
-                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /attach <path> /detach [n] /session /skills /mcp /reload /quit\nHints: Enter send · Ctrl+J newline · Ctrl+N new session · Ctrl+R rename session · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
+                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /attach <path> /detach [n] /session /skills /mcp /reload /quit\nHints: Enter send/steer · Alt+Enter queue · Ctrl+J newline · Ctrl+N new session · Ctrl+R rename session · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
                     "info",
                 );
             }
@@ -2961,7 +3012,8 @@ impl TuiApp {
                 Err(e) => self.info(format!("Reload failed: {e}"), "error"),
             },
             _ => {
-                self.spawn_prompt(text.to_string());
+                let delivery = prompt_delivery_for(self.streaming, false);
+                self.spawn_prompt(text.to_string(), delivery);
             }
         }
         self.dirty = true;
@@ -3118,7 +3170,7 @@ impl TuiApp {
         self.pending_images.len() + self.pending_text_files.len()
     }
 
-    fn spawn_prompt(&mut self, text: String) {
+    fn spawn_prompt(&mut self, text: String, delivery: PromptDelivery) {
         let has_text = !text.trim().is_empty();
         let has_attachments = self.attachment_count() > 0;
         if !has_text && !has_attachments {
@@ -3142,6 +3194,7 @@ impl TuiApp {
                 })
             })
             .collect();
+        let payload = prompt_request_payload(message, images, delivery.streaming_behavior());
         // Show the initial "Waiting for model" placeholder immediately, before the
         // backend emits its first event.
         self.streaming = true;
@@ -3149,17 +3202,22 @@ impl TuiApp {
         self.transcript_dirty = true;
         let backend = self.backend.clone();
         tokio::spawn(async move {
-            let _ = backend
-                .request(
-                    "prompt",
-                    json!({
-                        "message": message,
-                        "images": images,
-                        "streamingBehavior": "followUp"
-                    }),
-                )
-                .await;
+            let _ = backend.request("prompt", payload).await;
         });
+    }
+
+    fn submit_editor(&mut self, as_queue: bool) {
+        let text = self.editor.take();
+        if text.trim().is_empty() && self.attachment_count() == 0 {
+            return;
+        }
+        if text.trim_start().starts_with('/') {
+            self.pending_slash = Some(text);
+        } else {
+            self.jump_to_bottom();
+            let delivery = prompt_delivery_for(self.streaming, as_queue);
+            self.spawn_prompt(text, delivery);
+        }
     }
 
     fn handle_key(&mut self, key: Key) {
@@ -3391,18 +3449,8 @@ impl TuiApp {
                     }
                 }
             }
-            Key::Enter => {
-                let text = self.editor.take();
-                if text.trim().is_empty() && self.attachment_count() == 0 {
-                    return;
-                }
-                if text.trim_start().starts_with('/') {
-                    self.pending_slash = Some(text);
-                } else {
-                    self.jump_to_bottom();
-                    self.spawn_prompt(text);
-                }
-            }
+            Key::Enter => self.submit_editor(false),
+            Key::AltEnter => self.submit_editor(true),
             Key::Newline => self.editor.newline(),
             Key::Char(c) => self.editor.insert_char(c),
             Key::Paste(text) => {
@@ -4793,12 +4841,17 @@ fn scroll_offset_for_pinned_top(
 }
 
 fn footer_text(streaming: bool) -> String {
+    let hints = if streaming {
+        FOOTER_HINTS.replacen("Enter send", "Enter steer · Alt+Enter queue", 1)
+    } else {
+        FOOTER_HINTS.to_string()
+    };
     let suffix = if streaming {
         "Ctrl+C abort"
     } else {
         "Ctrl+Q quit"
     };
-    format!(" {FOOTER_HINTS} | {suffix}")
+    format!(" {hints} | {suffix}")
 }
 
 fn styled_line(style: &str, text: &str, width: usize) -> String {
@@ -8376,14 +8429,47 @@ mod tests {
     }
 
     #[test]
+    fn prompt_delivery_maps_enter_to_steer_and_alt_enter_to_queue() {
+        assert_eq!(prompt_delivery_for(false, false), PromptDelivery::Normal);
+        assert_eq!(prompt_delivery_for(false, true), PromptDelivery::Normal);
+        assert_eq!(prompt_delivery_for(true, false), PromptDelivery::Steer);
+        assert_eq!(prompt_delivery_for(true, true), PromptDelivery::Queue);
+        assert_eq!(PromptDelivery::Normal.streaming_behavior(), None);
+        assert_eq!(PromptDelivery::Steer.streaming_behavior(), Some("steer"));
+        assert_eq!(PromptDelivery::Queue.streaming_behavior(), Some("followUp"));
+
+        let steer = prompt_request_payload(
+            "change course".into(),
+            Vec::new(),
+            PromptDelivery::Steer.streaming_behavior(),
+        );
+        assert_eq!(steer["streamingBehavior"], "steer");
+        let queue = prompt_request_payload(
+            "later".into(),
+            Vec::new(),
+            PromptDelivery::Queue.streaming_behavior(),
+        );
+        assert_eq!(queue["streamingBehavior"], "followUp");
+        let normal = prompt_request_payload(
+            "hello".into(),
+            Vec::new(),
+            PromptDelivery::Normal.streaming_behavior(),
+        );
+        assert!(normal.get("streamingBehavior").is_none());
+    }
+
+    #[test]
     fn footer_stays_stable_after_block_actions() {
         let idle = footer_text(false);
         let streaming = footer_text(true);
         assert!(idle.contains("Enter send"));
         assert!(idle.contains("Ctrl+O details"));
         assert!(idle.contains("Ctrl+Q quit"));
-        assert!(streaming.contains("Enter send"));
+        assert!(streaming.contains("Enter steer"));
+        assert!(streaming.contains("Alt+Enter queue"));
         assert!(streaming.contains("Ctrl+C abort"));
+        assert!(!streaming.contains("follow-up"));
+        assert!(!idle.contains("follow-up"));
         assert!(!idle.contains("Fold block"));
         assert!(!streaming.contains("Fold block"));
         assert!(!idle.contains("Session renamed"));
