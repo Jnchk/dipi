@@ -42,17 +42,20 @@ const BOLD_CYAN: &str = "\x1b[1;36m";
 // Light orange background with dark text for user prompt blocks.
 const PROMPT_STYLE: &str = "\x1b[1;38;5;235;48;5;215m";
 const CONTENT_COLUMN: usize = 4;
-// Process detail icon column: fold arrows at 2, status/tool icons at 4 and
-// names/labels at 6 (aligned with outer phase summary). Output/thinking body
-// lines are plain 8-space-indented text with no vertical bar decoration.
-const NESTED_CONTENT_INDENT: &str = "    ";
-const NESTED_CALL_CONTINUATION: &str = "      ";
-const NESTED_OUTPUT_PREFIX: &str = "        ";
-const NESTED_OUTPUT_MORE_PREFIX: &str = "        ";
-const NESTED_OUTPUT_CONTINUATION: &str = "        ";
-const OUTPUT_PREFIX: &str = "        ";
-const OUTPUT_MORE_PREFIX: &str = "        ";
-const OUTPUT_CONTINUATION: &str = "        ";
+// Outer phase fold: arrow at 2, category icon at 4, text at 6.
+// Child fold blocks (thinking / command / MCP) indent one step deeper: fold
+// arrow at 4, icon at 6, name/label at 8. Detail call/result headers share icon
+// column 6 + name column 8; output/thinking bodies are plain column 10 text
+// with no vertical bar decoration.
+const NESTED_MARKER_INDENT: &str = "    ";
+const NESTED_CONTENT_INDENT: &str = "      ";
+const NESTED_CALL_CONTINUATION: &str = "        ";
+const NESTED_OUTPUT_PREFIX: &str = "          ";
+const NESTED_OUTPUT_MORE_PREFIX: &str = "          ";
+const NESTED_OUTPUT_CONTINUATION: &str = "          ";
+const OUTPUT_PREFIX: &str = "          ";
+const OUTPUT_MORE_PREFIX: &str = "          ";
+const OUTPUT_CONTINUATION: &str = "          ";
 
 fn content_marker(icon: &str) -> String {
     format!(
@@ -5389,7 +5392,7 @@ fn push_tool_fold_summary(
     width: usize,
 ) {
     let arrow = if expanded { "▾" } else { "▸" };
-    let line = truncate_chars(&format!("{}{summary}", indented_marker(arrow)), width);
+    let line = truncate_chars(&format!("{NESTED_MARKER_INDENT}{arrow} {summary}"), width);
     let idx = out.len();
     out.push(RenderedLine::plain(line, SUMMARY_STYLE));
     tool_fold_lines.insert(idx, key);
@@ -7473,12 +7476,12 @@ mod tests {
         );
         let bash_line = find("bash(");
         assert!(
-            bash_line.starts_with("    ⌘ bash("),
+            bash_line.starts_with("      ⌘ bash("),
             "{bash_line:?}\n{lines:?}"
         );
         let mcp_line_summary = find("mcp__srv__call(");
         assert!(
-            mcp_line_summary.starts_with("    ◎ mcp__srv__call("),
+            mcp_line_summary.starts_with("      ◎ mcp__srv__call("),
             "{mcp_line_summary:?}\n{lines:?}"
         );
         // Expanded command/MCP summary row is hidden.
@@ -7511,7 +7514,7 @@ mod tests {
         assert!(
             result_text
                 .iter()
-                .any(|l| l.starts_with("    ↳ mcp__srv__call result:")),
+                .any(|l| l.starts_with("      ↳ mcp__srv__call result:")),
             "{result_text:?}"
         );
         assert!(

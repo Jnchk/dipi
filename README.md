@@ -264,24 +264,23 @@ TUI crate was available in the offline crate cache). It provides:
   arguments and failed/cancelled edits
 - Transcript user prompts render with a `>>> ` prefix inside a full-width light orange
   background box; main text aligns at column 4 (prompt `>>>` and assistant `●` markers
-  at column 0; thinking `◌` and outer fold arrows `▸/▾` at column 2 with text still at
-  column 4; activity/status at column 0). Command/MCP fold blocks are nested one step
-  deeper: nested fold arrow at column 4 (aligned with the outer `✎`), status icon at
-  column 8, tool name at column 10; expanded calls/results use icon/marker column 8 +
-  name column 10; command/MCP output bars sit at column 12 with body text at column 14,
-  keeping output visually subordinate to its command call.
-- Thinking blocks inside an expanded phase are individually folded by default:
-  `    ▸   ◌ Thinking…` while streaming, `    ▸   ◌ Thinking` when complete, click to
-  toggle; expanded bodies use the nested output block indentation (`            │ ...`).
-- Thinking blocks inside an expanded phase fold individually: `  ▸ ◌ Thinking…`
-  (streaming) / `  ▸ ◌ Thinking` (complete), click to toggle; expanded bodies use plain
-  8-space indentation without vertical bars. Expanded command/MCP blocks hide their
-  summary row and show `⌘` call / `↳` result headers directly with plain 8-space output;
-  thinking and command-output mouse copy strips UI prefixes while preserving content
-  indentation.
+  at column 0; activity/status at column 0).
+- Process detail indentation: outer phase fold summary has arrow at column 2 and
+  category icon `✎` at column 4 (summary text from 6). Child thinking/command/MCP fold
+  rows indent one step deeper: `    ▸ ◌ Thinking…` / `    ▸ ◌ Thinking` and
+  `    ▸ ✓ bash(...)` / `    ▸ ↳ bash(...) result` (arrow 4, icon 6, name/label 8).
+  Expanded call/result headers align with the child icon: `      ⌘ bash(...)`,
+  `      ◎ mcp(...)`, `      ↳ bash result:` (icon 6, name 8). Thinking and command/MCP
+  output bodies are plain 10-space-indented text with **no vertical bar**.
+- Thinking blocks inside an expanded phase fold individually and stay collapsed by
+  default; click the row to toggle. Expanded command/MCP blocks hide their collapsed
+  summary row and show call/result headers + output directly; clicking a call/result
+  header collapses them again. Collapsed command/MCP summaries keep a truncated
+  args/result preview and output line count. Mouse selection copy strips UI prefixes
+  from thinking/output rows while preserving content indentation (OSC 52).
 - Expanded details follow chronological timeline order (thinking/tool calls/results);
-  expanded output blocks are indented under their tool call, wrapped with a `│` bar
-  aligned in the output column, and long tool/MCP results wrap instead of truncating
+  expanded output wraps without truncation and pairs historical parallel calls/results
+  by `tool_call_id`.
 - Historical parallel tool calls are paired with their `ToolResult` by `tool_call_id`,
   showing call1 → result1 → call2 → result2 instead of all calls then all results
 - Expanded summaries stay pinned at the top of the transcript with blank padding while

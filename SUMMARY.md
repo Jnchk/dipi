@@ -166,3 +166,11 @@
 - 折叠状态下 command/MCP 仍显示截断的命令前缀与输出行数摘要。
 - 鼠标复制 thinking/命令输出时通过行级 `copy_prefix_width` 去掉 UI 缩进/竖线/前缀，同时保留内容自身缩进；PTY 实测复制结果为纯文本 `THINK_LINE_1\nTHINK_LINE_2` / `OUT_LINE_1\nOUT_LINE_2`。
 - 单元测试、workspace 测试、clippy 通过；release 已部署。
+
+---
+
+## 追加修正（子折叠块缩进与文档同步）
+
+- 子折叠块（思考 / 命令 / MCP）相对整体折叠块缩进一级：整体箭头 2 / 图标 4 / 文本 6；子折叠箭头 4 / 图标 6 / 名称 8；展开调用/结果图标 6 / 名称 8；正文纯 10 空格缩进、无竖线。
+- 同步清理并更新 `README.md`、`AGENTS.md` 中的旧缩进与竖线描述（此前 README 残留重复旧条目）。
+- 单元测试、workspace 全量测试、clippy 通过；release 已重新部署。

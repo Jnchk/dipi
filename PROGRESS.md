@@ -545,3 +545,11 @@ Manual/PTY smoke tests performed:
   for expanded summary hiding and clean copy extraction; PTY smoke verified layout and
   OSC52 copy producing exactly `THINK_LINE_1\nTHINK_LINE_2` and
   `OUT_LINE_1\nOUT_LINE_2` without UI prefixes.
+
+- Fixed child vs outer fold indentation: README/AGENTS docs were stale/inconsistent
+  (README had duplicate old indentation bullets and old `│` output description); cleaned
+  both. Outer phase fold keeps arrow col 2 / `✎` col 4 / text col 6; child thinking and
+  command/MCP fold rows now indent one step deeper (`    ▸ ◌ Thinking`,
+  `    ▸ ✓ bash`, arrow col 4 / icon col 6 / label col 8). Expanded call/result headers
+  use icon col 6 + name col 8 (`      ⌘ bash(...)`, `      ↳ bash result:`); bodies are
+  plain col-10 text with no bars. Tests updated and PTY layout/copy smoke re-run.
