@@ -904,8 +904,10 @@ impl AgentSession {
                 run_aborted.store(true, Ordering::SeqCst);
                 break;
             }
-            turn_count += 1;
-            if turn_count > max_turns {
+            turn_count = turn_count.saturating_add(1);
+            if let Some(max_turns) = max_turns
+                && turn_count > max_turns
+            {
                 let model = self.model.read().await.clone();
                 let assistant =
                     AssistantMessage::error(&model, format!("Maximum turns ({max_turns}) reached"));

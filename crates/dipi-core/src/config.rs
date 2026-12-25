@@ -366,8 +366,9 @@ impl Settings {
         }
         out
     }
-    pub fn max_turns(&self) -> u32 {
-        self.max_turns.unwrap_or(100)
+    /// Optional explicit turn cap. `None` (default) lets conversations end naturally.
+    pub fn max_turns(&self) -> Option<u32> {
+        self.max_turns
     }
 }
 
@@ -416,4 +417,20 @@ pub fn tool_pattern_match(pattern: &str, name: &str) -> bool {
     regex::Regex::new(&src)
         .map(|r| r.is_match(name))
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn max_turns_is_unlimited_by_default() {
+        let settings = Settings::default();
+        assert_eq!(settings.max_turns(), None);
+        let settings = Settings {
+            max_turns: Some(5),
+            ..Default::default()
+        };
+        assert_eq!(settings.max_turns(), Some(5));
+    }
 }
