@@ -42,6 +42,14 @@ const BOLD_CYAN: &str = "\x1b[1;36m";
 // Light orange background with dark text for user prompt blocks.
 const PROMPT_STYLE: &str = "\x1b[1;38;5;235;48;5;215m";
 const CONTENT_COLUMN: usize = 4;
+// Nested command/MCP fold blocks indent one full step (their arrow aligns with
+// the outer phase fold's content icon), and use the same arrow-to-icon spacing.
+const NESTED_MARKER_INDENT: &str = "    ";
+const NESTED_CONTENT_INDENT: &str = "        ";
+const NESTED_CALL_CONTINUATION: &str = "          ";
+const NESTED_OUTPUT_PREFIX: &str = "            │ ";
+const NESTED_OUTPUT_MORE_PREFIX: &str = "            └ ";
+const NESTED_OUTPUT_CONTINUATION: &str = "              ";
 const OUTPUT_PREFIX: &str = "      │ ";
 const OUTPUT_MORE_PREFIX: &str = "      └ ";
 const OUTPUT_CONTINUATION: &str = "        ";
@@ -5254,7 +5262,10 @@ fn push_tool_fold_summary(
     width: usize,
 ) {
     let arrow = if expanded { "▾" } else { "▸" };
-    let line = truncate_chars(&format!("{arrow} {summary}"), width);
+    let line = truncate_chars(
+        &format!("{NESTED_MARKER_INDENT}{}{summary}", content_marker(arrow)),
+        width,
+    );
     let idx = out.len();
     out.push(RenderedLine::plain(line, SUMMARY_STYLE));
     tool_fold_lines.insert(idx, key);
@@ -5272,8 +5283,14 @@ fn render_tool_output_lines(
     }
     let lines: Vec<&str> = output.lines().collect();
     for line in lines.iter().take(max_lines) {
-        for part in wrap_text(line, width.saturating_sub(display_width(OUTPUT_PREFIX))) {
-            out.push(RenderedLine::plain(format!("{OUTPUT_PREFIX}{part}"), color));
+        for part in wrap_text(
+            line,
+            width.saturating_sub(display_width(NESTED_OUTPUT_PREFIX)),
+        ) {
+            out.push(RenderedLine::plain(
+                format!("{NESTED_OUTPUT_PREFIX}{part}"),
+                color,
+            ));
         }
     }
     if lines.len() > max_lines {
@@ -5281,8 +5298,8 @@ fn render_tool_output_lines(
         push_wrapped_prefixed(
             out,
             &more,
-            OUTPUT_MORE_PREFIX,
-            OUTPUT_CONTINUATION,
+            NESTED_OUTPUT_MORE_PREFIX,
+            NESTED_OUTPUT_CONTINUATION,
             width,
             DIM,
         );
@@ -5397,8 +5414,8 @@ fn render_phase_details(
                             push_wrapped_prefixed(
                                 out,
                                 &call_text,
-                                &format!("  {icon} "),
-                                "    ",
+                                &format!("{NESTED_CONTENT_INDENT}{icon} "),
+                                NESTED_CALL_CONTINUATION,
                                 width,
                                 color,
                             );
@@ -5462,8 +5479,8 @@ fn render_phase_details(
                                     push_wrapped_prefixed(
                                         out,
                                         &call_text,
-                                        &format!("  {call_icon} "),
-                                        "    ",
+                                        &format!("{NESTED_CONTENT_INDENT}{call_icon} "),
+                                        NESTED_CALL_CONTINUATION,
                                         width,
                                         YELLOW,
                                     );
@@ -5471,8 +5488,8 @@ fn render_phase_details(
                                 push_wrapped_prefixed(
                                     out,
                                     &format!("{name} result:"),
-                                    "  ↳ ",
-                                    "    ",
+                                    &format!("{NESTED_CONTENT_INDENT}↳ "),
+                                    NESTED_CALL_CONTINUATION,
                                     width,
                                     color,
                                 );
@@ -7193,24 +7210,34 @@ mod tests {
         assert!(find("think first").starts_with(&format!("{}think first", content_marker("◌"))));
         let bash_line = find("bash(");
         assert!(
-            bash_line.starts_with("▾ ✓ bash("),
+            bash_line.starts_with("    ▾   ✓ bash("),
             "{bash_line:?}\n{lines:?}"
         );
         let mcp_line_summary = find("mcp__srv__call(");
         assert!(
-            mcp_line_summary.starts_with("▾ ✓ mcp__srv__call("),
+            mcp_line_summary.starts_with("    ▾   ✓ mcp__srv__call("),
             "{mcp_line_summary:?}\n{lines:?}"
         );
-        // Output is slightly deeper than the command call (bar at column 6,
-        // body text at column 8).
+        // Nested command/MCP call icon aligns under the nested fold icon; output
+        // is slightly deeper than the call (bar at column 12, text at column 14).
+        assert!(
+            lines.iter().any(|l| l.starts_with("        ⌘ bash(")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("        ◎ mcp__srv__call(")),
+            "{lines:?}"
+        );
         let out_line = find("out line");
         assert!(
-            out_line.starts_with(&format!("{OUTPUT_PREFIX}out line")),
+            out_line.starts_with(&format!("{NESTED_OUTPUT_PREFIX}out line")),
             "{out_line:?}"
         );
         let mcp_line = find("mcp out");
         assert!(
-            mcp_line.starts_with(&format!("{OUTPUT_PREFIX}mcp out")),
+            mcp_line.starts_with(&format!("{NESTED_OUTPUT_PREFIX}mcp out")),
             "{mcp_line:?}"
         );
         // Historical ToolResult titles use the same icon column and body indentation.
@@ -7563,8 +7590,8 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains("▸ ✓ bash("), "{text}");
-        assert!(text.contains("▸ ✓ mcp__srv__search("), "{text}");
+        assert!(text.contains("    ▸   ✓ bash("), "{text}");
+        assert!(text.contains("    ▸   ✓ mcp__srv__search("), "{text}");
         assert!(text.contains("1 line output"), "{text}");
         assert!(!text.contains("secret-command-output"), "{text}");
         assert!(!text.contains("secret-mcp-output"), "{text}");
@@ -8316,7 +8343,7 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains("▸ ✓ bash("), "{text}");
+        assert!(text.contains("    ▸   ✓ bash("), "{text}");
         assert!(text.contains("1 line output"), "{text}");
         assert!(
             !text.lines().any(|l| l.trim() == "hi"),
@@ -8349,11 +8376,9 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(expanded_text.contains("▾ ✓ bash("), "{expanded_text}");
+        assert!(expanded_text.contains("    ▾   ✓ bash("), "{expanded_text}");
         assert!(
-            expanded_text
-                .lines()
-                .any(|l| l.trim() == "│   hi" || l.contains("hi")),
+            expanded_text.contains(&format!("{NESTED_OUTPUT_PREFIX}hi")),
             "{expanded_text}"
         );
     }

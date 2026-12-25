@@ -146,15 +146,20 @@ changes in this repository unless the user explicitly overrides them.
   pinned summary remains clickable to collapse. Do not duplicate it when the original
   summary row is already visible.
 - **Indentation hierarchy aligned to prompt**: top-level content markers align at column
-  0 and main text aligns at column 4 (matching the `>>> ` prompt text column). This
-  applies to assistant `●`, thinking `◌`, phase fold arrows `▸/▾`, activity/error/info
-  markers (with display-width-aware padding for wide emoji icons), and per-call summaries
-  (`▸ ✓ name(...)` has arrow 0, status icon 2, tool name 4; expanded calls use
-  `  ⌘ name(...)` at icon 2/name 4; result titles use `  ↳ name result:` at marker 2/name
-  4). Command/MCP output is indented slightly deeper than its command call: bar marker at
-  column 6 and body text at column 8 (`      │ output`), with wrapped output lines
-  repeating the bar prefix; `… more lines` uses `      └ ` and continuation at column 8.
-  Historical `ToolResult` entries follow the same `  ↳ name result:` / `      │ ...` rules.
+  0 and main text aligns at column 4 (matching the `>>> ` prompt text column): assistant
+  `●`, thinking `◌`, outer phase fold arrows `▸/▾` (pencil/category icon at column 4),
+  and activity/error/info markers (display-width-aware padding for wide emoji).
+  **Command/MCP fold blocks are nested one full step deeper**: the nested fold row is
+  `    ▸   ✓ name(...)` (fold arrow at column 4 aligned with the outer `✎`, same 3-space
+  arrow-to-icon offset, status icon at column 8, tool name at column 10). Expanded
+  call/result lines align their icon with the nested fold icon: `        ⌘ name(...)` /
+  `        ↳ name result:` (icon/marker at column 8, name at column 10), continuation at
+  column 10. Command/MCP output is slightly deeper than its command call: bar marker at
+  column 12 and body text at column 14 (`            │ output`), wrapped lines repeat the
+  bar prefix, and `… more lines` uses `            └ ` with continuation at column 14.
+  Historical command/MCP `ToolResult` entries follow the same nested rules. Non-command
+  tool entries keep call icon at column 2 / name at column 4 and output bar at column 6 /
+  body at column 8.
 - **Expanded tool/command/MCP calls and results wrap** to terminal display width
   (no truncation with `…`); keep indent/prefix alignment on continuation rows and handle
   CJK display width correctly. Only collapsed summaries/previews may compact content.

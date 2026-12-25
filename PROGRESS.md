@@ -502,3 +502,12 @@ Manual/PTY smoke tests performed:
   (icon/marker 2, name 4); command/MCP output bars now sit at column 6 with body text at
   column 8 (`      │ output`), visually deeper than the command call, with `      └ `
   overflow prefix. Updated unit tests and PTY layout smoke.
+
+- Nested command/MCP fold indentation refinement: nested command/MCP fold rows are now
+  indented by one full step so `    ▸   ✓ name(...)` aligns the nested fold arrow at
+  column 4 with the outer phase summary `✎` icon and uses the same arrow→icon offset
+  (status icon column 8, tool name column 10). Expanded call/result lines use
+  `        ⌘ name(...)` / `        ↳ name result:` (icon column 8, name column 10), and
+  command/MCP output bars move to column 12 with body text at column 14
+  (`            │ output`), preserving the slightly-deeper-than-command relationship.
+  Unit tests and PTY layout smoke updated and passing.

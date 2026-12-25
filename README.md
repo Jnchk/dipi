@@ -262,9 +262,11 @@ TUI crate was available in the offline crate cache). It provides:
   arguments and failed/cancelled edits
 - Transcript user prompts render with a `>>> ` prefix inside a full-width light orange
   background box; top-level markers align at column 0 with main text at column 4
-  (assistant `●`, thinking `◌`, fold arrows, activity/status and per-call summaries).
-  Command/MCP output bars sit slightly deeper at column 6 with output text at column 8,
-  keeping output visually subordinate to its command call.
+  (assistant `●`, thinking `◌`, outer fold arrows, activity/status). Command/MCP fold
+  blocks are nested one step deeper: nested fold arrow at column 4 (aligned with the
+  outer `✎`), status icon at column 8, tool name at column 10; expanded calls/results use
+  icon/marker column 8 + name column 10; command/MCP output bars sit at column 12 with
+  body text at column 14, keeping output visually subordinate to its command call.
 - Expanded details follow chronological timeline order (thinking/tool calls/results);
   expanded output blocks are indented under their tool call, wrapped with a `│` bar
   aligned in the output column, and long tool/MCP results wrap instead of truncating
