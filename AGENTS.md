@@ -34,9 +34,9 @@ changes in this repository unless the user explicitly overrides them.
     `⚙ Calling tool` (streaming tool-call arguments, not yet executing)
   - `⌘ Executing command` / `◎ Executing MCP request` / `✎ Editing file` /
     `⚙ Executing tool` (a tool call is actually running)
-  - Activity status layout: icon at column 2 (clear gap from the sidebar border) and
-    label at column 6 (3 cells after a 1-column icon / 2 after a 2-column icon); do not
-    place the icon against the border or squeeze it against the text.
+  - Activity status layout: icon at column 2 (clear gap from the sidebar border),
+    followed by exactly one standard space before the status label; do not place the
+    icon against the border or add extra padding between icon and text.
   - Status precedence: a running tool entry wins; otherwise only streaming phases show
     activity, chosen from the current latest assistant message's blocks in reverse order
     (text → Generating, thinking → Thinking, tool call → Calling category). Earlier

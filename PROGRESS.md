@@ -692,3 +692,9 @@ Manual/PTY smoke tests performed:
   truncate with the existing ` …` rule so icons stay fixed near the right edge.
   Updated sidebar marker unit tests (full-width, short/long titles, streaming-only,
   unread-only, narrow width) and docs.
+
+- Activity status marker spacing correction: `activity_status_marker()` now renders two
+  leading spaces + icon + exactly one standard space (`  ◌ Thinking`, `  ⏳ Waiting for
+  model`) instead of padding labels to column 6. This keeps the icon inset from the
+  sidebar border while eliminating the oversized 3-space gap to the label; updated
+  column assertions, PTY display check and docs.

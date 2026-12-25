@@ -285,3 +285,9 @@
   marker and title remain left-aligned, while the title truncation budget is computed
   from the available width minus prefix, status group, and right padding so the icons
   stay pinned near the right edge for both short and long titles.
+
+- Activity status spacing refined: keep the 2-column inset from the sidebar border,
+  then a single standard space after the icon instead of a fixed column-6 text anchor.
+  This avoids both hugging the sidebar divider and an overly wide icon-to-label gap;
+  multi-column icons (e.g. `⏳`) naturally place their label one cell further right than
+  single-column icons (`◌`).

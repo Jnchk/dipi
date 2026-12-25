@@ -102,17 +102,11 @@ fn content_marker(icon: &str) -> String {
     )
 }
 
-/// Activity status lines sit one step inward from the sidebar border: icon at
-/// column 2 and status text at column 6 (leaving 3 cells after a 1-column icon).
+/// Activity status lines sit one step inward from the sidebar border, with
+/// exactly one standard space between the icon and the status text.
 fn activity_status_marker(icon: &str) -> String {
     const ICON_COLUMN: usize = 2;
-    const TEXT_COLUMN: usize = 6;
-    let width = display_width(icon);
-    format!(
-        "{}{icon}{}",
-        " ".repeat(ICON_COLUMN),
-        " ".repeat(TEXT_COLUMN.saturating_sub(ICON_COLUMN + width))
-    )
+    format!("{}{icon} ", " ".repeat(ICON_COLUMN))
 }
 
 /// Single-cell markers such as outer fold arrows and thinking circles sit at
@@ -10818,8 +10812,9 @@ mod tests {
                 .map(char_display_width)
                 .sum::<usize>()
         };
+        assert_eq!(activity_status_marker("◌"), "  ◌ ");
         assert_eq!(column_of(&line, '⏳'), 2);
-        assert_eq!(column_of(&line, 'W'), 6);
+        assert_eq!(column_of(&line, 'W'), 2 + display_width("⏳") + 1);
         let frame0 = strip_ansi_sequences(&line.to_ansi_with_frame(120, 0));
         let frame1 = strip_ansi_sequences(&line.to_ansi_with_frame(120, 1));
         let frame17 = strip_ansi_sequences(&line.to_ansi_with_frame(120, 17));
