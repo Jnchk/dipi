@@ -138,16 +138,16 @@ struct TuiLayoutPrefs {
     input_rows: Option<usize>,
 }
 
-fn tui_read_state_version() -> u32 {
+fn tui_state_version() -> u32 {
     1
 }
 
-/// Client-local per-session read state persisted by the TUI (never by the
-/// serve daemon or session JSONL). Tracks the seen message count and whether
-/// the session is currently unread for this TUI's local viewer.
+/// Client-local TUI state persisted by the TUI (never by the serve daemon or
+/// session JSONL). Currently holds per-session seen message counts and unread
+/// flags; future client-local state can be added to this top-level object.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct TuiSessionReadState {
+struct TuiSessionState {
     #[serde(default)]
     seen_messages: usize,
     #[serde(default)]
@@ -156,17 +156,17 @@ struct TuiSessionReadState {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct TuiReadState {
-    #[serde(default = "tui_read_state_version")]
+struct TuiState {
+    #[serde(default = "tui_state_version")]
     version: u32,
     #[serde(default)]
-    sessions: BTreeMap<String, TuiSessionReadState>,
+    sessions: BTreeMap<String, TuiSessionState>,
 }
 
-impl Default for TuiReadState {
+impl Default for TuiState {
     fn default() -> Self {
         Self {
-            version: tui_read_state_version(),
+            version: tui_state_version(),
             sessions: BTreeMap::new(),
         }
     }
@@ -867,16 +867,14 @@ fn observe_session_unread(
     changed
 }
 
-fn sidebar_maps_from_read_state(
-    read_state: &TuiReadState,
-) -> (HashSet<String>, HashMap<String, usize>) {
-    let unread = read_state
+fn sidebar_maps_from_state(state: &TuiState) -> (HashSet<String>, HashMap<String, usize>) {
+    let unread = state
         .sessions
         .iter()
         .filter(|(_, state)| state.unread)
         .map(|(key, _)| key.clone())
         .collect();
-    let seen_counts = read_state
+    let seen_counts = state
         .sessions
         .iter()
         .map(|(key, state)| (key.clone(), state.seen_messages))
@@ -888,8 +886,8 @@ fn sidebar_maps_from_read_state(
 /// Current sessions advance their seen cursor; non-current sessions keep their
 /// last seen cursor and mirror the in-memory unread flag. Missing entries are
 /// baselined as read (matching the first-open behavior).
-fn sync_read_state_with_sessions(
-    read_state: &mut TuiReadState,
+fn sync_tui_state_with_sessions(
+    state: &mut TuiState,
     sessions: &[SessionChoice],
     current_id: &str,
     current_file: &str,
@@ -904,13 +902,13 @@ fn sync_read_state_with_sessions(
             || (!current_file.is_empty() && session.path.to_string_lossy() == current_file);
         let key_unread = unread.contains(&key);
         if is_current {
-            let entry = read_state.sessions.entry(key).or_default();
+            let entry = state.sessions.entry(key).or_default();
             if entry.seen_messages != session.message_count || entry.unread {
                 entry.seen_messages = session.message_count;
                 entry.unread = false;
                 changed = true;
             }
-        } else if let Some(entry) = read_state.sessions.get_mut(&key) {
+        } else if let Some(entry) = state.sessions.get_mut(&key) {
             // Rebaseline if a session was compacted/rewritten downward.
             if session.message_count < entry.seen_messages {
                 entry.seen_messages = session.message_count;
@@ -921,9 +919,9 @@ fn sync_read_state_with_sessions(
                 changed = true;
             }
         } else {
-            read_state.sessions.insert(
+            state.sessions.insert(
                 key,
-                TuiSessionReadState {
+                TuiSessionState {
                     seen_messages: session.message_count,
                     unread: key_unread,
                 },
@@ -931,9 +929,9 @@ fn sync_read_state_with_sessions(
             changed = true;
         }
     }
-    let before = read_state.sessions.len();
-    read_state.sessions.retain(|key, _| present.contains(key));
-    if read_state.sessions.len() != before {
+    let before = state.sessions.len();
+    state.sessions.retain(|key, _| present.contains(key));
+    if state.sessions.len() != before {
         changed = true;
     }
     changed
@@ -1283,7 +1281,7 @@ struct TuiApp {
     context_dirty: bool,
     sidebar_sessions: Vec<SessionChoice>,
     unread_sessions: HashSet<String>,
-    tui_read_state: TuiReadState,
+    tui_state: TuiState,
     sidebar_seen_counts: HashMap<String, usize>,
     sidebar_seen_streaming: HashMap<String, bool>,
     workspace_cwd: String,
@@ -1335,8 +1333,8 @@ struct TuiApp {
 
 impl TuiApp {
     fn new(backend: SessionBackend) -> Self {
-        let tui_read_state = load_read_state();
-        let (unread_sessions, sidebar_seen_counts) = sidebar_maps_from_read_state(&tui_read_state);
+        let tui_state = load_tui_state();
+        let (unread_sessions, sidebar_seen_counts) = sidebar_maps_from_state(&tui_state);
         Self {
             backend,
             entries: Vec::new(),
@@ -1365,7 +1363,7 @@ impl TuiApp {
             context_dirty: false,
             sidebar_sessions: Vec::new(),
             unread_sessions,
-            tui_read_state,
+            tui_state,
             sidebar_seen_counts,
             sidebar_seen_streaming: HashMap::new(),
             workspace_cwd: String::new(),
@@ -1679,15 +1677,15 @@ impl TuiApp {
             &mut self.sidebar_seen_counts,
             &mut self.sidebar_seen_streaming,
         );
-        let read_state_changed = sync_read_state_with_sessions(
-            &mut self.tui_read_state,
+        let state_changed = sync_tui_state_with_sessions(
+            &mut self.tui_state,
             sessions,
             &current_id,
             &current_file,
             &self.unread_sessions,
         );
-        if read_state_changed {
-            let _ = save_read_state(&self.tui_read_state);
+        if state_changed {
+            let _ = save_tui_state(&self.tui_state);
             changed = true;
         }
         changed
@@ -4219,8 +4217,8 @@ fn tui_layout_prefs_path() -> PathBuf {
     tui_agent_dir().join("tui-layout.json")
 }
 
-fn tui_read_state_path() -> PathBuf {
-    tui_agent_dir().join("tui-read-state.json")
+fn tui_state_path() -> PathBuf {
+    tui_agent_dir().join("tui-state.json")
 }
 
 fn load_layout_prefs_from(path: &Path) -> TuiLayoutPrefs {
@@ -4248,14 +4246,14 @@ fn save_layout_prefs(prefs: &TuiLayoutPrefs) -> Result<(), String> {
     save_layout_prefs_to(&tui_layout_prefs_path(), prefs)
 }
 
-fn load_read_state_from(path: &Path) -> TuiReadState {
+fn load_tui_state_from(path: &Path) -> TuiState {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default()
 }
 
-fn save_read_state_to(path: &Path, state: &TuiReadState) -> Result<(), String> {
+fn save_tui_state_to(path: &Path, state: &TuiState) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     }
@@ -4265,12 +4263,12 @@ fn save_read_state_to(path: &Path, state: &TuiReadState) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| format!("rename {}: {e}", path.display()))
 }
 
-fn load_read_state() -> TuiReadState {
-    load_read_state_from(&tui_read_state_path())
+fn load_tui_state() -> TuiState {
+    load_tui_state_from(&tui_state_path())
 }
 
-fn save_read_state(state: &TuiReadState) -> Result<(), String> {
-    save_read_state_to(&tui_read_state_path(), state)
+fn save_tui_state(state: &TuiState) -> Result<(), String> {
+    save_tui_state_to(&tui_state_path(), state)
 }
 
 fn sidebar_width_for(cols: usize) -> usize {
@@ -7411,7 +7409,7 @@ pub async fn run_tui(backend: SessionBackend, plan: PromptPlan) -> i32 {
         })
         .await;
     }
-    let _ = save_read_state(&app.tui_read_state);
+    let _ = save_tui_state(&app.tui_state);
     drop(guard);
     0
 }
@@ -10396,48 +10394,48 @@ mod tests {
     }
 
     #[test]
-    fn read_state_file_roundtrip_and_defaults() {
+    fn tui_state_file_roundtrip_and_defaults() {
         let dir = std::env::temp_dir().join(format!(
-            "dipi-tui-read-state-{}-{}",
+            "dipi-tui-state-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos()
         ));
-        let path = dir.join("tui-read-state.json");
-        let mut state = TuiReadState::default();
+        let path = dir.join("tui-state.json");
+        let mut state = TuiState::default();
         state.sessions.insert(
             "id:a".into(),
-            TuiSessionReadState {
+            TuiSessionState {
                 seen_messages: 4,
                 unread: true,
             },
         );
         state.sessions.insert(
             "id:b".into(),
-            TuiSessionReadState {
+            TuiSessionState {
                 seen_messages: 7,
                 unread: false,
             },
         );
-        save_read_state_to(&path, &state).unwrap();
+        save_tui_state_to(&path, &state).unwrap();
         let raw = std::fs::read_to_string(&path).unwrap();
         assert!(raw.contains("\"version\": 1"), "{raw}");
         assert!(raw.contains("\"seenMessages\": 4"), "{raw}");
         assert!(raw.contains("\"unread\": true"), "{raw}");
-        assert_eq!(load_read_state_from(&path), state);
+        assert_eq!(load_tui_state_from(&path), state);
         assert_eq!(
-            load_read_state_from(&dir.join("missing.json")),
-            TuiReadState::default()
+            load_tui_state_from(&dir.join("missing.json")),
+            TuiState::default()
         );
         std::fs::write(&path, "not valid json").unwrap();
-        assert_eq!(load_read_state_from(&path), TuiReadState::default());
+        assert_eq!(load_tui_state_from(&path), TuiState::default());
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn persisted_read_state_restores_unread_and_tracks_seen_cursor() {
+    fn persisted_tui_state_restores_unread_and_tracks_seen_cursor() {
         let make = |id: &str, message_count: usize, streaming: bool| SessionChoice {
             path: PathBuf::from(format!("/tmp/sessions/{id}.jsonl")),
             id: id.into(),
@@ -10447,22 +10445,22 @@ mod tests {
             first_message: "hello".into(),
             streaming,
         };
-        let mut state = TuiReadState::default();
+        let mut state = TuiState::default();
         state.sessions.insert(
             "id:a".into(),
-            TuiSessionReadState {
+            TuiSessionState {
                 seen_messages: 1,
                 unread: false,
             },
         );
         state.sessions.insert(
             "id:b".into(),
-            TuiSessionReadState {
+            TuiSessionState {
                 seen_messages: 1,
                 unread: false,
             },
         );
-        let (mut unread, mut seen_counts) = sidebar_maps_from_read_state(&state);
+        let (mut unread, mut seen_counts) = sidebar_maps_from_state(&state);
         assert!(unread.is_empty());
         assert_eq!(seen_counts.get("id:b"), Some(&1));
         let mut seen_streaming = HashMap::new();
@@ -10477,7 +10475,7 @@ mod tests {
             &mut seen_streaming
         ));
         assert!(unread.contains("id:b"));
-        assert!(sync_read_state_with_sessions(
+        assert!(sync_tui_state_with_sessions(
             &mut state, &sessions, "a", "", &unread
         ));
         assert_eq!(state.sessions["id:b"].seen_messages, 1);
@@ -10485,7 +10483,7 @@ mod tests {
 
         // Another restart must restore the persisted unread flag even before any
         // new message-count change is observed.
-        let (mut restored_unread, mut restored_counts) = sidebar_maps_from_read_state(&state);
+        let (mut restored_unread, mut restored_counts) = sidebar_maps_from_state(&state);
         assert!(restored_unread.contains("id:b"));
         assert_eq!(restored_counts["id:b"], 1);
         let mut restored_streaming = HashMap::new();
@@ -10512,7 +10510,7 @@ mod tests {
             &mut viewing_streaming
         ));
         assert!(!viewing_unread.contains("id:b"));
-        assert!(sync_read_state_with_sessions(
+        assert!(sync_tui_state_with_sessions(
             &mut state,
             &sessions,
             "b",
@@ -10523,10 +10521,10 @@ mod tests {
         assert!(!state.sessions["id:b"].unread);
 
         // A brand-new session with no persisted entry is baselined as read.
-        let mut fresh = TuiReadState::default();
+        let mut fresh = TuiState::default();
         let fresh_sessions = vec![make("c", 2, false)];
         let fresh_unread = HashSet::new();
-        assert!(sync_read_state_with_sessions(
+        assert!(sync_tui_state_with_sessions(
             &mut fresh,
             &fresh_sessions,
             "",
@@ -10538,7 +10536,7 @@ mod tests {
     }
 
     #[test]
-    fn persisted_read_state_marks_streaming_finish_after_restart() {
+    fn persisted_tui_state_marks_streaming_finish_after_restart() {
         let make = |id: &str, message_count: usize, streaming: bool| SessionChoice {
             path: PathBuf::from(format!("/tmp/sessions/{id}.jsonl")),
             id: id.into(),
@@ -10548,22 +10546,22 @@ mod tests {
             first_message: "hello".into(),
             streaming,
         };
-        let mut state = TuiReadState::default();
+        let mut state = TuiState::default();
         state.sessions.insert(
             "id:a".into(),
-            TuiSessionReadState {
+            TuiSessionState {
                 seen_messages: 1,
                 unread: false,
             },
         );
         state.sessions.insert(
             "id:b".into(),
-            TuiSessionReadState {
+            TuiSessionState {
                 seen_messages: 2,
                 unread: false,
             },
         );
-        let (mut unread, mut seen_counts) = sidebar_maps_from_read_state(&state);
+        let (mut unread, mut seen_counts) = sidebar_maps_from_state(&state);
         let mut seen_streaming = HashMap::new();
         let streaming = vec![make("a", 1, false), make("b", 4, true)];
         assert!(!observe_session_unread(
@@ -10575,7 +10573,7 @@ mod tests {
             &mut seen_streaming
         ));
         assert!(!unread.contains("id:b"));
-        assert!(!sync_read_state_with_sessions(
+        assert!(!sync_tui_state_with_sessions(
             &mut state, &streaming, "a", "", &unread
         ));
         assert_eq!(state.sessions["id:b"].seen_messages, 2);
@@ -10591,7 +10589,7 @@ mod tests {
             &mut seen_streaming
         ));
         assert!(unread.contains("id:b"));
-        assert!(sync_read_state_with_sessions(
+        assert!(sync_tui_state_with_sessions(
             &mut state, &finished, "a", "", &unread
         ));
         assert_eq!(state.sessions["id:b"].seen_messages, 2);

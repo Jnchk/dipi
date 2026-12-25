@@ -158,9 +158,10 @@ changes in this repository unless the user explicitly overrides them.
   divider (adaptive 1/0 only when the sidebar is too narrow), keep at least one space
   between the title and status group, and never append status icons directly after
   the session name. Unread is client-local and persisted by the TUI in
-  `<agent_dir>/tui-read-state.json` (never in serve state or session JSONL), with
-  `version: 1` and `sessions` keyed by `id:<id>` / `path:<path>` storing
-  `seenMessages` + `unread`. On startup seed sidebar appearance from the file; a
+  `<agent_dir>/tui-state.json` (never in serve state or session JSONL). This is the
+  generic top-level TUI state object (so future TUI-local state can be added beside
+  `sessions`); currently `version: 1` and `sessions` keyed by `id:<id>` / `path:<path>`
+  storing `seenMessages` + `unread`. On startup seed sidebar appearance from the file; a
   persisted entry whose current `messageCount` exceeds `seenMessages` (and is not
   currently streaming/current) becomes unread, and persisted unread flags are restored.
   Sessions with no saved entry are baselined at their current count as read. While the

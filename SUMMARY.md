@@ -298,7 +298,7 @@
 
 ## 新增（TUI 本地未读状态文件）
 
-- 新增本地状态文件 `<agent_dir>/tui-read-state.json`（默认 `~/.pi/agent/tui-read-state.json`），只由 TUI 维护，不改服务端或 session JSONL。
+- 新增本地状态文件 `<agent_dir>/tui-state.json`（默认 `~/.pi/agent/tui-state.json`），作为 TUI 通用本地状态对象（后续可继续添加 TUI 本地字段），只由 TUI 维护，不改服务端或 session JSONL。
 - 格式：`version: 1`，`sessions` 按 session key（`id:...` 或 `path:...`）保存 `seenMessages` 与 `unread`。
 - 行为：
   - 关闭 TUI 再打开时恢复未读 `•` 标记；

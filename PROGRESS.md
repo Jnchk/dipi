@@ -699,11 +699,11 @@ Manual/PTY smoke tests performed:
   sidebar border while eliminating the oversized 3-space gap to the label; updated
   column assertions, PTY display check and docs.
 
-- Client-local persisted unread state: added `TuiReadState` / `TuiSessionReadState`
-  stored at `<agent_dir>/tui-read-state.json` (version 1, `sessions` keyed by
+- Client-local persisted unread state: added `TuiState` / `TuiSessionState`
+  stored at `<agent_dir>/tui-state.json` (version 1, `sessions` keyed by
   `id:`/`path:` with `seenMessages` + `unread`), atomic temp-file/rename persistence,
-  startup seeding via `sidebar_maps_from_read_state`, and sync through
-  `sync_read_state_with_sessions` on sidebar refresh/live poll. Current sessions advance
+  startup seeding via `sidebar_maps_from_state`, and sync through
+  `sync_tui_state_with_sessions` on sidebar refresh/live poll. Current sessions advance
   `seenMessages` and clear unread; non-current sessions preserve their cursor and mirror
   the in-memory unread transition (including streaming-finished-after-restart and
   message growth while closed). Missing entries baseline as read, stale entries prune,

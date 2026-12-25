@@ -238,8 +238,9 @@ TUI crate was available in the offline crate cache). It provides:
   `•` unread marker appears after a turn completes; both status icons are right-aligned
   near the sidebar's right edge with 2 columns of trailing padding (reduced only on
   very narrow sidebars), never appended directly to the session title. Unread is
-  tracked client-locally in `<agent_dir>/tui-read-state.json` (never in server state or
-  session JSONL): each entry stores `seenMessages` and `unread` keyed by the session
+  tracked client-locally in `<agent_dir>/tui-state.json` (never in server state or
+  session JSONL; this generic TUI state object can hold additional TUI-local state in
+  future): each session entry stores `seenMessages` and `unread` keyed by the session
   id/path. A non-current session is marked unread only after streaming ends/turn
   completion or idle message growth, never from message-count growth during
   streaming/state transitions, and is cleared when viewed. Reopening the TUI restores
