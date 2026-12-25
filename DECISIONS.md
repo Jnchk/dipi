@@ -329,3 +329,10 @@
   yellow background with dark dots. `sidebar_spinner_style()` detects those styles
   and uses background `48;5;172` (footer trail amber) instead, yielding amber dots on
   the reversed row background; normal rows keep foreground `38;5;226`.
+
+- Thinking copy must distinguish terminal soft wraps from source newlines: rendered
+  thinking rows within one source line carry `copy_join_previous`, and selection
+  extraction concatenates those rows directly (no inserted `\n`), while rows starting a
+  source line/paragraph get normal newline separation. Exact `copy_content_ends` values
+  let extraction cap at real content width so frame padding is not copied and actual
+  trailing spaces at wrap boundaries are preserved.

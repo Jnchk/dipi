@@ -747,3 +747,13 @@ Manual/PTY smoke tests performed:
   `48;5;172` for `REVERSE` / `SIDEBAR_CURRENT_HOVER_STYLE` rows (so after reverse it
   renders amber dots on the row background), while non-reversed rows keep
   `38;5;226`. Added current/hovered-current assertions; docs updated.
+
+- Thinking-copy paragraph integrity: `RenderedLine` now tracks `copy_join_previous`;
+  `render_thinking_lines` marks only terminal soft-wrap continuation rows within the
+  same source line, and `extract_selected_text_with_metadata` joins those rows without
+  newlines while preserving source newlines/blank paragraph breaks. Added per-row
+  `copy_content_ends` (from exact rendered content width) to exclude frame padding while
+  preserving real trailing spaces at soft-wrap boundaries; normal rows keep
+  `trim_end` behavior. Added unit tests for render metadata and mixed join/paragraph
+  extraction; PTY smoke selects a wrapped two-paragraph thinking block and verifies
+  OSC 52 copies exact original text; docs updated.

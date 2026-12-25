@@ -337,7 +337,10 @@ TUI crate was available in the offline crate cache). It provides:
   Historical result headers show `    ▾ ✓ bash [done]` / `    ▾ ✗ bash [error]` /
   `    ▾ ⊘ bash [cancelled]`. Collapsed summaries
   keep truncated args/result previews and output line count. Mouse selection copy strips
-  UI prefixes from thinking/output rows while preserving content indentation (OSC 52).
+  UI prefixes from thinking/output rows while preserving content indentation (OSC 52);
+  thinking content soft-wrapped by terminal width is rejoined into whole natural
+  paragraphs (each visual wrap is concatenated without inserting a newline), while
+  source newlines and blank-line paragraph separators are preserved.
 - Expanded details follow chronological timeline order (thinking/tool calls/results);
   expanded output wraps without truncation and pairs historical parallel calls/results
   by `tool_call_id`.

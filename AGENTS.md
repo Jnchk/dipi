@@ -275,8 +275,12 @@ changes in this repository unless the user explicitly overrides them.
 - **Clean text copy for thinking/output**: selection copy strips UI decoration prefixes
   from thinking and tool output rows (indent/bar/prefix tracked per rendered line via
   `copy_prefix_width`), preserving the content's own internal indentation; copied text
-  must be plain content, not UI scaffolding. Other selections keep normal extracted
-  text.
+  must be plain content, not UI scaffolding. Thinking content soft-wrapped by terminal
+  width must be rejoined into whole natural paragraphs: mark wrap-continuation rows
+  with `copy_join_previous` and concatenate them without adding newlines, while keeping
+  source newlines/blank-line paragraph separators; track exact thinking content width
+  (`copy_content_ends`) so frame padding is excluded without trimming real trailing
+  spaces inside a wrapped line. Other selections keep normal extracted text.
 - **Expanded tool/command/MCP calls and results wrap** to terminal display width
   (no truncation with `…`); keep indent/prefix alignment on continuation rows and handle
   CJK display width correctly. Only collapsed summaries/previews may compact content.

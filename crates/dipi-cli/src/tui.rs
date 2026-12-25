@@ -1428,6 +1428,8 @@ struct TuiApp {
     hover_divider: Option<HoverDivider>,
     hover_sidebar_row: Option<usize>,
     last_copy_prefix_ends: Vec<usize>,
+    last_copy_content_ends: Vec<usize>,
+    last_copy_join_previous: Vec<bool>,
 }
 
 impl TuiApp {
@@ -1513,6 +1515,8 @@ impl TuiApp {
             hover_divider: None,
             hover_sidebar_row: None,
             last_copy_prefix_ends: Vec::new(),
+            last_copy_content_ends: Vec::new(),
+            last_copy_join_previous: Vec::new(),
         }
     }
 
@@ -3442,10 +3446,12 @@ impl TuiApp {
                     self.selection = None;
                     self.handle_click(raw.col, raw.row);
                 } else {
-                    let text = extract_selected_text_with_prefixes(
+                    let text = extract_selected_text_with_metadata(
                         &self.prev_frame,
                         &selection,
                         &self.last_copy_prefix_ends,
+                        &self.last_copy_content_ends,
+                        &self.last_copy_join_previous,
                     );
                     if text.is_empty() {
                         self.selection = None;
@@ -4041,6 +4047,8 @@ impl TuiApp {
         let mut tool_fold_hit_rows: HashMap<usize, usize> = HashMap::new();
         let mut thinking_fold_hit_rows: HashMap<usize, usize> = HashMap::new();
         let mut copy_prefix_ends = vec![0usize; rows];
+        let mut copy_content_ends = vec![0usize; rows];
+        let mut copy_join_previous = vec![false; rows];
         let mut sticky_h = 0usize;
         {
             let len = self.cached_rendered.len();
@@ -4109,7 +4117,16 @@ impl TuiApp {
                             line.to_ansi_with_frame(main_w, self.animation_frame),
                         );
                         if line.copy_prefix_width > 0 {
-                            copy_prefix_ends[row] = (main_x + 1) + line.copy_prefix_width;
+                            let content_start = (main_x + 1) + line.copy_prefix_width;
+                            copy_prefix_ends[row] = content_start;
+                            let content_width =
+                                line.text_width().saturating_sub(line.copy_prefix_width);
+                            if content_width > 0 {
+                                copy_content_ends[row] = content_start + content_width - 1;
+                            }
+                        }
+                        if line.copy_join_previous {
+                            copy_join_previous[row] = true;
                         }
                         if let Some(block) = self.cached_fold_lines.get(&(view_start + i)) {
                             fold_hit_rows.insert(row + 1, *block);
@@ -4371,6 +4388,8 @@ impl TuiApp {
         self.new_session_hit_row = new_session_hit_row;
         self.autocomplete_hit_rows = autocomplete_hit_rows;
         self.last_copy_prefix_ends = copy_prefix_ends;
+        self.last_copy_content_ends = copy_content_ends;
+        self.last_copy_join_previous = copy_join_previous;
         self.question_hit_rows = question_hit_rows;
         self.delete_confirm_hit_rows = delete_confirm_hit_rows;
     }
@@ -4953,13 +4972,24 @@ fn extract_selected_text(frame: &[String], selection: &TextSelection) -> String 
     extract_selected_text_with_prefixes(frame, selection, &[])
 }
 
+#[cfg(test)]
 fn extract_selected_text_with_prefixes(
     frame: &[String],
     selection: &TextSelection,
     copy_prefix_ends: &[usize],
 ) -> String {
+    extract_selected_text_with_metadata(frame, selection, copy_prefix_ends, &[], &[])
+}
+
+fn extract_selected_text_with_metadata(
+    frame: &[String],
+    selection: &TextSelection,
+    copy_prefix_ends: &[usize],
+    copy_content_ends: &[usize],
+    copy_join_previous: &[bool],
+) -> String {
     let (start, end) = selection.normalized();
-    let mut lines = Vec::new();
+    let mut lines: Vec<(String, bool)> = Vec::new();
     for row in start.row..=end.row {
         let Some(line) = frame.get(row.saturating_sub(1)) else {
             continue;
@@ -4977,27 +5007,43 @@ fn extract_selected_text_with_prefixes(
         };
         // Absolute 1-based screen column before which characters are pure UI
         // decoration (indentation/bar/prefix) and should not be copied.
-        let exclude_before = copy_prefix_ends
-            .get(row.saturating_sub(1))
-            .copied()
-            .unwrap_or(0);
+        let row_idx = row.saturating_sub(1);
+        let exclude_before = copy_prefix_ends.get(row_idx).copied().unwrap_or(0);
+        // For lines with known exact copyable content width (thinking rows),
+        // exclude frame padding beyond the content and preserve any real
+        // trailing spaces inside the content.
+        let content_end = copy_content_ends.get(row_idx).copied().unwrap_or(0);
+        let join_previous = copy_join_previous.get(row_idx).copied().unwrap_or(false);
         let mut row_text = String::new();
         let mut col = 1usize;
         for ch in plain.chars() {
             let w = char_display_width(ch).max(1);
             let cell_start = col;
             let cell_end = col.saturating_add(w).saturating_sub(1);
-            if cell_end >= start_col && cell_start <= end_col && cell_start >= exclude_before {
+            let within_selection = cell_end >= start_col && cell_start <= end_col;
+            let within_content =
+                cell_start >= exclude_before && (content_end == 0 || cell_start <= content_end);
+            if within_selection && within_content {
                 row_text.push(ch);
             }
             col = col.saturating_add(w);
         }
-        lines.push(row_text.trim_end().to_string());
+        if content_end == 0 {
+            row_text = row_text.trim_end().to_string();
+        }
+        lines.push((row_text, join_previous));
     }
-    while lines.last().is_some_and(|line| line.is_empty()) {
+    while lines.last().is_some_and(|(line, _)| line.is_empty()) {
         lines.pop();
     }
-    lines.join("\n")
+    let mut out = String::new();
+    for (idx, (line, join_previous)) in lines.into_iter().enumerate() {
+        if idx > 0 && !join_previous {
+            out.push('\n');
+        }
+        out.push_str(&line);
+    }
+    out
 }
 
 fn update_active_sgr(active: &mut String, seq: &str) {
@@ -5248,6 +5294,10 @@ struct RenderedLine {
     /// Leading display columns in the main pane that are pure UI decoration
     /// (indent/bar/prefix) and must be stripped when copying text.
     copy_prefix_width: usize,
+    /// True when this row is a soft-wrapped continuation of the previous source
+    /// line (currently thinking content) and should be joined back without a
+    /// newline when copied.
+    copy_join_previous: bool,
     /// Trailing animated activity scanner rendered dynamically at display time.
     activity_indicator: bool,
 }
@@ -5260,12 +5310,14 @@ impl RenderedLine {
             Self {
                 segments: Vec::new(),
                 copy_prefix_width: 0,
+                copy_join_previous: false,
                 activity_indicator: false,
             }
         } else {
             Self {
                 segments: vec![(text, style)],
                 copy_prefix_width: 0,
+                copy_join_previous: false,
                 activity_indicator: false,
             }
         }
@@ -5278,6 +5330,16 @@ impl RenderedLine {
     fn with_copy_prefix(mut self, width: usize) -> Self {
         self.copy_prefix_width = width;
         self
+    }
+    fn with_copy_join_previous(mut self) -> Self {
+        self.copy_join_previous = true;
+        self
+    }
+    fn text_width(&self) -> usize {
+        self.segments
+            .iter()
+            .map(|(text, _)| display_width(text))
+            .sum()
     }
     fn prepend(&mut self, text: &str, style: &str) {
         if text.is_empty() {
@@ -5488,6 +5550,7 @@ fn wrap_spans(spans: &[(String, String)], width: usize) -> Vec<RenderedLine> {
                 lines.push(RenderedLine {
                     segments: std::mem::take(&mut current),
                     copy_prefix_width: 0,
+                    copy_join_previous: false,
                     activity_indicator: false,
                 });
                 used = 0;
@@ -5501,6 +5564,7 @@ fn wrap_spans(spans: &[(String, String)], width: usize) -> Vec<RenderedLine> {
         lines.push(RenderedLine {
             segments: current,
             copy_prefix_width: 0,
+            copy_join_previous: false,
             activity_indicator: false,
         });
     }
@@ -6638,6 +6702,7 @@ fn push_child_fold_summary(
     out.push(RenderedLine {
         segments,
         copy_prefix_width: 0,
+        copy_join_previous: false,
         activity_indicator: false,
     });
     fold_lines.insert(idx, key);
@@ -6685,20 +6750,25 @@ fn render_thinking_lines(out: &mut Vec<RenderedLine>, output: &str, width: usize
     }
     let mut first_line = true;
     for line in output.lines() {
-        for part in wrap_text(
+        for (part_idx, part) in wrap_text(
             line,
             width.saturating_sub(display_width(NESTED_THINKING_PREFIX)),
-        ) {
+        )
+        .into_iter()
+        .enumerate()
+        {
             let prefix = if first_line {
                 NESTED_THINKING_PREFIX
             } else {
                 NESTED_THINKING_CONTINUATION
             };
             first_line = false;
-            out.push(
-                RenderedLine::plain(format!("{prefix}{part}"), color)
-                    .with_copy_prefix(display_width(NESTED_THINKING_PREFIX)),
-            );
+            let mut rendered = RenderedLine::plain(format!("{prefix}{part}"), color)
+                .with_copy_prefix(display_width(NESTED_THINKING_PREFIX));
+            if part_idx > 0 {
+                rendered = rendered.with_copy_join_previous();
+            }
+            out.push(rendered);
         }
     }
 }
@@ -10426,6 +10496,71 @@ mod tests {
             extract_selected_text_with_prefixes(&frame, &inner, &prefixes),
             "irst line"
         );
+    }
+
+    #[test]
+    fn thinking_copy_joins_soft_wraps_and_keeps_paragraph_breaks() {
+        let frame = vec![
+            "        alpha beta ".to_string(),
+            "        gamma".to_string(),
+            "        ".to_string(),
+            "        second paragraph".to_string(),
+        ];
+        let selection = TextSelection {
+            anchor: ScreenPos { row: 1, col: 1 },
+            focus: ScreenPos { row: 4, col: 40 },
+            finished: false,
+            min_col: 1,
+            max_col: 40,
+        };
+        let prefixes = vec![9, 9, 9, 9];
+        let content_ends = vec![19, 13, 0, 24];
+        let join_previous = vec![false, true, false, false];
+        let text = extract_selected_text_with_metadata(
+            &frame,
+            &selection,
+            &prefixes,
+            &content_ends,
+            &join_previous,
+        );
+        assert_eq!(text, "alpha beta gamma\n\nsecond paragraph");
+        // Partial selection starting on a soft-wrapped row still joins forward
+        // without leading/trailing newlines.
+        let partial = TextSelection {
+            anchor: ScreenPos { row: 2, col: 9 },
+            focus: ScreenPos { row: 2, col: 14 },
+            finished: false,
+            min_col: 1,
+            max_col: 40,
+        };
+        assert_eq!(
+            extract_selected_text_with_metadata(
+                &frame,
+                &partial,
+                &prefixes,
+                &content_ends,
+                &join_previous
+            ),
+            "gamma"
+        );
+    }
+
+    #[test]
+    fn thinking_renderer_marks_only_soft_wrapped_rows_for_copy_join() {
+        let mut lines = Vec::new();
+        render_thinking_lines(
+            &mut lines,
+            "abcdefghijklmnopqrstuvwxyz\nsecond line",
+            24,
+            MAGENTA,
+        );
+        assert_eq!(lines.len(), 3);
+        assert!(!lines[0].copy_join_previous);
+        assert!(lines[1].copy_join_previous);
+        assert!(!lines[2].copy_join_previous);
+        assert_eq!(lines[0].plain_text().trim_end(), "      · abcdefghijklmnop");
+        assert_eq!(lines[1].plain_text().trim_end(), "        qrstuvwxyz");
+        assert_eq!(lines[2].plain_text().trim_end(), "        second line");
     }
 
     #[test]
