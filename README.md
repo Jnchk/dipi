@@ -194,10 +194,14 @@ Sessions are append-only JSONL tree files at
 immediately, and discovery, `/sessions`, `/resume`, `/delete <id>`, `-c/--continue`,
 and the interactive TUI's default startup resume scan all directories under
 `<agent-dir>/sessions` (not just the current working directory), so the same session
-list and most recent session are available from any launch cwd. The TUI starts a new
-session only when none exists yet or when explicitly requested (`/new`, `Ctrl+N`,
-`+ New session`); reopening reuses the most recent session, including an unused empty
-one. Compatible with Pi session v3 entries:
+list and most recent session are available from any launch cwd. Interactive TUI
+startup with no explicit session selection stays unattached and creates no session:
+the transcript area shows a centered title with session shortcuts (`Ctrl+N` new
+session in the launch cwd, `Ctrl+R` resume latest, or click a session in the sidebar),
+and the editor is disabled until a session is selected. New sessions default to the
+launch cwd; existing sessions keep their persisted cwd. Explicit session flags
+(`--session`, `--session-id`, `--fork`, `-c/--continue`, `-r/--resume`, `--no-session`,
+`--name`) or an initial prompt still attach/create immediately. Compatible with Pi session v3 entries:
 `session` header, `message`, `model_change`, `thinking_level_change`,
 `compaction`, `branch_summary`, `custom`, `custom_message`, `context_edit`,
 `label`, `session_info`, `usage`. v1/v2 sessions are migrated on load. Supported
@@ -261,6 +265,12 @@ TUI crate was available in the offline crate cache). It provides:
   (sidebar 8–60 cols, right reserve ≥1, input height 1..rows-4 rows). Hovering a
   draggable line shows the horizontal (`↔`) / vertical (`↕`) resize glyph on that row
   and a header hint.
+- Unattached startup state: opening the TUI without selecting a session keeps the
+  normal layout/sidebar/header/editor/footer unchanged, but the center of the
+  transcript area shows a title plus `Ctrl+N` (new session), `Ctrl+R` (resume latest)
+  and a sidebar-click hint. The editor rejects input while unattached; only sidebar
+  session clicks, `+ New session`, `Ctrl+N`, `Ctrl+R`, `Ctrl+Q`/`Ctrl+C`, layout
+  dragging/scrolling and mouse selection are active until a session attaches.
 - Session sidebar list: `+ New session` has one blank row above and below it (matching
   the blank row between sessions). Each session occupies a two-row slot and its entire
   slot (title row plus the blank separator row below it) is clickable, making the
@@ -459,8 +469,12 @@ TUI crate was available in the offline crate cache). It provides:
   other clients/reconnecting clients are unaffected; `Esc`/`Ctrl+C` explicitly aborts.
 - Protocol is transport-neutral JSON frames: requests `{id,type,...}` -> responses
   `{type:"response",id,success,data|error}` and session events
-  `{type:"event",event:<serialized SessionEvent>}`. Connections start with
-  `create_session` or `attach_session`, then reuse the RPC command set plus TUI helper
+  `{type:"event",event:<serialized SessionEvent>}`. Connections may start unattached
+  with `init_client {"options": {...}, "cwd": "..."}` (stored launch options/cwd, no
+  session created), then use pre-attach `list_sessions`, `new_session` (defaults to
+  launch cwd), and `switch_session` (opens an existing session with its persisted
+  cwd); other session commands still require attach. Attached connections use
+  `create_session`/`attach_session`, then reuse the RPC command set plus TUI helper
   commands (`get_skills`, `get_mcp`, `reload_resources`, `list_sessions`,
   `resolve_session`). `list_live_sessions` and `shutdown` control the daemon.
 - `dipi serve` flags: `--socket <path>`, `--http <addr>` (alias `--listen`),

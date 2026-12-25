@@ -392,5 +392,6 @@
 ## 会话跨目录恢复、空会话持久化与默认名称
 
 - 会话列表/恢复/按 id 解析统一递归扫描 `<agent_dir>/sessions` 下所有工作目录子目录，`/sessions` 与 TUI 侧栏在任何启动 cwd 下都显示同一份 newest-first 会话列表，`-c/--continue`、`-r/--resume`、`/resume` 都能跨目录找到并加载会话。
-- 新建会话（包括启动时和 `/new` 的空会话）立即写入 session JSONL header；交互式 TUI 默认启动不再每次新建，而是恢复最近会话（即使上次会话未使用/为空），只有 `/new`、`Ctrl+N`、`+ New session`、RPC `new_session` 才新建。
+- 新建会话（包括选择新建和 `/new` 的空会话）立即写入 session JSONL header。
+- 交互式 TUI 改为未附着启动（方案 2，无独立首页）：不带会话参数打开 `dipi` 时不创建/不自动恢复会话，布局与现有 TUI 一致，仅在对话区正中间显示标题与快捷键（`Ctrl+N` 在启动目录新建、`Ctrl+R` 恢复最近会话、点击侧栏会话打开）；未选会话时编辑器不可输入，只支持选择会话/`Ctrl+N`（以及退出、调整布局/滚动/鼠标选择）。选中已有会话保留其持久化 cwd，新建会话默认使用启动目录。serve 增加 `init_client` 及未附着阶段的 `list_sessions`/`new_session`/`switch_session`。
 - 无名空会话的显示名改为创建时间 `Session MM-DD HH:MM:SS`（`sessionCreated` / `created`），不再显示 UUIDv7 id 前 8 位（同一约 65 秒窗口内多个新会话会显示相同 hash 前缀）。会话有首条用户消息时仍显示该消息。单元测试、文档更新，release 已重新部署。

@@ -306,3 +306,28 @@ pub async fn connect_remote_session(
     let remote = RemoteSession::from_stream(stream);
     create_remote_session(remote, options, cwd).await
 }
+
+#[cfg(unix)]
+pub async fn connect_remote_unattached(
+    options: &CliArgs,
+    cwd: &Path,
+    socket: &Path,
+) -> Result<RemoteInit, String> {
+    let stream = connect_existing(socket).await?;
+    let remote = RemoteSession::from_stream(stream);
+    let options_value =
+        serde_json::to_value(options).map_err(|e| format!("serialize options: {e}"))?;
+    remote
+        .request(
+            "init_client",
+            json!({
+                "options": options_value,
+                "cwd": cwd.to_string_lossy(),
+            }),
+        )
+        .await?;
+    Ok(RemoteInit {
+        backend: SessionBackend::Remote(remote),
+        diagnostics: Vec::new(),
+    })
+}

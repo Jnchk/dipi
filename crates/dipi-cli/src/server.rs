@@ -529,6 +529,8 @@ struct ConnHandler {
     hub: Arc<SessionHub>,
     out_tx: mpsc::UnboundedSender<Value>,
     entry: Option<Arc<SessionEntry>>,
+    launch_options: Option<CliArgs>,
+    launch_cwd: Option<PathBuf>,
 }
 
 impl Drop for ConnHandler {
@@ -545,7 +547,56 @@ impl ConnHandler {
             hub,
             out_tx,
             entry: None,
+            launch_options: None,
+            launch_cwd: None,
         }
+    }
+
+    fn launch_base_cwd(&self) -> PathBuf {
+        self.launch_cwd.clone().unwrap_or_else(|| {
+            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        })
+    }
+
+    fn launch_dirs(&self) -> (PathBuf, Option<PathBuf>, PathBuf) {
+        let cwd = dipi_core::config::normalize_path(&self.launch_base_cwd(), &self.launch_base_cwd());
+        let options = self.launch_options.clone().unwrap_or_default();
+        let agent_dir = if let Some(dir) = &options.agent_dir {
+            dipi_core::config::normalize_path(dir, &cwd)
+        } else if let Some(dir) = &self.hub.default_agent_dir {
+            dipi_core::config::normalize_path(dir, &cwd)
+        } else if let Some(env) = std::env::var_os("PI_CODING_AGENT_DIR") {
+            dipi_core::config::normalize_path(Path::new(&env), &cwd)
+        } else {
+            dipi_core::config::default_agent_dir()
+        };
+        let custom_session_dir = if let Some(dir) = &options.session_dir {
+            Some(dipi_core::config::normalize_path(dir, &cwd))
+        } else if let Some(env) = std::env::var_os("PI_CODING_AGENT_SESSION_DIR") {
+            Some(dipi_core::config::normalize_path(Path::new(&env), &cwd))
+        } else {
+            let (settings, _) =
+                dipi_core::config::load_settings(&agent_dir, &cwd, !options.no_approve);
+            settings
+                .session_dir
+                .as_ref()
+                .map(|dir| dipi_core::config::normalize_path(Path::new(dir), &cwd))
+        };
+        (agent_dir, custom_session_dir, cwd)
+    }
+
+    fn launch_args_without_selection(&self) -> CliArgs {
+        let mut args = self.launch_options.clone().unwrap_or_default();
+        args.session = None;
+        args.session_id = None;
+        args.fork = None;
+        args.continue_session = false;
+        args.resume = false;
+        args.name = None;
+        args.messages.clear();
+        args.file_args.clear();
+        args.no_session = false;
+        args
     }
 
     fn send(&self, value: Value) {
@@ -578,6 +629,38 @@ impl ConnHandler {
         match command.as_str() {
             "ping" => {
                 self.send(response_success(id, "ping", Some(json!({"pong": true}))));
+            }
+            "init_client" => {
+                let options = value.get("options").cloned().unwrap_or(Value::Null);
+                let args: CliArgs = if options.is_null() {
+                    CliArgs::default()
+                } else {
+                    match serde_json::from_value(options) {
+                        Ok(args) => args,
+                        Err(e) => {
+                            self.send(response_error(id, "init_client", format!("Invalid options: {e}")));
+                            return;
+                        }
+                    }
+                };
+                let cwd = value
+                    .get("cwd")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let cwd_path = if cwd.is_empty() {
+                    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+                } else {
+                    PathBuf::from(cwd)
+                };
+                self.launch_options = Some(args);
+                self.launch_cwd = Some(cwd_path.clone());
+                self.send(response_success(
+                    id,
+                    "init_client",
+                    Some(json!({"cwd": cwd_path.to_string_lossy()})),
+                ));
             }
             "create_session" => {
                 let options = value.get("options").cloned().unwrap_or(Value::Null);
@@ -643,23 +726,41 @@ impl ConnHandler {
                 ));
             }
             "new_session" => {
-                let Some(entry) = self.entry.clone() else {
-                    self.send(response_error(
-                        id,
-                        &command,
-                        "No session attached; send create_session or attach_session first",
-                    ));
-                    return;
-                };
                 let cwd_override = value
                     .get("cwd")
                     .and_then(|v| v.as_str())
                     .map(str::to_string);
-                match self
-                    .hub
-                    .new_session_like(&entry, cwd_override.as_deref())
-                    .await
-                {
+                let result = if let Some(entry) = self.entry.clone() {
+                    self.hub
+                        .new_session_like(&entry, cwd_override.as_deref())
+                        .await
+                } else {
+                    let args = self.launch_args_without_selection();
+                    let base_cwd = self.launch_base_cwd();
+                    let cwd = match cwd_override.as_deref() {
+                        Some(raw) if !raw.trim().is_empty() => {
+                            match SessionHub::resolve_working_dir(&base_cwd, raw) {
+                                Ok(cwd) => cwd,
+                                Err(e) => {
+                                    self.send(response_error(id, "new_session", e));
+                                    return;
+                                }
+                            }
+                        }
+                        _ => base_cwd,
+                    };
+                    let options_value = match serde_json::to_value(&args) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            self.send(response_error(id, "new_session", format!("serialize options: {e}")));
+                            return;
+                        }
+                    };
+                    self.hub
+                        .create_session(options_value, cwd.to_string_lossy().into_owned())
+                        .await
+                };
+                match result {
                     Ok((entry, state, messages, diagnostics)) => {
                         self.switch_entry(entry);
                         self.send(response_success(
@@ -689,15 +790,24 @@ impl ConnHandler {
                     ));
                     return;
                 };
-                let Some(entry) = self.entry.clone() else {
-                    self.send(response_error(
-                        id,
-                        &command,
-                        "No session attached; send create_session or attach_session first",
-                    ));
-                    return;
+                let result = if let Some(entry) = self.entry.clone() {
+                    self.hub.switch_session_entry(&entry, &path).await
+                } else {
+                    let mut args = self.launch_args_without_selection();
+                    args.session = Some(path);
+                    let cwd = self.launch_base_cwd();
+                    let options_value = match serde_json::to_value(&args) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            self.send(response_error(id, "switch_session", format!("serialize options: {e}")));
+                            return;
+                        }
+                    };
+                    self.hub
+                        .create_session(options_value, cwd.to_string_lossy().into_owned())
+                        .await
                 };
-                match self.hub.switch_session_entry(&entry, &path).await {
+                match result {
                     Ok((entry, state, messages, diagnostics)) => {
                         self.switch_entry(entry);
                         self.send(response_success(
@@ -715,16 +825,19 @@ impl ConnHandler {
                 }
             }
             "list_sessions" => {
-                let Some(entry) = self.entry.clone() else {
-                    self.send(response_error(
-                        id,
-                        &command,
-                        "No session attached; send create_session or attach_session first",
-                    ));
-                    return;
-                };
-                let mut response = match modes::dispatch_command(&entry.session, value).await {
-                    Ok(response) | Err(response) => response,
+                let mut response = if let Some(entry) = self.entry.clone() {
+                    match modes::dispatch_command(&entry.session, value).await {
+                        Ok(response) | Err(response) => response,
+                    }
+                } else {
+                    let (agent_dir, custom_session_dir, _cwd) = self.launch_dirs();
+                    let dir = custom_session_dir.unwrap_or_else(|| agent_dir.join("sessions"));
+                    let sessions = modes::session_list_values(&dir, "", None, false);
+                    response_success(
+                        id.clone(),
+                        "list_sessions",
+                        Some(json!({"sessions": sessions})),
+                    )
                 };
                 if response.get("success").and_then(Value::as_bool) == Some(true) {
                     let live = self.hub.list_live().await;

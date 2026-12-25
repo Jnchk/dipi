@@ -165,17 +165,22 @@ async fn async_main() -> i32 {
                 }
             };
             let socket = backend::default_socket_path();
-            let mut remote_args = args.clone();
-            if !remote_args.continue_session
-                && !remote_args.resume
-                && remote_args.session.is_none()
-                && remote_args.session_id.is_none()
-                && remote_args.fork.is_none()
-                && !remote_args.no_session
-            {
-                remote_args.resume = true;
-            }
-            let init = match backend::connect_remote_session(&remote_args, &cwd, &socket).await {
+            let explicit_session = args.continue_session
+                || args.resume
+                || args.session.is_some()
+                || args.session_id.is_some()
+                || args.fork.is_some()
+                || args.no_session
+                || args.name.is_some();
+            let has_initial_prompt =
+                plan.initial_message.is_some() || !plan.additional_messages.is_empty();
+            let attached = explicit_session || has_initial_prompt;
+            let init = if attached {
+                backend::connect_remote_session(&args, &cwd, &socket).await
+            } else {
+                backend::connect_remote_unattached(&args, &cwd, &socket).await
+            };
+            let init = match init {
                 Ok(init) => init,
                 Err(e) => {
                     eprintln!("Error: {e}");
@@ -185,7 +190,7 @@ async fn async_main() -> i32 {
             for diag in &init.diagnostics {
                 eprintln!("Warning: {diag}");
             }
-            return tui::run_tui(init.backend, plan).await;
+            return tui::run_tui(init.backend, plan, attached, cwd).await;
         }
         #[cfg(not(unix))]
         {

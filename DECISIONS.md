@@ -360,11 +360,15 @@
 
 - Session storage remains per-cwd on disk (`sessions/--encoded-cwd--/`) for
   compatibility, but all discovery/resume/list paths scan the whole
-  `<agent_dir>/sessions` tree recursively; the interactive TUI defaults to resuming
-  the newest session regardless of launch cwd. Creating a session persists its JSONL
-  header immediately so an empty unused session survives serve eviction/restart and
-  is reused on the next open instead of spawning another empty session. Unnamed empty
-  sessions are labeled from their creation timestamp (`Session MM-DD HH:MM:SS`)
-  because UUIDv7 id prefixes share the timestamp high bits for ~65s and looked like
-  identical hashes for new sessions; used sessions still prefer the first user
-  message as their sidebar title.
+  `<agent_dir>/sessions` tree recursively. The interactive TUI opens unselected
+  instead of auto-creating or auto-resuming a session: it sends `init_client` with
+  launch options/cwd so serve keeps `entry=None` and supports pre-attach
+  `list_sessions`/`new_session`/`switch_session`; the same TUI layout renders a
+  centered title with session shortcuts while the editor ignores input until a
+  session is chosen. This avoids empty-session cleanup rules and keeps new-session
+  cwd equal to the launch directory while existing sessions retain their persisted
+  cwd. Once created, new/empty sessions persist their JSONL header immediately.
+  Unnamed empty sessions are labeled from their creation timestamp
+  (`Session MM-DD HH:MM:SS`) because UUIDv7 id prefixes share the timestamp high bits
+  for ~65s and looked like identical hashes for new sessions; used sessions still
+  prefer the first user message as their sidebar title.

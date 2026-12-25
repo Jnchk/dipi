@@ -1543,6 +1543,117 @@ fn serve_switches_connection_to_new_session_without_old_events() {
 }
 
 #[test]
+fn serve_unattached_client_lists_new_and_switches_sessions() {
+    run_async(async {
+        let env = TestEnv::new("serve_unattached");
+        let cwd2 = env.root.join("project2");
+        std::fs::create_dir_all(&cwd2).unwrap();
+        env.write_models("http://127.0.0.1:1", "openai-completions");
+        env.default_settings();
+        let socket_path = env.root.join("serve.sock");
+        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_dipi"))
+            .arg("serve")
+            .arg("--socket")
+            .arg(&socket_path)
+            .arg("--agent-dir")
+            .arg(&env.agent_dir)
+            .current_dir(&env.cwd)
+            .env("HOME", &env.home)
+            .env_remove("PI_CODING_AGENT_DIR")
+            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut listener = None;
+        for _ in 0..100 {
+            if let Ok(stream) = tokio::net::UnixStream::connect(&socket_path).await {
+                listener = Some(stream);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        let stream = listener.expect("serve socket did not become ready");
+        let (reader, mut writer) = stream.into_split();
+        let mut reader = BufReader::new(reader);
+        let init_args = json!({
+            "options": {"provider": "mock", "model": "mock-model"},
+            "cwd": env.cwd.to_string_lossy(),
+        });
+        let init = uds_rpc(&mut reader, &mut writer, 1, json!({"type": "init_client", "options": init_args["options"], "cwd": init_args["cwd"]})).await;
+        assert_eq!(init["success"], true, "{init}");
+        let before = uds_rpc(&mut reader, &mut writer, 2, json!({"type": "get_state"})).await;
+        assert_eq!(before["success"], false, "{before}");
+        let list0 = uds_rpc(&mut reader, &mut writer, 3, json!({"type": "list_sessions"})).await;
+        assert_eq!(list0["success"], true, "{list0}");
+        assert!(list0["data"]["sessions"].as_array().unwrap().is_empty(), "{list0}");
+        let created = uds_rpc(&mut reader, &mut writer, 4, json!({"type": "new_session"})).await;
+        assert_eq!(created["success"], true, "{created}");
+        let state1 = &created["data"]["state"];
+        let id1 = state1["sessionId"].as_str().unwrap().to_string();
+        let file1 = state1["sessionFile"].as_str().unwrap().to_string();
+        assert!(std::path::Path::new(&file1).exists(), "{created}");
+        assert_eq!(
+            std::fs::canonicalize(state1["cwd"].as_str().unwrap()).unwrap(),
+            std::fs::canonicalize(&env.cwd).unwrap()
+        );
+        let list1 = uds_rpc(&mut reader, &mut writer, 5, json!({"type": "list_sessions"})).await;
+        assert_eq!(list1["success"], true, "{list1}");
+        let listed = list1["data"]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == id1)
+            .unwrap_or_else(|| panic!("new session missing from preattach list: {list1}"));
+        assert!(listed["created"].as_str().is_some_and(|v| !v.is_empty()), "{list1}");
+
+        // A fresh unattached connection from another cwd can see and open the
+        // existing session, and new_session uses that launch cwd.
+        let stream2 = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
+        let (reader2, mut writer2) = stream2.into_split();
+        let mut reader2 = BufReader::new(reader2);
+        let init2 = uds_rpc(
+            &mut reader2,
+            &mut writer2,
+            1,
+            json!({"type": "init_client", "options": {"provider": "mock", "model": "mock-model"}, "cwd": cwd2.to_string_lossy()}),
+        )
+        .await;
+        assert_eq!(init2["success"], true, "{init2}");
+        let list2 = uds_rpc(&mut reader2, &mut writer2, 2, json!({"type": "list_sessions"})).await;
+        assert_eq!(list2["success"], true, "{list2}");
+        assert!(list2["data"]["sessions"].as_array().unwrap().iter().any(|s| s["id"] == id1), "{list2}");
+        let created2 = uds_rpc(&mut reader2, &mut writer2, 3, json!({"type": "new_session"})).await;
+        assert_eq!(created2["success"], true, "{created2}");
+        assert_ne!(created2["data"]["state"]["sessionId"], id1, "{created2}");
+        assert_eq!(
+            std::fs::canonicalize(created2["data"]["state"]["cwd"].as_str().unwrap()).unwrap(),
+            std::fs::canonicalize(&cwd2).unwrap()
+        );
+        let switched = uds_rpc(
+            &mut reader2,
+            &mut writer2,
+            4,
+            json!({"type": "switch_session", "sessionPath": file1}),
+        )
+        .await;
+        assert_eq!(switched["success"], true, "{switched}");
+        assert_eq!(switched["data"]["state"]["sessionId"], id1, "{switched}");
+        assert_eq!(
+            std::fs::canonicalize(switched["data"]["state"]["cwd"].as_str().unwrap()).unwrap(),
+            std::fs::canonicalize(&env.cwd).unwrap()
+        );
+        let shutdown = uds_rpc(&mut reader2, &mut writer2, 99, json!({"type": "shutdown"})).await;
+        assert_eq!(shutdown["success"], true, "{shutdown}");
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        if child.try_wait().ok().flatten().is_none() {
+            let _ = child.start_kill();
+        }
+    });
+}
+
+#[test]
 fn serve_list_sessions_reports_streaming_state() {
     run_async(async {
         let env = TestEnv::new("serve_list_streaming");

@@ -748,6 +748,30 @@ fn sidebar_session_hit_rows(title_line_idx: usize, body_h: usize) -> Vec<usize> 
         .collect()
 }
 
+fn unattached_center_lines(workspace_cwd: &str) -> Vec<(String, &'static str)> {
+    let cwd = if workspace_cwd.is_empty() {
+        String::new()
+    } else {
+        format!("cwd {}", display_cwd(workspace_cwd))
+    };
+    let new_line = if cwd.is_empty() {
+        "Ctrl+N  New session".to_string()
+    } else {
+        format!("Ctrl+N  New session ({cwd})")
+    };
+    vec![
+        (format!("dipi {}", env!("CARGO_PKG_VERSION")), CYAN),
+        ("No session selected".to_string(), BOLD),
+        (String::new(), ""),
+        (new_line, CYAN),
+        ("Ctrl+R  Resume latest session".to_string(), CYAN),
+        (
+            "Click a session in the sidebar to open it".to_string(),
+            DIM,
+        ),
+    ]
+}
+
 fn session_choice_key(session: &SessionChoice) -> String {
     if !session.id.is_empty() {
         format!("id:{}", session.id)
@@ -1289,6 +1313,7 @@ fn load_attachment(path: &Path) -> Result<LoadedAttachment, String> {
 enum SidebarAction {
     SwitchSession(PathBuf),
     NewSession,
+    ResumeRecent,
 }
 
 #[derive(Debug, Clone)]
@@ -1442,7 +1467,7 @@ struct TuiApp {
 }
 
 impl TuiApp {
-    fn new(backend: SessionBackend) -> Self {
+    fn new(backend: SessionBackend, startup_cwd: PathBuf) -> Self {
         let tui_state = load_tui_state();
         let (unread_sessions, sidebar_seen_counts) = sidebar_maps_from_state(&tui_state);
         Self {
@@ -1476,7 +1501,7 @@ impl TuiApp {
             tui_state,
             sidebar_seen_counts,
             sidebar_seen_streaming: HashMap::new(),
-            workspace_cwd: String::new(),
+            workspace_cwd: startup_cwd.to_string_lossy().into_owned(),
             session_scroll: 0,
             sidebar_dirty: true,
             new_session_hit_row: None,
@@ -1527,6 +1552,10 @@ impl TuiApp {
             last_copy_content_ends: Vec::new(),
             last_copy_join_previous: Vec::new(),
         }
+    }
+
+    fn has_session(&self) -> bool {
+        !self.current_session_id.is_empty() || !self.current_session_file.is_empty()
     }
 
     fn any_sidebar_streaming(&self) -> bool {
@@ -1987,29 +2016,54 @@ impl TuiApp {
                 self.sidebar_dirty = true;
                 self.refresh_cached_state().await;
             }
-            Err(e) => self.info(format!("New session failed: {e}"), "error"),
+            Err(e) => {
+                let message = format!("New session failed: {e}");
+                self.status_message = message.clone();
+                if self.has_session() {
+                    self.info(message, "error");
+                }
+                self.dirty = true;
+            }
+        }
+    }
+
+    async fn open_session_path(&mut self, path: &std::path::Path) {
+        match self
+            .request(
+                "switch_session",
+                json!({"sessionPath": path.to_string_lossy()}),
+            )
+            .await
+        {
+            Ok(_) => {
+                self.save_current_session_draft();
+                self.load_history().await;
+                self.sidebar_dirty = true;
+            }
+            Err(e) => {
+                let message = format!("Resume failed: {e}");
+                self.status_message = message.clone();
+                if self.has_session() {
+                    self.info(message, "error");
+                }
+                self.dirty = true;
+            }
         }
     }
 
     async fn run_sidebar_action(&mut self, action: SidebarAction) {
         match action {
-            SidebarAction::SwitchSession(path) => {
-                match self
-                    .request(
-                        "switch_session",
-                        json!({"sessionPath": path.to_string_lossy()}),
-                    )
-                    .await
-                {
-                    Ok(_) => {
-                        self.save_current_session_draft();
-                        self.load_history().await;
-                        self.sidebar_dirty = true;
-                    }
-                    Err(e) => self.info(format!("Resume failed: {e}"), "error"),
+            SidebarAction::SwitchSession(path) => self.open_session_path(&path).await,
+            SidebarAction::NewSession => self.start_new_session(None).await,
+            SidebarAction::ResumeRecent => {
+                self.refresh_sidebar_sessions().await;
+                if let Some(target) = self.sidebar_sessions.first().cloned() {
+                    self.open_session_path(&target.path).await;
+                } else {
+                    self.status_message = "No saved sessions to resume".into();
+                    self.dirty = true;
                 }
             }
-            SidebarAction::NewSession => self.start_new_session(None).await,
         }
     }
 
@@ -3267,6 +3321,28 @@ impl TuiApp {
             self.handle_question_key(key);
             return;
         }
+        if !self.has_session() {
+            match &key {
+                Key::MouseDown { .. }
+                | Key::MouseDrag { .. }
+                | Key::MouseUp { .. }
+                | Key::WheelUp { .. }
+                | Key::WheelDown { .. } => {}
+                Key::CtrlN => {
+                    self.pending_action = Some(SidebarAction::NewSession);
+                    return;
+                }
+                Key::CtrlR => {
+                    self.pending_action = Some(SidebarAction::ResumeRecent);
+                    return;
+                }
+                Key::CtrlQ | Key::CtrlC => {
+                    self.should_quit = true;
+                    return;
+                }
+                _ => return,
+            }
+        }
         if !matches!(
             key,
             Key::MouseDown { .. } | Key::MouseDrag { .. } | Key::MouseUp { .. }
@@ -4059,7 +4135,24 @@ impl TuiApp {
         let mut copy_content_ends = vec![0usize; rows];
         let mut copy_join_previous = vec![false; rows];
         let mut sticky_h = 0usize;
-        {
+        if !self.has_session() {
+            let lines = unattached_center_lines(&self.workspace_cwd);
+            let start = header_h + transcript_h.saturating_sub(lines.len()) / 2;
+            for (offset, (text, style)) in lines.into_iter().enumerate() {
+                let row = start + offset;
+                if row >= header_h + transcript_h || row >= rows.saturating_sub(1) {
+                    break;
+                }
+                let text = truncate_chars(&text, main_w);
+                let left = main_w.saturating_sub(display_width(&text)) / 2;
+                let line = if style.is_empty() {
+                    format!("{}{text}", " ".repeat(left))
+                } else {
+                    format!("{style}{}{text}{RESET}", " ".repeat(left))
+                };
+                put_main(&mut frame, row, line);
+            }
+        } else {
             let len = self.cached_rendered.len();
             let max_scroll = len.saturating_sub(transcript_h);
             let scroll_from_bottom = if self.follow_bottom {
@@ -4192,18 +4285,28 @@ impl TuiApp {
             .header_label()
             .map(|label| format!("{label} | "))
             .unwrap_or_default();
-        let header = format!(
-            " dipi {} | {}{}{} | thinking: {} | {}{}{}{}",
-            env!("CARGO_PKG_VERSION"),
-            cwd_note,
-            context_note,
-            self.current_model_label,
-            self.current_thinking,
-            self.current_session_label,
-            transient,
-            attach_note,
-            hover_note
-        );
+        let header = if self.has_session() {
+            format!(
+                " dipi {} | {}{}{} | thinking: {} | {}{}{}{}",
+                env!("CARGO_PKG_VERSION"),
+                cwd_note,
+                context_note,
+                self.current_model_label,
+                self.current_thinking,
+                self.current_session_label,
+                transient,
+                attach_note,
+                hover_note
+            )
+        } else {
+            format!(
+                " dipi {} | {}no session selected{}{}",
+                env!("CARGO_PKG_VERSION"),
+                cwd_note,
+                transient,
+                hover_note
+            )
+        };
         let notice = self
             .copied_notice_until
             .filter(|deadline| std::time::Instant::now() < *deadline)
@@ -4280,7 +4383,8 @@ impl TuiApp {
                     "  "
                 };
                 let text = format!("{prefix}{visible}");
-                put_main(&mut frame, row, styled_line(CYAN, &text, main_w));
+                let style = if self.has_session() { CYAN } else { DIM };
+                put_main(&mut frame, row, styled_line(style, &text, main_w));
                 if visual_idx == cursor_visual_idx {
                     cursor_row = row;
                     cursor_col = (main_x + 3 + cursor_cells).min(main_x + main_w).min(cols);
@@ -4289,7 +4393,11 @@ impl TuiApp {
         }
         // Footer status row.
         if rows > 0 {
-            let mut status = footer_text(self.streaming);
+            let mut status = if self.has_session() {
+                footer_text(self.streaming)
+            } else {
+                " Ctrl+N new session · Ctrl+R resume latest session · Ctrl+Q quit".to_string()
+            };
             if !self.follow_bottom {
                 let button = " ↓ Bottom (Ctrl+G)";
                 let button_w = display_width(button);
@@ -7671,7 +7779,12 @@ fn discard_queued_session_events(rx: &mut mpsc::UnboundedReceiver<TuiMsg>, app: 
     }
 }
 
-pub async fn run_tui(backend: SessionBackend, plan: PromptPlan) -> i32 {
+pub async fn run_tui(
+    backend: SessionBackend,
+    plan: PromptPlan,
+    attached: bool,
+    startup_cwd: PathBuf,
+) -> i32 {
     let guard = match TerminalGuard::enter() {
         Ok(g) => g,
         Err(e) => {
@@ -7686,11 +7799,17 @@ pub async fn run_tui(backend: SessionBackend, plan: PromptPlan) -> i32 {
     backend.set_event_callback(Arc::new(move |event| {
         let _ = event_tx.send(TuiMsg::Event(event));
     }));
-    let mut app = TuiApp::new(backend.clone());
-    app.load_history().await;
-    // Populate cached status fields before first render.
-    app.refresh_cached_state().await;
-    app.refresh_sidebar().await;
+    let mut app = TuiApp::new(backend.clone(), startup_cwd);
+    if attached {
+        app.load_history().await;
+        // Populate cached status fields before first render.
+        app.refresh_cached_state().await;
+        app.refresh_sidebar().await;
+    } else {
+        app.refresh_sidebar_sessions().await;
+        app.sidebar_dirty = false;
+        app.dirty = true;
+    }
     if let Some(initial) = plan.initial_message {
         app.streaming = true;
         app.dirty = true;
@@ -7728,7 +7847,7 @@ pub async fn run_tui(backend: SessionBackend, plan: PromptPlan) -> i32 {
         if app.should_quit {
             break;
         }
-        if app.context_dirty {
+        if app.context_dirty && app.has_session() {
             app.context_dirty = false;
             app.refresh_context_usage().await;
         }
@@ -10894,6 +11013,20 @@ mod tests {
         assert_eq!(sidebar_session_hit_rows(4, 20), vec![6, 7]);
         // The bottom edge clips the separator row if it falls outside the body.
         assert_eq!(sidebar_session_hit_rows(5, 6), vec![7]);
+    }
+
+    #[test]
+    fn unattached_center_lists_title_and_session_shortcuts() {
+        let lines = unattached_center_lines("/home/jinchk/project");
+        let text = lines
+            .iter()
+            .map(|(line, _)| line.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("No session selected"), "{text}");
+        assert!(text.contains("Ctrl+N  New session (cwd ~/project)"), "{text}");
+        assert!(text.contains("Ctrl+R  Resume latest session"), "{text}");
+        assert!(text.contains("Click a session in the sidebar to open it"), "{text}");
     }
 
     #[test]

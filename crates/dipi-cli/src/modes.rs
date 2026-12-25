@@ -537,6 +537,31 @@ async fn rename_session_file(
     Ok(real.to_string_lossy().to_string())
 }
 
+pub fn session_list_values(
+    dir: &Path,
+    current_id: &str,
+    current_file: Option<&Path>,
+    current_streaming: bool,
+) -> Vec<Value> {
+    dipi_core::session::list_sessions_in_dir(dir)
+        .into_iter()
+        .map(|info| {
+            let is_current = info.id == current_id
+                || current_file.is_some_and(|f| f == info.path.as_path());
+            json!({
+                "path": info.path.to_string_lossy(),
+                "id": info.id,
+                "cwd": info.cwd,
+                "name": info.name,
+                "created": info.created,
+                "messageCount": info.message_count,
+                "firstMessage": info.first_message,
+                "streaming": is_current && current_streaming,
+            })
+        })
+        .collect()
+}
+
 pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Result<Value, Value> {
     let id = value.get("id").cloned();
     let command = match value.get("type").and_then(|v| v.as_str()) {
@@ -998,25 +1023,12 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
                 .unwrap_or_else(|| session.paths.agent_dir.join("sessions"));
             let current_id = session.session_id().await;
             let current_streaming = session.is_streaming();
-            let sessions: Vec<Value> = dipi_core::session::list_sessions_in_dir(&dir)
-                .into_iter()
-                .map(|info| {
-                    let is_current = info.id == current_id
-                        || file
-                            .as_deref()
-                            .is_some_and(|f| Path::new(f) == info.path.as_path());
-                    json!({
-                        "path": info.path.to_string_lossy(),
-                        "id": info.id,
-                        "cwd": info.cwd,
-                        "name": info.name,
-                        "created": info.created,
-                        "messageCount": info.message_count,
-                        "firstMessage": info.first_message,
-                        "streaming": is_current && current_streaming,
-                    })
-                })
-                .collect();
+            let sessions = session_list_values(
+                &dir,
+                &current_id,
+                file.as_deref().map(Path::new),
+                current_streaming,
+            );
             Ok(response_success(
                 id,
                 "list_sessions",

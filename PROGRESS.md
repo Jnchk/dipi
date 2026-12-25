@@ -797,3 +797,16 @@ Manual/PTY smoke tests performed:
   (`Session MM-DD HH:MM:SS`, from `sessionCreated`/`created`) instead of the first
   8 chars of the UUIDv7 id, which stayed identical across sessions created in the
   same ~65s window. Added core + TUI unit tests; docs synced; release deployed.
+
+- Unattached interactive startup (scheme 2, no homepage): plain `dipi` TUI no longer
+  creates or auto-resumes a session. Added `init_client {options,cwd}` handshake storing
+  launch options/cwd on the serve connection while `entry=None`, plus pre-attach
+  `list_sessions` (recursive across cwd dirs + live merge), `new_session` (defaults to
+  launch cwd), and `switch_session` (opens existing session with persisted cwd).
+  TUI keeps the existing layout/sidebar/header/editor/footer, renders a centered
+  transcript title with `Ctrl+N` new session / `Ctrl+R` resume latest / sidebar click
+  hints, and ignores editor input while unattached; sidebar clicks, `+ New session`,
+  `Ctrl+N`, `Ctrl+R`, quit, resize and scroll remain active. Added integration test
+  for pre-attach protocol and TUI helper test; PTY smoke verified placeholder visible,
+  typing ignored/does not create files, `Ctrl+N` creates a session in launch cwd, and
+  `Ctrl+R` attaches an existing session without creating files. Docs synced.
