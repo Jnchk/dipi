@@ -195,10 +195,11 @@ changes in this repository unless the user explicitly overrides them.
   column 2 / icon at 4; child fold arrow at column 4, circle at column 6, label at
   column 8). Clicking the row toggles that individual thinking block; stable per-block
   keys preserve state when `Thinking …` transitions to `Thinking`. Expanded thinking
-  body lines use a vertical guide (`│`) aligned with the child fold icon column (`◌`,
-  column 6) and one space before the text so thinking text aligns with the
-  `Thinking`/`bash` label column (column 8): `      │ content...`; wrapped rows repeat
-  the `      │ ` prefix. Cancelled thinking uses the same guide/body in light orange.
+  body lines show a same-color `·` dot **only on the first rendered line**, aligned with
+  the child fold icon column (`◌`, column 6); thinking text starts one space after it and
+  aligns with the `Thinking`/`bash` label column (column 8): `      · content...`.
+  Continuation and wrapped rows use 8 spaces (`        ...`) with no dot. Cancelled
+  thinking uses the same dot/body in light orange.
   Always keep the phase activity footer/status (`◌ Thinking …`) visible while thinking is streaming,
   including when the expanded thinking child fold row also shows `Thinking …`; do not
   suppress it. Expanding an outer phase fold by click does not auto-expand its thinking
@@ -221,8 +222,8 @@ changes in this repository unless the user explicitly overrides them.
   10-space-indented output lines with **no vertical bar**. Clicking the header/call/result
   line collapses the block again. Generic non-command tool calls/results use the same
   icon-column-6 / name-column-8 headers and 10-space output body. Thinking bodies are
-  the exception: their `│` guide aligns with the icon column and body text with the
-  label column as described above; command/MCP output bodies still have no bar.
+  the exception: their first-line `·` dot aligns with the icon column and body text with
+  the label column as described above; command/MCP output bodies still have no bar.
 - **Clean text copy for thinking/output**: selection copy strips UI decoration prefixes
   from thinking and tool output rows (indent/bar/prefix tracked per rendered line via
   `copy_prefix_width`), preserving the content's own internal indentation; copied text

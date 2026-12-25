@@ -636,11 +636,12 @@ Manual/PTY smoke tests performed:
   `sidebar_session_hit_rows`, doubling the vertical selection target without overlap.
   Added helper/constants unit assertions and PTY verification.
 
-- Thinking body guide restoration: expanded thinking rows now render with
-  `NESTED_THINKING_PREFIX = "      │ "` — the `│` guide aligns with the child fold icon
-  column (`◌`, column 6) and thinking text aligns with the `Thinking`/`bash` label
-  column (column 8), mirroring `⌘ bash` / `↳ bash result:` icon-to-text spacing. Wrapped
-  rows repeat the guide; cancelled thinking keeps the same guide/body in light orange.
-  Command/MCP output lines stay plain 10-space text. Copy-prefix width for thinking is
-  now 8 columns and strips the guide + space while preserving content indentation.
-  Added alignment assertions (◌/│ column and Thinking/text column) and updated docs.
+- Thinking first-line dot: expanded thinking rows now render with
+  `NESTED_THINKING_PREFIX = "      · "` only on the first rendered line, aligned with
+  the child fold icon column (`◌`, column 6); thinking text aligns with the
+  `Thinking`/`bash` label column (column 8). Continuation/wrapped rows use
+  `NESTED_THINKING_CONTINUATION = "        "` (8 spaces) with no extra dot; cancelled
+  thinking keeps the same dot/body in light orange. Command/MCP output lines stay plain
+  10-space text. Copy-prefix width for thinking is 8 columns on every body row and
+  strips the dot/indent while preserving content indentation. Added first-line-only dot
+  and wrapped-continuation assertions plus PTY copy smoke; updated docs.

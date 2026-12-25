@@ -55,9 +55,11 @@ const CONTENT_COLUMN: usize = 4;
 const NESTED_MARKER_INDENT: &str = "    ";
 const NESTED_CONTENT_INDENT: &str = "      ";
 const NESTED_CALL_CONTINUATION: &str = "        ";
-// Thinking body guide: vertical bar aligns with the child fold icon (◌/⌘/↳)
-// and text starts one space after it, aligning with the Thinking/bash label.
-const NESTED_THINKING_PREFIX: &str = "      │ ";
+// Thinking body marker: a same-color dot appears only on the first rendered line,
+// aligned with the child fold icon (◌/⌘/↳); text starts one space after it,
+// aligning with the Thinking/bash label. Continuation rows keep the text column.
+const NESTED_THINKING_PREFIX: &str = "      · ";
+const NESTED_THINKING_CONTINUATION: &str = "        ";
 const NESTED_OUTPUT_PREFIX: &str = "          ";
 const NESTED_OUTPUT_MORE_PREFIX: &str = "          ";
 const NESTED_OUTPUT_CONTINUATION: &str = "          ";
@@ -5920,13 +5922,20 @@ fn render_thinking_lines(out: &mut Vec<RenderedLine>, output: &str, width: usize
     if output.trim().is_empty() {
         return;
     }
+    let mut first_line = true;
     for line in output.lines() {
         for part in wrap_text(
             line,
             width.saturating_sub(display_width(NESTED_THINKING_PREFIX)),
         ) {
+            let prefix = if first_line {
+                NESTED_THINKING_PREFIX
+            } else {
+                NESTED_THINKING_CONTINUATION
+            };
+            first_line = false;
             out.push(
-                RenderedLine::plain(format!("{NESTED_THINKING_PREFIX}{part}"), color)
+                RenderedLine::plain(format!("{prefix}{part}"), color)
                     .with_copy_prefix(display_width(NESTED_THINKING_PREFIX)),
             );
         }
@@ -8155,8 +8164,8 @@ mod tests {
                 .find(|l| l.contains(needle))
                 .unwrap_or_else(|| panic!("missing {needle} in {lines:?}"))
         };
-        // Thinking body has a vertical guide aligned under the child fold icon,
-        // with text one space after the bar (aligned with the Thinking/bash label).
+        // Thinking body has a same-color dot only on its first rendered line,
+        // aligned under the child fold icon; text aligns with the Thinking/bash label.
         let think_first = find("think first");
         let summary_line = find("Thinking");
         assert!(
@@ -8171,8 +8180,8 @@ mod tests {
         };
         assert_eq!(
             column_of(summary_line, '◌'),
-            column_of(think_first, '│'),
-            "thinking bar should align with the ◌ icon: summary={summary_line:?} body={think_first:?}"
+            column_of(think_first, '·'),
+            "thinking dot should align with the ◌ icon: summary={summary_line:?} body={think_first:?}"
         );
         assert_eq!(
             column_of(summary_line, 'T'),
@@ -10252,6 +10261,62 @@ mod tests {
             body.segments.iter().all(|(_, style)| style == LIGHT_ORANGE),
             "{:?}",
             body.segments
+        );
+    }
+
+    #[test]
+    fn thinking_dot_appears_only_on_first_line_with_aligned_continuations() {
+        let entries = vec![
+            Entry::User {
+                text: "think".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::thinking(
+                    "abcdefghijklmnopqrstuvwxyz\nsecond line",
+                )],
+                stop_reason: StopReason::Stop,
+                error_message: None,
+                streaming: false,
+                tokens: 5,
+            },
+        ];
+        let mut thinking_overrides = HashMap::new();
+        thinking_overrides.insert(0usize, true);
+        let built = build_transcript_with_tool_overrides(
+            &entries,
+            24,
+            true,
+            &HashMap::new(),
+            &HashMap::new(),
+            &thinking_overrides,
+            false,
+        );
+        let body: Vec<&RenderedLine> = built
+            .lines
+            .iter()
+            .filter(|line| {
+                let text = line.plain_text();
+                text.contains("abcdefghijklmnop")
+                    || text.contains("qrstuvwxyz")
+                    || text.contains("second line")
+            })
+            .collect();
+        assert_eq!(body.len(), 3, "{body:?}");
+        assert_eq!(body[0].plain_text().trim_end(), "      · abcdefghijklmnop");
+        assert_eq!(body[1].plain_text().trim_end(), "        qrstuvwxyz");
+        assert_eq!(body[2].plain_text().trim_end(), "        second line");
+        assert!(
+            body.iter()
+                .all(|line| line.copy_prefix_width == display_width(NESTED_THINKING_PREFIX))
+        );
+        assert_eq!(
+            built
+                .lines
+                .iter()
+                .filter(|line| line.plain_text().starts_with("      · "))
+                .count(),
+            1
         );
     }
 }
