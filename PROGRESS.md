@@ -665,3 +665,15 @@ Manual/PTY smoke tests performed:
   for unread. Hover state is tracked separately from divider hover so the resize-zone
   columns do not falsely highlight sessions, and moving away restores the normal style.
   Added style helper/tests and PTY raw-frame hover verification.
+
+- Activity status scanner parity with opencode: activity status labels (`Waiting for
+  model`, `Thinking`, `Generating response`, `Calling/Executing command/MCP/edit/tool`)
+  now drop trailing ` …` and render an 8-cell Knight Rider indicator (`■` active /
+  `⬝` inactive, no spaces) dynamically via `RenderedLine::activity_indicator` and
+  `to_ansi_with_frame`. Ported opencode's bidirectional scanner state: 8 forward
+  positions, 9-frame right hold, 7 backward positions, 30-frame left hold (54 frames),
+  40ms frame timing, 6-step warm amber trail and dim inactive-dot fade. Refactored the
+  main loop to advance `animation_frame` on a 40ms clock while header/sidebar spinners
+  keep using `animation_frame / 2` (80ms), including under frequent events. Added
+  scanner/ANSI unit tests and PTY smoke verifying 8 cells, changing patterns/colors and
+  no activity ellipsis; docs updated.

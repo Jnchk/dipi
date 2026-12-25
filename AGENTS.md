@@ -25,26 +25,35 @@ changes in this repository unless the user explicitly overrides them.
 - **All TUI UI text must be English** (summary labels, progress/status messages, hints,
   errors). Content produced by models/users may be any language. The sole explicit
   exception is the user-requested copy confirmation popup text `已复制所选内容`.
-- **Activity status labels/icons are fixed and category-specific**:
-  - `⏳ Waiting for model …` (immediately after submit / between turns before content)
-  - `◌ Thinking …` (streaming thinking blocks)
-  - `● Generating response …` (streaming assistant text)
-  - `⌘ Calling command …` / `◎ Calling MCP request …` / `✎ Calling file edit …` /
-    `⚙ Calling tool …` (streaming tool-call arguments, not yet executing)
-  - `⌘ Executing command …` / `◎ Executing MCP request …` / `✎ Editing file …` /
-    `⚙ Executing tool …` (a tool call is actually running)
+- **Activity status labels/icons are fixed and category-specific** (labels have no
+  trailing ellipsis; the animated scanner is appended at render time):
+  - `⏳ Waiting for model` (immediately after submit / between turns before content)
+  - `◌ Thinking` (streaming thinking blocks)
+  - `● Generating response` (streaming assistant text)
+  - `⌘ Calling command` / `◎ Calling MCP request` / `✎ Calling file edit` /
+    `⚙ Calling tool` (streaming tool-call arguments, not yet executing)
+  - `⌘ Executing command` / `◎ Executing MCP request` / `✎ Editing file` /
+    `⚙ Executing tool` (a tool call is actually running)
   - Status precedence: a running tool entry wins; otherwise only streaming phases show
     activity, chosen from the current latest assistant message's blocks in reverse order
     (text → Generating, thinking → Thinking, tool call → Calling category). Earlier
     completed tool calls accumulated in the same multi-turn phase must never mask a new
     assistant's thinking/content status. Settled phases show no activity status.
 - **Show an explicit initial state** immediately after prompt submission before any
-  model event arrives (`⏳ Waiting for model …`), and again while waiting for the next
-  model response after tool execution.
-- **Ellipsis spacing**: every UI-generated `…` preceded by text keeps one space
-  between the text and the ellipsis (`Thinking …`, `Waiting for model …`,
-  `Calling command …`, truncated previews `text …`); leading ellipses like
-  `… N more lines` are unchanged. Do not alter model/user content.
+  model event arrives (`⏳ Waiting for model` + scanner), and again while waiting for the
+  next model response after tool execution.
+- **Activity status Knight Rider scanner** (opencode-style): every activity status line
+  appends one space + 8 character cells with no spaces between them, using active `■`
+  and inactive `⬝`. Frame advance is 40ms; bidirectional path is 8 forward positions,
+  9-frame right-edge hold, 7 backward positions, 30-frame left-edge hold (54 frames per
+  cycle). A 6-step warm amber trail (`226/220/214/172/136/94`) fades behind the moving
+  head and inactive `⬝` glyphs use a dim gray ramp (235..240). Render the scanner
+  dynamically from line metadata using the current animation frame; never rebuild the
+  cached transcript just to animate it. Do not use `…` on activity status lines.
+- **Ellipsis spacing**: every remaining UI-generated `…` preceded by text keeps one
+  space between the text and the ellipsis (e.g. child fold summary `Thinking …`,
+  truncated previews `text …`); leading ellipses like `… N more lines` are unchanged.
+  Do not alter model/user content.
 - **Tool/command and thinking status colors**: successful commands/tools use `✓` in
   green (`GREEN`); failed commands/tools use `✗` in light red (`38;5;203`) with the
   expanded call text also light red; cancelled commands use `⊘` in light orange
@@ -272,11 +281,12 @@ changes in this repository unless the user explicitly overrides them.
   `get_messages` returns `messages + liveState + isStreaming`. TUI `load_history()`
   merges the snapshot with persisted messages (deduping persisted assistant/tool
   results) to restore streaming header state, current assistant updates, running tool
-  entries, fold summary (`0 files modified…`), and `Calling command …` /
-  `Executing command …` when switching back to a running session. A persisted
+  entries, fold summary (`0 files modified…`), and `Calling command` /
+  `Executing command` activity status (with scanner) when switching back to a running
+  session. A persisted
   `StopReason::ToolUse` assistant is only restored as streaming when at least one tool
-  call lacks a persisted `ToolResult`; otherwise show a single `Waiting for model …`
-  status and never duplicate `Calling command …` + `Waiting for model …`.
+  call lacks a persisted `ToolResult`; otherwise show only the single `Waiting for model`
+  activity status and never duplicate `Calling command` + `Waiting for model`.
 - **Session cwd is a persisted session attribute**: `AgentSession::set_cwd` updates
   `self.cwd`, SessionManager cwd/header, reloads ResourceLoader context/skills/prompts,
   rebuilds system-message `cwd` sections, and rewrites persisted session JSONL

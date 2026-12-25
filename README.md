@@ -250,21 +250,27 @@ TUI crate was available in the offline crate cache). It provides:
   background box with padding rows and a `>>> ` prompt prefix, clearly separating
   user turns from assistant replies.
 - Streaming activity status is derived from the **current** assistant/tool state with
-  explicit English labels: `⏳ Waiting for model …` (submitted/between turns before
-  content), `◌ Thinking …` (streaming thinking blocks), `● Generating response …`
-  (streaming text), `⌘ Calling command …` / `◎ Calling MCP request …` /
-  `✎ Calling file edit …` / `⚙ Calling tool …` (streaming tool-call arguments), and
-  `⌘ Executing command …` / `◎ Executing MCP request …` / `✎ Editing file …` /
-  `⚙ Executing tool …` (a tool is actually running). Activity for the latest
+  explicit English labels: `⏳ Waiting for model` (submitted/between turns before
+  content), `◌ Thinking` (streaming thinking blocks), `● Generating response`
+  (streaming text), `⌘ Calling command` / `◎ Calling MCP request` /
+  `✎ Calling file edit` / `⚙ Calling tool` (streaming tool-call arguments), and
+  `⌘ Executing command` / `◎ Executing MCP request` / `✎ Editing file` /
+  `⚙ Executing tool` (a tool is actually running). Activity for the latest
   assistant message/block takes priority over earlier completed tool calls in the
-  same multi-turn phase. The `◌ Thinking …` activity footer remains visible while
-  expanded even when the live thinking child fold also shows `Thinking …`.
-- All UI-generated ellipses keep one space before `…` when preceded by text
-  (`Thinking …`, `Calling command …`, truncated previews like `bash({"cmd …`); leading
-  ellipses such as `… N more lines` are unchanged.
+  same multi-turn phase. The activity footer remains visible while expanded even when
+  the live thinking child fold summary also shows `Thinking …`.
+- Activity status lines end with an opencode-style 8-cell Knight Rider scanner instead
+  of `…`: active cells are `■`, inactive cells are `⬝`, with no spaces between cells
+  (`Waiting for model ■⬝⬝⬝⬝⬝⬝⬝`). Frames advance every 40ms, moving 8 steps right,
+  holding 9 frames at the right edge, moving 7 steps left, and holding 30 frames at the
+  left edge; a 6-level warm amber trail fades behind the scanner head and inactive dots
+  fade between dim/bright gray levels.
+- All remaining UI-generated ellipses keep one space before `…` when preceded by text
+  (e.g. child fold summary `Thinking …`, truncated previews like `bash({"cmd …`);
+  leading ellipses such as `… N more lines` are unchanged.
 - Switching between sessions preserves live background runs; switching back to a
   session that is still streaming restores its live phase summary, activity status
-  (`Calling command …` / `Executing command …` / `Waiting for model …`), active tool
+  (`Calling command` / `Executing command` / `Waiting for model`), active tool
   entries, and streaming assistant content from the server live-state snapshot without
   duplicating activity rows (persisted tool-call turns are only treated as streaming
   when unfinished tool calls remain).

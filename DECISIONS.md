@@ -262,3 +262,12 @@
   `48;5;238` background styling (combined with reverse/bold for current/unread). This
   makes the enlarged two-row click target discoverable without affecting click mapping
   or the draggable divider hit zones.
+
+- Activity status indicator follows opencode's Knight Rider scanner rather than
+  fractional block glyphs: width 8 with no spaces (`■` active / `⬝` inactive), 40ms
+  frames, bidirectional 8-forward + 9-hold-end + 7-backward + 30-hold-start cycle, and
+  a 6-step warm trail mapped to ANSI-256 colors. Activity lines carry
+  `activity_indicator` metadata so the scanner is generated at render time with
+  `to_ansi_with_frame` instead of invalidating transcript caches; `animation_frame`
+  drives the 40ms scanner while existing header/sidebar spinners derive their 80ms
+  frame as `animation_frame / 2`.

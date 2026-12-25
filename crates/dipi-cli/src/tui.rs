@@ -26,6 +26,28 @@ const UNDERLINE: &str = "\x1b[4m";
 const STRIKE: &str = "\x1b[9m";
 const GRAY: &str = "\x1b[90m";
 const SUMMARY_STYLE: &str = "\x1b[38;5;109m";
+// Activity status scanner (opencode-style Knight Rider blocks): 8 cells, no spaces.
+const ACTIVITY_SCANNER_WIDTH: usize = 8;
+const ACTIVITY_TRAIL_STEPS: usize = 6;
+const ACTIVITY_HOLD_END: usize = 9;
+const ACTIVITY_HOLD_START: usize = 30;
+const ACTIVITY_FRAME_MS: u64 = 40;
+const ACTIVITY_TRAIL_STYLES: [&str; ACTIVITY_TRAIL_STEPS] = [
+    "\x1b[38;5;226m", // bright yellow lead
+    "\x1b[38;5;220m", // gold bloom
+    "\x1b[38;5;214m", // amber
+    "\x1b[38;5;172m", // ochre
+    "\x1b[38;5;136m", // brown trail
+    "\x1b[38;5;94m",  // dim brown trail
+];
+const ACTIVITY_INACTIVE_STYLES: [&str; ACTIVITY_TRAIL_STEPS] = [
+    "\x1b[38;5;235m",
+    "\x1b[38;5;236m",
+    "\x1b[38;5;237m",
+    "\x1b[38;5;238m",
+    "\x1b[38;5;239m",
+    "\x1b[38;5;240m",
+];
 const FOOTER_HINTS: &str = "Enter send · Ctrl+J newline · Ctrl+N new session · PgUp/PgDn scroll · Ctrl+O details · Esc abort · Ctrl+C cancel/quit · /help";
 const REVERSE: &str = "\x1b[7m";
 const SIDEBAR_HOVER_STYLE: &str = "\x1b[48;5;238m";
@@ -1107,7 +1129,7 @@ struct TuiApp {
     session_choices: Vec<SessionChoice>,
     should_quit: bool,
     dirty: bool,
-    spinner_frame: usize,
+    animation_frame: usize,
     pending_slash: Option<String>,
     current_model_label: String,
     current_thinking: String,
@@ -1186,7 +1208,7 @@ impl TuiApp {
             session_choices: Vec::new(),
             should_quit: false,
             dirty: true,
-            spinner_frame: 0,
+            animation_frame: 0,
             pending_slash: None,
             current_model_label: String::new(),
             current_thinking: "off".into(),
@@ -2909,7 +2931,7 @@ impl TuiApp {
                 })
             })
             .collect();
-        // Show the initial "Waiting for model …" placeholder immediately, before the
+        // Show the initial "Waiting for model" placeholder immediately, before the
         // backend emits its first event.
         self.streaming = true;
         self.dirty = true;
@@ -3537,7 +3559,7 @@ impl TuiApp {
                         sidebar_w,
                         is_current,
                         unread,
-                        streaming_spinner(self.spinner_frame),
+                        streaming_spinner(self.animation_frame / 2),
                         hovered,
                     );
                     sidebar_lines[line_idx] = fixed_style(style, &text, sidebar_w);
@@ -3625,7 +3647,11 @@ impl TuiApp {
                     ..sticky_header.summary_start + sticky_header.summary_len]
                 {
                     if sticky_row < rows.saturating_sub(1) {
-                        put_main(&mut frame, sticky_row, line.to_ansi(main_w));
+                        put_main(
+                            &mut frame,
+                            sticky_row,
+                            line.to_ansi_with_frame(main_w, self.animation_frame),
+                        );
                         let y = sticky_row + 1;
                         match sticky_header.kind {
                             StickyKind::Fold(block_id) => {
@@ -3651,7 +3677,11 @@ impl TuiApp {
                 {
                     let row = content_row_start + i;
                     if row < header_h + transcript_h && row < rows.saturating_sub(1) {
-                        put_main(&mut frame, row, line.to_ansi(main_w));
+                        put_main(
+                            &mut frame,
+                            row,
+                            line.to_ansi_with_frame(main_w, self.animation_frame),
+                        );
                         if line.copy_prefix_width > 0 {
                             copy_prefix_ends[row] = (main_x + 1) + line.copy_prefix_width;
                         }
@@ -3680,7 +3710,7 @@ impl TuiApp {
         }
         // Header row.
         let spinning = if self.streaming {
-            streaming_spinner(self.spinner_frame)
+            streaming_spinner(self.animation_frame / 2)
         } else {
             "●"
         };
@@ -4692,6 +4722,8 @@ struct RenderedLine {
     /// Leading display columns in the main pane that are pure UI decoration
     /// (indent/bar/prefix) and must be stripped when copying text.
     copy_prefix_width: usize,
+    /// Trailing animated activity scanner rendered dynamically at display time.
+    activity_indicator: bool,
 }
 
 impl RenderedLine {
@@ -4702,13 +4734,20 @@ impl RenderedLine {
             Self {
                 segments: Vec::new(),
                 copy_prefix_width: 0,
+                activity_indicator: false,
             }
         } else {
             Self {
                 segments: vec![(text, style)],
                 copy_prefix_width: 0,
+                activity_indicator: false,
             }
         }
+    }
+    fn activity(text: impl Into<String>, style: impl Into<String>) -> Self {
+        let mut line = Self::plain(text, style);
+        line.activity_indicator = true;
+        line
     }
     fn with_copy_prefix(mut self, width: usize) -> Self {
         self.copy_prefix_width = width;
@@ -4735,9 +4774,10 @@ impl RenderedLine {
     fn is_blank(&self) -> bool {
         self.segments.iter().all(|(t, _)| t.trim().is_empty())
     }
-    fn to_ansi(&self, width: usize) -> String {
+    fn to_ansi_with_frame(&self, width: usize, animation_frame: usize) -> String {
         let mut out = String::new();
         let mut used = 0usize;
+        let mut clipped = false;
         'segments: for (text, style) in &self.segments {
             let mut chunk = String::new();
             for c in text.chars() {
@@ -4748,6 +4788,7 @@ impl RenderedLine {
                         out.push_str(&chunk);
                         out.push_str(RESET);
                     }
+                    clipped = true;
                     break 'segments;
                 }
                 chunk.push(c);
@@ -4757,6 +4798,22 @@ impl RenderedLine {
                 out.push_str(style);
                 out.push_str(&chunk);
                 out.push_str(RESET);
+            }
+        }
+        if self.activity_indicator && !clipped && used < width {
+            out.push_str(YELLOW);
+            out.push(' ');
+            out.push_str(RESET);
+            used += 1;
+            for char_index in 0..ACTIVITY_SCANNER_WIDTH {
+                if used >= width {
+                    break;
+                }
+                let (glyph, style) = activity_scanner_cell(animation_frame, char_index);
+                out.push_str(style);
+                out.push(glyph);
+                out.push_str(RESET);
+                used += 1;
             }
         }
         out
@@ -4905,6 +4962,7 @@ fn wrap_spans(spans: &[(String, String)], width: usize) -> Vec<RenderedLine> {
                 lines.push(RenderedLine {
                     segments: std::mem::take(&mut current),
                     copy_prefix_width: 0,
+                    activity_indicator: false,
                 });
                 used = 0;
             }
@@ -4917,6 +4975,7 @@ fn wrap_spans(spans: &[(String, String)], width: usize) -> Vec<RenderedLine> {
         lines.push(RenderedLine {
             segments: current,
             copy_prefix_width: 0,
+            activity_indicator: false,
         });
     }
     lines
@@ -5677,6 +5736,118 @@ fn ensure_blank(out: &mut Vec<RenderedLine>) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ActivityScannerState {
+    active_position: usize,
+    is_holding: bool,
+    hold_progress: usize,
+    hold_total: usize,
+    movement_progress: usize,
+    movement_total: usize,
+    is_moving_forward: bool,
+}
+
+fn activity_scanner_state(frame: usize) -> ActivityScannerState {
+    let total_chars = ACTIVITY_SCANNER_WIDTH;
+    let forward_frames = total_chars;
+    let hold_end = ACTIVITY_HOLD_END;
+    let backward_frames = total_chars - 1;
+    let hold_start = ACTIVITY_HOLD_START;
+    let total_frames = forward_frames + hold_end + backward_frames + hold_start;
+    let frame_index = frame % total_frames;
+    if frame_index < forward_frames {
+        ActivityScannerState {
+            active_position: frame_index,
+            is_holding: false,
+            hold_progress: 0,
+            hold_total: 0,
+            movement_progress: frame_index,
+            movement_total: forward_frames,
+            is_moving_forward: true,
+        }
+    } else if frame_index < forward_frames + hold_end {
+        ActivityScannerState {
+            active_position: total_chars - 1,
+            is_holding: true,
+            hold_progress: frame_index - forward_frames,
+            hold_total: hold_end,
+            movement_progress: 0,
+            movement_total: 0,
+            is_moving_forward: true,
+        }
+    } else if frame_index < forward_frames + hold_end + backward_frames {
+        let backward_index = frame_index - forward_frames - hold_end;
+        ActivityScannerState {
+            active_position: total_chars - 2 - backward_index,
+            is_holding: false,
+            hold_progress: 0,
+            hold_total: 0,
+            movement_progress: backward_index,
+            movement_total: backward_frames,
+            is_moving_forward: false,
+        }
+    } else {
+        ActivityScannerState {
+            active_position: 0,
+            is_holding: true,
+            hold_progress: frame_index - forward_frames - hold_end - backward_frames,
+            hold_total: hold_start,
+            movement_progress: 0,
+            movement_total: 0,
+            is_moving_forward: false,
+        }
+    }
+}
+
+fn activity_scanner_color_index(state: ActivityScannerState, char_index: usize) -> Option<usize> {
+    let directional_distance = if state.is_moving_forward {
+        state.active_position as isize - char_index as isize
+    } else {
+        char_index as isize - state.active_position as isize
+    };
+    let index = if state.is_holding {
+        directional_distance + state.hold_progress as isize
+    } else if directional_distance == 0 {
+        0
+    } else if directional_distance > 0 && directional_distance < ACTIVITY_TRAIL_STEPS as isize {
+        directional_distance
+    } else {
+        -1
+    };
+    if index >= 0 && index < ACTIVITY_TRAIL_STEPS as isize {
+        Some(index as usize)
+    } else {
+        None
+    }
+}
+
+fn activity_scanner_inactive_style(state: ActivityScannerState) -> &'static str {
+    const MIN_ALPHA: f32 = 0.3;
+    let fade = if state.is_holding && state.hold_total > 0 {
+        let progress = (state.hold_progress as f32 / state.hold_total as f32).min(1.0);
+        (1.0 - progress * (1.0 - MIN_ALPHA)).max(MIN_ALPHA)
+    } else if !state.is_holding && state.movement_total > 0 {
+        let progress =
+            (state.movement_progress as f32 / (state.movement_total.max(1) - 1) as f32).min(1.0);
+        MIN_ALPHA + progress * (1.0 - MIN_ALPHA)
+    } else {
+        1.0
+    };
+    let bucket = ((fade - MIN_ALPHA) / (1.0 - MIN_ALPHA) * 5.0)
+        .round()
+        .clamp(0.0, 5.0) as usize;
+    ACTIVITY_INACTIVE_STYLES[bucket]
+}
+
+fn activity_scanner_cell(frame: usize, char_index: usize) -> (char, &'static str) {
+    let state = activity_scanner_state(frame);
+    if let Some(index) = activity_scanner_color_index(state, char_index) {
+        ('■', ACTIVITY_TRAIL_STYLES[index])
+    } else {
+        ('⬝', activity_scanner_inactive_style(state))
+    }
+}
+
 fn tool_activity_icon_label(name: &str, running: bool) -> (&'static str, &'static str) {
     let is_mcp = name.starts_with("mcp__")
         || matches!(
@@ -5687,36 +5858,36 @@ fn tool_activity_icon_label(name: &str, running: bool) -> (&'static str, &'stati
         (
             "⌘",
             if running {
-                "Executing command …"
+                "Executing command"
             } else {
-                "Calling command …"
+                "Calling command"
             },
         )
     } else if is_mcp {
         (
             "◎",
             if running {
-                "Executing MCP request …"
+                "Executing MCP request"
             } else {
-                "Calling MCP request …"
+                "Calling MCP request"
             },
         )
     } else if name == "write" || name == "edit" {
         (
             "✎",
             if running {
-                "Editing file …"
+                "Editing file"
             } else {
-                "Calling file edit …"
+                "Calling file edit"
             },
         )
     } else {
         (
             "⚙",
             if running {
-                "Executing tool …"
+                "Executing tool"
             } else {
-                "Calling tool …"
+                "Calling tool"
             },
         )
     }
@@ -5744,24 +5915,24 @@ fn phase_activity_status(phase: &Phase, entries: &[Entry]) -> Option<(&'static s
         return Some(tool_activity_icon_label(name, true));
     }
     if tool_running {
-        return Some(("⚙", "Executing tool …"));
+        return Some(("⚙", "Executing tool"));
     }
     if !phase.streaming {
         return None;
     }
     if phase.waiting_for_token {
-        return Some(("⏳", "Waiting for model …"));
+        return Some(("⏳", "Waiting for model"));
     }
     // Decide the activity from the *current* assistant message (latest block
     // first). Earlier completed tool calls in a multi-turn phase must not mask
-    // a new assistant's thinking/content stream as "Calling command …".
+    // a new assistant's thinking/content stream as "Calling command".
     for block in phase.last_assistant_blocks.iter().rev() {
         match block {
             ContentBlock::Text { text, .. } if !text.trim().is_empty() => {
-                return Some(("●", "Generating response …"));
+                return Some(("●", "Generating response"));
             }
             ContentBlock::Thinking { thinking, .. } if !thinking.trim().is_empty() => {
-                return Some(("◌", "Thinking …"));
+                return Some(("◌", "Thinking"));
             }
             ContentBlock::ToolCall { name, .. } => {
                 return Some(tool_activity_icon_label(name, false));
@@ -5770,9 +5941,9 @@ fn phase_activity_status(phase: &Phase, entries: &[Entry]) -> Option<(&'static s
         }
     }
     if phase.stats.thinking_blocks > 0 && phase.texts.is_empty() {
-        return Some(("◌", "Thinking …"));
+        return Some(("◌", "Thinking"));
     }
-    Some(("●", "Generating response …"))
+    Some(("●", "Generating response"))
 }
 
 fn render_phase_texts(phase: &Phase, entries: &[Entry], width: usize, out: &mut Vec<RenderedLine>) {
@@ -5811,7 +5982,7 @@ fn render_phase_texts(phase: &Phase, entries: &[Entry], width: usize, out: &mut 
         }
     } else if let Some((icon, label)) = phase_activity_status(phase, entries) {
         ensure_blank(out);
-        out.push(RenderedLine::plain(
+        out.push(RenderedLine::activity(
             format!("{}{label}", content_marker(icon)),
             YELLOW,
         ));
@@ -5941,6 +6112,7 @@ fn push_child_fold_summary(
     out.push(RenderedLine {
         segments,
         copy_prefix_width: 0,
+        activity_indicator: false,
     });
     fold_lines.insert(idx, key);
     idx
@@ -6573,8 +6745,8 @@ fn build_transcript_with_tool_overrides(
         if !last_assistant_streaming.unwrap_or(false) && (waiting_before_assistant || tool_finished)
         {
             ensure_blank(&mut out.lines);
-            out.lines.push(RenderedLine::plain(
-                format!("{}Waiting for model …", content_marker("⏳")),
+            out.lines.push(RenderedLine::activity(
+                format!("{}Waiting for model", content_marker("⏳")),
                 YELLOW,
             ));
             ensure_blank(&mut out.lines);
@@ -6912,6 +7084,8 @@ pub async fn run_tui(backend: SessionBackend, plan: PromptPlan) -> i32 {
     }
     let mut next_render = std::time::Instant::now();
     let mut next_sidebar_live = std::time::Instant::now() + std::time::Duration::from_millis(800);
+    let animation_interval = std::time::Duration::from_millis(ACTIVITY_FRAME_MS);
+    let mut next_animation = std::time::Instant::now() + animation_interval;
     let frame_interval = std::time::Duration::from_millis(8);
     loop {
         if app.should_quit {
@@ -6974,7 +7148,20 @@ pub async fn run_tui(backend: SessionBackend, plan: PromptPlan) -> i32 {
         if app.sidebar_dirty {
             app.refresh_sidebar().await;
         }
+        let animate_spinner = app.streaming || app.any_sidebar_streaming();
         let now = std::time::Instant::now();
+        if animate_spinner {
+            if now >= next_animation {
+                let ticks = 1
+                    + (now.duration_since(next_animation).as_millis()
+                        / u128::from(ACTIVITY_FRAME_MS)) as usize;
+                app.animation_frame = app.animation_frame.wrapping_add(ticks);
+                next_animation = now + animation_interval;
+                app.dirty = true;
+            }
+        } else {
+            next_animation = now + animation_interval;
+        }
         if app.dirty && now >= next_render {
             let mut out = String::new();
             app.render(&mut out);
@@ -6999,7 +7186,7 @@ pub async fn run_tui(backend: SessionBackend, plan: PromptPlan) -> i32 {
         let mut wait = if app.dirty {
             next_render.saturating_duration_since(std::time::Instant::now())
         } else if animate_spinner {
-            std::time::Duration::from_millis(80)
+            next_animation.saturating_duration_since(std::time::Instant::now())
         } else {
             std::time::Duration::from_millis(250)
         };
@@ -7019,10 +7206,6 @@ pub async fn run_tui(backend: SessionBackend, plan: PromptPlan) -> i32 {
             Ok(Some(TuiMsg::Event(event))) => app.handle_event(event),
             Ok(None) => break,
             Err(_) => {
-                if animate_spinner && !app.dirty {
-                    app.spinner_frame = app.spinner_frame.wrapping_add(1);
-                    app.dirty = true;
-                }
                 if terminal_size() != app.last_size {
                     app.dirty = true;
                 }
@@ -7703,7 +7886,7 @@ mod tests {
             .join("\n");
         assert!(text.contains("0 files modified"));
         assert!(!text.lines().any(|l| l.trim() == "…"));
-        assert!(text.contains(&format!("{}Thinking …", content_marker("◌"))));
+        assert!(text.contains(&format!("{}Thinking", content_marker("◌"))));
         let expanded = build_transcript(&entries, 100, true, &HashMap::new(), false);
         let expanded_text = expanded
             .lines
@@ -7823,7 +8006,7 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(waiting_text.contains(&format!("{}Waiting for model …", content_marker("⏳"))));
+        assert!(waiting_text.contains(&format!("{}Waiting for model", content_marker("⏳"))));
         assert!(waiting_text.contains("> hello"));
         // Not shown when idle (e.g. old historical session ending with a user message).
         let idle = build_transcript(&user_entry, 100, false, &HashMap::new(), false);
@@ -7857,7 +8040,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert_eq!(
-            text.matches(&format!("{}Waiting for model …", content_marker("⏳")))
+            text.matches(&format!("{}Waiting for model", content_marker("⏳")))
                 .count(),
             1,
             "{text:?}"
@@ -7884,7 +8067,7 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text2.contains(&format!("{}Thinking …", content_marker("◌"))));
+        assert!(text2.contains(&format!("{}Thinking", content_marker("◌"))));
         assert!(!text2.contains("Waiting for model"));
     }
 
@@ -8561,19 +8744,19 @@ mod tests {
     fn phase_status_icons_follow_activity() {
         assert_eq!(
             tool_activity_icon_label("bash", true),
-            ("⌘", "Executing command …")
+            ("⌘", "Executing command")
         );
         assert_eq!(
             tool_activity_icon_label("mcp__github__search", true),
-            ("◎", "Executing MCP request …")
+            ("◎", "Executing MCP request")
         );
         assert_eq!(
             tool_activity_icon_label("edit", false),
-            ("✎", "Calling file edit …")
+            ("✎", "Calling file edit")
         );
         assert_eq!(
             tool_activity_icon_label("read", false),
-            ("⚙", "Calling tool …")
+            ("⚙", "Calling tool")
         );
     }
     #[test]
@@ -8778,7 +8961,7 @@ mod tests {
             .join("\n");
         assert!(text.contains("0 files modified"), "{text}");
         assert!(text.contains("⌘ 1 command"), "{text}");
-        assert!(text.contains("Calling command …"), "{text}");
+        assert!(text.contains("Calling command"), "{text}");
 
         let mut with_running_tool = entries;
         with_running_tool[1] = Entry::Assistant {
@@ -8816,7 +8999,7 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(text.contains("0 files modified"), "{text}");
-        assert!(text.contains("Executing command …"), "{text}");
+        assert!(text.contains("Executing command"), "{text}");
     }
 
     #[test]
@@ -8982,10 +9165,7 @@ mod tests {
             streaming: true,
             tokens: 0,
         });
-        assert_eq!(
-            phase_activity_status(&phase, &[]),
-            Some(("◌", "Thinking …"))
-        );
+        assert_eq!(phase_activity_status(&phase, &[]), Some(("◌", "Thinking")));
 
         // Once output text appears after thinking, show generating response.
         phase.add_assistant(&Entry::Assistant {
@@ -9000,7 +9180,7 @@ mod tests {
         });
         assert_eq!(
             phase_activity_status(&phase, &[]),
-            Some(("●", "Generating response …"))
+            Some(("●", "Generating response"))
         );
 
         // Streaming MCP tool-call arguments show the MCP calling status.
@@ -9017,7 +9197,7 @@ mod tests {
         });
         assert_eq!(
             phase_activity_status(&phase, &[]),
-            Some(("◎", "Calling MCP request …"))
+            Some(("◎", "Calling MCP request"))
         );
 
         // An actually running tool overrides the assistant streaming status.
@@ -9049,7 +9229,7 @@ mod tests {
         running_phase.tool_entry_indices.push(1);
         assert_eq!(
             phase_activity_status(&running_phase, &entries),
-            Some(("⌘", "Executing command …"))
+            Some(("⌘", "Executing command"))
         );
         // Settled phases do not render an activity status.
         let idle_phase = Phase::default();
@@ -9065,14 +9245,11 @@ mod tests {
         };
         assert_eq!(
             phase_activity_status(&phase, &[]),
-            Some(("⏳", "Waiting for model …"))
+            Some(("⏳", "Waiting for model"))
         );
         phase.waiting_for_token = false;
         phase.stats.thinking_blocks = 1;
-        assert_eq!(
-            phase_activity_status(&phase, &[]),
-            Some(("◌", "Thinking …"))
-        );
+        assert_eq!(phase_activity_status(&phase, &[]), Some(("◌", "Thinking")));
     }
 
     #[test]
@@ -9499,7 +9676,7 @@ mod tests {
         let ansi = built
             .lines
             .iter()
-            .map(|l| l.to_ansi(30))
+            .map(|l| l.to_ansi_with_frame(30, 0))
             .collect::<String>();
         assert!(ansi.contains("48;5;215"), "light orange background missing");
         assert!(ansi.contains(">>> hello prompt"));
@@ -9543,10 +9720,11 @@ mod tests {
         assert!(live_text.contains("  ▸ ◌ Thinking …"), "{live_text}");
         assert!(!live_text.contains("streamed thought"), "{live_text}");
         // The phase activity footer remains visible even while the expanded
-        // live thinking child row also shows Thinking ….
-        assert_eq!(live_text.matches("Thinking …").count(), 2, "{live_text}");
+        // live thinking child row also shows Thinking …; the footer label itself
+        // ends with the animated scanner instead of an ellipsis.
+        assert_eq!(live_text.matches("Thinking …").count(), 1, "{live_text}");
         assert!(
-            live_text.contains(&format!("{}Thinking …", content_marker("◌"))),
+            live_text.contains(&format!("{}Thinking", content_marker("◌"))),
             "{live_text}"
         );
         let live_key = *live
@@ -9581,8 +9759,8 @@ mod tests {
         );
         assert_eq!(
             live_expanded_text.matches("Thinking …").count(),
-            2,
-            "expanded thinking child and phase activity footer should both show: {live_expanded_text}"
+            1,
+            "only the child fold summary keeps an ellipsis; footer uses scanner: {live_expanded_text}"
         );
         let body_line = live_expanded
             .lines
@@ -10463,9 +10641,9 @@ mod tests {
             .map(|line| line.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains("Waiting for model …"), "{text}");
+        assert!(text.contains("Waiting for model"), "{text}");
         assert!(
-            !text.contains("Calling command …"),
+            !text.contains("Calling command"),
             "completed tool calls must not still show Calling command: {text}"
         );
 
@@ -10509,10 +10687,59 @@ mod tests {
             .map(|line| line.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains("Calling command …"), "{text}");
+        assert!(text.contains("Calling command"), "{text}");
         assert!(
-            !text.contains("Waiting for model …"),
+            !text.contains("Waiting for model"),
             "streaming assistant tool call must not also show Waiting for model: {text}"
         );
+    }
+
+    #[test]
+    fn activity_scanner_matches_opencode_knight_rider_cycle() {
+        let cells = |frame: usize| -> String {
+            (0..ACTIVITY_SCANNER_WIDTH)
+                .map(|idx| activity_scanner_cell(frame, idx).0)
+                .collect()
+        };
+        assert_eq!(cells(0), "■⬝⬝⬝⬝⬝⬝⬝");
+        assert_eq!(cells(1), "■■⬝⬝⬝⬝⬝⬝");
+        assert_eq!(cells(7), "⬝⬝■■■■■■");
+        assert_eq!(cells(17), "⬝⬝⬝⬝⬝⬝■■");
+        assert_eq!(cells(23), "■■■■■■⬝⬝");
+        assert_eq!(cells(54), cells(0));
+
+        // Lead/trail colors follow opencode's directional trail order.
+        assert_eq!(activity_scanner_cell(0, 0).1, ACTIVITY_TRAIL_STYLES[0]);
+        assert_eq!(activity_scanner_cell(1, 1).1, ACTIVITY_TRAIL_STYLES[0]);
+        assert_eq!(activity_scanner_cell(1, 0).1, ACTIVITY_TRAIL_STYLES[1]);
+        assert!(activity_scanner_state(8).is_holding, "right-edge hold");
+        assert_eq!(activity_scanner_state(17).active_position, 6);
+        assert!(!activity_scanner_state(17).is_moving_forward);
+        assert_eq!(activity_scanner_state(24).active_position, 0);
+        assert!(activity_scanner_state(24).is_holding);
+    }
+
+    #[test]
+    fn activity_status_line_renders_eight_block_scanner_without_ellipsis() {
+        let line =
+            RenderedLine::activity(format!("{}Waiting for model", content_marker("⏳")), YELLOW);
+        assert!(!line.plain_text().contains('…'));
+        let frame0 = strip_ansi_sequences(&line.to_ansi_with_frame(120, 0));
+        let frame1 = strip_ansi_sequences(&line.to_ansi_with_frame(120, 1));
+        let frame17 = strip_ansi_sequences(&line.to_ansi_with_frame(120, 17));
+        assert!(frame0.ends_with(" ■⬝⬝⬝⬝⬝⬝⬝"), "{frame0:?}");
+        assert!(frame1.ends_with(" ■■⬝⬝⬝⬝⬝⬝"), "{frame1:?}");
+        assert!(frame17.ends_with(" ⬝⬝⬝⬝⬝⬝■■"), "{frame17:?}");
+        assert!(
+            line.to_ansi_with_frame(120, 0)
+                .contains(ACTIVITY_TRAIL_STYLES[0])
+        );
+        assert!(
+            line.to_ansi_with_frame(120, 1)
+                .contains(ACTIVITY_TRAIL_STYLES[1])
+        );
+        // Narrow widths clip the scanner instead of overflowing the row.
+        let narrow = strip_ansi_sequences(&line.to_ansi_with_frame(18, 0));
+        assert!(display_width(&narrow) <= 18, "{narrow:?}");
     }
 }
