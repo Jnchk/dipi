@@ -81,6 +81,9 @@ loaded unless `--no-approve` is passed.
 | `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md` | Context instructions loaded for the agent dir, cwd, and ancestors |
 | `SYSTEM.md`, `APPEND_SYSTEM.md` | Default system prompt replacement/append (project `.pi/` takes precedence) |
 
+`maxTurns` is optional and has no default cap — conversations end naturally unless a
+limit is explicitly configured.
+
 Auto-compaction (`compaction.enabled`, default true) triggers before the next model
 request when the projected context exceeds the safety reserve or reaches
 `compaction.thresholdPercent` (default `90`, also overridable per model in
@@ -203,15 +206,24 @@ TUI crate was available in the offline crate cache). It provides:
 
 - Alternate screen, raw input, synchronized row-diff updates, terminal resize handling,
   and full terminal-state restoration on exit
-- Right-side future content area is capped at a maximum of 32 columns (shrinking or
-  disappearing on narrow terminals to keep at least 64 columns for chat); all remaining
+- Right-side future content area defaults to 32 columns (shrinking or disappearing on
+  narrow terminals to keep at least 64 columns for chat when possible); all remaining
   available width goes to the main content column, whose right edge has a vertical
   `│` border like the sidebar separator. Transcript, editor, autocomplete overlay, and
-  separator fit inside that bordered content column, leaving the capped right side
-  blank for future panels. Both vertical `│` dividers can be dragged left/right with
-  the mouse to resize the sidebar and right reserve; positions are persisted to
-  `<agent_dir>/tui-layout.json` and restored on the next launch (sidebar 8–60 cols,
-  right reserve 1–32 cols, clamped to keep the main pane usable).
+  separator fit inside that bordered content column, leaving the right side blank for
+  future panels. The default right reserve is no longer a hard cap: dragging can grow
+  it larger while preserving the main content floor. Both vertical `│` dividers and
+  the horizontal line above the prompt input box are mouse-draggable (vertical lines
+  have a ±2 cell hit zone, horizontal line ±1 row; visual line width stays 1 cell) and
+  positions persist to `<agent_dir>/tui-layout.json` and restore on the next launch
+  (sidebar 8–60 cols, right reserve ≥1, input height 1..rows-4 rows). Hovering a
+  draggable line shows the horizontal (`↔`) / vertical (`↕`) resize glyph on that row
+  and a header hint.
+- Input editor auto-wraps by display width (CJK-aware) and grows vertically with
+  wrapped rows (capped at 8 auto rows; manual separator drag overrides the height).
+  Transcript user prompts render as a full-width light-orange (`256-color 215`)
+  background box with padding rows and a `>>> ` prompt prefix, clearly separating
+  user turns from assistant replies.
 - Streaming activity status is derived from the **current** assistant/tool state with
   explicit English labels: `⏳ Waiting for model…` (submitted/between turns before
   content), `◌ Thinking…` (streaming thinking blocks), `● Generating response…`

@@ -40,15 +40,30 @@ changes in this repository unless the user explicitly overrides them.
   boundaries. Avoid duplicate blank lines and avoid elements sticking together.
 - **Footer bar must remain stable**: always show the fixed key hints (plus streaming
   abort hint); transient status messages belong in the header, not replacing the footer.
-- **Main content width and right reserve**: the right-side future-content region is
-  capped at **32 columns including its vertical border**; all remaining available width
-  goes to the main content column (no fixed 100-column main cap). On narrow terminals
-  the reserve shrinks/disappears to keep at least ~64 columns for main content when
-  possible. Body rows render a gray right `│` border immediately after the main content
-  column, matching the sidebar separator style on the left; columns beyond it remain
-  blank for future content. Transcript wrapping, editor lines, input separator,
+- **Main content width and right reserve**: the right-side future-content region
+  defaults to **32 columns including its vertical border** (no longer a hard cap — users
+  may drag it wider while the main content floor is preserved); all remaining available
+  width goes to the main content column (no fixed 100-column main cap). On narrow
+  terminals the reserve shrinks/disappears to keep at least ~64 columns for main content
+  when possible. Body rows render a gray right `│` border immediately after the main
+  content column, matching the sidebar separator style on the left; columns beyond it
+  remain blank for future content. Transcript wrapping, editor lines, input separator,
   autocomplete overlay, cursor clamping, and main-pane mouse selection must all use this
   bordered content width; header/footer remain full-width status bars.
+- **Mouse-draggable layout**: SGR mouse tracking includes motion (`1003`) for hover.
+  Both vertical `│` dividers and the horizontal line above the input are draggable;
+  vertical hit zones are border ±2 columns and horizontal hit zones are ±1 row, while
+  the drawn line keeps its 1-cell visual width. Hovering a draggable line replaces the
+  glyph at the pointer with `↔`/`↕` (and shows a header hint). Sidebar 8–60 cols, right
+  reserve default 32 and user-widenable, input height 1..rows-4 rows; all persist to
+  `<agent_dir>/tui-layout.json`.
+- **Prompt input wrapping and transcript prompt box**: the input editor wraps by
+  terminal display width (CJK-aware) and auto-grows up to 8 rows (manual height override
+  from the horizontal divider wins). Transcript user prompts use a `>>> ` prefix and a
+  full-width light-orange background box (`48;5;215` with dark bold text, padding rows
+  above/below) so each prompt separates chat turns visually.
+- **No default max-turn cap**: `maxTurns` is optional; by default conversations run
+  naturally until the model finishes or the user aborts/stops.
 - **Readable contrast on dark terminals**: do not use dark ANSI magenta/purple + DIM for
   thinking; use a readable light color (currently 256-color `183`). Avoid overly dim
   low-contrast text for important content.

@@ -31,9 +31,16 @@ const NOTICE_STYLE: &str = "\x1b[1;30;42m"; // black on green
 const COPIED_NOTICE: &str = "已复制所选内容";
 const AUTOCOMPLETE_MAX_ROWS: usize = 12;
 const MAIN_CONTENT_MIN_WIDTH: usize = 64;
-const RIGHT_SPACE_MAX_WIDTH: usize = 32;
+const RIGHT_SPACE_DEFAULT_WIDTH: usize = 32;
 const SIDEBAR_MIN_WIDTH: usize = 8;
 const SIDEBAR_MAX_WIDTH: usize = 60;
+const DIVIDER_HIT_HALF_WIDTH: usize = 2;
+const DIVIDER_HIT_HALF_HEIGHT: usize = 1;
+const EDITOR_PREFIX_WIDTH: usize = 2;
+const AUTO_EDITOR_MAX_ROWS: usize = 8;
+const BOLD_CYAN: &str = "\x1b[1;36m";
+// Light orange background with dark text for user prompt blocks.
+const PROMPT_STYLE: &str = "\x1b[1;38;5;235;48;5;215m";
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,12 +49,22 @@ struct TuiLayoutPrefs {
     sidebar_width: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     right_width: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    input_rows: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResizeHandle {
     Sidebar,
     Right,
+    Input,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HoverDivider {
+    handle: ResizeHandle,
+    x: usize,
+    y: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -70,6 +87,7 @@ enum Key {
     MouseDown { x: usize, y: usize },
     MouseDrag { x: usize, y: usize },
     MouseUp { x: usize, y: usize },
+    MouseMove { x: usize, y: usize },
     Home,
     End,
     Tab,
@@ -111,7 +129,7 @@ impl TerminalGuard {
             }
             // Alternate screen, hide cursor, bracketed paste, and SGR mouse
             // press/release/drag events (1000 + 1002).
-            print!("\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[?1000h\x1b[?1002h\x1b[?1006h");
+            print!("\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h");
             let _ = std::io::stdout().flush();
             Ok(Self { orig })
         }
@@ -123,7 +141,9 @@ impl Drop for TerminalGuard {
         unsafe {
             libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &self.orig);
         }
-        print!("\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[0m\x1b[?25h\x1b[?1049l");
+        print!(
+            "\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[0m\x1b[?25h\x1b[?1049l"
+        );
         let _ = std::io::stdout().flush();
     }
 }
@@ -296,6 +316,7 @@ fn parse_csi_sequence(seq: &str) -> Option<Key> {
             0 if pressed => Some(Key::MouseDown { x, y }),
             0 if !pressed => Some(Key::MouseUp { x, y }),
             32 if pressed => Some(Key::MouseDrag { x, y }),
+            35 if pressed => Some(Key::MouseMove { x, y }),
             _ => None,
         };
     }
@@ -896,6 +917,7 @@ struct TuiApp {
     question_modal: Option<QuestionModal>,
     question_hit_rows: HashMap<usize, usize>,
     pending_question_answer: Option<QuestionAction>,
+    hover_divider: Option<HoverDivider>,
 }
 
 impl TuiApp {
@@ -964,6 +986,7 @@ impl TuiApp {
             question_modal: None,
             question_hit_rows: HashMap::new(),
             pending_question_answer: None,
+            hover_divider: None,
         }
     }
 
@@ -978,9 +1001,42 @@ impl TuiApp {
         self.dirty = true;
     }
 
+    fn editor_rows_now(&self, main_w: usize, rows: usize) -> usize {
+        let visuals = wrap_editor_lines(&self.editor.lines, editor_content_width(main_w));
+        editor_visible_rows(visuals.len(), self.layout_prefs.input_rows, rows)
+    }
+
+    fn divider_hit_at(&self, x: usize, y: usize, cols: usize, rows: usize) -> Option<ResizeHandle> {
+        let (_, main_w) = self.layout_widths(cols);
+        let editor_rows = self.editor_rows_now(main_w, rows);
+        divider_hit_at(x, y, cols, rows, editor_rows, &self.layout_prefs)
+    }
+
+    fn update_hover(&mut self, x: usize, y: usize) {
+        let (cols, rows) = terminal_size();
+        let cols = cols.max(20);
+        let rows = rows.max(1);
+        let x = x.clamp(1, cols);
+        let y = y.clamp(1, rows);
+        let new_hover = if self.question_modal.is_some() || self.resize_drag.is_some() {
+            self.hover_divider
+        } else {
+            self.divider_hit_at(x, y, cols, rows)
+                .map(|handle| HoverDivider { handle, x, y })
+        };
+        if new_hover != self.hover_divider {
+            self.hover_divider = new_hover;
+            self.dirty = true;
+        }
+    }
+
     fn scroll_transcript(&mut self, delta: isize) {
-        let rows = terminal_size().1.max(1);
-        let transcript_h = transcript_height_for(rows, self.editor.lines.len());
+        let (cols, rows) = terminal_size();
+        let cols = cols.max(20);
+        let rows = rows.max(1);
+        let (_, main_w) = self.layout_widths(cols);
+        let editor_rows = self.editor_rows_now(main_w, rows);
+        let transcript_h = transcript_height_for(rows, editor_rows);
         let len = self.cached_rendered.len();
         let max_top = len.saturating_sub(transcript_h);
         let current_top = if self.follow_bottom {
@@ -1006,11 +1062,14 @@ impl TuiApp {
         self.dirty = true;
     }
 
-    fn divider_hit(&self, x: usize, cols: usize) -> Option<ResizeHandle> {
-        divider_hit_at(x, cols, &self.layout_prefs)
-    }
-
-    fn apply_resize_drag(&mut self, handle: ResizeHandle, x: usize, cols: usize) {
+    fn apply_resize_drag(
+        &mut self,
+        handle: ResizeHandle,
+        x: usize,
+        y: usize,
+        cols: usize,
+        rows: usize,
+    ) {
         match handle {
             ResizeHandle::Sidebar => {
                 let max = SIDEBAR_MAX_WIDTH.min(cols.saturating_sub(3).max(1));
@@ -1019,17 +1078,23 @@ impl TuiApp {
                 self.layout_prefs.sidebar_width = Some(desired);
             }
             ResizeHandle::Right => {
-                let desired = cols
-                    .saturating_sub(x.saturating_sub(1))
-                    .clamp(1, RIGHT_SPACE_MAX_WIDTH);
+                let desired = cols.saturating_sub(x.saturating_sub(1)).max(1);
                 self.layout_prefs.right_width = Some(desired);
+            }
+            ResizeHandle::Input => {
+                self.layout_prefs.input_rows = Some(input_rows_from_drag_y(y, rows));
             }
         }
         let metrics = layout_metrics(cols, &self.layout_prefs);
-        self.status_message = format!(
-            "Layout: sidebar {} cols · right panel {} cols",
-            metrics.sidebar_w, metrics.right_w
-        );
+        let (_, main_w) = (metrics.sidebar_w, metrics.main_w);
+        let editor_rows = self.editor_rows_now(main_w, rows);
+        self.status_message = match handle {
+            ResizeHandle::Input => format!("Layout: input box {editor_rows} rows"),
+            _ => format!(
+                "Layout: sidebar {} cols · right panel {} cols",
+                metrics.sidebar_w, metrics.right_w
+            ),
+        };
         self.transcript_dirty = true;
         self.dirty = true;
     }
@@ -1646,6 +1711,7 @@ impl TuiApp {
                 options,
             } => {
                 self.autocomplete_items.clear();
+                self.hover_divider = None;
                 self.question_modal = Some(QuestionModal {
                     question_id,
                     question,
@@ -2415,6 +2481,11 @@ impl TuiApp {
     }
 
     fn handle_key(&mut self, key: Key) {
+        if let Key::MouseMove { x, y } = key {
+            let raw = clamp_screen_pos(x, y);
+            self.update_hover(raw.col, raw.row);
+            return;
+        }
         self.dirty = true;
         if self.question_modal.is_some()
             && !matches!(
@@ -2528,10 +2599,17 @@ impl TuiApp {
             }
             Key::MouseDown { x, y } => {
                 let raw = clamp_screen_pos(x, y);
-                let cols = terminal_size().0.max(20);
-                if let Some(handle) = self.divider_hit(raw.col, cols) {
+                let (cols, rows) = terminal_size();
+                let cols = cols.max(20);
+                let rows = rows.max(1);
+                if let Some(handle) = self.divider_hit_at(raw.col, raw.row, cols, rows) {
                     self.selection = None;
                     self.resize_drag = Some(handle);
+                    self.hover_divider = Some(HoverDivider {
+                        handle,
+                        x: raw.col,
+                        y: raw.row,
+                    });
                     self.dirty = true;
                     return;
                 }
@@ -2551,9 +2629,16 @@ impl TuiApp {
             }
             Key::MouseDrag { x, y } => {
                 let raw = clamp_screen_pos(x, y);
-                let cols = terminal_size().0.max(20);
+                let (cols, rows) = terminal_size();
+                let cols = cols.max(20);
+                let rows = rows.max(1);
                 if let Some(handle) = self.resize_drag {
-                    self.apply_resize_drag(handle, raw.col, cols);
+                    self.apply_resize_drag(handle, raw.col, raw.row, cols, rows);
+                    self.hover_divider = Some(HoverDivider {
+                        handle,
+                        x: raw.col,
+                        y: raw.row,
+                    });
                     return;
                 }
                 if let Some(selection) = &mut self.selection
@@ -2568,17 +2653,28 @@ impl TuiApp {
             Key::MouseUp { x, y } => {
                 let raw = clamp_screen_pos(x, y);
                 if let Some(handle) = self.resize_drag.take() {
-                    let cols = terminal_size().0.max(20);
-                    self.apply_resize_drag(handle, raw.col, cols);
+                    let (cols, rows) = terminal_size();
+                    let cols = cols.max(20);
+                    let rows = rows.max(1);
+                    self.apply_resize_drag(handle, raw.col, raw.row, cols, rows);
+                    self.hover_divider = None;
                     if let Err(e) = save_layout_prefs(&self.layout_prefs) {
                         self.status_message = format!("Layout save failed: {e}");
                     } else {
-                        self.status_message = format!(
-                            "Layout saved: sidebar {} · right panel {}",
-                            layout_metrics(cols, &self.layout_prefs).sidebar_w,
-                            layout_metrics(cols, &self.layout_prefs).right_w
-                        );
+                        let metrics = layout_metrics(cols, &self.layout_prefs);
+                        let (_, main_w) = (metrics.sidebar_w, metrics.main_w);
+                        let editor_rows = self.editor_rows_now(main_w, rows);
+                        self.status_message = match handle {
+                            ResizeHandle::Input => {
+                                format!("Layout saved: input box {editor_rows} rows")
+                            }
+                            _ => format!(
+                                "Layout saved: sidebar {} · right panel {}",
+                                metrics.sidebar_w, metrics.right_w
+                            ),
+                        };
                     }
+                    self.update_hover(raw.col, raw.row);
                     return;
                 }
                 let Some(mut selection) = self.selection.take() else {
@@ -2671,6 +2767,7 @@ impl TuiApp {
             }
             Key::Home => self.editor.home(),
             Key::End => self.editor.end(),
+            Key::MouseMove { .. } => {}
             Key::Tab => {
                 self.editor.insert_char(' ');
                 self.editor.insert_char(' ');
@@ -2892,8 +2989,11 @@ impl TuiApp {
             self.transcript_dirty = false;
         }
         let header_h = 1usize;
-        let editor_h = (self.editor.lines.len() + 2).clamp(3, 7);
-        let transcript_h = transcript_height_for(rows, self.editor.lines.len());
+        let editor_visuals = wrap_editor_lines(&self.editor.lines, editor_content_width(main_w));
+        let editor_rows =
+            editor_visible_rows(editor_visuals.len(), self.layout_prefs.input_rows, rows);
+        let transcript_h = transcript_height_for(rows, editor_rows);
+        let pointer_hover = self.hover_divider;
         // The autocomplete menu overlays the bottom of the transcript instead of
         // shrinking it, so opening `/` or `@` never shifts history rows.
         let body_h = rows.saturating_sub(2);
@@ -2956,22 +3056,29 @@ impl TuiApp {
                 }
             }
         }
+        let border_glyph = |row0: usize, handle: ResizeHandle| -> String {
+            if pointer_hover.is_some_and(|h| h.handle == handle && h.y == row0 + 1) {
+                styled_line(BOLD_CYAN, "↔", 1)
+            } else {
+                styled_line(GRAY, "│", 1)
+            }
+        };
         // Initialize body rows with sidebar/left separator, padded main area, and
-        // the right vertical border (leaving the capped right space blank).
+        // the right vertical border (leaving the right panel space blank).
         for (bi, line) in sidebar_lines.iter().enumerate().take(body_h) {
             let row = bi + 1;
             if row >= rows {
                 break;
             }
             let prefix = if sidebar_w > 0 {
-                format!("{line}{}", styled_line(GRAY, "│", 1))
+                format!("{line}{}", border_glyph(row, ResizeHandle::Sidebar))
             } else {
                 String::new()
             };
             frame[row] = format!(
                 "{prefix}{}{}",
                 " ".repeat(main_w),
-                styled_line(GRAY, "│", 1)
+                border_glyph(row, ResizeHandle::Right)
             );
         }
         let put_main = |frame: &mut Vec<String>, row: usize, main_line: String| {
@@ -2983,12 +3090,12 @@ impl TuiApp {
                     .get(row.saturating_sub(1))
                     .cloned()
                     .unwrap_or_else(|| " ".repeat(sidebar_w));
-                format!("{line}{}", styled_line(GRAY, "│", 1))
+                format!("{line}{}", border_glyph(row, ResizeHandle::Sidebar))
             } else {
                 String::new()
             };
             let padded = pad_ansi_to_width(&main_line, main_w);
-            frame[row] = format!("{prefix}{padded}{}", styled_line(GRAY, "│", 1));
+            frame[row] = format!("{prefix}{padded}{}", border_glyph(row, ResizeHandle::Right));
         };
 
         let mut fold_hit_rows: HashMap<usize, usize> = HashMap::new();
@@ -3072,6 +3179,11 @@ impl TuiApp {
         } else {
             format!(" | {}", self.status_message)
         };
+        let hover_note = match self.hover_divider.map(|h| h.handle) {
+            Some(ResizeHandle::Input) => " | ↕ Drag to resize input",
+            Some(ResizeHandle::Sidebar | ResizeHandle::Right) => " | ↔ Drag to resize width",
+            None => "",
+        };
         let attachment_count = self.attachment_count();
         let attach_note = if attachment_count > 0 {
             format!(
@@ -3093,7 +3205,7 @@ impl TuiApp {
             .map(|label| format!("{label} | "))
             .unwrap_or_default();
         let header = format!(
-            " dipi {} {spinning} {} | {}{}{} | thinking: {} | {}{}{}",
+            " dipi {} {spinning} {} | {}{}{} | thinking: {} | {}{}{}{}",
             env!("CARGO_PKG_VERSION"),
             if self.streaming { "streaming" } else { "idle" },
             cwd_note,
@@ -3102,7 +3214,8 @@ impl TuiApp {
             self.current_thinking,
             self.current_session_label,
             transient,
-            attach_note
+            attach_note,
+            hover_note
         );
         let notice = self
             .copied_notice_until
@@ -3136,44 +3249,52 @@ impl TuiApp {
                 autocomplete_hit_rows.insert(row + 1, idx);
             }
         }
-        // Editor separator and editor lines (same width as the transcript).
+        // Editor separator (draggable horizontally) and wrapped editor lines.
         let sep_idx = header_h + transcript_h;
         if sep_idx < rows {
+            let sep_hover_col = pointer_hover.and_then(|h| {
+                (h.handle == ResizeHandle::Input && h.y == sep_idx + 1)
+                    .then(|| h.x.saturating_sub(main_x + 1))
+                    .filter(|idx| *idx < main_w)
+            });
             put_main(
                 &mut frame,
                 sep_idx,
-                styled_line(GRAY, &"─".repeat(main_w), main_w),
+                divider_line_ansi(main_w, sep_hover_col),
             );
         }
         let editor_start = sep_idx + 1;
-        let max_editor_lines = editor_h.saturating_sub(2).max(1);
-        let start_line = if self.editor.row >= max_editor_lines {
-            self.editor.row + 1 - max_editor_lines
+        let (cursor_visual_idx, cursor_cells) = editor_cursor_visual(
+            &editor_visuals,
+            &self.editor.lines,
+            self.editor.row,
+            self.editor.col,
+        );
+        let start_visual = if cursor_visual_idx >= editor_rows {
+            cursor_visual_idx + 1 - editor_rows
         } else {
             0
         };
         let mut cursor_row = editor_start;
         let mut cursor_col = main_x + 3;
         if editor_start < rows.saturating_sub(1) {
-            for (offset, line_idx) in
-                (start_line..self.editor.lines.len().min(start_line + max_editor_lines)).enumerate()
+            for (offset, visual_idx) in
+                (start_visual..editor_visuals.len().min(start_visual + editor_rows)).enumerate()
             {
                 let row = editor_start + offset;
                 if row >= rows - 1 {
                     break;
                 }
-                let is_cursor_line = line_idx == self.editor.row;
-                let cursor_arg = if is_cursor_line {
-                    Some(self.editor.col)
+                let visual = &editor_visuals[visual_idx];
+                let visible = editor_visual_text(&self.editor.lines[visual.line_idx], visual);
+                let prefix = if visual.line_idx == 0 && visual.is_first {
+                    "> "
                 } else {
-                    None
+                    "  "
                 };
-                let (visible, cursor_cells) =
-                    editor_visible_slice(&self.editor.lines[line_idx], cursor_arg, main_w);
-                let prefix = if line_idx == 0 { "> " } else { "  " };
                 let text = format!("{prefix}{visible}");
                 put_main(&mut frame, row, styled_line(CYAN, &text, main_w));
-                if is_cursor_line {
+                if visual_idx == cursor_visual_idx {
                     cursor_row = row;
                     cursor_col = (main_x + 3 + cursor_cells).min(main_x + main_w).min(cols);
                 }
@@ -3316,14 +3437,14 @@ fn layout_metrics(cols: usize, prefs: &TuiLayoutPrefs) -> LayoutMetrics {
     };
     let main_x = if sidebar_w > 0 { sidebar_w + 1 } else { 0 };
     let available = cols.saturating_sub(main_x).max(1);
-    // Reserve at most 32 columns on the right; the first reserved column is the
-    // vertical border separating main content from the right panel.
+    // Default right reserve is 32 columns (user-draggable larger while preserving
+    // the main content floor); the first reserved column is its vertical border.
     let min_main = MAIN_CONTENT_MIN_WIDTH.min(available.saturating_sub(1));
     let max_right = available.saturating_sub(min_main).max(1);
     let desired_right = prefs
         .right_width
-        .map(|w| w.clamp(1, RIGHT_SPACE_MAX_WIDTH))
-        .unwrap_or(RIGHT_SPACE_MAX_WIDTH);
+        .map(|w| w.max(1))
+        .unwrap_or(RIGHT_SPACE_DEFAULT_WIDTH);
     let right_w = desired_right.min(max_right).max(1);
     let main_w = available.saturating_sub(right_w).max(1);
     LayoutMetrics {
@@ -3333,21 +3454,44 @@ fn layout_metrics(cols: usize, prefs: &TuiLayoutPrefs) -> LayoutMetrics {
     }
 }
 
-fn divider_hit_at(x: usize, cols: usize, prefs: &TuiLayoutPrefs) -> Option<ResizeHandle> {
+fn divider_hit_at(
+    x: usize,
+    y: usize,
+    cols: usize,
+    rows: usize,
+    editor_rows: usize,
+    prefs: &TuiLayoutPrefs,
+) -> Option<ResizeHandle> {
     let metrics = layout_metrics(cols, prefs);
-    if metrics.sidebar_w > 0 && x == metrics.sidebar_w + 1 {
-        return Some(ResizeHandle::Sidebar);
-    }
     let main_x = if metrics.sidebar_w > 0 {
         metrics.sidebar_w + 1
     } else {
         0
     };
-    if x == main_x + metrics.main_w + 1 {
-        Some(ResizeHandle::Right)
-    } else {
-        None
+    // Vertical dividers are only hittable on the body rows (not header/footer).
+    if y >= 2 && y <= rows.saturating_sub(1) {
+        if metrics.sidebar_w > 0 {
+            let border = metrics.sidebar_w + 1;
+            if x.abs_diff(border) <= DIVIDER_HIT_HALF_WIDTH {
+                return Some(ResizeHandle::Sidebar);
+            }
+        }
+        let border = main_x + metrics.main_w + 1;
+        if x.abs_diff(border) <= DIVIDER_HIT_HALF_WIDTH {
+            return Some(ResizeHandle::Right);
+        }
     }
+    let sep_y = transcript_height_for(rows, editor_rows).saturating_add(2);
+    if x > main_x && x <= main_x + metrics.main_w && y.abs_diff(sep_y) <= DIVIDER_HIT_HALF_HEIGHT {
+        return Some(ResizeHandle::Input);
+    }
+    None
+}
+
+fn input_rows_from_drag_y(y: usize, rows: usize) -> usize {
+    rows.saturating_sub(y)
+        .saturating_sub(1)
+        .clamp(1, rows.saturating_sub(4).max(1))
 }
 
 fn layout_widths_with(cols: usize, prefs: &TuiLayoutPrefs) -> (usize, usize) {
@@ -3403,6 +3547,31 @@ fn sidebar_width_for(cols: usize) -> usize {
     } else {
         0
     }
+}
+
+fn divider_line_ansi(width: usize, hover_col: Option<usize>) -> String {
+    let mut out = String::new();
+    let mut buf = String::new();
+    let flush = |out: &mut String, buf: &mut String| {
+        if !buf.is_empty() {
+            out.push_str(GRAY);
+            out.push_str(buf);
+            out.push_str(RESET);
+            buf.clear();
+        }
+    };
+    for idx in 0..width {
+        if Some(idx) == hover_col {
+            flush(&mut out, &mut buf);
+            out.push_str(BOLD_CYAN);
+            out.push('↕');
+            out.push_str(RESET);
+        } else {
+            buf.push('─');
+        }
+    }
+    flush(&mut out, &mut buf);
+    out
 }
 
 fn pad_display(text: &str, width: usize) -> String {
@@ -3491,12 +3660,118 @@ fn build_question_modal_rows(
     rows
 }
 
-fn transcript_height_for(rows: usize, editor_lines: usize) -> usize {
+fn editor_content_width(main_w: usize) -> usize {
+    main_w.saturating_sub(EDITOR_PREFIX_WIDTH).max(1)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EditorVisualLine {
+    line_idx: usize,
+    start: usize,
+    end: usize,
+    is_first: bool,
+}
+
+fn wrap_editor_lines(lines: &[Vec<char>], content_width: usize) -> Vec<EditorVisualLine> {
+    let width = content_width.max(1);
+    let mut out = Vec::new();
+    for (line_idx, line) in lines.iter().enumerate() {
+        if line.is_empty() {
+            out.push(EditorVisualLine {
+                line_idx,
+                start: 0,
+                end: 0,
+                is_first: true,
+            });
+            continue;
+        }
+        let mut start = 0usize;
+        while start < line.len() {
+            let mut used = 0usize;
+            let mut end = start;
+            while end < line.len() {
+                let w = char_display_width(line[end]);
+                if end > start && used + w > width {
+                    break;
+                }
+                used += w;
+                end += 1;
+                if used >= width {
+                    break;
+                }
+            }
+            if end == start {
+                end = (start + 1).min(line.len());
+            }
+            out.push(EditorVisualLine {
+                line_idx,
+                start,
+                end,
+                is_first: start == 0,
+            });
+            start = end;
+        }
+    }
+    if out.is_empty() {
+        out.push(EditorVisualLine {
+            line_idx: 0,
+            start: 0,
+            end: 0,
+            is_first: true,
+        });
+    }
+    out
+}
+
+fn editor_visual_text(line: &[char], visual: &EditorVisualLine) -> String {
+    line[visual.start.min(line.len())..visual.end.min(line.len())]
+        .iter()
+        .collect()
+}
+
+fn editor_cursor_visual(
+    visuals: &[EditorVisualLine],
+    lines: &[Vec<char>],
+    row: usize,
+    col: usize,
+) -> (usize, usize) {
+    let line = lines.get(row).map(Vec::as_slice).unwrap_or(&[]);
+    let col = col.min(line.len());
+    let candidates: Vec<usize> = visuals
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, v)| (v.line_idx == row).then_some(idx))
+        .collect();
+    let mut chosen = candidates.last().copied().unwrap_or(0);
+    for (pos, &idx) in candidates.iter().enumerate() {
+        let v = &visuals[idx];
+        if col < v.end {
+            chosen = idx;
+            break;
+        }
+        if col == v.end && (v.end == line.len() || pos + 1 == candidates.len()) {
+            chosen = idx;
+            break;
+        }
+    }
+    let v = &visuals[chosen];
+    let cursor_cells = line[v.start.min(line.len())..col.min(line.len())]
+        .iter()
+        .map(|c| char_display_width(*c))
+        .sum();
+    (chosen, cursor_cells)
+}
+
+fn editor_visible_rows(visual_count: usize, override_rows: Option<usize>, rows: usize) -> usize {
+    let max_rows = rows.saturating_sub(4).max(1);
+    let desired = override_rows.unwrap_or_else(|| visual_count.clamp(1, AUTO_EDITOR_MAX_ROWS));
+    desired.clamp(1, max_rows)
+}
+
+fn transcript_height_for(rows: usize, editor_rows: usize) -> usize {
     let rows = rows.max(1);
-    let header_h = 1usize;
-    let editor_h = (editor_lines + 2).clamp(3, 7);
-    let footer_h = 1usize;
-    rows.saturating_sub(header_h + editor_h + footer_h).max(1)
+    // header (1) + transcript + separator (1) + editor_rows + footer (1)
+    rows.saturating_sub(editor_rows.saturating_add(3)).max(1)
 }
 
 fn scroll_offset_for_pinned_top(
@@ -3798,6 +4073,7 @@ fn truncate_chars(text: &str, width: usize) -> String {
 }
 
 /// Clip a string to at most `width` terminal cells without adding an ellipsis.
+#[cfg(test)]
 fn clip_display(text: &str, width: usize) -> String {
     let mut out = String::new();
     let mut used = 0usize;
@@ -3845,6 +4121,7 @@ fn wrap_text(text: &str, width: usize) -> Vec<String> {
 /// keeping the cursor (when present) in view, and the cursor's cell offset from
 /// the start of the visible content. Uses terminal display widths so CJK/wide
 /// characters and IME preedit text line up with the hardware cursor.
+#[cfg(test)]
 fn editor_visible_slice(line: &[char], cursor_col: Option<usize>, width: usize) -> (String, usize) {
     let avail = width.saturating_sub(2); // prompt prefix "> " or "  "
     match cursor_col {
@@ -5404,18 +5681,26 @@ fn push_wrapped_prefixed(
 fn render_entry(entry: &Entry, width: usize, show_details: bool, out: &mut Vec<RenderedLine>) {
     match entry {
         Entry::User { text, image_count } => {
-            let prefix = "> ";
-            let content_width = width.saturating_sub(display_width(prefix));
+            let prefix = ">>> ";
+            let content_width = width.saturating_sub(display_width(prefix)).max(1);
             let mut lines = wrap_text(text, content_width);
             if *image_count > 0 {
                 lines.push(format!("[{image_count} image attachment(s)]"));
             }
+            // Full-width light-orange band with padding rows makes each user
+            // prompt read as a distinct block separating turns.
+            if width > 0 {
+                out.push(RenderedLine::plain(" ".repeat(width), PROMPT_STYLE));
+            }
             for (i, line) in lines.iter().enumerate() {
-                let p = if i == 0 { prefix } else { "  " };
+                let p = if i == 0 { prefix } else { "    " };
                 out.push(RenderedLine::plain(
-                    format!("{p}{line}"),
-                    format!("{BOLD}{CYAN}"),
+                    pad_display(&format!("{p}{line}"), width),
+                    PROMPT_STYLE,
                 ));
+            }
+            if width > 0 {
+                out.push(RenderedLine::plain(" ".repeat(width), PROMPT_STYLE));
             }
             out.push(RenderedLine::plain("", ""));
         }
@@ -7040,7 +7325,7 @@ mod tests {
         let (sidebar, main) = layout_widths(180);
         assert_eq!(sidebar, 28);
         assert_eq!(main, 119);
-        // Right region (including its border column) is capped at 32.
+        // Default right region (including its border column) is 32 columns.
         assert_eq!(180 - (sidebar + 1) - main, 32);
 
         let (sidebar, main) = layout_widths(160);
@@ -7640,9 +7925,40 @@ mod tests {
                 right_w: 32
             }
         );
-        assert_eq!(divider_hit_at(29, 180, &prefs), Some(ResizeHandle::Sidebar));
-        assert_eq!(divider_hit_at(149, 180, &prefs), Some(ResizeHandle::Right));
-        assert_eq!(divider_hit_at(50, 180, &prefs), None);
+        // Vertical divider hit zone is 5 columns wide (border +/- 2).
+        assert_eq!(
+            divider_hit_at(29, 10, 180, 40, 2, &prefs),
+            Some(ResizeHandle::Sidebar)
+        );
+        assert_eq!(
+            divider_hit_at(27, 10, 180, 40, 2, &prefs),
+            Some(ResizeHandle::Sidebar)
+        );
+        assert_eq!(
+            divider_hit_at(31, 10, 180, 40, 2, &prefs),
+            Some(ResizeHandle::Sidebar)
+        );
+        assert_eq!(divider_hit_at(25, 10, 180, 40, 2, &prefs), None);
+        assert_eq!(
+            divider_hit_at(149, 10, 180, 40, 2, &prefs),
+            Some(ResizeHandle::Right)
+        );
+        assert_eq!(
+            divider_hit_at(151, 10, 180, 40, 2, &prefs),
+            Some(ResizeHandle::Right)
+        );
+        assert_eq!(divider_hit_at(50, 10, 180, 40, 2, &prefs), None);
+        // Horizontal input separator is hittable one row above/below across main width.
+        let sep_y = transcript_height_for(40, 3) + 2;
+        assert_eq!(
+            divider_hit_at(100, sep_y, 180, 40, 3, &prefs),
+            Some(ResizeHandle::Input)
+        );
+        assert_eq!(
+            divider_hit_at(100, sep_y - 1, 180, 40, 3, &prefs),
+            Some(ResizeHandle::Input)
+        );
+        assert_eq!(divider_hit_at(100, sep_y + 2, 180, 40, 3, &prefs), None);
 
         prefs.sidebar_width = Some(40);
         prefs.right_width = Some(20);
@@ -7650,21 +7966,34 @@ mod tests {
         assert_eq!(metrics.sidebar_w, 40);
         assert_eq!(metrics.right_w, 20);
         assert_eq!(metrics.main_w, 180 - 41 - 20);
-        assert_eq!(divider_hit_at(41, 180, &prefs), Some(ResizeHandle::Sidebar));
-        assert_eq!(divider_hit_at(161, 180, &prefs), Some(ResizeHandle::Right));
+        assert_eq!(
+            divider_hit_at(41, 10, 180, 40, 2, &prefs),
+            Some(ResizeHandle::Sidebar)
+        );
+        assert_eq!(
+            divider_hit_at(161, 10, 180, 40, 2, &prefs),
+            Some(ResizeHandle::Right)
+        );
 
-        // User widths clamp to sane ranges and main content still keeps room.
+        // Sidebar still clamps, but the right panel may now grow beyond default 32
+        // while keeping the 64-column main content floor when space allows.
         prefs.sidebar_width = Some(999);
         prefs.right_width = Some(999);
         let clamped = layout_metrics(180, &prefs);
         assert_eq!(clamped.sidebar_w, SIDEBAR_MAX_WIDTH);
-        assert_eq!(clamped.right_w, RIGHT_SPACE_MAX_WIDTH);
-        assert!(clamped.main_w > 0);
+        assert_eq!(clamped.right_w, 55);
+        assert_eq!(clamped.main_w, 64);
         prefs.sidebar_width = Some(1);
         prefs.right_width = Some(0);
         let clamped = layout_metrics(180, &prefs);
         assert_eq!(clamped.sidebar_w, SIDEBAR_MIN_WIDTH);
         assert_eq!(clamped.right_w, 1);
+        prefs.sidebar_width = None;
+        prefs.right_width = Some(80);
+        let wide_right = layout_metrics(200, &prefs);
+        assert_eq!(wide_right.right_w, 80);
+        assert_eq!(wide_right.sidebar_w, 28);
+        assert_eq!(wide_right.main_w, 200 - 29 - 80);
 
         let dir = std::env::temp_dir().join(format!(
             "dipi-tui-prefs-{}-{}",
@@ -7677,12 +8006,14 @@ mod tests {
         let path = dir.join("tui-layout.json");
         let saved = TuiLayoutPrefs {
             sidebar_width: Some(36),
-            right_width: Some(18),
+            right_width: Some(64),
+            input_rows: Some(5),
         };
         save_layout_prefs_to(&path, &saved).unwrap();
         let loaded = load_layout_prefs_from(&path);
         assert_eq!(loaded.sidebar_width, Some(36));
-        assert_eq!(loaded.right_width, Some(18));
+        assert_eq!(loaded.right_width, Some(64));
+        assert_eq!(loaded.input_rows, Some(5));
         // Selection bounds follow the resized panes and exclude both borders.
         let metrics = layout_metrics(180, &loaded);
         let main_start = metrics.sidebar_w + 2;
@@ -7800,8 +8131,12 @@ mod tests {
         let (bottom_start, bottom_end, _) = layout_viewport(grown, &[], transcript_h, 0);
         assert_eq!(bottom_start, grown - transcript_h);
         assert_eq!(bottom_end, grown);
-        assert_eq!(transcript_height_for(40, 1), 40 - 1 - 3 - 1);
+        assert_eq!(transcript_height_for(40, 1), 36);
         assert!(matches!(parse_csi_sequence("1;5F"), Some(Key::JumpBottom)));
+        assert!(matches!(
+            parse_csi_sequence("<35;10;5M"),
+            Some(Key::MouseMove { x: 10, y: 5 })
+        ));
     }
 
     #[test]
@@ -7937,5 +8272,87 @@ mod tests {
                 .any(|l| l.trim() == "│   hi" || l.contains("hi")),
             "{expanded_text}"
         );
+    }
+
+    #[test]
+    fn editor_wraps_by_display_width_and_maps_cursor_visual_rows() {
+        let lines = vec![
+            "你好世界abcd".chars().collect::<Vec<char>>(),
+            "second".chars().collect::<Vec<char>>(),
+        ];
+        // content width 6: "你好世" (6 cells), "界abcd" (6), then logical line 2.
+        let visuals = wrap_editor_lines(&lines, 6);
+        assert_eq!(visuals.len(), 3);
+        assert_eq!(editor_visual_text(&lines[0], &visuals[0]), "你好世");
+        assert_eq!(editor_visual_text(&lines[0], &visuals[1]), "界abcd");
+        assert_eq!(visuals[1].line_idx, 0);
+        assert!(!visuals[1].is_first);
+        assert_eq!(editor_visual_text(&lines[1], &visuals[2]), "second");
+        assert_eq!(visuals[2].line_idx, 1);
+        // Cursor at char boundary 3 is at start of second visual row.
+        let (idx, cells) = editor_cursor_visual(&visuals, &lines, 0, 3);
+        assert_eq!(idx, 1);
+        assert_eq!(cells, 0);
+        let (idx, cells) = editor_cursor_visual(&visuals, &lines, 0, 2);
+        assert_eq!(idx, 0);
+        assert_eq!(cells, 4);
+        let (idx, cells) = editor_cursor_visual(&visuals, &lines, 0, 7);
+        assert_eq!(idx, 1);
+        assert_eq!(cells, 5);
+        // Auto height grows with wrapped rows but capped, while manual override wins.
+        assert_eq!(editor_visible_rows(1, None, 40), 1);
+        assert_eq!(editor_visible_rows(5, None, 40), 5);
+        assert_eq!(editor_visible_rows(20, None, 40), AUTO_EDITOR_MAX_ROWS);
+        assert_eq!(editor_visible_rows(5, Some(3), 40), 3);
+        assert_eq!(editor_visible_rows(5, Some(999), 40), 36);
+        assert_eq!(input_rows_from_drag_y(36, 40), 3);
+        assert_eq!(input_rows_from_drag_y(40, 40), 1);
+    }
+
+    #[test]
+    fn user_prompt_renders_light_orange_box_with_triple_arrow_prefix() {
+        let entries = vec![Entry::User {
+            text: "hello prompt world".into(),
+            image_count: 0,
+        }];
+        let built = build_transcript(&entries, 30, false, &HashMap::new(), false);
+        let text: Vec<String> = built.lines.iter().map(|l| l.plain_text()).collect();
+        // Padding rows + wrapped content rows are all full width and styled.
+        assert!(text.iter().any(|l| l.starts_with(">>> hello prompt")));
+        for line in &built.lines {
+            let t = line.plain_text();
+            if t.is_empty() {
+                continue;
+            }
+            assert_eq!(
+                display_width(&t),
+                30,
+                "prompt block should fill width: {t:?}"
+            );
+            assert!(
+                line.segments.iter().all(|(_, style)| style == PROMPT_STYLE),
+                "prompt line should use prompt background style: {line:?}"
+            );
+        }
+        let ansi = built
+            .lines
+            .iter()
+            .map(|l| l.to_ansi(30))
+            .collect::<String>();
+        assert!(ansi.contains("48;5;215"), "light orange background missing");
+        assert!(ansi.contains(">>> hello prompt"));
+        // The box has a background padding row before/after the wrapped text.
+        assert!(
+            built
+                .lines
+                .iter()
+                .filter(|l| l.plain_text().trim().is_empty())
+                .count()
+                >= 2
+        );
+        // Divider hover indicator helper.
+        let sep = divider_line_ansi(5, Some(2));
+        assert!(strip_ansi_sequences(&sep).contains("↕"));
+        assert_eq!(display_width(&strip_ansi_sequences(&sep)), 5);
     }
 }

@@ -438,3 +438,28 @@ Manual/PTY smoke tests performed:
     "Agent is streaming". Answer-question RPC test now collects events returned by the
     answer command (concurrent server loop) and compaction latency test handles
     `agent_settled` arriving in the command's collected events.
+
+- TUI mouse/input/prompt UX refinements:
+  - Enabled SGR any-motion tracking (`1003`) and hover detection for dividers. Hovering
+    a draggable vertical divider shows `↔` on that cell (plus `↔ Drag to resize width`
+    in the header), and hovering the horizontal input separator shows `↕` at the pointer
+    (plus `↕ Drag to resize input`). Hit zones are now border ±2 columns vertically
+    (±1 row horizontally) while the visual line stays 1 column wide.
+  - Removed the 32-column hard cap on the right reserve (default remains 32); users can
+    drag it wider while layout clamps to preserve the 64-column main floor. Added a
+    draggable horizontal separator above the prompt input to resize input height
+    (`inputRows` persisted in `tui-layout.json` alongside sidebar/right widths).
+  - Input editor now auto-wraps by terminal display width (CJK-aware), auto-grows up to
+    8 rows, maps cursor row/column correctly across wrapped visual rows, and keeps the
+    dragged input height when overridden.
+  - Transcript user prompts now render with a `>>> ` prefix inside a full-width light
+    orange background box (`48;5;215`, dark bold text) with padding rows above/below,
+    making each prompt a clear separator between chat turns.
+  - Removed the default 100-turn cap: `Settings::max_turns()` now returns `Option<u32>`
+    (None by default) and the agent loop only enforces an explicitly configured limit.
+  - Tests: unit tests for wrapped editor layout/cursor mapping/CJK widths, expanded
+    divider hit zones, unlimited right width clamping, input-height persistence,
+    prompt box style/`>>>` prefix, and mouse-motion parsing. PTY smoke verified the
+    prompt background escape, long input wrapping onto consecutive rows, hover hints
+    and glyphs, horizontal/sidebar/right-border drag persistence (right width 61 > 32),
+    and drag using the expanded ±2 hit zone.
