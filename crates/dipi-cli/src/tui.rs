@@ -2065,28 +2065,17 @@ impl TuiApp {
                 Err(e) => self.info(format!("Context stats failed: {e}"), "error"),
             },
             "/compact" => {
+                // Run compaction in the background: its progress/completion arrives
+                // via CompactionStart/CompactionEnd events, so the TUI keeps
+                // rendering and accepting input while the summary request is in flight.
                 let instructions = if arg.is_empty() { None } else { Some(arg) };
-                self.info("Compacting conversation context…", "info");
-                match self
-                    .request("compact", json!({"customInstructions": instructions}))
-                    .await
-                {
-                    Ok(data) => {
-                        let before = data
-                            .get("tokensBefore")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0);
-                        let after = data
-                            .get("estimatedTokensAfter")
-                            .and_then(|v| v.as_u64())
-                            .unwrap_or(0);
-                        self.info(
-                            format!("Compacted: {before} tokens before, ~{after} after"),
-                            "success",
-                        );
-                    }
-                    Err(e) => self.info(e, "error"),
-                }
+                self.status_message = "Compacting conversation context…".into();
+                self.dirty = true;
+                let backend = self.backend.clone();
+                let args = json!({"customInstructions": instructions});
+                tokio::spawn(async move {
+                    let _ = backend.request("compact", args).await;
+                });
             }
             "/name" | "/rename" => {
                 if arg.is_empty() {

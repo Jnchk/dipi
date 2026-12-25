@@ -2230,6 +2230,81 @@ fn auto_compaction_triggers_at_percent_threshold_and_keeps_recent_context() {
 }
 
 #[test]
+fn auto_compaction_does_not_block_stats_or_freeze_session() {
+    run_async(async {
+        let env = TestEnv::new("compact_nonblocking");
+        let mock = MockLlm::start(vec![
+            Scenario::text("first reply"),
+            Scenario::text("second reply"),
+            Scenario::SlowHeaders {
+                ms: 1200,
+                text: "## Goal\nslow summary".into(),
+            },
+            Scenario::text("third reply"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.write_settings(json!({
+            "defaultProvider": "mock",
+            "defaultModel": "mock-model",
+            "compaction": {
+                "enabled": false,
+                "thresholdPercent": 0.01,
+                "keepRecentTokens": 1,
+                "reserveTokens": 100000
+            },
+            "retry": {"enabled": false}
+        }));
+        let mut rpc = RpcClient::start(&env, &["--no-session"]).await;
+        for (id, text) in [("p1", "first question"), ("p2", "second question")] {
+            let (resp, _) = rpc
+                .command(id, json!({"type": "prompt", "message": text}))
+                .await;
+            assert_eq!(resp["success"], true, "{resp}");
+            let _ = rpc.wait_until_settled().await;
+        }
+        let (resp, _) = rpc
+            .command(
+                "ac",
+                json!({"type": "set_auto_compaction", "enabled": true}),
+            )
+            .await;
+        assert_eq!(resp["success"], true, "{resp}");
+        let _ = rpc
+            .send_without_wait("p3", json!({"type": "prompt", "message": "third question"}))
+            .await;
+        // Wait until compaction starts (summary request is now delayed 1200ms).
+        loop {
+            let msg = rpc.recv().await;
+            if msg["type"] == "compaction_start" {
+                break;
+            }
+        }
+        // Stats must still answer promptly while the summarization HTTP call is
+        // in flight: the session mutex is no longer held across the network await.
+        let started = std::time::Instant::now();
+        let (stats, mut events) = rpc
+            .command("st", json!({"type": "get_session_stats"}))
+            .await;
+        let elapsed = started.elapsed();
+        assert_eq!(stats["success"], true, "{stats}");
+        assert!(
+            stats["data"]["contextUsage"]["tokens"].as_u64().is_some(),
+            "{stats}"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(900),
+            "get_session_stats blocked behind compaction: {elapsed:?}"
+        );
+        if !events.iter().any(|e| e["type"] == "agent_settled") {
+            events.extend(rpc.wait_until_settled().await);
+        }
+        let code = rpc.close().await;
+        assert_eq!(code, 0);
+    });
+}
+
+#[test]
 fn rpc_ask_user_question_popup_flow_and_custom_answer() {
     run_async(async {
         let env = TestEnv::new("ask_user");
@@ -2269,7 +2344,7 @@ fn rpc_ask_user_question_popup_flow_and_custom_answer() {
             gm["data"]["liveState"]["question"]["question_id"], "q1",
             "{gm}"
         );
-        let (resp, _) = rpc
+        let (resp, mut events) = rpc
             .command(
                 "a1",
                 json!({
@@ -2280,7 +2355,9 @@ fn rpc_ask_user_question_popup_flow_and_custom_answer() {
             )
             .await;
         assert_eq!(resp["success"], true, "{resp}");
-        let events = rpc.wait_until_settled().await;
+        // With the concurrent server command loop, question_answered can be
+        // emitted before the answer response is sent; include those events.
+        events.extend(rpc.wait_until_settled().await);
         assert!(
             events.iter().any(|e| {
                 e["type"] == "question_answered"

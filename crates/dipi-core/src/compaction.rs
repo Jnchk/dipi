@@ -115,12 +115,16 @@ pub fn estimate_tokens_message(message: &AgentMessage) -> u64 {
     }
 }
 
-fn last_valid_assistant_usage(messages: &[AgentMessage]) -> Option<(usize, &Usage)> {
+fn last_valid_assistant_usage(
+    messages: &[AgentMessage],
+    min_timestamp: Option<i64>,
+) -> Option<(usize, &Usage)> {
     for (i, message) in messages.iter().enumerate().rev() {
         if let AgentMessage::Assistant(a) = message
             && a.stop_reason != StopReason::Aborted
             && a.stop_reason != StopReason::Error
             && a.usage.total() > 0
+            && min_timestamp.is_none_or(|ts| a.timestamp > ts)
         {
             return Some((i, &a.usage));
         }
@@ -129,7 +133,17 @@ fn last_valid_assistant_usage(messages: &[AgentMessage]) -> Option<(usize, &Usag
 }
 
 pub fn estimate_context_tokens(messages: &[AgentMessage]) -> u64 {
-    if let Some((idx, usage)) = last_valid_assistant_usage(messages) {
+    // Assistant usage recorded before a compaction checkpoint describes the old,
+    // much larger context. Kept recent messages can include such pre-compaction
+    // assistants too, so only trust usage from an assistant generated *after* the
+    // latest compaction timestamp; otherwise estimate the context from content.
+    let compaction = messages
+        .iter()
+        .rposition(|message| matches!(message, AgentMessage::CompactionSummary(_)));
+    let start = compaction.map(|idx| idx + 1).unwrap_or(0);
+    let compaction_ts = compaction.map(|idx| messages[idx].timestamp());
+    if let Some((idx, usage)) = last_valid_assistant_usage(&messages[start..], compaction_ts) {
+        let idx = idx + start;
         let mut total = usage.total();
         for message in &messages[idx + 1..] {
             total += estimate_tokens_message(message);
@@ -298,7 +312,11 @@ pub fn prepare_compaction(
             }
         }
         if !found {
-            cut_index = cut_points[0];
+            // Total recent tokens are below keepRecentTokens. Keep the newest cut
+            // point (typically the latest user turn) and summarize everything before
+            // it, instead of cutting at the first entry which would leave nothing to
+            // summarize and make automatic compaction fail on smaller windows.
+            cut_index = *cut_points.last().unwrap();
         }
     }
     // Find turn start for split turns (assistant cut point) and gather messages.
@@ -528,27 +546,11 @@ pub fn format_file_operations(read_files: &[String], modified_files: &[String]) 
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn compact(
+pub fn finalize_compaction(
     session: &mut SessionManager,
     preparation: &CompactionPreparation,
-    model: &Model,
-    resolved: &ResolvedModel,
-    thinking_level: ThinkingLevel,
-    custom_instructions: Option<&str>,
-    cancel: dipi_ai::CancelToken,
-    session_id: Option<&str>,
+    outcome: SummarizationOutcome,
 ) -> Result<CompactionResult, String> {
-    let outcome = generate_summary(
-        preparation,
-        model,
-        resolved,
-        thinking_level,
-        custom_instructions,
-        cancel,
-        session_id,
-    )
-    .await?;
     let mut summary = outcome.text;
     summary.push_str(&format_file_operations(
         &preparation.read_files,
@@ -592,6 +594,30 @@ pub async fn compact(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+pub async fn compact(
+    session: &mut SessionManager,
+    preparation: &CompactionPreparation,
+    model: &Model,
+    resolved: &ResolvedModel,
+    thinking_level: ThinkingLevel,
+    custom_instructions: Option<&str>,
+    cancel: dipi_ai::CancelToken,
+    session_id: Option<&str>,
+) -> Result<CompactionResult, String> {
+    let outcome = generate_summary(
+        preparation,
+        model,
+        resolved,
+        thinking_level,
+        custom_instructions,
+        cancel,
+        session_id,
+    )
+    .await?;
+    finalize_compaction(session, preparation, outcome)
+}
+
 pub fn compaction_meta_value(preparation: &CompactionPreparation) -> Value {
     let mut map = Map::new();
     map.insert("tokensBefore".into(), json!(preparation.tokens_before));
@@ -618,5 +644,128 @@ mod auto_compact_tests {
         assert!(!should_auto_compact(63_999, 128_000, 16_384, Some(50.0)));
         // Unknown windows never auto-compact.
         assert!(!should_auto_compact(10_000, 0, 0, Some(10.0)));
+    }
+}
+
+#[cfg(test)]
+mod context_estimate_tests {
+    use super::*;
+    use dipi_ai::types::CompactionSummaryMessage;
+
+    fn model() -> Model {
+        serde_json::from_value(json!({
+            "id": "mock-model",
+            "name": "Mock",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": "http://127.0.0.1:1"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn auto_prepare_falls_back_to_latest_cut_point_when_below_keep_recent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session =
+            SessionManager::create(dir.path(), dir.path(), None, false, None, None).unwrap();
+        let user = |text: &str, ts: i64| {
+            AgentMessage::User(dipi_ai::types::UserMessage {
+                content: MessageContent::Text(text.into()),
+                timestamp: ts,
+            })
+        };
+        session.append_message(&user("first question", 1)).unwrap();
+        let mut assistant = AssistantMessage::empty(&model());
+        assistant.stop_reason = StopReason::Stop;
+        assistant.content = vec![ContentBlock::text("first answer")];
+        assistant.usage.total_tokens = 20;
+        session
+            .append_message(&AgentMessage::Assistant(assistant))
+            .unwrap();
+        session.append_message(&user("second question", 3)).unwrap();
+        let prep = prepare_compaction(&session, &Settings::default(), &model(), false)
+            .expect("fallback should summarize earlier turns instead of failing");
+        assert!(!prep.messages_to_summarize.is_empty());
+        let combined = prep
+            .messages_to_summarize
+            .iter()
+            .map(|m| match m {
+                AgentMessage::User(u) => u.content.text(),
+                AgentMessage::Assistant(a) => a.text(),
+                _ => String::new(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(combined.contains("first question"), "{combined}");
+        assert!(combined.contains("first answer"), "{combined}");
+        assert!(!combined.contains("second question"), "{combined}");
+        assert!(!prep.retain_none);
+    }
+
+    #[test]
+    fn estimate_ignores_stale_assistant_usage_before_compaction_summary() {
+        let mut old = AssistantMessage::empty(&model());
+        old.stop_reason = StopReason::Stop;
+        old.content = vec![ContentBlock::text("old answer")];
+        old.usage.total_tokens = 50_000;
+        old.usage.input = 50_000;
+        let mut fresh = AssistantMessage::empty(&model());
+        fresh.stop_reason = StopReason::Stop;
+        fresh.content = vec![ContentBlock::text("fresh")];
+        fresh.usage.total_tokens = 120;
+        fresh.usage.input = 120;
+        let messages = vec![
+            AgentMessage::User(dipi_ai::types::UserMessage {
+                content: MessageContent::Text("old question".into()),
+                timestamp: 1,
+            }),
+            AgentMessage::Assistant(old),
+            AgentMessage::CompactionSummary(CompactionSummaryMessage {
+                summary: "short summary".into(),
+                tokens_before: 50_000,
+                timestamp: 2,
+            }),
+            AgentMessage::User(dipi_ai::types::UserMessage {
+                content: MessageContent::Text("new question".into()),
+                timestamp: 3,
+            }),
+            AgentMessage::Assistant(fresh),
+        ];
+        let tokens = estimate_context_tokens(&messages);
+        // Fresh assistant usage (120) + nothing after, NOT stale 50k.
+        assert_eq!(tokens, 120);
+        // Without fresh assistant, estimate from summary + recent messages only.
+        let without_fresh = &messages[..4];
+        let tokens2 = estimate_context_tokens(without_fresh);
+        assert!(
+            tokens2 < 1000,
+            "expected small post-compaction estimate, got {tokens2}"
+        );
+        assert!(tokens2 > 0);
+
+        // A kept recent assistant generated *before* the compaction checkpoint has
+        // stale huge usage even though it appears after the summary in projected
+        // context; it must not keep the header at the pre-compaction percentage.
+        let mut kept_old = AssistantMessage::empty(&model());
+        kept_old.stop_reason = StopReason::Stop;
+        kept_old.content = vec![ContentBlock::text("kept old answer")];
+        kept_old.usage.total_tokens = 50_000;
+        kept_old.usage.input = 50_000;
+        kept_old.timestamp = 1; // before summary timestamp 2
+        let post = vec![
+            AgentMessage::CompactionSummary(CompactionSummaryMessage {
+                summary: "compacted summary".into(),
+                tokens_before: 50_000,
+                timestamp: 2,
+            }),
+            AgentMessage::Assistant(kept_old),
+            AgentMessage::User(dipi_ai::types::UserMessage {
+                content: MessageContent::Text("next question".into()),
+                timestamp: 3,
+            }),
+        ];
+        let tokens3 = estimate_context_tokens(&post);
+        assert!(tokens3 < 1000, "stale kept usage leaked: {tokens3}");
+        assert!(tokens3 > 0);
     }
 }

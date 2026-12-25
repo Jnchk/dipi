@@ -403,3 +403,38 @@ Manual/PTY smoke tests performed:
   expanded call/output body. Unit test covers TUI short-command fold/expand and the
   serve integration test asserts the Web UI contains `tool-fold`; PTY smoke verified
   the live short command remains folded when the phase is expanded.
+
+- Compaction responsiveness + context header fix:
+  - `run_compaction_internal` no longer holds the session mutex across the
+    summarization HTTP call: it prepares under lock, runs `generate_summary` without
+    the lock, then reacquires to verify the session id and `finalize_compaction`. This
+    keeps `get_session_stats`/`get_state`/messages responsive while auto or manual
+    compaction is waiting on the model.
+  - Server UDS/WebSocket `ConnHandler` handles `compact` in a spawned task so the
+    connection continues reading other RPCs (state/stats/answer/prompt) during the slow
+    summarization request; TUI `/compact` now fires the RPC in the background and
+    relies on `CompactionStart`/`CompactionEnd` events instead of awaiting in the event
+    loop. No more frozen TUI while compacting.
+  - Fixed header context usage staying stale after compaction: `estimate_context_tokens`
+    now ignores assistant usage recorded before the latest `CompactionSummary`
+    timestamp, including kept recent assistants that appear after the summary in the
+    projected context (their usage describes the pre-compaction context). Fresh
+    post-compaction assistant usage is still used once available.
+  - Added auto-compaction guard (`Compaction already in progress`), persistence of
+    queued prompt start during manual compaction, and a `prepare_compaction` fallback
+    that keeps the newest cut point instead of the oldest when total tokens are below
+    `keepRecentTokens`, so auto-compaction can still summarize earlier turns instead
+    of failing with "Nothing to compact".
+  - Tests: core unit tests for stale-usage estimate (fresh and kept assistants), cut
+    point fallback, threshold math; RPC integration test verifying `get_session_stats`
+    responds in <900ms while a 1.2s summarization request is in flight; PTY smoke with
+    a 1.5s delayed summary showed `Compaction started` immediately, accepted typed
+    input during compaction, then showed `Compaction complete` and header context
+    dropping from `ctx 39% 50k/128k` to `ctx 0% 21/128k`.
+
+  - Also fixed an agent settle race exposed by the compaction tests: `is_streaming` is
+    now cleared before emitting `AgentSettled`, so a client reacting to settle by
+    immediately submitting the next prompt no longer intermittently gets
+    "Agent is streaming". Answer-question RPC test now collects events returned by the
+    answer command (concurrent server loop) and compaction latency test handles
+    `agent_settled` arriving in the command's collected events.

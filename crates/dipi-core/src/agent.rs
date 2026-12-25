@@ -1,6 +1,6 @@
 use crate::compaction::{
-    CompactionResult, compact as run_compact, estimate_context_tokens, prepare_compaction,
-    should_auto_compact,
+    CompactionResult, estimate_context_tokens, finalize_compaction, generate_summary,
+    prepare_compaction, should_auto_compact,
 };
 use crate::config::{AppPaths, Settings};
 use crate::context::{ResourceLoader, SystemPromptInput, build_system_prompt};
@@ -490,6 +490,17 @@ impl AgentSession {
         }
         let clone = self.clone();
         tokio::spawn(async move {
+            // A manual compaction can be running while no agent loop is active;
+            // wait for it to finish before starting the queued prompt.
+            while clone.is_compacting.load(Ordering::SeqCst) {
+                let notified = clone.idle_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if !clone.is_compacting.load(Ordering::SeqCst) {
+                    break;
+                }
+                notified.await;
+            }
             clone.run_loop_with_prompt(Some(prompt)).await;
         });
         Ok("started".into())
@@ -873,8 +884,8 @@ impl AgentSession {
                 messages: new_messages,
                 will_retry: false,
             });
-            self.emit(SessionEvent::AgentSettled { aborted: false });
             self.is_streaming.store(false, Ordering::SeqCst);
+            self.emit(SessionEvent::AgentSettled { aborted: false });
             self.notify_idle();
             return result;
         }
@@ -1069,11 +1080,14 @@ impl AgentSession {
             messages: new_messages.clone(),
             will_retry: false,
         });
-        self.emit(SessionEvent::AgentSettled { aborted });
         result.messages = new_messages;
         result.aborted = aborted;
         *self.abort_slot.lock().unwrap() = None;
+        // Clear streaming state before notifying clients: a client that reacts to
+        // `AgentSettled` by immediately sending the next prompt must not observe a
+        // stale `is_streaming=true` race ("Agent is streaming").
         self.is_streaming.store(false, Ordering::SeqCst);
+        self.emit(SessionEvent::AgentSettled { aborted });
         self.notify_idle();
         result
     }
@@ -1513,7 +1527,9 @@ impl AgentSession {
         custom_instructions: Option<&str>,
         force_if_empty: bool,
     ) -> Result<CompactionResult, String> {
-        self.is_compacting.store(true, Ordering::SeqCst);
+        if self.is_compacting.swap(true, Ordering::SeqCst) {
+            return Err("Compaction already in progress".into());
+        }
         self.emit(SessionEvent::CompactionStart {
             reason: reason.to_string(),
         });
@@ -1536,29 +1552,42 @@ impl AgentSession {
             }
         };
         let compaction_session_id = self.session_id().await;
-        let result = {
-            let mut session = self.session.lock().await;
-            let preparation = prepare_compaction(&session, &self.settings, &model, force_if_empty);
-            match preparation {
-                None => {
-                    Err("Compaction failed: Nothing to compact (session too small)".to_string())
-                }
-                Some(prep) => {
-                    let cancel = dipi_ai::CancelToken::new();
-                    *self.abort_slot.lock().unwrap() = Some(cancel.clone());
-                    let outcome = run_compact(
-                        &mut session,
-                        &prep,
-                        &model,
-                        &resolved,
-                        thinking,
-                        custom_instructions,
-                        cancel,
-                        Some(&compaction_session_id),
-                    )
-                    .await;
-                    *self.abort_slot.lock().unwrap() = None;
-                    outcome
+        let preparation = {
+            let session = self.session.lock().await;
+            prepare_compaction(&session, &self.settings, &model, force_if_empty)
+        };
+        let result = match preparation {
+            None => Err("Compaction failed: Nothing to compact (session too small)".to_string()),
+            Some(prep) => {
+                let cancel = dipi_ai::CancelToken::new();
+                *self.abort_slot.lock().unwrap() = Some(cancel.clone());
+                // Run the summarization HTTP request without holding the session
+                // mutex, so stats/state/messages RPCs stay responsive and the TUI
+                // keeps rendering while compaction is in progress.
+                let outcome = generate_summary(
+                    &prep,
+                    &model,
+                    &resolved,
+                    thinking,
+                    custom_instructions,
+                    cancel,
+                    Some(&compaction_session_id),
+                )
+                .await;
+                *self.abort_slot.lock().unwrap() = None;
+                match outcome {
+                    Ok(outcome) => {
+                        let mut session = self.session.lock().await;
+                        if session.session_id != compaction_session_id {
+                            Err(
+                                "Compaction failed: active session changed during compaction"
+                                    .into(),
+                            )
+                        } else {
+                            finalize_compaction(&mut session, &prep, outcome)
+                        }
+                    }
+                    Err(e) => Err(e),
                 }
             }
         };

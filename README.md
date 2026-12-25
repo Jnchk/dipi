@@ -86,7 +86,11 @@ request when the projected context exceeds the safety reserve or reaches
 `compaction.thresholdPercent` (default `90`, also overridable per model in
 `compaction.modelOverrides`). It keeps recent context per `keepRecentTokens` and
 records read/modified file operations in the checkpoint; manual `/compact` ignores
-the threshold and retains its original always-compact behavior.
+the threshold and retains its original always-compact behavior. Compaction runs
+without holding the session lock during the summarization request and the server
+handles `compact` concurrently, so TUI/Web UI stats, rendering, and input remain
+responsive; the header context usage updates from a post-compaction estimate that
+ignores stale pre-compaction assistant usage.
 
 Command and MCP tool calls/results are folded per-call by default in both TUI and Web UI
 regardless of command/output length (summary shows status, duration, and output line

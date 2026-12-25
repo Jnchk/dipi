@@ -698,6 +698,26 @@ impl ConnHandler {
                 }
                 self.send(response);
             }
+            "compact" => {
+                let Some(entry) = self.entry.clone() else {
+                    self.send(response_error(
+                        id,
+                        &command,
+                        "No session attached; send create_session or attach_session first",
+                    ));
+                    return;
+                };
+                // Compaction performs a slow summarization LLM request. Run it in
+                // a task so this connection keeps processing state/stats/messages
+                // RPCs (and remains responsive to the TUI) while it is in flight.
+                let out_tx = self.out_tx.clone();
+                tokio::spawn(async move {
+                    let response = match modes::dispatch_command(&entry.session, value).await {
+                        Ok(response) | Err(response) => response,
+                    };
+                    let _ = out_tx.send(response);
+                });
+            }
             "shutdown" => {
                 self.send(response_success(id, "shutdown", None));
                 let socket_path = self.hub.socket_path.clone();
