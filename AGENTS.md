@@ -252,8 +252,14 @@ changes in this repository unless the user explicitly overrides them.
 - For TUI behavior changes, add/extend unit tests and run a PTY smoke test when the
   change affects interactive rendering, input sequences, cursor placement, folding, or
   mouse events.
-- Keep `PROGRESS.md`, `PARITY.md`, `DECISIONS.md`, and `TODO.md` updated when behavior or
-  scope changes.
+- **Documentation sync is mandatory for every change**: update the affected docs in the
+  same commit — `README.md` (user-facing behavior/config/layout/CLI), `PROGRESS.md`
+  (what changed + verification), `SUMMARY.md` (cumulative summary),
+  `DECISIONS.md` (design choices/tradeoffs), and `AGENTS.md` (rules/constraints here and
+  in `../AGENTS.md`). Never leave stale/duplicate sections; verify rendered examples
+  (columns, prefixes, labels) match the implementation. Keep `PARITY.md` and `TODO.md`
+  updated when scope/parity changes. A task is not done until docs, tests, release
+  deployment, and commit are all complete.
 - Deploy release builds to `~/.me/bin/dipi` (`install -m 755 target/release/dipi
   ~/.me/bin/dipi`) and verify with `~/.me/bin/dipi --version`; never deploy debug builds
   or a GUI binary (desktop GUI removed).

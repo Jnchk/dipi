@@ -553,3 +553,8 @@ Manual/PTY smoke tests performed:
   `    ▸ ✓ bash`, arrow col 4 / icon col 6 / label col 8). Expanded call/result headers
   use icon col 6 + name col 8 (`      ⌘ bash(...)`, `      ↳ bash result:`); bodies are
   plain col-10 text with no bars. Tests updated and PTY layout/copy smoke re-run.
+
+- Documentation/rule sync rule recorded in both `../AGENTS.md` (pi-work canonical rules)
+  and `AGENTS.md`: every change must update affected docs (`README.md`, `PROGRESS.md`,
+  `SUMMARY.md`, `DECISIONS.md`, `AGENTS.md`) in the same commit, remove stale/duplicate
+  sections, and verify examples match implemented behavior.
