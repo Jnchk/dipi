@@ -489,6 +489,7 @@ impl SessionHub {
                 "sessionId": state.get("sessionId"),
                 "sessionName": state.get("sessionName"),
                 "sessionFile": state.get("sessionFile"),
+                "cwd": state.get("cwd"),
                 "model": state.get("model"),
                 "thinkingLevel": state.get("thinkingLevel"),
                 "isStreaming": state.get("isStreaming"),
@@ -711,6 +712,88 @@ impl ConnHandler {
                     }
                     Err(e) => self.send(response_error(id, "switch_session", e)),
                 }
+            }
+            "list_sessions" => {
+                let Some(entry) = self.entry.clone() else {
+                    self.send(response_error(
+                        id,
+                        &command,
+                        "No session attached; send create_session or attach_session first",
+                    ));
+                    return;
+                };
+                let mut response = match modes::dispatch_command(&entry.session, value).await {
+                    Ok(response) | Err(response) => response,
+                };
+                if response.get("success").and_then(Value::as_bool) == Some(true) {
+                    let live = self.hub.list_live().await;
+                    if let Some(sessions) = response
+                        .get_mut("data")
+                        .and_then(Value::as_object_mut)
+                        .and_then(|data| data.get_mut("sessions"))
+                        .and_then(Value::as_array_mut)
+                    {
+                        for item in sessions.iter_mut() {
+                            let id = item
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let path = item
+                                .get("path")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let streaming = live
+                                .iter()
+                                .find(|live| {
+                                    let live_id =
+                                        live.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                                    let live_file = live
+                                        .get("sessionFile")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("");
+                                    (!id.is_empty() && live_id == id)
+                                        || (!path.is_empty() && live_file == path)
+                                })
+                                .and_then(|live| live.get("isStreaming"))
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            if let Some(obj) = item.as_object_mut() {
+                                obj.insert("streaming".into(), json!(streaming));
+                            }
+                        }
+                        for live in &live {
+                            let live_id =
+                                live.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                            let live_file = live
+                                .get("sessionFile")
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            if live_file.is_empty() {
+                                continue;
+                            }
+                            let exists = sessions.iter().any(|session| {
+                                (!live_id.is_empty()
+                                    && session.get("id").and_then(Value::as_str) == Some(live_id))
+                                    || session.get("path").and_then(Value::as_str)
+                                        == Some(live_file)
+                            });
+                            if !exists {
+                                sessions.push(json!({
+                                    "path": live_file,
+                                    "id": live_id,
+                                    "cwd": live.get("cwd").and_then(Value::as_str).unwrap_or(""),
+                                    "name": live.get("sessionName").cloned().unwrap_or(Value::Null),
+                                    "messageCount": live.get("messageCount").and_then(Value::as_u64).unwrap_or(0),
+                                    "firstMessage": "",
+                                    "streaming": live.get("isStreaming").and_then(Value::as_bool).unwrap_or(false),
+                                }));
+                            }
+                        }
+                    }
+                }
+                self.send(response);
             }
             "rename_session" => {
                 let Some(entry) = self.entry.clone() else {

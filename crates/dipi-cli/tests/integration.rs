@@ -1543,6 +1543,139 @@ fn serve_switches_connection_to_new_session_without_old_events() {
 }
 
 #[test]
+fn serve_list_sessions_reports_streaming_state() {
+    run_async(async {
+        let env = TestEnv::new("serve_list_streaming");
+        let mock = MockLlm::start(vec![Scenario::SlowText {
+            first: "STREAMING_FIRST".into(),
+            delay_ms: 900,
+            rest: "STREAMING_REST".into(),
+        }])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let socket_path = env.root.join("serve.sock");
+        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_dipi"))
+            .arg("serve")
+            .arg("--socket")
+            .arg(&socket_path)
+            .arg("--agent-dir")
+            .arg(&env.agent_dir)
+            .current_dir(&env.cwd)
+            .env("HOME", &env.home)
+            .env_remove("PI_CODING_AGENT_DIR")
+            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stream = None;
+        for _ in 0..100 {
+            if let Ok(s) = tokio::net::UnixStream::connect(&socket_path).await {
+                stream = Some(s);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        let stream = stream.expect("serve socket did not become ready");
+        let (reader, mut writer) = stream.into_split();
+        let mut reader = BufReader::new(reader);
+        let create = uds_rpc(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({
+                "type": "create_session",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(create["success"], true, "{create}");
+        let session_id = create["data"]["state"]["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let prompt = uds_rpc(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({"type": "prompt", "message": "stream status"}),
+        )
+        .await;
+        assert_eq!(prompt["success"], true, "{prompt}");
+        let mut saw_first = false;
+        for _ in 0..100 {
+            let frame = read_json_line(&mut reader).await;
+            if frame.to_string().contains("STREAMING_FIRST") {
+                saw_first = true;
+                break;
+            }
+        }
+        assert!(saw_first, "did not receive first slow chunk");
+        let sessions = uds_rpc(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({"type": "list_sessions"}),
+        )
+        .await;
+        let session = sessions["data"]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == session_id)
+            .unwrap_or_else(|| panic!("session missing while streaming: {sessions}"));
+        assert_eq!(session["streaming"], true, "{sessions}");
+        let live = uds_rpc(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({"type": "list_live_sessions"}),
+        )
+        .await;
+        assert!(
+            live["data"]["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["sessionId"] == session_id && s["isStreaming"] == true),
+            "{live}"
+        );
+        let mut settled = false;
+        for _ in 0..120 {
+            let frame = read_json_line(&mut reader).await;
+            if frame.to_string().contains("AgentSettled") {
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled, "AgentSettled event not received");
+        let sessions = uds_rpc(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({"type": "list_sessions"}),
+        )
+        .await;
+        let session = sessions["data"]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["id"] == session_id)
+            .unwrap_or_else(|| panic!("session missing after settle: {sessions}"));
+        assert_eq!(session["streaming"], false, "{sessions}");
+        let shutdown = uds_rpc(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        assert_eq!(shutdown["success"], true, "{shutdown}");
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        if child.try_wait().ok().flatten().is_none() {
+            let _ = child.start_kill();
+        }
+    });
+}
+
+#[test]
 fn serve_switch_and_new_session_keep_running_session_alive() {
     run_async(async {
         let env = TestEnv::new("serve_keep_running");

@@ -4,7 +4,7 @@ use base64::Engine;
 use dipi_ai::types::{AgentMessage, ContentBlock, StopReason};
 use dipi_core::events::SessionEvent;
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,6 +30,7 @@ const SELECT_STYLE: &str = "\x1b[1;97;44m"; // bright white on blue
 const NOTICE_STYLE: &str = "\x1b[1;30;42m"; // black on green
 const COPIED_NOTICE: &str = "已复制所选内容";
 const AUTOCOMPLETE_MAX_ROWS: usize = 12;
+const SIDEBAR_SESSION_ITEM_HEIGHT: usize = 2;
 const MAIN_CONTENT_MIN_WIDTH: usize = 64;
 const RIGHT_SPACE_DEFAULT_WIDTH: usize = 32;
 const SIDEBAR_MIN_WIDTH: usize = 8;
@@ -605,7 +606,7 @@ impl Editor {
     }
 }
 
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 struct SessionChoice {
     path: std::path::PathBuf,
     id: String,
@@ -617,6 +618,137 @@ struct SessionChoice {
     message_count: usize,
     #[serde(default, alias = "firstMessage")]
     first_message: String,
+    #[serde(default, alias = "isStreaming")]
+    streaming: bool,
+}
+
+fn session_choice_key(session: &SessionChoice) -> String {
+    if !session.id.is_empty() {
+        format!("id:{}", session.id)
+    } else {
+        format!("path:{}", session.path.to_string_lossy())
+    }
+}
+
+fn sidebar_session_text(
+    session: &SessionChoice,
+    width: usize,
+    is_current: bool,
+    unread: bool,
+) -> (String, &'static str) {
+    let raw_title = session
+        .name
+        .clone()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| session.first_message.chars().take(40).collect());
+    let title = if raw_title.trim().is_empty() {
+        session.id.chars().take(8).collect()
+    } else {
+        raw_title
+    };
+    let marker = if is_current { "●" } else { "○" };
+    let mut flags = String::new();
+    if session.streaming {
+        flags.push_str(" [streaming]");
+    }
+    if unread {
+        flags.push_str(" •");
+    }
+    let prefix = format!(" {marker} ");
+    let max_title = width
+        .saturating_sub(display_width(&prefix) + display_width(&flags))
+        .max(1);
+    let title = truncate_chars(&title, max_title);
+    let text = truncate_chars(&format!("{prefix}{title}{flags}"), width);
+    let style = if is_current {
+        REVERSE
+    } else if unread {
+        BOLD
+    } else {
+        ""
+    };
+    (text, style)
+}
+
+fn observe_session_unread(
+    sessions: &[SessionChoice],
+    current_id: &str,
+    current_file: &str,
+    unread: &mut HashSet<String>,
+    seen_counts: &mut HashMap<String, usize>,
+    seen_streaming: &mut HashMap<String, bool>,
+) -> bool {
+    let mut changed = false;
+    let mut present = HashSet::new();
+    for session in sessions {
+        let key = session_choice_key(session);
+        present.insert(key.clone());
+        let is_current = (!current_id.is_empty() && session.id == current_id)
+            || (!current_file.is_empty() && session.path.to_string_lossy() == current_file);
+        let previous = seen_counts.get(&key).copied();
+        let was_streaming = seen_streaming.get(&key).copied().unwrap_or(false);
+        if let Some(previous) = previous
+            && !is_current
+            && (session.message_count > previous || (was_streaming && !session.streaming))
+            && unread.insert(key.clone())
+        {
+            changed = true;
+        }
+        let seen_count = previous.map_or(session.message_count, |p| p.max(session.message_count));
+        seen_counts.insert(key.clone(), seen_count);
+        seen_streaming.insert(key.clone(), session.streaming);
+        if is_current && unread.remove(&key) {
+            changed = true;
+        }
+    }
+    let before_unread = unread.len();
+    unread.retain(|key| present.contains(key));
+    if unread.len() != before_unread {
+        changed = true;
+    }
+    seen_counts.retain(|key, _| present.contains(key));
+    seen_streaming.retain(|key, _| present.contains(key));
+    changed
+}
+
+fn toggle_visible_fold_overrides(
+    visible_blocks: &HashSet<usize>,
+    visible_tools: &HashSet<usize>,
+    visible_thinking: &HashSet<usize>,
+    default_expanded: bool,
+    fold_overrides: &mut HashMap<usize, bool>,
+    tool_overrides: &mut HashMap<usize, bool>,
+    thinking_overrides: &mut HashMap<usize, bool>,
+) -> Option<bool> {
+    let mut states = Vec::new();
+    for block_id in visible_blocks {
+        states.push(
+            fold_overrides
+                .get(block_id)
+                .copied()
+                .unwrap_or(default_expanded),
+        );
+    }
+    for key in visible_tools {
+        states.push(tool_overrides.get(key).copied().unwrap_or(false));
+    }
+    for key in visible_thinking {
+        states.push(thinking_overrides.get(key).copied().unwrap_or(false));
+    }
+    if states.is_empty() {
+        return None;
+    }
+    let target = !states.iter().all(|expanded| *expanded);
+    for block_id in visible_blocks {
+        fold_overrides.insert(*block_id, target);
+    }
+    for key in visible_tools {
+        tool_overrides.insert(*key, target);
+    }
+    for key in visible_thinking {
+        thinking_overrides.insert(*key, target);
+    }
+    Some(target)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -919,6 +1051,9 @@ struct TuiApp {
     context_usage: ContextUsage,
     context_dirty: bool,
     sidebar_sessions: Vec<SessionChoice>,
+    unread_sessions: HashSet<String>,
+    sidebar_seen_counts: HashMap<String, usize>,
+    sidebar_seen_streaming: HashMap<String, bool>,
     workspace_cwd: String,
     session_scroll: usize,
     sidebar_dirty: bool,
@@ -992,6 +1127,9 @@ impl TuiApp {
             context_usage: ContextUsage::default(),
             context_dirty: false,
             sidebar_sessions: Vec::new(),
+            unread_sessions: HashSet::new(),
+            sidebar_seen_counts: HashMap::new(),
+            sidebar_seen_streaming: HashMap::new(),
             workspace_cwd: String::new(),
             session_scroll: 0,
             sidebar_dirty: true,
@@ -1218,13 +1356,122 @@ impl TuiApp {
         }
     }
 
-    async fn refresh_sidebar(&mut self) {
+    fn is_current_session(&self, session: &SessionChoice) -> bool {
+        (!self.current_session_id.is_empty() && session.id == self.current_session_id)
+            || (!self.current_session_file.is_empty()
+                && session.path.to_string_lossy() == self.current_session_file)
+    }
+
+    fn observe_sidebar_unread(&mut self, sessions: &[SessionChoice]) -> bool {
+        let current_id = self.current_session_id.clone();
+        let current_file = self.current_session_file.clone();
+        observe_session_unread(
+            sessions,
+            &current_id,
+            &current_file,
+            &mut self.unread_sessions,
+            &mut self.sidebar_seen_counts,
+            &mut self.sidebar_seen_streaming,
+        )
+    }
+
+    fn apply_sidebar_sessions(&mut self, parsed: Vec<SessionChoice>) {
+        let mut changed = parsed != self.sidebar_sessions;
+        self.sidebar_sessions = parsed;
+        let snapshot = self.sidebar_sessions.clone();
+        if self.observe_sidebar_unread(&snapshot) {
+            changed = true;
+        }
+        if changed {
+            self.dirty = true;
+        }
+    }
+
+    async fn refresh_sidebar_sessions(&mut self) {
         if let Ok(data) = self.request("list_sessions", Value::Null).await
             && let Some(list) = data.get("sessions").cloned()
             && let Ok(parsed) = serde_json::from_value::<Vec<SessionChoice>>(list)
         {
-            self.sidebar_sessions = parsed;
+            self.apply_sidebar_sessions(parsed);
         }
+    }
+
+    async fn refresh_sidebar_live(&mut self) {
+        let Ok(data) = self.request("list_live_sessions", Value::Null).await else {
+            return;
+        };
+        let Some(list) = data.get("sessions").and_then(|v| v.as_array()) else {
+            return;
+        };
+        struct LiveSessionUpdate {
+            id: String,
+            file: String,
+            message_count: Option<usize>,
+            streaming: bool,
+        }
+        let updates: Vec<LiveSessionUpdate> = list
+            .iter()
+            .map(|live| LiveSessionUpdate {
+                id: live
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                file: live
+                    .get("sessionFile")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                message_count: live
+                    .get("messageCount")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize),
+                streaming: live
+                    .get("isStreaming")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })
+            .collect();
+        let mut changed = false;
+        let mut needs_full_refresh = false;
+        for update in updates {
+            let mut matched = false;
+            for session in &mut self.sidebar_sessions {
+                if (!update.id.is_empty() && session.id == update.id)
+                    || (!update.file.is_empty() && session.path.to_string_lossy() == update.file)
+                {
+                    matched = true;
+                    if session.streaming != update.streaming {
+                        session.streaming = update.streaming;
+                        changed = true;
+                    }
+                    if let Some(count) = update.message_count
+                        && session.message_count != count
+                    {
+                        session.message_count = count;
+                        changed = true;
+                    }
+                    break;
+                }
+            }
+            if !matched && !update.id.is_empty() {
+                needs_full_refresh = true;
+            }
+        }
+        let snapshot = self.sidebar_sessions.clone();
+        if self.observe_sidebar_unread(&snapshot) {
+            changed = true;
+        }
+        if changed {
+            self.dirty = true;
+        }
+        if needs_full_refresh {
+            self.sidebar_dirty = true;
+        }
+    }
+
+    async fn refresh_sidebar(&mut self) {
+        self.refresh_sidebar_sessions().await;
         let mut command_items = builtin_commands();
         if let Ok(data) = self.request("get_commands", Value::Null).await
             && let Some(list) = data.get("commands").and_then(|v| v.as_array())
@@ -1511,6 +1758,7 @@ impl TuiApp {
         match event {
             SessionEvent::AgentStart => {
                 self.streaming = true;
+                self.sidebar_dirty = true;
             }
             SessionEvent::AgentSettled { aborted } => {
                 self.streaming = false;
@@ -1521,6 +1769,7 @@ impl TuiApp {
             }
             SessionEvent::TurnStart => {
                 self.streaming = true;
+                self.sidebar_dirty = true;
             }
             SessionEvent::MessageStart { message } => match message {
                 AgentMessage::User(u) => {
@@ -1829,7 +2078,7 @@ impl TuiApp {
         match command {
             "/help" => {
                 self.info(
-                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete <n|id|path> /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /attach <path> /detach [n] /session /skills /mcp /reload /quit\nHints: Enter send · Ctrl+J newline · Ctrl+N new session · Ctrl+R rename session · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle tool output · Ctrl+Q quit",
+                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete <n|id|path> /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /attach <path> /detach [n] /session /skills /mcp /reload /quit\nHints: Enter send · Ctrl+J newline · Ctrl+N new session · Ctrl+R rename session · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
                     "info",
                 );
             }
@@ -1894,8 +2143,21 @@ impl TuiApp {
                     } else {
                         let mut msg = String::from("Sessions:\n");
                         for (i, info) in list.iter().enumerate() {
+                            let key = session_choice_key(info);
+                            let mut tags = Vec::new();
+                            if info.streaming {
+                                tags.push("streaming");
+                            }
+                            if self.unread_sessions.contains(&key) {
+                                tags.push("unread");
+                            }
+                            let tag_text = if tags.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" [{}]", tags.join(", "))
+                            };
                             msg.push_str(&format!(
-                                "  {}. {} [{}] {} ({} msgs) {}\n",
+                                "  {}. {} [{}]{} {} ({} msgs) {}\n",
                                 i + 1,
                                 info.name.clone().unwrap_or_else(|| info
                                     .first_message
@@ -1903,6 +2165,7 @@ impl TuiApp {
                                     .take(40)
                                     .collect()),
                                 info.id,
+                                tag_text,
                                 info.cwd,
                                 info.message_count,
                                 info.path.display()
@@ -2638,16 +2901,7 @@ impl TuiApp {
                 self.status_message = "Cycling thinking level…".into();
             }
             Key::CtrlO => {
-                self.details_expanded = !self.details_expanded;
-                self.fold_overrides.clear();
-                self.tool_overrides.clear();
-                self.thinking_overrides.clear();
-                self.transcript_dirty = true;
-                self.status_message = if self.details_expanded {
-                    "Details expanded (thinking, tools, outputs)".into()
-                } else {
-                    "Details collapsed (click a summary or Ctrl+O to expand)".into()
-                };
+                self.toggle_visible_folds();
             }
             Key::MouseDown { x, y } => {
                 let raw = clamp_screen_pos(x, y);
@@ -2939,6 +3193,29 @@ impl TuiApp {
         self.dirty = true;
     }
 
+    fn toggle_visible_folds(&mut self) {
+        let visible_blocks: HashSet<usize> = self.fold_hit_rows.values().copied().collect();
+        let visible_tools: HashSet<usize> = self.tool_fold_hit_rows.values().copied().collect();
+        let visible_thinking: HashSet<usize> =
+            self.thinking_fold_hit_rows.values().copied().collect();
+        let target = toggle_visible_fold_overrides(
+            &visible_blocks,
+            &visible_tools,
+            &visible_thinking,
+            self.details_expanded,
+            &mut self.fold_overrides,
+            &mut self.tool_overrides,
+            &mut self.thinking_overrides,
+        );
+        self.transcript_dirty = true;
+        self.dirty = true;
+        self.status_message = match target {
+            Some(true) => "Visible folds expanded".into(),
+            Some(false) => "Visible folds collapsed".into(),
+            None => "No visible fold blocks".into(),
+        };
+    }
+
     fn handle_click(&mut self, x: usize, y: usize) {
         if self.question_modal.is_some() {
             if let Some(idx) = self.question_hit_rows.get(&y).copied()
@@ -3075,13 +3352,15 @@ impl TuiApp {
                 sidebar_lines[1] = fixed_style(CYAN, " + New session", sidebar_w);
                 new_session_hit_row = Some(3);
             }
-            let sessions_top = 2usize.min(body_h);
+            let sessions_top = 3usize.min(body_h);
             let sessions_avail = body_h.saturating_sub(sessions_top);
             let session_count = self.sidebar_sessions.len();
             let shown_sessions = if session_count == 0 {
                 usize::from(sessions_avail > 0)
             } else {
-                session_count.min(sessions_avail)
+                sessions_avail
+                    .div_ceil(SIDEBAR_SESSION_ITEM_HEIGHT)
+                    .min(session_count)
             };
             let max_session_scroll = session_count.saturating_sub(shown_sessions);
             if self.session_scroll > max_session_scroll {
@@ -3093,7 +3372,7 @@ impl TuiApp {
                 }
             } else {
                 for slot in 0..shown_sessions {
-                    let line_idx = sessions_top + slot;
+                    let line_idx = sessions_top + slot * SIDEBAR_SESSION_ITEM_HEIGHT;
                     if line_idx >= body_h {
                         break;
                     }
@@ -3101,23 +3380,10 @@ impl TuiApp {
                     else {
                         break;
                     };
-                    let is_current = (!self.current_session_id.is_empty()
-                        && session.id == self.current_session_id)
-                        || (!self.current_session_file.is_empty()
-                            && session.path.to_string_lossy() == self.current_session_file);
-                    let raw_title = session
-                        .name
-                        .clone()
-                        .filter(|name| !name.trim().is_empty())
-                        .unwrap_or_else(|| session.first_message.chars().take(40).collect());
-                    let title = if raw_title.trim().is_empty() {
-                        session.id.chars().take(8).collect()
-                    } else {
-                        raw_title
-                    };
-                    let marker = if is_current { "●" } else { "○" };
-                    let text = format!(" {marker} {title}");
-                    let style = if is_current { REVERSE } else { "" };
+                    let is_current = self.is_current_session(session);
+                    let unread = self.unread_sessions.contains(&session_choice_key(session));
+                    let (text, style) =
+                        sidebar_session_text(session, sidebar_w, is_current, unread);
                     sidebar_lines[line_idx] = fixed_style(style, &text, sidebar_w);
                     session_hit_rows.insert(line_idx + 2, session.path.clone());
                 }
@@ -5133,8 +5399,8 @@ struct FoldBlockInfo {
     block_id: usize,
     summary_start: usize,
     summary_len: usize,
-    /// Exclusive end of this phase in rendered transcript lines.
-    block_end: usize,
+    /// Exclusive end of the fold summary + expanded details (not later phase text).
+    content_end: usize,
     expanded: bool,
 }
 
@@ -5163,7 +5429,7 @@ fn layout_viewport(
             block.expanded
                 && block.summary_len > 0
                 && block.summary_start + block.summary_len <= start
-                && start < block.block_end
+                && start < block.content_end
         })
     };
     if let Some(block) = find_sticky(initial_start) {
@@ -5290,13 +5556,7 @@ fn phase_activity_status(phase: &Phase, entries: &[Entry]) -> Option<(&'static s
     Some(("●", "Generating response…"))
 }
 
-fn render_phase_texts(
-    phase: &Phase,
-    entries: &[Entry],
-    width: usize,
-    details_visible: bool,
-    out: &mut Vec<RenderedLine>,
-) {
+fn render_phase_texts(phase: &Phase, entries: &[Entry], width: usize, out: &mut Vec<RenderedLine>) {
     let mut first_text = true;
     for text in &phase.texts {
         let prefix = if first_text { "● " } else { "  " };
@@ -5326,22 +5586,11 @@ fn render_phase_texts(
             }
         }
     } else if let Some((icon, label)) = phase_activity_status(phase, entries) {
-        let live_thinking = phase.items.iter().any(|item| {
-            matches!(
-                item,
-                PhaseItem::Thinking {
-                    streaming: true,
-                    ..
-                }
-            )
-        });
-        if !(details_visible && live_thinking && icon == "◌") {
-            ensure_blank(out);
-            out.push(RenderedLine::plain(
-                format!("{}{label}", content_marker(icon)),
-                YELLOW,
-            ));
-        }
+        ensure_blank(out);
+        out.push(RenderedLine::plain(
+            format!("{}{label}", content_marker(icon)),
+            YELLOW,
+        ));
     } else if phase.stop_reason == Some(StopReason::Length) {
         ensure_blank(out);
         out.push(RenderedLine::plain(
@@ -5755,7 +6004,7 @@ fn flush_phase(
     }
     let start_len = out.lines.len();
     let mut active_fold_idx = None;
-    let expanded = if emit_fold {
+    if emit_fold {
         let block_id = *block_counter;
         *block_counter += 1;
         let expanded = overrides.get(&block_id).copied().unwrap_or(global_expanded);
@@ -5774,7 +6023,7 @@ fn flush_phase(
                 block_id,
                 summary_start,
                 summary_len,
-                block_end: out.lines.len(),
+                content_end: out.lines.len(),
                 expanded,
             });
             active_fold_idx = Some(out.fold_blocks.len() - 1);
@@ -5791,17 +6040,14 @@ fn flush_phase(
                 &mut out.lines,
             );
         }
-        ensure_blank(&mut out.lines);
-        expanded
-    } else {
-        false
-    };
-    render_phase_texts(&phase, entries, width, expanded, &mut out.lines);
-    if out.lines.len() > start_len {
+        if let Some(idx) = active_fold_idx {
+            out.fold_blocks[idx].content_end = out.lines.len();
+        }
         ensure_blank(&mut out.lines);
     }
-    if let Some(idx) = active_fold_idx {
-        out.fold_blocks[idx].block_end = out.lines.len();
+    render_phase_texts(&phase, entries, width, &mut out.lines);
+    if out.lines.len() > start_len {
+        ensure_blank(&mut out.lines);
     }
 }
 
@@ -6257,6 +6503,7 @@ pub async fn run_tui(backend: SessionBackend, plan: PromptPlan) -> i32 {
         });
     }
     let mut next_render = std::time::Instant::now();
+    let mut next_sidebar_live = std::time::Instant::now() + std::time::Duration::from_millis(800);
     let frame_interval = std::time::Duration::from_millis(8);
     loop {
         if app.should_quit {
@@ -6309,6 +6556,11 @@ pub async fn run_tui(backend: SessionBackend, plan: PromptPlan) -> i32 {
         if session_changed {
             discard_queued_session_events(&mut rx, &mut app);
             app.context_dirty = false;
+        }
+        let now = std::time::Instant::now();
+        if now >= next_sidebar_live {
+            next_sidebar_live = now + std::time::Duration::from_millis(800);
+            app.refresh_sidebar_live().await;
         }
         if app.sidebar_dirty {
             app.refresh_sidebar().await;
@@ -7414,7 +7666,9 @@ mod tests {
                 duration_ms: Some(2),
             },
             Entry::Assistant {
-                blocks: vec![ContentBlock::text("all done")],
+                blocks: vec![ContentBlock::text(
+                    "all done\nsecond line\nthird line\nfourth line\nfifth line",
+                )],
                 stop_reason: StopReason::Stop,
                 error_message: None,
                 streaming: false,
@@ -7445,6 +7699,39 @@ mod tests {
         );
         assert_eq!(top_start, 0);
         assert!(top_sticky.is_none());
+        // Once the fold details bottom has scrolled above the viewport, the title
+        // unpins even though later phase text is still on screen.
+        let content_end = built.fold_blocks[0].content_end;
+        let tail = built.lines.len().saturating_sub(content_end);
+        assert!(
+            tail >= 4,
+            "expected phase text after fold details, tail={tail}"
+        );
+        let short_h = 4usize;
+        let scroll_at_content_end = built.lines.len() - (content_end + short_h);
+        let (at_end_start, _, sticky_at_end) = layout_viewport(
+            built.lines.len(),
+            &built.fold_blocks,
+            short_h,
+            scroll_at_content_end,
+        );
+        assert_eq!(at_end_start, content_end);
+        assert!(
+            sticky_at_end.is_none(),
+            "fold title must unpin once its content bottom is above the viewport"
+        );
+        let scroll_before_end = built.lines.len() - (content_end - 1 + short_h);
+        let (before_end_start, _, sticky_before_end) = layout_viewport(
+            built.lines.len(),
+            &built.fold_blocks,
+            short_h,
+            scroll_before_end,
+        );
+        let _ = before_end_start;
+        assert!(
+            sticky_before_end.is_some(),
+            "fold title should remain pinned while the last content line is visible"
+        );
         // Collapsed folds never pin.
         let collapsed = build_transcript(&entries, 80, false, &HashMap::new(), false);
         let (_, _, collapsed_sticky) = layout_viewport(
@@ -8800,9 +9087,13 @@ mod tests {
             .join("\n");
         assert!(live_text.contains("  ▸ ◌ Thinking…"), "{live_text}");
         assert!(!live_text.contains("streamed thought"), "{live_text}");
-        // Phase-level duplicate thinking status is suppressed while the live
-        // thinking summary row is visible.
-        assert_eq!(live_text.matches("Thinking…").count(), 1, "{live_text}");
+        // The phase activity footer remains visible even while the expanded
+        // live thinking child row also shows Thinking….
+        assert_eq!(live_text.matches("Thinking…").count(), 2, "{live_text}");
+        assert!(
+            live_text.contains(&format!("{}Thinking…", content_marker("◌"))),
+            "{live_text}"
+        );
         let live_key = *live
             .thinking_fold_lines
             .values()
@@ -8832,6 +9123,11 @@ mod tests {
         assert!(
             live_expanded_text.contains(&format!("{OUTPUT_PREFIX}streamed thought")),
             "{live_expanded_text}"
+        );
+        assert_eq!(
+            live_expanded_text.matches("Thinking…").count(),
+            2,
+            "expanded thinking child and phase activity footer should both show: {live_expanded_text}"
         );
         let body_line = live_expanded
             .lines
@@ -9085,6 +9381,197 @@ mod tests {
             collapsed_text
                 .contains("    ▸ ✓ bash({\"command\":\"echo hi\"}) [done (82ms)] · 1 line output"),
             "{collapsed_text}"
+        );
+    }
+
+    #[test]
+    fn sidebar_sessions_show_streaming_and_unread_markers_within_width() {
+        let session = SessionChoice {
+            path: PathBuf::from("/tmp/sessions/session.jsonl"),
+            id: "abcdef123456".into(),
+            cwd: "/tmp".into(),
+            name: Some("A very long session title".into()),
+            message_count: 3,
+            first_message: "hello".into(),
+            streaming: true,
+        };
+        let (streaming_unread, _) = sidebar_session_text(&session, 28, false, true);
+        assert!(display_width(&streaming_unread) <= 28, "{streaming_unread}");
+        assert!(streaming_unread.starts_with(" ○ "), "{streaming_unread}");
+        assert!(
+            streaming_unread.contains("[streaming]"),
+            "{streaming_unread}"
+        );
+        assert!(streaming_unread.ends_with(" •"), "{streaming_unread}");
+
+        let current = SessionChoice {
+            streaming: false,
+            ..session.clone()
+        };
+        let (current_text, _) = sidebar_session_text(&current, 28, true, false);
+        assert!(current_text.starts_with(" ● "), "{current_text}");
+        assert!(!current_text.contains("[streaming]"), "{current_text}");
+        assert!(!current_text.contains('•'), "{current_text}");
+
+        let parsed: SessionChoice = serde_json::from_value(json!({
+            "path": "/tmp/sessions/s.jsonl",
+            "id": "s1",
+            "isStreaming": true
+        }))
+        .unwrap();
+        assert!(parsed.streaming);
+        assert_eq!(SIDEBAR_SESSION_ITEM_HEIGHT, 2);
+    }
+
+    #[test]
+    fn unread_marks_other_sessions_on_new_messages_and_stream_finish() {
+        let make = |id: &str, message_count: usize, streaming: bool| SessionChoice {
+            path: PathBuf::from(format!("/tmp/sessions/{id}.jsonl")),
+            id: id.into(),
+            cwd: "/tmp".into(),
+            name: None,
+            message_count,
+            first_message: "hello".into(),
+            streaming,
+        };
+        let mut unread = HashSet::new();
+        let mut seen_counts = HashMap::new();
+        let mut seen_streaming = HashMap::new();
+        let initial = vec![make("a", 1, false), make("b", 2, false)];
+        assert!(!observe_session_unread(
+            &initial,
+            "a",
+            "",
+            &mut unread,
+            &mut seen_counts,
+            &mut seen_streaming
+        ));
+        assert!(
+            unread.is_empty(),
+            "initial load must not mark sessions unread"
+        );
+
+        let b_new_message = vec![make("a", 1, false), make("b", 3, false)];
+        assert!(observe_session_unread(
+            &b_new_message,
+            "a",
+            "",
+            &mut unread,
+            &mut seen_counts,
+            &mut seen_streaming
+        ));
+        assert!(unread.contains("id:b"), "unread={unread:?}");
+
+        // Viewing the session clears its unread mark.
+        assert!(observe_session_unread(
+            &b_new_message,
+            "b",
+            "",
+            &mut unread,
+            &mut seen_counts,
+            &mut seen_streaming
+        ));
+        assert!(!unread.contains("id:b"), "unread={unread:?}");
+
+        // A session that finishes streaming while another session is active
+        // becomes unread even if its persisted count is unchanged.
+        let b_streaming = vec![make("a", 1, false), make("b", 3, true)];
+        assert!(!observe_session_unread(
+            &b_streaming,
+            "a",
+            "",
+            &mut unread,
+            &mut seen_counts,
+            &mut seen_streaming
+        ));
+        assert!(!unread.contains("id:b"));
+        let b_finished = vec![make("a", 1, false), make("b", 3, false)];
+        assert!(observe_session_unread(
+            &b_finished,
+            "a",
+            "",
+            &mut unread,
+            &mut seen_counts,
+            &mut seen_streaming
+        ));
+        assert!(unread.contains("id:b"), "unread={unread:?}");
+    }
+
+    #[test]
+    fn ctrl_o_toggle_only_affects_visible_fold_overrides() {
+        let visible_blocks: HashSet<usize> = [0usize, 1].into_iter().collect();
+        let visible_tools: HashSet<usize> = [10usize].into_iter().collect();
+        let visible_thinking: HashSet<usize> = [20usize].into_iter().collect();
+        let mut fold_overrides = HashMap::from([(2usize, true)]);
+        let mut tool_overrides = HashMap::from([(11usize, true)]);
+        let mut thinking_overrides = HashMap::from([(21usize, true)]);
+
+        let target = toggle_visible_fold_overrides(
+            &visible_blocks,
+            &visible_tools,
+            &visible_thinking,
+            false,
+            &mut fold_overrides,
+            &mut tool_overrides,
+            &mut thinking_overrides,
+        );
+        assert_eq!(target, Some(true));
+        assert_eq!(fold_overrides.get(&0), Some(&true));
+        assert_eq!(fold_overrides.get(&1), Some(&true));
+        assert_eq!(tool_overrides.get(&10), Some(&true));
+        assert_eq!(thinking_overrides.get(&20), Some(&true));
+        // Off-screen overrides stay untouched.
+        assert_eq!(fold_overrides.get(&2), Some(&true));
+        assert_eq!(tool_overrides.get(&11), Some(&true));
+        assert_eq!(thinking_overrides.get(&21), Some(&true));
+        assert!(!fold_overrides.contains_key(&3));
+        assert!(!tool_overrides.contains_key(&12));
+
+        let target = toggle_visible_fold_overrides(
+            &visible_blocks,
+            &visible_tools,
+            &visible_thinking,
+            false,
+            &mut fold_overrides,
+            &mut tool_overrides,
+            &mut thinking_overrides,
+        );
+        assert_eq!(target, Some(false));
+        assert_eq!(fold_overrides.get(&0), Some(&false));
+        assert_eq!(fold_overrides.get(&1), Some(&false));
+        assert_eq!(tool_overrides.get(&10), Some(&false));
+        assert_eq!(thinking_overrides.get(&20), Some(&false));
+        assert_eq!(fold_overrides.get(&2), Some(&true));
+        assert_eq!(tool_overrides.get(&11), Some(&true));
+        assert_eq!(thinking_overrides.get(&21), Some(&true));
+
+        // Mixed visible state expands the remaining collapsed visible blocks.
+        fold_overrides.insert(0, true);
+        fold_overrides.insert(1, false);
+        let target = toggle_visible_fold_overrides(
+            &visible_blocks,
+            &HashSet::new(),
+            &HashSet::new(),
+            false,
+            &mut fold_overrides,
+            &mut tool_overrides,
+            &mut thinking_overrides,
+        );
+        assert_eq!(target, Some(true));
+        assert_eq!(fold_overrides.get(&1), Some(&true));
+
+        let empty = HashSet::new();
+        assert_eq!(
+            toggle_visible_fold_overrides(
+                &empty,
+                &empty,
+                &empty,
+                false,
+                &mut fold_overrides,
+                &mut tool_overrides,
+                &mut thinking_overrides
+            ),
+            None
         );
     }
 }

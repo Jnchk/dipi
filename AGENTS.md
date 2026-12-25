@@ -108,6 +108,15 @@ changes in this repository unless the user explicitly overrides them.
   display-width-aware colors, copy normalized selected text via OSC 52 on mouse
   release, and show a temporary top-right popup `已复制所选内容` for 3 seconds. Plain
   click without drag keeps existing fold/sidebar click behavior.
+- **Session sidebar list**: the left sidebar lists sessions with one blank row between
+  items (two-row item slots) and a blank separator after `+ New session` to reduce
+  misclicks. Each row shows `●` for the current session / `○` otherwise, appends
+  `[streaming]` while that live session is streaming, and appends `•` for an unread
+  session. Unread is client-local per TUI: initial load is read; a non-current session
+  becomes unread when its message count increases or it finishes streaming, and is
+  cleared when viewed/switched to. Poll `list_live_sessions` periodically so background
+  session streaming state updates without restarting; `list_sessions` includes the
+  `streaming` field and `/sessions` prints `[streaming]`/`[unread]` tags too.
 - **Focus/terminal cleanup**: restore raw mode, cursor visibility, mouse tracking,
   bracketed paste, and leave alternate screen on exit (RAII guard); cancel active work
   cleanly on exit.
@@ -139,14 +148,18 @@ changes in this repository unless the user explicitly overrides them.
   calls and then all results; preserve a fallback for results without matching ids.
 - **Fold blocks can be expanded/collapsed at any time**:
   - Left-clicking a summary row toggles that individual block;
-  - `Ctrl+O` expands/collapses all blocks;
+  - `Ctrl+O` expands/collapses only fold blocks currently visible on screen (outer
+    phase folds plus visible child thinking/command/MCP folds); off-screen blocks and
+    their overrides stay untouched;
   - Expanded details show thinking, tool call arguments/statuses, outputs/errors;
   - Summary arrows clearly indicate state (`▸` collapsed / `▾` expanded).
-- **Long expanded blocks keep their summary reachable**: when scrolling/expanding pushes
-  an expanded block's summary above the viewport while still inside that phase, pin the
-  summary at the top of the transcript area with one blank padding row above it; the
-  pinned summary remains clickable to collapse. Do not duplicate it when the original
-  summary row is already visible.
+- **Long expanded blocks keep their summary reachable only while content is visible**:
+  when scrolling/expanding pushes an expanded block's summary above the viewport while
+  the fold's summary/details content still intersects the viewport, pin the summary at
+  the top of the transcript area with one blank padding row above it; the pinned summary
+  remains clickable to collapse. Once the fold content bottom has scrolled above the
+  viewport (so later assistant text/next fold content is arriving), stop pinning the old
+  summary. Do not duplicate it when the original summary row is already visible.
 - **Thinking blocks fold individually**: inside an expanded phase fold, each thinking
   block defaults to a one-line child fold row one step deeper than the outer phase fold:
   `    ▸ ◌ Thinking…` while streaming and `    ▸ ◌ Thinking` when complete (outer phase
@@ -154,9 +167,11 @@ changes in this repository unless the user explicitly overrides them.
   label at column 8). Clicking the row toggles that individual thinking block; stable
   per-block keys preserve state when `Thinking…` transitions to `Thinking`. Expanded
   thinking body lines are plain 10-space-indented text with **no vertical bar**
-  (`          content...`). While the phase fold is collapsed or the live row is not
-  visible, keep phase-level `◌ Thinking…`; suppress the duplicate when the live row is
-  visible. `Ctrl+O`/phase toggle does not auto-expand thinking.
+  (`          content...`). Always keep the phase activity footer/status (`◌ Thinking…`)
+  visible while thinking is streaming, including when the expanded thinking child fold
+  row also shows `Thinking…`; do not suppress it. Expanding an outer phase fold by
+  click does not auto-expand its thinking children; `Ctrl+O` toggles only visible fold
+  blocks (including visible thinking child rows) as described above.
 - **Process/tool indentation and expanded command/MCP blocks**: outer phase summary has
   fold arrow at column 2, `✎` category icon at column 4 and summary text from column 6.
   Child thinking/command/MCP fold rows are `    ▸ ✓ bash(...)` / `    ▸ ↳ bash(...)

@@ -995,9 +995,15 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
                 .as_ref()
                 .and_then(|f| Path::new(f).parent().map(|p| p.to_path_buf()))
                 .unwrap_or_else(|| session.paths.agent_dir.join("sessions"));
+            let current_id = session.session_id().await;
+            let current_streaming = session.is_streaming();
             let sessions: Vec<Value> = dipi_core::session::list_sessions_in_dir(&dir)
                 .into_iter()
                 .map(|info| {
+                    let is_current = info.id == current_id
+                        || file
+                            .as_deref()
+                            .is_some_and(|f| Path::new(f) == info.path.as_path());
                     json!({
                         "path": info.path.to_string_lossy(),
                         "id": info.id,
@@ -1005,12 +1011,36 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
                         "name": info.name,
                         "messageCount": info.message_count,
                         "firstMessage": info.first_message,
+                        "streaming": is_current && current_streaming,
                     })
                 })
                 .collect();
             Ok(response_success(
                 id,
                 "list_sessions",
+                Some(json!({"sessions": sessions})),
+            ))
+        }
+        "list_live_sessions" => {
+            let state = session.get_state().await;
+            let mut sessions = Vec::new();
+            if state
+                .get("sessionFile")
+                .and_then(|v| v.as_str())
+                .is_some_and(|f| !f.is_empty())
+            {
+                sessions.push(json!({
+                    "sessionId": state.get("sessionId"),
+                    "sessionName": state.get("sessionName"),
+                    "sessionFile": state.get("sessionFile"),
+                    "cwd": state.get("cwd"),
+                    "isStreaming": state.get("isStreaming"),
+                    "messageCount": state.get("messageCount"),
+                }));
+            }
+            Ok(response_success(
+                id,
+                "list_live_sessions",
                 Some(json!({"sessions": sessions})),
             ))
         }

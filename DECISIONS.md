@@ -166,3 +166,24 @@
   `main_w`; a `│` border is rendered after the main column on every body row (the
   first column of the capped right region), and remaining right-side body columns stay
   blank for future content. Header/footer remain full-width status bars.
+
+- Session list live/unread state: `list_sessions` now carries a `streaming` boolean
+  (embedded modes mark the current session; serve merges `SessionHub::list_live` and
+  appends live sessions missing from disk). The TUI polls lightweight
+  `list_live_sessions` every 800ms to update streaming/message counts without repeatedly
+  parsing all JSONL files; unread is tracked client-side per TUI using seen message
+  counts + streaming transitions so multiple clients keep independent unread state.
+  Sidebar items use two-row slots to increase click spacing; unread uses a trailing `•`
+  while streaming uses an explicit `[streaming]` suffix.
+
+- Visible-only `Ctrl+O`: instead of flipping a global `details_expanded` default that
+  changes off-screen folds, the key collects fold keys from the latest render's visible
+  hit maps (`fold_hit_rows`, `tool_fold_hit_rows`, `thinking_fold_hit_rows`) and writes
+  per-block overrides only for those keys. Target direction is expand unless all visible
+  folds are already expanded; off-screen blocks and future blocks retain their state.
+
+- Sticky fold title lifetime: `FoldBlockInfo` now stores `content_end` immediately after
+  the fold summary + expanded details (before trailing blank/assistant phase text).
+  Pinning requires viewport top `< content_end`, so once the fold details bottom leaves
+  the viewport the old title unpins even while later assistant text or the next fold is
+  visible.

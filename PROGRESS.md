@@ -569,3 +569,25 @@ Manual/PTY smoke tests performed:
   and plain 10-space output; clicking header/call/result toggles collapse. Added unit
   test covering generating folded-by-default, stable key across generating→running→done,
   expanded headers and collapsed preview; PTY layout/copy smoke re-run.
+
+- TUI session sidebar improvements: sessions now use two-row item slots with a blank
+  row between items and a blank separator after `+ New session`; each row shows
+  `●`/`○` current marker, appends `[streaming]` from live session state, and appends a
+  `•` unread marker. TUI polls `list_live_sessions` every 800ms; `list_sessions`
+  (embedded modes and serve) reports `streaming`, merging live hub state and appending
+  live sessions missing from disk; `/sessions` prints `[streaming]`/`[unread]` tags.
+  Unread is per-TUI: initial load is read, non-current sessions become unread on message
+  count growth or streaming completion, and switching clears unread. Unit tests cover
+  row formatting/width/aliases, unread transitions, and server integration verifies
+  `list_sessions` streaming true→false around a slow mock stream.
+- Restored the phase activity footer `◌ Thinking…` while an expanded live thinking
+  child row also shows `Thinking…` (removed the duplicate suppression). Added/updated
+  unit tests asserting both indicators are present.
+- `Ctrl+O` now toggles only currently visible fold blocks (outer + visible child
+  thinking/command/MCP folds) via per-block overrides, leaving off-screen folds and
+  their state untouched. Extracted `toggle_visible_fold_overrides` and added unit test
+  covering visible scoping, mixed states, and untouched off-screen overrides.
+- Expanded fold sticky-title logic now pins only while the fold's summary/details
+  content still intersects the viewport (`content_end` excludes later phase assistant
+  text); once the content bottom scrolls above the viewport the old title unpins.
+  Updated unit test verifies pin before the end and no pin at `content_end`.

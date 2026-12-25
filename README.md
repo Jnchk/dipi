@@ -228,6 +228,13 @@ TUI crate was available in the offline crate cache). It provides:
   (sidebar 8–60 cols, right reserve ≥1, input height 1..rows-4 rows). Hovering a
   draggable line shows the horizontal (`↔`) / vertical (`↕`) resize glyph on that row
   and a header hint.
+- Session sidebar list: each session occupies a two-row slot (one blank row between
+  sessions, plus a blank separator after `+ New session`) to avoid misclicks. Rows show
+  `●` for the current session / `○` otherwise, append `[streaming]` while that live
+  session is streaming, and append a `•` unread marker. Initial load is read; a
+  non-current session becomes unread when its message count increases or it finishes
+  streaming, and is cleared when viewed. Live streaming state is refreshed periodically
+  from `list_live_sessions`; `/sessions` prints matching `[streaming]`/`[unread]` tags.
 - Input editor auto-wraps by display width (CJK-aware) and grows vertically with
   wrapped rows (capped at 8 auto rows; manual separator drag overrides the height).
   Transcript user prompts render as a full-width light-orange (`256-color 215`)
@@ -241,7 +248,8 @@ TUI crate was available in the offline crate cache). It provides:
   `⌘ Executing command…` / `◎ Executing MCP request…` / `✎ Editing file…` /
   `⚙ Executing tool…` (a tool is actually running). Activity for the latest
   assistant message/block takes priority over earlier completed tool calls in the
-  same multi-turn phase.
+  same multi-turn phase. The `◌ Thinking…` activity footer remains visible while
+  expanded even when the live thinking child fold also shows `Thinking…`.
 - Switching between sessions preserves live background runs; switching back to a
   session that is still streaming restores its live phase summary, activity status
   (`Calling command…` / `Executing command…` / `Waiting for model…`), active tool
@@ -287,8 +295,12 @@ TUI crate was available in the offline crate cache). It provides:
 - Historical parallel tool calls are paired with their `ToolResult` by `tool_call_id`,
   showing call1 → result1 → call2 → result2 instead of all calls then all results
 - Expanded summaries stay pinned at the top of the transcript with blank padding while
-  their phase is scrolled above the viewport, and remain clickable to collapse
-- Individual folds toggle by clicking summary rows (SGR mouse); `Ctrl+O` toggles all;
+  the fold's summary/details content is still visible above the viewport, and remain
+  clickable to collapse; once the fold content bottom has scrolled above the viewport
+  (later assistant text or the next fold is arriving), the old title stops pinning
+- Individual folds toggle by clicking summary rows (SGR mouse); `Ctrl+O` toggles only
+  the fold blocks currently visible on screen (outer phase folds plus visible child
+  thinking/command/MCP folds), leaving off-screen folds unchanged;
   left-button drag selects screen text without crossing the sidebar separator (`│`),
   copies it with OSC 52 on release, and shows a 3-second top-right `已复制所选内容`
   popup; `Up`/`Down` move between multiline editor rows first and only trigger input

@@ -189,3 +189,13 @@
 - 流式生成中的 bash/MCP 调用默认折叠为 `    ▸ ⌘ bash({args}) [generating]`，不再自动展开；与后续 running/done 块共享稳定 fold key，展开状态可跨状态保持。
 - 展开命令折叠块后保留紧凑头部：`    ▾ ✓ bash [done (82ms)]` / `    ▾ ⌘ bash [running]` / `    ▾ ⌘ bash [generating]`，下面再显示 `⌘` 调用、`↳` 结果标题和输出；点击头部可折叠。
 - 单元测试与 PTY 布局/复制 smoke 通过；release 已部署。
+
+---
+
+## 追加优化（会话列表、Ctrl+O 与折叠标题）
+
+- 展开整体折叠块时，即使子思考块显示 `Thinking…`，底部活动状态 `◌ Thinking…` 也保留显示。
+- 左侧 session 列表增加间距（每项占两行，项目之间及 `+ New session` 后留空行）；显示 streaming 会话 `[streaming]` 与未读标记 `•`，初始加载不标未读，非当前会话有新消息或 streaming 结束时标未读，切换查看后清除；`/sessions` 同步显示 `[streaming]`/`[unread]`。
+- `Ctrl+O` 只展开/折叠当前屏幕中可见的折叠块（整体块及可见的子思考/命令/MCP 块），不再影响屏幕外折叠块。
+- 展开块标题只在折叠内容仍与屏幕相交时置顶锁定；内容底部向上移出屏幕后（后续文本/下一个折叠块到来）取消锁定。
+- 单元测试、serve 集成测试、workspace 全量测试与 PTY smoke 验证通过；release 已部署。
