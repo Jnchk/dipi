@@ -15,7 +15,7 @@
 - Tool selection follows Pi's `defaultTools` `+name`/`-name` semantics; MCP tools remain declared unless `--tools` contains `mcp__` entries or excludes them, and `--no-tools` disables all.
 - OpenCode routing headers follow Pi source (`identity.ts`, `opencode-headers.ts`, `model-runtime.ts`): requests targeting provider `opencode`/`opencode-go` or any endpoint on host `opencode.ai` (including custom models.json providers) send `x-opencode-session: <sessionId>` and `x-opencode-client: pi`; identity User-Agent and OpenRouter/NVIDIA attribution headers are also emitted. Provider/model/session-affinity headers are generated in `dipi-ai::api::request_headers`, with configured/caller headers overriding them case-insensitively.
 - Thinking-level clamping matches Pi (`getSupportedThinkingLevels`/`clampThinkingLevel`): hidden levels (`thinkingLevelMap` null) are skipped and unsupported levels move to the nearest higher supported level, then lower, rather than falling back to the highest level.
-- Skills and MCP results follow Pi's XML prompt formatting and 20KB middle-truncation + temp file pattern. The current machine's symlinked `~/.pi/agent/skills` entries are discovered (read-only test).
+- Skills and MCP results follow Pi's XML prompt formatting and 20KB middle-truncation + temp file pattern. The current machine's symlinked `~/.dipi/skills` entries are discovered (read-only test).
 - Process split: `dipi serve` is the long-lived daemon owning AgentSession/SessionManager/MCP/config per live session; `dipi` TUI is a thin client shell only (connects to the existing Unix-domain socket; never auto-spawns a server or falls back to embedded mode) and exits with a clear error when the daemon is unavailable. `-p`, `--mode json`, `--mode rpc` remain embedded for compatibility/scripts. Local daemon deployment is a `systemd --user` unit (`packaging/dipi-serve.service`) running `dipi serve --socket %t/dipi/serve.sock` with UDS only and no `--http`/TCP listener.
 - Serve protocol/transport: newline-delimited JSON over UDS locally; same request/response/session-event frames over WebSocket when `--http <addr>` is explicitly enabled. `SessionEvent` derives serde for typed event transport; TUI helper commands extend the existing RPC command set. Transport is kept separate from session semantics so future WS native clients/adapters reuse it. UDS dir/socket are user-private (0700/0600); manual HTTP requires token auth (`--token`, env, or persisted `0600` token file), supports `/`, `/health`, `/ws` with token validation (query or `Authorization: Bearer`); remote TLS is delegated to SSH tunnels or reverse proxies. Origin allowlist/CSRF hardening and built-in TLS remain future work.
 - Serve sessions: hub keeps one live `Arc<AgentSession>` per session id/file and broadcasts events to all subscribed clients; session JSONL writing remains serialized inside the daemon. TUI exit detaches from remote shared sessions (does not auto-abort) while explicit Esc/Ctrl+C aborts; embedded mode still aborts on exit. Web UI is vanilla embedded HTML/JS talking typed events over WebSocket, usable from Windows browsers without Windows serve/TUI. Native Windows TUI/serve is explicitly deferred (Unix termios/UDS first).
@@ -350,3 +350,10 @@
   Linux production binaries are built for `x86_64-unknown-linux-musl` with release
   `lto = "thin"`, `codegen-units = 1`, and symbol stripping, yielding a fully static
   `static-pie` binary that does not depend on system OpenSSL/libc.
+
+- Default agent data moves to `~/.dipi` (not `~/.pi/agent`) so dipi is independent
+  from Pi's own config; `PI_CODING_AGENT_DIR`/`--agent-dir` remain overrides.
+  Long-lived API keys should not be written as plaintext in `auth.json`/
+  `models.json`; provider `apiKey` already supports `!command` and `$VAR`, so config
+  can call `systemd-creds decrypt --user` on an encrypted credential file while the
+  ciphertext stays in `~/.dipi` mode 0600.

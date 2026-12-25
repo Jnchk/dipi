@@ -13,7 +13,11 @@ changes in this repository unless the user explicitly overrides them.
   explicitly requested.
 - Reference Pi source at `/home/jinchk/jinchk/pi-work/pi` is read-only. Never modify it.
 - Never modify or restart existing system services (`pi-web` port 10240, `mcp-gateway`
-  port 8930, nginx/systemd) or the real `~/.pi/agent/` configuration/session files.
+  port 8930, nginx/systemd) or the real legacy `~/.pi/agent/` configuration/session
+  files. `dipi`'s own agent directory defaults to `~/.dipi` (`PI_CODING_AGENT_DIR` /
+  `--agent-dir` override); do not store API keys as plaintext in config files —
+  reference environment variables or `!command` helpers (e.g. `systemd-creds --user`
+  encrypted credentials).
 - All tests must use temporary directories/HOME/ports (20000+ preferred) and mock
   providers/MCP servers; never call paid or real model APIs.
 - Do not add `todo!()` / `unimplemented!()` or placeholder implementations on core paths.

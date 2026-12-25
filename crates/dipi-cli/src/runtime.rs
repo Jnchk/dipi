@@ -129,7 +129,7 @@ pub async fn setup(args: &CliArgs, cwd: PathBuf) -> Result<SetupOutput, String> 
     } else if let Some(env) = std::env::var_os("PI_CODING_AGENT_DIR") {
         normalize_path(Path::new(&env), &cwd)
     } else {
-        dipi_core::config::home_dir().join(".pi").join("agent")
+        dipi_core::config::default_agent_dir()
     };
     let include_project = !args.no_approve;
     let (settings, settings_diags): (Settings, Vec<String>) =

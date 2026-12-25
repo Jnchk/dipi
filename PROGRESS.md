@@ -162,7 +162,7 @@ Test suites:
 - `dipi-core`: 4 tests (Pi fixtures, session roundtrip/context edits/compaction,
   context/skills).
 - `dipi-tools`: 4 tests; `dipi-mcp`: 4 integration tests (mock stdio + Streamable HTTP);
-  `dipi-skills`: 4 tests (includes read-only load of machine `~/.pi/agent/skills`).
+  `dipi-skills`: 4 tests (includes read-only load of machine `~/.dipi/skills`).
 
 Manual/PTY smoke tests performed:
 - TUI startup, `/help`, Ctrl+Q, terminal restoration.
@@ -343,7 +343,7 @@ Manual/PTY smoke tests performed:
   pressing on a divider). Widths clamp to sidebar 8–60 cols and right reserve 1–32
   cols (including its border) while keeping the main pane usable; the layout is saved
   atomically to `<agent_dir>/tui-layout.json` (`PI_CODING_AGENT_DIR` or
-  `~/.pi/agent`) on mouse release and loaded on the next launch. Transcript wrapping,
+  `~/.dipi`) on mouse release and loaded on the next launch. Transcript wrapping,
   editor width, autocomplete overlay, divider hit-testing, wheel pane routing, and
   mouse selection bounds all use the resized layout. Unit tests cover default layout,
   divider hit-testing, clamping, selection bounds, and prefs save/load roundtrip.
@@ -776,3 +776,11 @@ Manual/PTY smoke tests performed:
   row; an in-flight file tool call with no other stats still shows the 0-file
   placeholder until its result arrives. Updated affected streaming/restored summaries
   and added a multi-phase write+thinking regression test; docs synced.
+
+- Default agent directory and encrypted model keys: changed dipi's default agent
+  dir from `~/.pi/agent` to `~/.dipi` in `config::default_agent_dir()` and all
+  CLI/TUI/skills callers and docs. Configured machine `~/.dipi` with
+  `opencode-go/deepseek-v4.1-flash` only in `models.json`/`settings.json` and
+  `models.json` `apiKey` resolving `systemd-creds decrypt --user` from encrypted
+  `~/.dipi/opencode-go.cred` (no plaintext key on disk); removed legacy `~/.pi`
+  plaintext config created earlier. Docs synced.

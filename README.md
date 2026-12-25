@@ -76,7 +76,7 @@ Piped stdin is prepended to the first prompt. RPC mode rejects `@file` arguments
 
 ## Configuration
 
-The agent directory defaults to `~/.pi/agent` (`PI_CODING_AGENT_DIR` or
+The agent directory defaults to `~/.dipi` (`PI_CODING_AGENT_DIR` or
 `--agent-dir` overrides). Project configuration lives in `<cwd>/.pi/` and is
 loaded unless `--no-approve` is passed.
 
@@ -120,7 +120,22 @@ events and the `answer_question` RPC command.
 API keys resolve in order: `--api-key` > `auth.json` > `models.json` `apiKey` >
 provider environment variables (e.g. `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
 `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, etc.). Config values support `$VAR`,
-`${VAR}`, `$$`/`$!` escaping, and `!command` shell resolution.
+`${VAR}`, `$$`/`$!` escaping, and `!command` shell resolution. The `!command`
+form lets `models.json` reference a secret stored outside plaintext config, e.g. a
+`systemd-creds --user` encrypted credential:
+
+```json
+"apiKey": "!/usr/bin/systemd-creds decrypt --user \"$HOME/.dipi/opencode-go.cred\" -"
+```
+
+Create or rotate such a credential without writing plaintext to disk:
+
+```sh
+read -rsp 'API key: ' KEY; echo
+printf '%s' "$KEY" | systemd-creds encrypt --user - ~/.dipi/opencode-go.cred
+unset KEY
+chmod 600 ~/.dipi/opencode-go.cred
+```
 
 ### Supported provider APIs
 
@@ -495,7 +510,7 @@ persistence/events sit behind `EventBus`. Extension integration is reserved via
   `large-session.jsonl`), roundtrip/context edits, compaction persistence,
   context files/system prompt/skills injection.
 - `dipi-skills`: frontmatter validation, symlink discovery/collisions, prompt
-  templates, read-only load of the machine's `~/.pi/agent/skills` setup.
+  templates, read-only load of the machine's `~/.dipi/skills` setup.
 - `dipi-mcp`: mock stdio server + mock Streamable HTTP server covering
   initialize, tools/list, tools/call, non-ASCII/big results, headers/env,
   timeouts, SSE responses, JSON-RPC errors, crashes, server isolation.

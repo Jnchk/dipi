@@ -4511,7 +4511,7 @@ fn tui_agent_dir() -> PathBuf {
     std::env::var_os("PI_CODING_AGENT_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| dipi_core::config::home_dir().join(".pi").join("agent"))
+        .unwrap_or_else(dipi_core::config::default_agent_dir)
 }
 
 fn tui_layout_prefs_path() -> PathBuf {

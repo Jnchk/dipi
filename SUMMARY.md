@@ -17,7 +17,7 @@
 ## 1. 鼠标拖动左右竖线并持久化布局
 
 - 左右两条竖线（左侧 Sessions 侧栏分隔线、主内容右侧边框）均可用鼠标左键拖动改变宽度。
-- 拖动优先级高于文本选择；松手时原子写入 `<agent_dir>/tui-layout.json`（`--agent-dir` / `PI_CODING_AGENT_DIR` / `~/.pi/agent`），下次启动加载恢复。
+- 拖动优先级高于文本选择；松手时原子写入 `<agent_dir>/tui-layout.json`（`--agent-dir` / `PI_CODING_AGENT_DIR` / `~/.dipi`），下次启动加载恢复。
 - 约束：侧栏 8–60 列；右侧预留 1–32 列（含右边框）；主内容始终保留可用空间。窄终端会按实际宽度钳制。
 - 转录换行、编辑器宽度、autocomplete 覆盖层、滚轮区域判断、鼠标选区边界全部使用调整后的布局；选区仍被限制在侧栏或主内容之一且不跨越 `│`。
 - 验证：单元测试覆盖默认布局、两条分隔线命中、宽度钳制、选区边界、prefs 存取 roundtrip。
@@ -298,7 +298,7 @@
 
 ## 新增（TUI 本地未读状态文件）
 
-- 新增本地状态文件 `<agent_dir>/tui-state.json`（默认 `~/.pi/agent/tui-state.json`），作为 TUI 通用本地状态对象（后续可继续添加 TUI 本地字段），只由 TUI 维护，不改服务端或 session JSONL。
+- 新增本地状态文件 `<agent_dir>/tui-state.json`（默认 `~/.dipi/tui-state.json`），作为 TUI 通用本地状态对象（后续可继续添加 TUI 本地字段），只由 TUI 维护，不改服务端或 session JSONL。
 - 格式：`version: 1`，`sessions` 按 session key（`id:...` 或 `path:...`）保存 `seenMessages` 与 `unread`。
 - 行为：
   - 关闭 TUI 再打开时恢复未读 `•` 标记；
@@ -344,7 +344,6 @@
   - idle 时两者都按普通消息提交。
 - Footer 在 streaming 时提示 `Enter steer · Alt+Enter queue`；Pending 状态显示 `Pending: N steer · M queue`，清空后自动清除。
 - 单元测试、PTY 端到端验证（steer 先于 queue 被模型收到）与文档同步更新；release 已部署。
-
 ---
 
 ## 修复（当前 session 的 spinner 黄底黑点）
@@ -379,3 +378,11 @@
 - release profile 增加 `lto = "thin"`、`codegen-units = 1`、`strip = "symbols"`。
 - `cargo build --release --target x86_64-unknown-linux-musl` 产出 `target/x86_64-unknown-linux-musl/release/dipi`：约 9.9 MB、`static-pie linked`、stripped，`ldd` 显示 `statically linked`，运行 `--version` 正常。
 - 已部署到 `~/.me/bin/dipi`，并通过 `systemctl --user enable --now dipi-serve.service` 在默认 UDS `/run/user/1000/dipi/serve.sock` 启动。
+
+---
+
+## 配置（默认目录 ~/.dipi、模型配置、密钥加密存储）
+
+- `dipi` 默认 agent 目录从 `~/.pi/agent` 改为 `~/.dipi`（`--agent-dir` / `PI_CODING_AGENT_DIR` 仍可覆盖）；本机配置已迁移到 `~/.dipi`，旧的 `~/.pi` 明文配置已删除。
+- 本机配置只定义 `opencode-go/deepseek-v4.1-flash` 这一个模型，并将默认 provider/model 设为它，thinking level 为 `high`；补齐模型 baseUrl、compat、thinkingLevelMap。
+- 不在 `models.json` / `auth.json` 保存明文 API key：通过 `apiKey` 的 `!command` 调用 `systemd-creds decrypt --user "$HOME/.dipi/opencode-go.cred" -` 读取，密文保存在 `~/.dipi/opencode-go.cred`（0600）。文档同步，release 重新部署并重启 `dipi-serve.service`。

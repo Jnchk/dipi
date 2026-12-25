@@ -24,7 +24,7 @@ impl AppPaths {
         } else if let Some(env) = std::env::var_os("PI_CODING_AGENT_DIR") {
             PathBuf::from(env)
         } else {
-            home_dir().join(".pi").join("agent")
+            default_agent_dir()
         };
         let session_dir_env = std::env::var_os("PI_CODING_AGENT_SESSION_DIR").map(PathBuf::from);
         let session_dir_cli = session_dir_cli.map(|p| p.to_path_buf());
@@ -35,6 +35,10 @@ impl AppPaths {
             no_session: false,
         }
     }
+}
+
+pub fn default_agent_dir() -> PathBuf {
+    home_dir().join(".dipi")
 }
 
 pub fn home_dir() -> PathBuf {

@@ -907,7 +907,7 @@ mod tests {
     #[test]
     fn loads_real_machine_skill_directory_read_only() {
         let Some(home) = home_dir() else { return };
-        let agent_dir = home.join(".pi").join("agent");
+        let agent_dir = home.join(".dipi");
         let skills_dir = agent_dir.join("skills");
         if !skills_dir.exists() {
             return;

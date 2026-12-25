@@ -261,7 +261,7 @@ Sessions:
   --session-id <id>              Open/create the session with this ID
   --fork <path|id>               Fork a session into a new session in the current directory
   --session-dir <dir>            Override session storage directory
-  --agent-dir <dir>              Override config directory (default ~/.pi/agent)
+  --agent-dir <dir>              Override config directory (default ~/.dipi)
   --no-session                   Use an in-memory session (not persisted)
   -n, --name <name>              Set the session display name
 

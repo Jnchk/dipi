@@ -1,4 +1,4 @@
-use crate::config::{Settings, home_dir, normalize_path};
+use crate::config::{Settings, normalize_path};
 use dipi_ai::models::provider_env_vars;
 use dipi_ai::types::{Model, ModelCost, ThinkingLevel};
 use dipi_ai::{ProviderError, builtin_models};
@@ -764,5 +764,5 @@ pub fn resolve_relative(path: &str, base: &Path) -> std::path::PathBuf {
 }
 
 pub fn default_agent_dir() -> std::path::PathBuf {
-    home_dir().join(".pi").join("agent")
+    crate::config::default_agent_dir()
 }

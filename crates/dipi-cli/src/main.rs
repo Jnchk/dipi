@@ -244,7 +244,7 @@ fn resolve_agent_dir(args: &CliArgs, cwd: &std::path::Path) -> PathBuf {
     } else if let Some(env) = std::env::var_os("PI_CODING_AGENT_DIR") {
         dipi_core::config::normalize_path(std::path::Path::new(&env), cwd)
     } else {
-        dipi_core::config::home_dir().join(".pi").join("agent")
+        dipi_core::config::default_agent_dir()
     }
 }
 
