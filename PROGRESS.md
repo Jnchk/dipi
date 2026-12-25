@@ -709,3 +709,15 @@ Manual/PTY smoke tests performed:
   message growth while closed). Missing entries baseline as read, stale entries prune,
   no serve/session-metadata changes. Added state file roundtrip/default and restart
   restoration unit tests; docs updated.
+
+- `/delete` current session workflow: added `DeleteConfirmModal` with safe default
+  `Cancel`, arrows/Tab/mouse selection, Enter activation, Esc/Ctrl+C/n cancel, y direct
+  confirm, plus modal row/hit rendering and `pending_delete_session` main-loop handling.
+  `/delete` with no argument now opens this confirmation; `/delete <n|id|path>` remains
+  direct. On confirm: abort if streaming, refresh newest-first sessions, switch to the
+  most recent non-current session (or create a fresh `new_session` when none remain),
+  remove the old draft, load history, then delete the old path via `delete_session`;
+  old events are discarded and sidebar/TUI read state prune the deleted entry. Added
+  unit tests for most-recent fallback and modal rows/default selection; PTY smoke
+  covers cancel, confirm deletion + auto-switch to recent B, state/file pruning, explicit
+  no-other-session new-session path, and y shortcut; docs updated.

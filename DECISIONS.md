@@ -300,3 +300,12 @@
   seen cursor only for the current/viewed session, preserve non-current cursors, and
   baseline unknown sessions as read to match first-load semantics. Use atomic
   temp-file + rename and prune entries missing from the returned session list.
+
+- Deleting the current session is orchestrated by the TUI before calling the existing
+  `delete_session` RPC because `delete_session_file` intentionally refuses the active
+  session file: after confirmation, abort streaming, refresh newest-first sessions,
+  switch to the most recent non-current session (or `new_session` when none remain),
+  load the fallback history, then delete the old path so serve can validate/remove the
+  now-inactive entry and prune its live hub state. The confirmation modal defaults to
+  `Cancel` to prevent accidental Enter deletion; `/delete <target>` remains a direct
+  explicit deletion path.

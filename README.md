@@ -361,10 +361,16 @@ TUI crate was available in the offline crate cache). It provides:
   blockquotes, horizontal rules, fenced code blocks (verbatim), and pipe tables as
   aligned box-drawing tables that shrink to terminal width
 - Slash commands: `/help`, `/clear`, `/new [dir]`, `/cd [dir]` / `/cwd`, `/sessions`,
-  `/resume`, `/model`, `/models`, `/thinking`, `/compact`, `/context`, `/name`,
-  `/session`, `/skills`, `/mcp`, `/reload`, `/quit`,
+  `/resume`, `/delete [n|id|path]`, `/model`, `/models`, `/thinking`, `/compact`,
+  `/context`, `/name`, `/session`, `/skills`, `/mcp`, `/reload`, `/quit`,
   plus `/skill:<name>` and prompt templates; `Ctrl+R` pre-fills `/name ` for renaming
-  the session, `Ctrl+P` cycles the model, and `Shift+Tab` cycles the thinking level
+  the session, `Ctrl+P` cycles the model, and `Shift+Tab` cycles the thinking level.
+  `/delete` with no argument asks for confirmation (`Cancel` is selected by default;
+  `←→/↑↓/Tab` or mouse picks `Delete session`, `Enter` confirms, `Esc`/`Ctrl+C`/`n`
+  cancels, `y` confirms directly), deletes the current session, and automatically
+  switches to the most recently active other session (or starts a fresh empty session
+  if none remain); `/delete <n|id|path>` keeps deleting an explicit saved session
+  directly.
 - `Esc`/`Ctrl+C` cancel generation; `Ctrl+Q` or empty `Ctrl+C` quits
 
 ## Shared serve

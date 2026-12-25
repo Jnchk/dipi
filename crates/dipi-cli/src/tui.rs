@@ -867,6 +867,23 @@ fn observe_session_unread(
     changed
 }
 
+/// Pick the most recently active other session to activate after deleting the
+/// current one. `list_sessions` returns sessions newest-first by activity.
+fn next_active_session_after_delete(
+    sessions: &[SessionChoice],
+    current_id: &str,
+    current_file: &str,
+) -> Option<SessionChoice> {
+    sessions
+        .iter()
+        .find(|session| {
+            let is_current = (!current_id.is_empty() && session.id == current_id)
+                || (!current_file.is_empty() && session.path.to_string_lossy() == current_file);
+            !is_current
+        })
+        .cloned()
+}
+
 fn sidebar_maps_from_state(state: &TuiState) -> (HashSet<String>, HashMap<String, usize>) {
     let unread = state
         .sessions
@@ -1000,7 +1017,10 @@ fn builtin_commands() -> Vec<AutocompleteItem> {
         ("cwd", "Show or change the working directory"),
         ("sessions", "List saved sessions"),
         ("resume", "Resume a session by number, id, or path"),
-        ("delete", "Delete a saved session"),
+        (
+            "delete",
+            "Delete current (with confirmation) or saved session",
+        ),
         ("model", "Switch model by query or cycle"),
         ("models", "List available models"),
         ("thinking", "Set or cycle thinking level"),
@@ -1247,6 +1267,13 @@ struct QuestionModal {
 }
 
 #[derive(Debug, Clone)]
+struct DeleteConfirmModal {
+    path: PathBuf,
+    label: String,
+    selected: usize,
+}
+
+#[derive(Debug, Clone)]
 struct QuestionAction {
     question_id: String,
     answer: Option<String>,
@@ -1326,6 +1353,9 @@ struct TuiApp {
     question_modal: Option<QuestionModal>,
     question_hit_rows: HashMap<usize, usize>,
     pending_question_answer: Option<QuestionAction>,
+    delete_confirm_modal: Option<DeleteConfirmModal>,
+    delete_confirm_hit_rows: HashMap<usize, usize>,
+    pending_delete_session: Option<PathBuf>,
     hover_divider: Option<HoverDivider>,
     hover_sidebar_row: Option<usize>,
     last_copy_prefix_ends: Vec<usize>,
@@ -1408,6 +1438,9 @@ impl TuiApp {
             question_modal: None,
             question_hit_rows: HashMap::new(),
             pending_question_answer: None,
+            delete_confirm_modal: None,
+            delete_confirm_hit_rows: HashMap::new(),
+            pending_delete_session: None,
             hover_divider: None,
             hover_sidebar_row: None,
             last_copy_prefix_ends: Vec::new(),
@@ -1448,20 +1481,26 @@ impl TuiApp {
         let rows = rows.max(1);
         let x = x.clamp(1, cols);
         let y = y.clamp(1, rows);
-        let new_hover = if self.question_modal.is_some() || self.resize_drag.is_some() {
+        let new_hover = if self.question_modal.is_some()
+            || self.delete_confirm_modal.is_some()
+            || self.resize_drag.is_some()
+        {
             self.hover_divider
         } else {
             self.divider_hit_at(x, y, cols, rows)
                 .map(|handle| HoverDivider { handle, x, y })
         };
-        let new_sidebar_row =
-            if self.question_modal.is_some() || self.resize_drag.is_some() || new_hover.is_some() {
-                None
-            } else {
-                let (sidebar_w, _) = self.layout_widths(cols);
-                (sidebar_w > 0 && x <= sidebar_w + 1 && self.session_hit_rows.contains_key(&y))
-                    .then_some(y)
-            };
+        let new_sidebar_row = if self.question_modal.is_some()
+            || self.delete_confirm_modal.is_some()
+            || self.resize_drag.is_some()
+            || new_hover.is_some()
+        {
+            None
+        } else {
+            let (sidebar_w, _) = self.layout_widths(cols);
+            (sidebar_w > 0 && x <= sidebar_w + 1 && self.session_hit_rows.contains_key(&y))
+                .then_some(y)
+        };
         if new_hover != self.hover_divider || new_sidebar_row != self.hover_sidebar_row {
             self.hover_divider = new_hover;
             self.hover_sidebar_row = new_sidebar_row;
@@ -2392,7 +2431,7 @@ impl TuiApp {
         match command {
             "/help" => {
                 self.info(
-                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete <n|id|path> /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /attach <path> /detach [n] /session /skills /mcp /reload /quit\nHints: Enter send · Ctrl+J newline · Ctrl+N new session · Ctrl+R rename session · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
+                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /attach <path> /detach [n] /session /skills /mcp /reload /quit\nHints: Enter send · Ctrl+J newline · Ctrl+N new session · Ctrl+R rename session · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
                     "info",
                 );
             }
@@ -2587,7 +2626,7 @@ impl TuiApp {
             }
             "/delete" => {
                 if arg.is_empty() {
-                    self.info("Usage: /delete <n|id|path>", "error");
+                    self.open_delete_current_confirmation();
                 } else {
                     let mut target: Option<PathBuf> = if let Ok(num) = arg.parse::<usize>() {
                         self.session_choices
@@ -3114,6 +3153,15 @@ impl TuiApp {
             return;
         }
         self.dirty = true;
+        if self.delete_confirm_modal.is_some()
+            && !matches!(
+                key,
+                Key::MouseDown { .. } | Key::MouseDrag { .. } | Key::MouseUp { .. }
+            )
+        {
+            self.handle_delete_confirm_key(key);
+            return;
+        }
         if self.question_modal.is_some()
             && !matches!(
                 key,
@@ -3415,6 +3463,145 @@ impl TuiApp {
         self.dirty = true;
     }
 
+    fn open_delete_current_confirmation(&mut self) {
+        if self.current_session_file.is_empty() {
+            self.info("Current session has no session file to delete", "error");
+            return;
+        }
+        if self.question_modal.is_some() {
+            self.info("Answer or cancel the pending question first", "error");
+            return;
+        }
+        let path = PathBuf::from(&self.current_session_file);
+        let label = if self.current_session_label.trim().is_empty() {
+            path.file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "Current session".into())
+        } else {
+            self.current_session_label.clone()
+        };
+        self.autocomplete_items.clear();
+        self.selection = None;
+        self.hover_divider = None;
+        self.hover_sidebar_row = None;
+        self.delete_confirm_hit_rows.clear();
+        self.delete_confirm_modal = Some(DeleteConfirmModal {
+            path,
+            label,
+            selected: 0,
+        });
+        self.status_message = "Confirm session deletion".into();
+        self.dirty = true;
+    }
+
+    fn cancel_delete_confirmation(&mut self) {
+        self.delete_confirm_modal = None;
+        self.delete_confirm_hit_rows.clear();
+        self.status_message = "Delete cancelled".into();
+        self.dirty = true;
+    }
+
+    fn confirm_delete_confirmation(&mut self) {
+        let Some(modal) = self.delete_confirm_modal.take() else {
+            return;
+        };
+        self.delete_confirm_hit_rows.clear();
+        self.pending_delete_session = Some(modal.path);
+        self.status_message = "Deleting session …".into();
+        self.dirty = true;
+    }
+
+    fn handle_delete_confirm_key(&mut self, key: Key) {
+        let mut cancel = false;
+        let mut confirm = false;
+        if let Some(modal) = self.delete_confirm_modal.as_mut() {
+            match key {
+                Key::Left | Key::Right | Key::Up | Key::Down | Key::Tab | Key::ShiftTab => {
+                    modal.selected = usize::from(modal.selected == 0);
+                }
+                Key::Enter => {
+                    if modal.selected == 1 {
+                        confirm = true;
+                    } else {
+                        cancel = true;
+                    }
+                }
+                Key::Esc | Key::CtrlC => cancel = true,
+                Key::Char('y' | 'Y') => confirm = true,
+                Key::Char('n' | 'N') => cancel = true,
+                _ => {}
+            }
+        }
+        if confirm {
+            self.confirm_delete_confirmation();
+        } else if cancel {
+            self.cancel_delete_confirmation();
+        }
+    }
+
+    async fn run_delete_current_session(&mut self, path: PathBuf) {
+        let old_key = self.current_session_key();
+        if self.streaming {
+            let _ = self.request("abort", Value::Null).await;
+        }
+        // Refresh so newest-first ordering matches the latest activity.
+        self.refresh_sidebar_sessions().await;
+        let current_id = self.current_session_id.clone();
+        let current_file = self.current_session_file.clone();
+        let fallback =
+            next_active_session_after_delete(&self.sidebar_sessions, &current_id, &current_file);
+        if let Some(target) = fallback {
+            match self
+                .request(
+                    "switch_session",
+                    json!({"sessionPath": target.path.to_string_lossy()}),
+                )
+                .await
+            {
+                Ok(_) => {
+                    self.session_input_drafts.remove(&old_key);
+                    self.load_history().await;
+                }
+                Err(e) => {
+                    self.info(
+                        format!("Delete cancelled: could not switch session: {e}"),
+                        "error",
+                    );
+                    return;
+                }
+            }
+        } else {
+            match self.request("new_session", Value::Null).await {
+                Ok(_) => {
+                    self.session_input_drafts.remove(&old_key);
+                    self.load_history().await;
+                }
+                Err(e) => {
+                    self.info(
+                        format!("Delete cancelled: could not start a new session: {e}"),
+                        "error",
+                    );
+                    return;
+                }
+            }
+        }
+        self.sidebar_dirty = true;
+        match self
+            .request(
+                "delete_session",
+                json!({"sessionPath": path.to_string_lossy()}),
+            )
+            .await
+        {
+            Ok(_) => {
+                self.info(format!("Deleted session {}", path.display()), "success");
+            }
+            Err(e) => {
+                self.info(format!("Delete session failed: {e}"), "error");
+            }
+        }
+    }
+
     fn handle_question_key(&mut self, key: Key) {
         if self.pending_question_answer.is_some() {
             return;
@@ -3530,6 +3717,16 @@ impl TuiApp {
     }
 
     fn handle_click(&mut self, x: usize, y: usize) {
+        if self.delete_confirm_modal.is_some() {
+            if let Some(idx) = self.delete_confirm_hit_rows.get(&y).copied() {
+                if idx == 1 {
+                    self.confirm_delete_confirmation();
+                } else {
+                    self.cancel_delete_confirmation();
+                }
+            }
+            return;
+        }
         if self.question_modal.is_some() {
             if let Some(idx) = self.question_hit_rows.get(&y).copied()
                 && let Some(modal) = self.question_modal.as_mut()
@@ -4033,7 +4230,23 @@ impl TuiApp {
             }
         }
         let mut question_hit_rows: HashMap<usize, usize> = HashMap::new();
-        if let Some(modal) = &self.question_modal {
+        let mut delete_confirm_hit_rows: HashMap<usize, usize> = HashMap::new();
+        if let Some(modal) = &self.delete_confirm_modal {
+            let modal_rows = build_delete_confirm_modal_rows(modal, main_w);
+            let max_h = transcript_h.saturating_sub(1).max(1);
+            let shown = modal_rows.len().min(max_h);
+            let start = header_h + transcript_h.saturating_sub(shown) / 2;
+            for (offset, (text, style, hit)) in modal_rows.into_iter().take(shown).enumerate() {
+                let row = start + offset;
+                if row >= header_h + transcript_h {
+                    break;
+                }
+                put_main(&mut frame, row, styled_line(style, &text, main_w));
+                if let Some(idx) = hit {
+                    delete_confirm_hit_rows.insert(row + 1, idx);
+                }
+            }
+        } else if let Some(modal) = &self.question_modal {
             let modal_rows = build_question_modal_rows(modal, main_w);
             let max_h = transcript_h.saturating_sub(1).max(1);
             let shown = modal_rows.len().min(max_h);
@@ -4091,6 +4304,7 @@ impl TuiApp {
         self.autocomplete_hit_rows = autocomplete_hit_rows;
         self.last_copy_prefix_ends = copy_prefix_ends;
         self.question_hit_rows = question_hit_rows;
+        self.delete_confirm_hit_rows = delete_confirm_hit_rows;
     }
 }
 
@@ -4384,6 +4598,57 @@ fn build_question_modal_rows(
         truncate_chars(
             &format!(
                 " └{}┘  ↑↓ select · Enter confirm · Esc cancel",
+                "─".repeat(inner)
+            ),
+            main_w,
+        ),
+        CYAN,
+        None,
+    ));
+    rows
+}
+
+fn build_delete_confirm_modal_rows(
+    modal: &DeleteConfirmModal,
+    main_w: usize,
+) -> Vec<(String, &'static str, Option<usize>)> {
+    let box_w = main_w.saturating_sub(2).clamp(20, 78);
+    let inner = box_w.saturating_sub(2);
+    let mut rows: Vec<(String, &'static str, Option<usize>)> = Vec::new();
+    rows.push((format!(" ┌{}┐", "─".repeat(inner)), CYAN, None));
+    let box_row = |content: String| format!(" │{}│", pad_display(&content, inner));
+    rows.push((box_row(" Delete current session?".into()), BOLD, None));
+    rows.push((box_row(String::new()), "", None));
+    for part in wrap_text(&modal.label, inner.saturating_sub(3).max(1)) {
+        rows.push((box_row(format!(" {part}")), "", None));
+    }
+    let path_text = modal.path.display().to_string();
+    for part in wrap_text(&path_text, inner.saturating_sub(3).max(1)) {
+        rows.push((box_row(format!(" {part}")), GRAY, None));
+    }
+    rows.push((box_row(String::new()), "", None));
+    let cancel_selected = modal.selected == 0;
+    rows.push((
+        box_row(format!(
+            " {} Cancel",
+            if cancel_selected { "▸" } else { " " }
+        )),
+        if cancel_selected { REVERSE } else { "" },
+        Some(0),
+    ));
+    rows.push((
+        box_row(format!(
+            " {} Delete session",
+            if cancel_selected { " " } else { "▸" }
+        )),
+        if cancel_selected { "" } else { REVERSE },
+        Some(1),
+    ));
+    rows.push((box_row(String::new()), "", None));
+    rows.push((
+        truncate_chars(
+            &format!(
+                " └{}┘  ←→/↑↓ select · Enter confirm · y confirm · Esc cancel",
                 "─".repeat(inner)
             ),
             main_w,
@@ -7314,6 +7579,15 @@ pub async fn run_tui(backend: SessionBackend, plan: PromptPlan) -> i32 {
         if let Some(action) = app.pending_action.take() {
             let previous_session_key = app.current_session_key();
             app.run_sidebar_action(action).await;
+            app.refresh_cached_state().await;
+            if app.current_session_key() != previous_session_key {
+                session_changed = true;
+            }
+            app.sidebar_dirty = true;
+        }
+        if let Some(path) = app.pending_delete_session.take() {
+            let previous_session_key = app.current_session_key();
+            app.run_delete_current_session(path).await;
             app.refresh_cached_state().await;
             if app.current_session_key() != previous_session_key {
                 session_changed = true;
@@ -10594,6 +10868,78 @@ mod tests {
         ));
         assert_eq!(state.sessions["id:b"].seen_messages, 2);
         assert!(state.sessions["id:b"].unread);
+    }
+
+    #[test]
+    fn next_active_session_after_delete_picks_most_recent_other_session() {
+        let make = |id: &str| SessionChoice {
+            path: PathBuf::from(format!("/tmp/sessions/{id}.jsonl")),
+            id: id.into(),
+            cwd: "/tmp".into(),
+            name: None,
+            message_count: 1,
+            first_message: "hello".into(),
+            streaming: false,
+        };
+        // list_sessions order is newest-first.
+        let sessions = vec![make("c"), make("b"), make("a")];
+        assert_eq!(
+            next_active_session_after_delete(&sessions, "c", "").map(|s| s.id),
+            Some("b".into())
+        );
+        assert_eq!(
+            next_active_session_after_delete(&sessions, "a", "").map(|s| s.id),
+            Some("c".into())
+        );
+        assert!(next_active_session_after_delete(&[make("a")], "a", "").is_none());
+    }
+
+    #[test]
+    fn delete_confirm_modal_defaults_to_cancel_and_lists_both_choices() {
+        let mut modal = DeleteConfirmModal {
+            path: PathBuf::from("/tmp/sessions/example.jsonl"),
+            label: "My session".into(),
+            selected: 0,
+        };
+        let rows = build_delete_confirm_modal_rows(&modal, 80);
+        let text = rows
+            .iter()
+            .map(|(line, _, _)| line.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("Delete current session?"), "{text}");
+        assert!(text.contains("My session"), "{text}");
+        assert!(text.contains("/tmp/sessions/example.jsonl"), "{text}");
+        assert!(text.contains("Cancel"), "{text}");
+        assert!(text.contains("Delete session"), "{text}");
+        let hits = rows
+            .iter()
+            .filter_map(|(_, _, hit)| *hit)
+            .collect::<Vec<_>>();
+        assert_eq!(hits, vec![0, 1]);
+        let cancel_row = rows
+            .iter()
+            .find(|(line, _, hit)| *hit == Some(0) && line.contains("Cancel"))
+            .unwrap();
+        let delete_row = rows
+            .iter()
+            .find(|(line, _, hit)| *hit == Some(1) && line.contains("Delete session"))
+            .unwrap();
+        assert_eq!(cancel_row.1, REVERSE);
+        assert_eq!(delete_row.1, "");
+
+        modal.selected = 1;
+        let rows = build_delete_confirm_modal_rows(&modal, 80);
+        let cancel_row = rows
+            .iter()
+            .find(|(line, _, hit)| *hit == Some(0) && line.contains("Cancel"))
+            .unwrap();
+        let delete_row = rows
+            .iter()
+            .find(|(line, _, hit)| *hit == Some(1) && line.contains("Delete session"))
+            .unwrap();
+        assert_eq!(cancel_row.1, "");
+        assert_eq!(delete_row.1, REVERSE);
     }
 
     #[test]

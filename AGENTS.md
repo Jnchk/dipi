@@ -293,6 +293,16 @@ changes in this repository unless the user explicitly overrides them.
   target; the old `AgentSession` keeps running in the background and must not persist
   `Request was aborted`. New sessions inherit the current dynamic cwd unless `/new
   <dir>` overrides it. TUI discards queued stale events when session id changes.
+- **Delete current session (`/delete`)**: `/delete` with no argument opens a
+  confirmation modal for the current session (`Cancel` selected by default; arrows/
+  Tab/mouse select, Enter activates, Esc/Ctrl+C/`n` cancels, `y` confirms) — never
+  delete immediately. On confirm, abort current generation if streaming, refresh
+  `list_sessions` (newest-first), switch to the most recently active other session via
+  `switch_session` (or `new_session` if none remains), then call `delete_session` for
+  the old path so the server never deletes an active entry. Remove the old session's
+  draft, discard queued old-session events, let sidebar/state sync prune its TUI state
+  entry, and reload history on the new active session. `/delete <n|id|path>` keeps its
+  direct explicit-target deletion behavior.
 - **Live snapshot for late-attached TUI**: `AgentSession` tracks `LiveState`
   (`streaming`, partial assistant message, running/done tools) from emitted events and
   `get_messages` returns `messages + liveState + isStreaming`. TUI `load_history()`

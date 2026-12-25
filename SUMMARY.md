@@ -308,3 +308,19 @@
   - 正在 streaming 的会话重连后只显示旋转图标，结束后若未查看才标记未读；
   - 临时文件 + rename 原子写入。
 - 新增 3 组持久化/恢复单元测试；PTY smoke 验证重启恢复未读与查看后清除；文档同步更新。
+
+---
+
+## 功能（/delete 删除当前 session）
+
+- 在任意 session 直接输入 `/delete` 会弹出确认框，默认选中 `Cancel`，不会直接删除。
+- 确认框操作：
+  - `←→` / `↑↓` / `Tab` / 鼠标点击选择 `Cancel` 或 `Delete session`
+  - `Enter` 激活所选项，`Esc`/`Ctrl+C`/`n` 取消，`y` 直接确认
+- 确认删除后：
+  - 若当前正在生成，先中止；
+  - 自动切换到最近活动的其他 session（按最新活动排序的第一个非当前会话）；
+  - 若没有其他 session，则自动创建一个新的空 session；
+  - 删除当前 session 文件、清理旧草稿和本地未读状态。
+- `/delete <n|id|path>` 仍保留直接删除指定其他 session 的行为。
+- 单元测试、PTY smoke 与文档同步更新；release 已部署。
