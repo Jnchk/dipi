@@ -293,3 +293,18 @@
 - footer/活动状态行仍保留图标距左侧边栏 2 列缩进，但图标与文字之间改为只保留 1 个标准空格。
 - 例如：`  ◌ Thinking`、`  ⏳ Waiting for model`（不再将文字统一对齐到第 6 列）。
 - 扫描块仍紧跟状态文字后的一个空格；测试、PTY smoke 与文档同步更新。
+
+---
+
+## 新增（TUI 本地未读状态文件）
+
+- 新增本地状态文件 `<agent_dir>/tui-read-state.json`（默认 `~/.pi/agent/tui-read-state.json`），只由 TUI 维护，不改服务端或 session JSONL。
+- 格式：`version: 1`，`sessions` 按 session key（`id:...` 或 `path:...`）保存 `seenMessages` 与 `unread`。
+- 行为：
+  - 关闭 TUI 再打开时恢复未读 `•` 标记；
+  - 关闭期间会话新增消息（`messageCount > seenMessages`）时，重新打开会显示未读；
+  - 查看/切换到会话后清除未读并推进 `seenMessages`；
+  - 首次见到且无记录的会话按已读建立 baseline；
+  - 正在 streaming 的会话重连后只显示旋转图标，结束后若未查看才标记未读；
+  - 临时文件 + rename 原子写入。
+- 新增 3 组持久化/恢复单元测试；PTY smoke 验证重启恢复未读与查看后清除；文档同步更新。

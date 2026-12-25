@@ -237,13 +237,16 @@ TUI crate was available in the offline crate cache). It provides:
   while that live session is streaming (replacing the old `[streaming]` text), and a
   `•` unread marker appears after a turn completes; both status icons are right-aligned
   near the sidebar's right edge with 2 columns of trailing padding (reduced only on
-  very narrow sidebars), never appended directly to the session title. Initial load
-  is read; a
-  non-current session is marked unread only after streaming ends/turn completion (or
-  idle message growth), never from message-count growth during streaming/state
-  transitions, and is cleared when viewed. Live streaming state is refreshed
-  periodically from `list_live_sessions`; `/sessions` prints matching
-  `[streaming]`/`[unread]` tags.
+  very narrow sidebars), never appended directly to the session title. Unread is
+  tracked client-locally in `<agent_dir>/tui-read-state.json` (never in server state or
+  session JSONL): each entry stores `seenMessages` and `unread` keyed by the session
+  id/path. A non-current session is marked unread only after streaming ends/turn
+  completion or idle message growth, never from message-count growth during
+  streaming/state transitions, and is cleared when viewed. Reopening the TUI restores
+  persisted unread marks and detects sessions that gained messages while the TUI was
+  closed; sessions with no saved entry are baselined as read on first sight. Live
+  streaming state is refreshed periodically from `list_live_sessions`; `/sessions`
+  prints matching `[streaming]`/`[unread]` tags.
 - Input editor auto-wraps by display width (CJK-aware) and grows vertically with
   wrapped rows (capped at 8 auto rows; manual separator drag overrides the height).
   Unsent input drafts and pending attachments are isolated per session: switching

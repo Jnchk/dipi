@@ -291,3 +291,11 @@
   This avoids both hugging the sidebar divider and an overly wide icon-to-label gap;
   multi-column icons (e.g. `⏳`) naturally place their label one cell further right than
   single-column icons (`◌`).
+
+- Unread persistence is client-local (`<agent_dir>/tui-read-state.json`), not server
+  state or session metadata: unread is a viewer-local fact and server/session JSONL
+  must remain reproducible objective state. Store per-session `seenMessages` and
+  `unread` keyed by `id:`/`path:`; seed sidebar unread/seen maps on startup, advance the
+  seen cursor only for the current/viewed session, preserve non-current cursors, and
+  baseline unknown sessions as read to match first-load semantics. Use atomic
+  temp-file + rename and prune entries missing from the returned session list.

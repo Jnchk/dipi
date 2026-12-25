@@ -157,12 +157,21 @@ changes in this repository unless the user explicitly overrides them.
   (spinner then `•` when both); reserve a right margin of 2 spaces before the sidebar
   divider (adaptive 1/0 only when the sidebar is too narrow), keep at least one space
   between the title and status group, and never append status icons directly after
-  the session name. Unread is client-local per TUI:
-  initial load is read; a non-current session becomes unread only when streaming ends
-  (turn completion) or messages grow while already idle — never on message-count growth
-  or transient state transitions during an active stream — and is cleared when
-  viewed/switched to. Spinner ticks whenever the current or another listed session is
-  streaming.
+  the session name. Unread is client-local and persisted by the TUI in
+  `<agent_dir>/tui-read-state.json` (never in serve state or session JSONL), with
+  `version: 1` and `sessions` keyed by `id:<id>` / `path:<path>` storing
+  `seenMessages` + `unread`. On startup seed sidebar appearance from the file; a
+  persisted entry whose current `messageCount` exceeds `seenMessages` (and is not
+  currently streaming/current) becomes unread, and persisted unread flags are restored.
+  Sessions with no saved entry are baselined at their current count as read. While the
+  TUI is open, a non-current session becomes unread only when streaming ends (turn
+  completion) or messages grow while already idle — never on message-count growth or
+  transient state transitions during an active stream. Viewing/switching to a session
+  clears its unread flag and advances its `seenMessages` cursor; at startup/refresh
+  missing entries are pruned when sessions disappear and updates are written atomically
+  via temp file + rename. A session still streaming at reconnect shows only the spinner
+  until it finishes, then gets persisted unread if not current. Spinner ticks whenever
+  the current or another listed session is streaming.
   Poll `list_live_sessions` periodically so background session streaming state updates
   without restarting; `list_sessions` includes the `streaming` field and `/sessions`
   prints `[streaming]`/`[unread]` tags too.
