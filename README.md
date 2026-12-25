@@ -226,13 +226,15 @@ TUI crate was available in the offline crate cache). It provides:
   (sidebar 8–60 cols, right reserve ≥1, input height 1..rows-4 rows). Hovering a
   draggable line shows the horizontal (`↔`) / vertical (`↕`) resize glyph on that row
   and a header hint.
-- Session sidebar list: each session occupies a two-row slot (one blank row between
-  sessions, plus a blank separator after `+ New session`) to avoid misclicks. Rows show
-  `●` for the current session / `○` otherwise, append `[streaming]` while that live
-  session is streaming, and append a `•` unread marker. Initial load is read; a
-  non-current session becomes unread when its message count increases or it finishes
-  streaming, and is cleared when viewed. Live streaming state is refreshed periodically
-  from `list_live_sessions`; `/sessions` prints matching `[streaming]`/`[unread]` tags.
+- Session sidebar list: `+ New session` has one blank row above and below it (matching
+  the blank row between sessions). Each session occupies a two-row slot and its entire
+  slot (title row plus the blank separator row below it) is clickable, making the
+  selection target taller/easier to hit. Rows show `●` for the current session / `○`
+  otherwise, append `[streaming]` while that live session is streaming, and append a
+  `•` unread marker. Initial load is read; a non-current session becomes unread when
+  its message count increases or it finishes streaming, and is cleared when viewed.
+  Live streaming state is refreshed periodically from `list_live_sessions`; `/sessions`
+  prints matching `[streaming]`/`[unread]` tags.
 - Input editor auto-wraps by display width (CJK-aware) and grows vertically with
   wrapped rows (capped at 8 auto rows; manual separator drag overrides the height).
   Unsent input drafts and pending attachments are isolated per session: switching

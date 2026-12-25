@@ -225,3 +225,11 @@
 - 保留 `dipi serve` 的 HTTP/WebSocket 服务端接口：`--http`/`--listen`、`--token`/`DIPI_SERVE_TOKEN`/socket token 文件、`/health`、RFC6455 `/ws`、token 认证与相关集成测试，供后期 TUI 远程连接/远程协议客户端使用；启动时打印 HTTP/WebSocket health URL。
 - 更新 `README.md`、`AGENTS.md`、`../AGENTS.md`、`PARITY.md`、`TODO.md`、`DECISIONS.md`、`PROGRESS.md`，明确删除 Web UI 页面但保留 HTTP/WebSocket 服务端接口。
 - 单元测试、serve 集成测试（UDS + HTTP health/404 + WS/token + shared sessions）、PTY smoke、workspace 测试通过；release 已部署。
+
+---
+
+## 优化（session 列表间距与点击热区）
+
+- `+ New session` 上方增加一行空白，与 session 之间的空白保持一致。
+- 每个 session 的整个两行槽位（标题行 + 下方空白分隔行）都可点击，扩大选择区域、减少误触/难点。
+- 文档与单元测试、PTY smoke 同步更新；release 已部署。

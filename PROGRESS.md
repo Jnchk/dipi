@@ -628,3 +628,10 @@ Manual/PTY smoke tests performed:
   `AGENTS.md`, `../AGENTS.md`, `PARITY.md`, `TODO.md`, `DECISIONS.md`, `SUMMARY.md`)
   now state Web UI page removal with HTTP/WebSocket transport retained and TUI-only
   interactive scope.
+
+- TUI session sidebar spacing/click targets: added a blank row above `+ New session`
+  (matching the blank separator between sessions), placing `+ New session` on sidebar
+  line 2 and sessions starting at line 4. Made each session's whole two-row slot
+  clickable (title row + following blank separator row) via
+  `sidebar_session_hit_rows`, doubling the vertical selection target without overlap.
+  Added helper/constants unit assertions and PTY verification.

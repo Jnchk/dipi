@@ -133,14 +133,16 @@ changes in this repository unless the user explicitly overrides them.
   release, and show a temporary top-right popup `已复制所选内容` for 3 seconds. Plain
   click without drag keeps existing fold/sidebar click behavior.
 - **Session sidebar list**: the left sidebar lists sessions with one blank row between
-  items (two-row item slots) and a blank separator after `+ New session` to reduce
-  misclicks. Each row shows `●` for the current session / `○` otherwise, appends
-  `[streaming]` while that live session is streaming, and appends `•` for an unread
-  session. Unread is client-local per TUI: initial load is read; a non-current session
-  becomes unread when its message count increases or it finishes streaming, and is
-  cleared when viewed/switched to. Poll `list_live_sessions` periodically so background
-  session streaming state updates without restarting; `list_sessions` includes the
-  `streaming` field and `/sessions` prints `[streaming]`/`[unread]` tags too.
+  items and one blank row above and below `+ New session` (same spacing as between
+  sessions). Each session occupies a two-row slot whose **entire slot is clickable**
+  (title row + its blank separator row) to enlarge the selection target. Each row shows
+  `●` for the current session / `○` otherwise, appends `[streaming]` while that live
+  session is streaming, and appends `•` for an unread session. Unread is client-local
+  per TUI: initial load is read; a non-current session becomes unread when its message
+  count increases or it finishes streaming, and is cleared when viewed/switched to.
+  Poll `list_live_sessions` periodically so background session streaming state updates
+  without restarting; `list_sessions` includes the `streaming` field and `/sessions`
+  prints `[streaming]`/`[unread]` tags too.
 - **Focus/terminal cleanup**: restore raw mode, cursor visibility, mouse tracking,
   bracketed paste, and leave alternate screen on exit (RAII guard); cancel active work
   cleanly on exit.

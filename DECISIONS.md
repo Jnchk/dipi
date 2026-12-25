@@ -229,3 +229,9 @@
   DECISIONS/PROGRESS entries describing the Web UI page/client are historical; the
   transport/protocol decisions remain valid. `export_html` session export remains a
   CLI/RPC session feature, not a browser UI.
+
+- Session sidebar hit area: sidebar rows remain two-row slots (`title + blank separator`),
+  but hit mapping covers both rows of each slot via `sidebar_session_hit_rows`, giving a
+  2-row click target without overlapping the next session. `+ New session` is moved to
+  sidebar line 2 with a blank line above it and line 3 blank below it, matching inter-
+  session spacing; small sidebars fall back to the compact layout.

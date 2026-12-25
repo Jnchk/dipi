@@ -33,6 +33,8 @@ const NOTICE_STYLE: &str = "\x1b[1;30;42m"; // black on green
 const COPIED_NOTICE: &str = "已复制所选内容";
 const AUTOCOMPLETE_MAX_ROWS: usize = 12;
 const SIDEBAR_SESSION_ITEM_HEIGHT: usize = 2;
+const SIDEBAR_SESSIONS_TOP: usize = 4;
+const SIDEBAR_NEW_SESSION_LINE: usize = 2;
 const MAIN_CONTENT_MIN_WIDTH: usize = 64;
 const RIGHT_SPACE_DEFAULT_WIDTH: usize = 32;
 const SIDEBAR_MIN_WIDTH: usize = 8;
@@ -643,6 +645,14 @@ struct SessionChoice {
     first_message: String,
     #[serde(default, alias = "isStreaming")]
     streaming: bool,
+}
+
+fn sidebar_session_hit_rows(title_line_idx: usize, body_h: usize) -> Vec<usize> {
+    (0..SIDEBAR_SESSION_ITEM_HEIGHT)
+        .map(|offset| title_line_idx + offset)
+        .filter(|line_idx| *line_idx < body_h)
+        .map(|line_idx| line_idx + 2)
+        .collect()
 }
 
 fn session_choice_key(session: &SessionChoice) -> String {
@@ -3422,11 +3432,21 @@ impl TuiApp {
         let mut new_session_hit_row: Option<usize> = None;
         if sidebar_w > 0 && body_h > 0 {
             sidebar_lines[0] = fixed_style(BOLD, " Sessions", sidebar_w);
-            if body_h > 1 {
+            // Leave one blank row above + New session (matching the blank row
+            // between session items) in normal-height sidebars.
+            let sessions_top = if body_h > SIDEBAR_NEW_SESSION_LINE {
+                sidebar_lines[SIDEBAR_NEW_SESSION_LINE] =
+                    fixed_style(CYAN, " + New session", sidebar_w);
+                new_session_hit_row = Some(SIDEBAR_NEW_SESSION_LINE + 2);
+                SIDEBAR_SESSIONS_TOP
+            } else if body_h > 1 {
                 sidebar_lines[1] = fixed_style(CYAN, " + New session", sidebar_w);
                 new_session_hit_row = Some(3);
-            }
-            let sessions_top = 3usize.min(body_h);
+                2usize
+            } else {
+                1usize
+            };
+            let sessions_top = sessions_top.min(body_h);
             let sessions_avail = body_h.saturating_sub(sessions_top);
             let session_count = self.sidebar_sessions.len();
             let shown_sessions = if session_count == 0 {
@@ -3459,7 +3479,9 @@ impl TuiApp {
                     let (text, style) =
                         sidebar_session_text(session, sidebar_w, is_current, unread);
                     sidebar_lines[line_idx] = fixed_style(style, &text, sidebar_w);
-                    session_hit_rows.insert(line_idx + 2, session.path.clone());
+                    for hit_y in sidebar_session_hit_rows(line_idx, body_h) {
+                        session_hit_rows.insert(hit_y, session.path.clone());
+                    }
                 }
             }
         }
@@ -9739,6 +9761,13 @@ mod tests {
         .unwrap();
         assert!(parsed.streaming);
         assert_eq!(SIDEBAR_SESSION_ITEM_HEIGHT, 2);
+        assert_eq!(SIDEBAR_NEW_SESSION_LINE, 2);
+        assert_eq!(SIDEBAR_SESSIONS_TOP, 4);
+        // A session title row plus its following blank separator row are both
+        // clickable (terminal rows are 1-based + header offset 2).
+        assert_eq!(sidebar_session_hit_rows(4, 20), vec![6, 7]);
+        // The bottom edge clips the separator row if it falls outside the body.
+        assert_eq!(sidebar_session_hit_rows(5, 6), vec![7]);
     }
 
     #[test]
