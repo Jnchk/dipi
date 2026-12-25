@@ -721,3 +721,11 @@ Manual/PTY smoke tests performed:
   unit tests for most-recent fallback and modal rows/default selection; PTY smoke
   covers cancel, confirm deletion + auto-switch to recent B, state/file pruning, explicit
   no-other-session new-session path, and y shortcut; docs updated.
+
+- Header/sidebar streaming visuals: removed the header's `<spinner> streaming/idle`
+  segment entirely (header now starts `dipi <version> | ...`; sidebar session rows are
+  the canonical streaming status display). Kept the sidebar Braille spinner glyphs
+  (`⠋/⠙/⠹/⠸`) and 80ms rotation unchanged, but colored only the spinner via
+  `styled_sidebar_session_text` with the footer scanner's active warm amber
+  (`ACTIVITY_TRAIL_STYLES[0]`, `38;5;226`), preserving row style/padding/width.
+  Added unit test for spinner color override/plain width/IDLE no-color and docs sync.

@@ -152,8 +152,10 @@ changes in this repository unless the user explicitly overrides them.
   background (`48;5;238`, combined with reverse/bold for current/unread) so the
   clickable range has immediate visual feedback. Each row shows
   `●` for the current session / `○` otherwise. While a session is streaming show the
-  same animated header spinner (`⠋`/`⠙`/`⠹`/`⠸`, not `[streaming]` text) at the
-  **right edge** of the sidebar row, and show `•` for an unread session there too
+  animated Braille spinner (`⠋`/`⠙`/`⠹`/`⠸`, not `[streaming]` text, 80ms rotation)
+  at the **right edge** of the sidebar row, colored with the footer scanner's active
+  warm amber (`38;5;226`) while keeping the spinner glyphs/rotation unchanged; show
+  `•` for an unread session there too
   (spinner then `•` when both); reserve a right margin of 2 spaces before the sidebar
   divider (adaptive 1/0 only when the sidebar is too narrow), keep at least one space
   between the title and status group, and never append status icons directly after
@@ -172,7 +174,9 @@ changes in this repository unless the user explicitly overrides them.
   missing entries are pruned when sessions disappear and updates are written atomically
   via temp file + rename. A session still streaming at reconnect shows only the spinner
   until it finishes, then gets persisted unread if not current. Spinner ticks whenever
-  the current or another listed session is streaming.
+  the current or another listed session is streaming. The header must not show a
+  streaming/idle status word or spinner; streaming state is displayed only in the
+  sidebar session rows (and activity footer while a turn runs).
   Poll `list_live_sessions` periodically so background session streaming state updates
   without restarting; `list_sessions` includes the `streaming` field and `/sessions`
   prints `[streaming]`/`[unread]` tags too.
@@ -307,7 +311,7 @@ changes in this repository unless the user explicitly overrides them.
   (`streaming`, partial assistant message, running/done tools) from emitted events and
   `get_messages` returns `messages + liveState + isStreaming`. TUI `load_history()`
   merges the snapshot with persisted messages (deduping persisted assistant/tool
-  results) to restore streaming header state, current assistant updates, running tool
+  results) to restore sidebar/session streaming state, current assistant updates, running tool
   entries, fold summary (`0 files modified…`), and `Calling command` /
   `Executing command` activity status (with scanner) when switching back to a running
   session. A persisted
@@ -321,8 +325,9 @@ changes in this repository unless the user explicitly overrides them.
   change the current session dynamically (no restart/new session), emit `cwd_changed`,
   update TUI header/`/session`, and subsequent tools/workspace RPCs use the new cwd.
   Reopening via `-c/--continue` or `--session` must restore the session's modified cwd,
-  not the launch directory. Header shows `cwd <path>` (home shortened to `~`) plus
-  context usage `ctx <percent>% <used>/<window>`, refreshed after state/session changes;
+  not the launch directory. Header shows version, `cwd <path>` (home shortened to `~`),
+  context usage `ctx <percent>% <used>/<window>`, model/thinking, and session name
+  (never streaming/idle state), refreshed after state/session changes;
   `/context` prints detailed usage/remaining/window and `/session` includes cwd/context.
 - Transport must stay decoupled from session protocol: newline-delimited JSON over
   Unix sockets locally; optional explicit `serve --http <addr>` enables the HTTP +

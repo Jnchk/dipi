@@ -324,3 +324,11 @@
   - 删除当前 session 文件、清理旧草稿和本地未读状态。
 - `/delete <n|id|path>` 仍保留直接删除指定其他 session 的行为。
 - 单元测试、PTY smoke 与文档同步更新；release 已部署。
+
+---
+
+## 调整（header 去掉 streaming 状态，侧边栏转圈改暖黄色）
+
+- header 不再显示 `⠋ streaming` / `● idle` 状态段，只保留版本、cwd、context、模型、thinking、session 名等；streaming 状态只依赖左侧 session 列表（以及 transcript 底部活动状态）。
+- session 列表中的 streaming 旋转图标仍使用 `⠋/⠙/⠹/⠸` 和原有 80ms 旋转顺序，但颜色改为 footer 扫描器同款的 active 暖黄色（`38;5;226`）。
+- 仅改变颜色：字符形状、旋转方式、右侧对齐与留白、未读 `•` 均保持不变；单元测试、PTY smoke 与文档同步更新。

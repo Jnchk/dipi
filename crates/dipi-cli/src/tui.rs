@@ -821,6 +821,22 @@ fn sidebar_session_text(
     (text, sidebar_session_style(is_current, unread, hovered))
 }
 
+/// Apply the row style while overriding only the streaming spinner's foreground
+/// color with the footer scanner's active amber. Glyphs and rotation are unchanged.
+fn styled_sidebar_session_text(
+    text: &str,
+    base_style: &str,
+    spinner: &str,
+    spinner_style: &str,
+) -> String {
+    let Some(idx) = text.rfind(spinner) else {
+        return format!("{base_style}{text}{RESET}");
+    };
+    let before = &text[..idx];
+    let after = &text[idx + spinner.len()..];
+    format!("{base_style}{before}{spinner_style}{spinner}{RESET}{base_style}{after}{RESET}")
+}
+
 fn observe_session_unread(
     sessions: &[SessionChoice],
     current_id: &str,
@@ -3907,15 +3923,15 @@ impl TuiApp {
                     let hovered = self
                         .hover_sidebar_row
                         .is_some_and(|row| hit_rows.contains(&row));
+                    let spinner = streaming_spinner(self.animation_frame / 2);
                     let (text, style) = sidebar_session_text(
-                        session,
-                        sidebar_w,
-                        is_current,
-                        unread,
-                        streaming_spinner(self.animation_frame / 2),
-                        hovered,
+                        session, sidebar_w, is_current, unread, spinner, hovered,
                     );
-                    sidebar_lines[line_idx] = fixed_style(style, &text, sidebar_w);
+                    sidebar_lines[line_idx] = if session.streaming {
+                        styled_sidebar_session_text(&text, style, spinner, ACTIVITY_TRAIL_STYLES[0])
+                    } else {
+                        fixed_style(style, &text, sidebar_w)
+                    };
                     for hit_y in hit_rows {
                         session_hit_rows.insert(hit_y, session.path.clone());
                     }
@@ -4061,12 +4077,8 @@ impl TuiApp {
                 );
             }
         }
-        // Header row.
-        let spinning = if self.streaming {
-            streaming_spinner(self.animation_frame / 2)
-        } else {
-            "●"
-        };
+        // Header row. Streaming state lives only in the session sidebar (and
+        // activity footer), never in the header.
         let transient = if self.status_message.is_empty() {
             String::new()
         } else {
@@ -4098,9 +4110,8 @@ impl TuiApp {
             .map(|label| format!("{label} | "))
             .unwrap_or_default();
         let header = format!(
-            " dipi {} {spinning} {} | {}{}{} | thinking: {} | {}{}{}{}",
+            " dipi {} | {}{}{} | thinking: {} | {}{}{}{}",
             env!("CARGO_PKG_VERSION"),
-            if self.streaming { "streaming" } else { "idle" },
             cwd_note,
             context_note,
             self.current_model_label,
@@ -10578,6 +10589,43 @@ mod tests {
         assert_eq!(sidebar_session_hit_rows(4, 20), vec![6, 7]);
         // The bottom edge clips the separator row if it falls outside the body.
         assert_eq!(sidebar_session_hit_rows(5, 6), vec![7]);
+    }
+
+    #[test]
+    fn sidebar_spinner_uses_footer_amber_without_changing_glyph_or_width() {
+        let session = SessionChoice {
+            path: PathBuf::from("/tmp/sessions/session.jsonl"),
+            id: "abcdef123456".into(),
+            cwd: "/tmp".into(),
+            name: Some("Streaming session".into()),
+            message_count: 2,
+            first_message: "hello".into(),
+            streaming: true,
+        };
+        let spinner = "⠋";
+        let (text, style) = sidebar_session_text(&session, 28, false, false, spinner, false);
+        let styled = styled_sidebar_session_text(&text, style, spinner, ACTIVITY_TRAIL_STYLES[0]);
+        assert_eq!(strip_ansi_sequences(&styled), text);
+        assert!(
+            styled.contains(&format!("{}{}", ACTIVITY_TRAIL_STYLES[0], spinner)),
+            "{styled:?}"
+        );
+        assert_eq!(display_width(&strip_ansi_sequences(&styled)), 28);
+        // Non-streaming rows never gain the spinner color escape.
+        let idle = SessionChoice {
+            streaming: false,
+            ..session
+        };
+        let (idle_text, idle_style) = sidebar_session_text(&idle, 28, false, false, spinner, false);
+        let idle_styled = if idle.streaming {
+            styled_sidebar_session_text(&idle_text, idle_style, spinner, ACTIVITY_TRAIL_STYLES[0])
+        } else {
+            fixed_style(idle_style, &idle_text, 28)
+        };
+        assert!(
+            !idle_styled.contains(ACTIVITY_TRAIL_STYLES[0]),
+            "{idle_styled:?}"
+        );
     }
 
     #[test]

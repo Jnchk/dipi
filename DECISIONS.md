@@ -309,3 +309,10 @@
   now-inactive entry and prune its live hub state. The confirmation modal defaults to
   `Cancel` to prevent accidental Enter deletion; `/delete <target>` remains a direct
   explicit deletion path.
+
+- Streaming display is centralized in sidebar session rows (plus the transcript activity
+  footer); the header no longer renders a streaming/idle status or spinner. Sidebar
+  streaming spinner keeps the existing Braille glyph sequence (`⠋/⠙/⠹/⠸`) and 80ms
+  cadence, but its foreground is overridden at render time with the footer scanner's
+  active amber (`ACTIVITY_TRAIL_STYLES[0]`) while preserving the base row style,
+  right alignment, padding, and unread marker.

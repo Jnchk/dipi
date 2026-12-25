@@ -233,8 +233,9 @@ TUI crate was available in the offline crate cache). It provides:
   highlights that session row with a subtle gray background (while preserving the
   current/unread emphasis), so the switchable hit range is visible before clicking.
   Rows show `●` for the current session / `○`
-  otherwise. The same animated spinner (`⠋`/`⠙`/`⠹`/`⠸`) used in the header is shown
-  while that live session is streaming (replacing the old `[streaming]` text), and a
+  otherwise. While a live session is streaming, the animated Braille spinner
+  (`⠋`/`⠙`/`⠹`/`⠸`, same 80ms rotation, replacing the old `[streaming]` text) is
+  rendered in the footer scanner's active warm amber (`38;5;226`), and a
   `•` unread marker appears after a turn completes; both status icons are right-aligned
   near the sidebar's right edge with 2 columns of trailing padding (reduced only on
   very narrow sidebars), never appended directly to the session title. Unread is
@@ -282,8 +283,10 @@ TUI crate was available in the offline crate cache). It provides:
   entries, and streaming assistant content from the server live-state snapshot without
   duplicating activity rows (persisted tool-call turns are only treated as streaming
   when unfinished tool calls remain).
-- Header shows the session current working directory (`cwd ~/project`) and live
-  context-window occupancy (`ctx 10% 12.3k/128k`) refreshed after session/model
+- Header shows the version, session current working directory (`cwd ~/project`), live
+  context-window occupancy (`ctx 10% 12.3k/128k`), model, thinking level, and session
+  name; it does not show a streaming/idle indicator or spinner (the session sidebar is
+  the canonical streaming status display). Header fields are refreshed after session/model
   changes; the working directory can be changed dynamically without restarting or
   creating a session via `/cd <dir>` (or `/new <dir>` to open a fresh session there)
   or by asking the agent to use the built-in `cd` tool. Cwd is a persisted session
