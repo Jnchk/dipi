@@ -677,3 +677,9 @@ Manual/PTY smoke tests performed:
   keep using `animation_frame / 2` (80ms), including under frequent events. Added
   scanner/ANSI unit tests and PTY smoke verifying 8 cells, changing patterns/colors and
   no activity ellipsis; docs updated.
+
+- Activity status indentation: shifted footer/activity icon from column 0 to column 2
+  and the status label from column 4 to column 6 via `activity_status_marker()`,
+  preserving the 3-cell gap after a 1-column icon (and 2 cells after a 2-column icon)
+  while giving clear separation from the left sidebar border. Updated waiting/thinking
+  alignment tests, scanner test and docs.

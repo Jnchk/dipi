@@ -100,6 +100,19 @@ fn content_marker(icon: &str) -> String {
     )
 }
 
+/// Activity status lines sit one step inward from the sidebar border: icon at
+/// column 2 and status text at column 6 (leaving 3 cells after a 1-column icon).
+fn activity_status_marker(icon: &str) -> String {
+    const ICON_COLUMN: usize = 2;
+    const TEXT_COLUMN: usize = 6;
+    let width = display_width(icon);
+    format!(
+        "{}{icon}{}",
+        " ".repeat(ICON_COLUMN),
+        " ".repeat(TEXT_COLUMN.saturating_sub(ICON_COLUMN + width))
+    )
+}
+
 /// Single-cell markers such as outer fold arrows and thinking circles sit at
 /// column 2 with one separating space, keeping following text at column 4 while
 /// moving them away from the left divider edge.
@@ -5983,7 +5996,7 @@ fn render_phase_texts(phase: &Phase, entries: &[Entry], width: usize, out: &mut 
     } else if let Some((icon, label)) = phase_activity_status(phase, entries) {
         ensure_blank(out);
         out.push(RenderedLine::activity(
-            format!("{}{label}", content_marker(icon)),
+            format!("{}{label}", activity_status_marker(icon)),
             YELLOW,
         ));
     } else if phase.stop_reason == Some(StopReason::Length) {
@@ -6746,7 +6759,7 @@ fn build_transcript_with_tool_overrides(
         {
             ensure_blank(&mut out.lines);
             out.lines.push(RenderedLine::activity(
-                format!("{}Waiting for model", content_marker("⏳")),
+                format!("{}Waiting for model", activity_status_marker("⏳")),
                 YELLOW,
             ));
             ensure_blank(&mut out.lines);
@@ -7886,7 +7899,7 @@ mod tests {
             .join("\n");
         assert!(text.contains("0 files modified"));
         assert!(!text.lines().any(|l| l.trim() == "…"));
-        assert!(text.contains(&format!("{}Thinking", content_marker("◌"))));
+        assert!(text.contains(&format!("{}Thinking", activity_status_marker("◌"))));
         let expanded = build_transcript(&entries, 100, true, &HashMap::new(), false);
         let expanded_text = expanded
             .lines
@@ -8006,7 +8019,10 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(waiting_text.contains(&format!("{}Waiting for model", content_marker("⏳"))));
+        assert!(waiting_text.contains(&format!(
+            "{}Waiting for model",
+            activity_status_marker("⏳")
+        )));
         assert!(waiting_text.contains("> hello"));
         // Not shown when idle (e.g. old historical session ending with a user message).
         let idle = build_transcript(&user_entry, 100, false, &HashMap::new(), false);
@@ -8040,8 +8056,11 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert_eq!(
-            text.matches(&format!("{}Waiting for model", content_marker("⏳")))
-                .count(),
+            text.matches(&format!(
+                "{}Waiting for model",
+                activity_status_marker("⏳")
+            ))
+            .count(),
             1,
             "{text:?}"
         );
@@ -8067,7 +8086,7 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text2.contains(&format!("{}Thinking", content_marker("◌"))));
+        assert!(text2.contains(&format!("{}Thinking", activity_status_marker("◌"))));
         assert!(!text2.contains("Waiting for model"));
     }
 
@@ -9724,7 +9743,7 @@ mod tests {
         // ends with the animated scanner instead of an ellipsis.
         assert_eq!(live_text.matches("Thinking …").count(), 1, "{live_text}");
         assert!(
-            live_text.contains(&format!("{}Thinking", content_marker("◌"))),
+            live_text.contains(&format!("{}Thinking", activity_status_marker("◌"))),
             "{live_text}"
         );
         let live_key = *live
@@ -10721,9 +10740,20 @@ mod tests {
 
     #[test]
     fn activity_status_line_renders_eight_block_scanner_without_ellipsis() {
-        let line =
-            RenderedLine::activity(format!("{}Waiting for model", content_marker("⏳")), YELLOW);
+        let line = RenderedLine::activity(
+            format!("{}Waiting for model", activity_status_marker("⏳")),
+            YELLOW,
+        );
         assert!(!line.plain_text().contains('…'));
+        let column_of = |line: &RenderedLine, needle: char| {
+            line.plain_text()
+                .chars()
+                .take_while(|c| *c != needle)
+                .map(char_display_width)
+                .sum::<usize>()
+        };
+        assert_eq!(column_of(&line, '⏳'), 2);
+        assert_eq!(column_of(&line, 'W'), 6);
         let frame0 = strip_ansi_sequences(&line.to_ansi_with_frame(120, 0));
         let frame1 = strip_ansi_sequences(&line.to_ansi_with_frame(120, 1));
         let frame17 = strip_ansi_sequences(&line.to_ansi_with_frame(120, 17));

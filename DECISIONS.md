@@ -271,3 +271,9 @@
   `to_ansi_with_frame` instead of invalidating transcript caches; `animation_frame`
   drives the 40ms scanner while existing header/sidebar spinners derive their 80ms
   frame as `animation_frame / 2`.
+
+- Activity status alignment: `activity_status_marker()` places the status icon at
+  column 2 and reserves text to column 6, so footer/activity lines keep a visible gap
+  from the left sidebar border and from the status label (3 spaces after a 1-column
+  icon, 2 after a 2-column emoji-like icon). Scanner blocks follow one space after the
+  label.

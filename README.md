@@ -261,7 +261,8 @@ TUI crate was available in the offline crate cache). It provides:
   the live thinking child fold summary also shows `Thinking …`.
 - Activity status lines end with an opencode-style 8-cell Knight Rider scanner instead
   of `…`: active cells are `■`, inactive cells are `⬝`, with no spaces between cells
-  (`Waiting for model ■⬝⬝⬝⬝⬝⬝⬝`). Frames advance every 40ms, moving 8 steps right,
+  (`  ⏳  Waiting for model ■⬝⬝⬝⬝⬝⬝⬝`; icon column 2, label column 6). Frames advance
+  every 40ms, moving 8 steps right,
   holding 9 frames at the right edge, moving 7 steps left, and holding 30 frames at the
   left edge; a 6-level warm amber trail fades behind the scanner head and inactive dots
   fade between dim/bright gray levels.
@@ -292,7 +293,8 @@ TUI crate was available in the offline crate cache). It provides:
   arguments and failed/cancelled edits
 - Transcript user prompts render with a `>>> ` prefix inside a full-width light orange
   background box; main text aligns at column 4 (prompt `>>>` and assistant `●` markers
-  at column 0; activity/status at column 0).
+  at column 0). Activity status lines indent their icon to column 2 and their label to
+  column 6, keeping clear spacing from both the sidebar border and the status text.
 - Process detail indentation and status icons: outer phase fold summary has arrow at
   column 2 and category icon `✎` at column 4 (summary text from 6). Child
   thinking/command/MCP fold rows indent one step deeper: `    ▸ ◌ Thinking …` /
