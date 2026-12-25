@@ -187,3 +187,11 @@
   Pinning requires viewport top `< content_end`, so once the fold details bottom leaves
   the viewport the old title unpins even while later assistant text or the next fold is
   visible.
+
+- Per-session input drafts: `SessionInputDraft` snapshots the editor lines/cursor plus
+  `pending_images`/`pending_text_files` keyed by current session id (file fallback).
+  Switching paths save after the server confirms the switch but before app state is
+  refreshed (so the departing key is still current), then the main loop detects the
+  session-key change and restores the target draft (or clears input for a new session).
+  Editor prompt history stays in `Editor` and remains global; only draft contents,
+  cursor, attachments, and history navigation reset are per-session.

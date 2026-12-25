@@ -591,3 +591,11 @@ Manual/PTY smoke tests performed:
   content still intersects the viewport (`content_end` excludes later phase assistant
   text); once the content bottom scrolls above the viewport the old title unpins.
   Updated unit test verifies pin before the end and no pin at `content_end`.
+
+- Fixed prompt input being shared across sessions: each session now stores its own
+  `SessionInputDraft` (editor lines/cursor + pending images/text files). Switching via
+  sidebar, `/resume`, Ctrl+N, or `/new` saves the departing session draft before the
+  session changes and restores the target draft afterward; new sessions start with an
+  empty editor/attachments. Restoring resets editor history navigation state without
+  discarding global prompt history. Added unit test for editor state restore and PTY
+  smoke verifying A/B drafts stay isolated across new-session and sidebar switches.

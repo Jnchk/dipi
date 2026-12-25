@@ -237,6 +237,9 @@ TUI crate was available in the offline crate cache). It provides:
   from `list_live_sessions`; `/sessions` prints matching `[streaming]`/`[unread]` tags.
 - Input editor auto-wraps by display width (CJK-aware) and grows vertically with
   wrapped rows (capped at 8 auto rows; manual separator drag overrides the height).
+  Unsent input drafts and pending attachments are isolated per session: switching
+  sessions saves the current draft/attachments and restores the target session's own
+  draft (empty for a new session); switching away and back preserves each draft.
   Transcript user prompts render as a full-width light-orange (`256-color 215`)
   background box with padding rows and a `>>> ` prompt prefix, clearly separating
   user turns from assistant replies.

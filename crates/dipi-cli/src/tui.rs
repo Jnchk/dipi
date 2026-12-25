@@ -606,6 +606,27 @@ impl Editor {
     }
 }
 
+#[derive(Clone)]
+struct SessionInputDraft {
+    lines: Vec<Vec<char>>,
+    row: usize,
+    col: usize,
+    pending_images: Vec<PendingImage>,
+    pending_text_files: Vec<PendingTextFile>,
+}
+
+fn restore_editor_state(editor: &mut Editor, lines: Vec<Vec<char>>, row: usize, col: usize) {
+    editor.lines = if lines.is_empty() {
+        vec![Vec::new()]
+    } else {
+        lines
+    };
+    editor.row = row.min(editor.lines.len().saturating_sub(1));
+    editor.col = col.min(editor.lines[editor.row].len());
+    editor.history_pos = None;
+    editor.history_draft = None;
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 struct SessionChoice {
     path: std::path::PathBuf,
@@ -910,6 +931,7 @@ fn filter_file_items(
         .collect()
 }
 
+#[derive(Clone)]
 struct PendingImage {
     name: String,
     mime_type: String,
@@ -917,6 +939,7 @@ struct PendingImage {
     size: u64,
 }
 
+#[derive(Clone)]
 struct PendingTextFile {
     name: String,
     content: String,
@@ -1048,6 +1071,7 @@ struct TuiApp {
     current_session_label: String,
     current_session_id: String,
     current_session_file: String,
+    session_input_drafts: HashMap<String, SessionInputDraft>,
     context_usage: ContextUsage,
     context_dirty: bool,
     sidebar_sessions: Vec<SessionChoice>,
@@ -1124,6 +1148,7 @@ impl TuiApp {
             current_session_label: String::new(),
             current_session_id: String::new(),
             current_session_file: String::new(),
+            session_input_drafts: HashMap::new(),
             context_usage: ContextUsage::default(),
             context_dirty: false,
             sidebar_sessions: Vec::new(),
@@ -1356,6 +1381,57 @@ impl TuiApp {
         }
     }
 
+    fn current_session_key(&self) -> String {
+        if !self.current_session_id.is_empty() {
+            format!("id:{}", self.current_session_id)
+        } else if !self.current_session_file.is_empty() {
+            format!("file:{}", self.current_session_file)
+        } else {
+            String::new()
+        }
+    }
+
+    fn save_current_session_draft(&mut self) {
+        let key = self.current_session_key();
+        if key.is_empty() {
+            return;
+        }
+        let empty_text = self.editor.is_empty();
+        if empty_text && self.pending_images.is_empty() && self.pending_text_files.is_empty() {
+            self.session_input_drafts.remove(&key);
+        } else {
+            self.session_input_drafts.insert(
+                key,
+                SessionInputDraft {
+                    lines: self.editor.lines.clone(),
+                    row: self.editor.row,
+                    col: self.editor.col,
+                    pending_images: self.pending_images.clone(),
+                    pending_text_files: self.pending_text_files.clone(),
+                },
+            );
+        }
+    }
+
+    fn restore_current_session_draft(&mut self) {
+        let key = self.current_session_key();
+        let draft = if key.is_empty() {
+            None
+        } else {
+            self.session_input_drafts.get(&key).cloned()
+        };
+        if let Some(draft) = draft {
+            restore_editor_state(&mut self.editor, draft.lines, draft.row, draft.col);
+            self.pending_images = draft.pending_images;
+            self.pending_text_files = draft.pending_text_files;
+        } else {
+            self.editor.clear();
+            self.pending_images.clear();
+            self.pending_text_files.clear();
+        }
+        self.dirty = true;
+    }
+
     fn is_current_session(&self, session: &SessionChoice) -> bool {
         (!self.current_session_id.is_empty() && session.id == self.current_session_id)
             || (!self.current_session_file.is_empty()
@@ -1532,6 +1608,7 @@ impl TuiApp {
         };
         match self.request("new_session", args).await {
             Ok(_) => {
+                self.save_current_session_draft();
                 self.entries.clear();
                 self.current_assistant = None;
                 self.streaming = false;
@@ -1540,8 +1617,6 @@ impl TuiApp {
                 self.tool_overrides.clear();
                 self.thinking_overrides.clear();
                 self.selection = None;
-                self.pending_images.clear();
-                self.pending_text_files.clear();
                 self.status_message = "Started a new session".into();
                 self.transcript_dirty = true;
                 self.sidebar_dirty = true;
@@ -1562,6 +1637,7 @@ impl TuiApp {
                     .await
                 {
                     Ok(_) => {
+                        self.save_current_session_draft();
                         self.load_history().await;
                         self.sidebar_dirty = true;
                     }
@@ -2204,8 +2280,7 @@ impl TuiApp {
                         .await
                     {
                         Ok(_) => {
-                            self.pending_images.clear();
-                            self.pending_text_files.clear();
+                            self.save_current_session_draft();
                             self.load_history().await;
                         }
                         Err(e) => self.info(format!("Resume failed: {e}"), "error"),
@@ -6532,20 +6607,20 @@ pub async fn run_tui(backend: SessionBackend, plan: PromptPlan) -> i32 {
         }
         let mut session_changed = false;
         if let Some(slash) = app.pending_slash.take() {
-            let previous_session_id = app.current_session_id.clone();
+            let previous_session_key = app.current_session_key();
             app.handle_slash_command(&slash).await;
             app.transcript_dirty = true;
             app.refresh_cached_state().await;
-            if app.current_session_id != previous_session_id {
+            if app.current_session_key() != previous_session_key {
                 session_changed = true;
             }
             app.sidebar_dirty = true;
         }
         if let Some(action) = app.pending_action.take() {
-            let previous_session_id = app.current_session_id.clone();
+            let previous_session_key = app.current_session_key();
             app.run_sidebar_action(action).await;
             app.refresh_cached_state().await;
-            if app.current_session_id != previous_session_id {
+            if app.current_session_key() != previous_session_key {
                 session_changed = true;
             }
             app.sidebar_dirty = true;
@@ -6556,6 +6631,7 @@ pub async fn run_tui(backend: SessionBackend, plan: PromptPlan) -> i32 {
         if session_changed {
             discard_queued_session_events(&mut rx, &mut app);
             app.context_dirty = false;
+            app.restore_current_session_draft();
         }
         let now = std::time::Instant::now();
         if now >= next_sidebar_live {
@@ -9573,5 +9649,27 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn session_draft_restore_keeps_editor_lines_and_cursor() {
+        let mut editor = Editor::new();
+        editor.set_text("first line\nsecond line");
+        editor.row = 1;
+        editor.col = 6;
+        let lines = editor.lines.clone();
+        let row = editor.row;
+        let col = editor.col;
+
+        editor.set_text("temporary draft");
+        restore_editor_state(&mut editor, lines, row, col);
+        assert_eq!(editor.text(), "first line\nsecond line");
+        assert_eq!((editor.row, editor.col), (1, 6));
+        assert!(editor.history_pos.is_none());
+        assert!(editor.history_draft.is_none());
+
+        restore_editor_state(&mut editor, Vec::new(), 99, 99);
+        assert_eq!(editor.text(), "");
+        assert_eq!((editor.row, editor.col), (0, 0));
     }
 }

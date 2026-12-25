@@ -59,6 +59,12 @@ changes in this repository unless the user explicitly overrides them.
   draggable line replaces the glyph at the pointer with `↔`/`↕` (and shows a header
   hint). Sidebar 8–60 cols, right reserve default 32 and user-widenable, input height
   1..rows-4 rows; all persist to `<agent_dir>/tui-layout.json`.
+- **Per-session prompt input drafts**: sessions must not share the editor or pending
+  attachment state. Before switching sessions (sidebar click, `/resume`, Ctrl+N,
+  `/new`), save the current session's editor draft (text + cursor) and pending
+  images/text files; after the session key changes, restore that session's draft or
+  clear the editor/attachments for a new session. Switching away and back must restore
+  each session independently, and prompt history navigation state resets on restore.
 - **Prompt input wrapping and transcript prompt box**: the input editor wraps by
   terminal display width (CJK-aware) and auto-grows up to 8 rows (manual height override
   from the horizontal divider wins). Transcript user prompts use a `>>> ` prefix and a
