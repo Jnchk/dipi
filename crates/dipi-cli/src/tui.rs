@@ -28,6 +28,9 @@ const GRAY: &str = "\x1b[90m";
 const SUMMARY_STYLE: &str = "\x1b[38;5;109m";
 const FOOTER_HINTS: &str = "Enter send · Ctrl+J newline · Ctrl+N new session · PgUp/PgDn scroll · Ctrl+O details · Esc abort · Ctrl+C cancel/quit · /help";
 const REVERSE: &str = "\x1b[7m";
+const SIDEBAR_HOVER_STYLE: &str = "\x1b[48;5;238m";
+const SIDEBAR_CURRENT_HOVER_STYLE: &str = "\x1b[7;48;5;238m";
+const SIDEBAR_UNREAD_HOVER_STYLE: &str = "\x1b[1;48;5;238m";
 const SELECT_STYLE: &str = "\x1b[1;97;44m"; // bright white on blue
 const NOTICE_STYLE: &str = "\x1b[1;30;42m"; // black on green
 const COPIED_NOTICE: &str = "已复制所选内容";
@@ -673,12 +676,31 @@ fn streaming_spinner(frame: usize) -> &'static str {
     STREAMING_SPINNER_FRAMES[frame % STREAMING_SPINNER_FRAMES.len()]
 }
 
+fn sidebar_session_style(is_current: bool, unread: bool, hovered: bool) -> &'static str {
+    if hovered {
+        if is_current {
+            SIDEBAR_CURRENT_HOVER_STYLE
+        } else if unread {
+            SIDEBAR_UNREAD_HOVER_STYLE
+        } else {
+            SIDEBAR_HOVER_STYLE
+        }
+    } else if is_current {
+        REVERSE
+    } else if unread {
+        BOLD
+    } else {
+        ""
+    }
+}
+
 fn sidebar_session_text(
     session: &SessionChoice,
     width: usize,
     is_current: bool,
     unread: bool,
     spinner: &str,
+    hovered: bool,
 ) -> (String, &'static str) {
     let raw_title = session
         .name
@@ -704,14 +726,7 @@ fn sidebar_session_text(
         .max(1);
     let title = truncate_chars(&title, max_title);
     let text = truncate_chars(&format!("{prefix}{title}{flags}"), width);
-    let style = if is_current {
-        REVERSE
-    } else if unread {
-        BOLD
-    } else {
-        ""
-    };
-    (text, style)
+    (text, sidebar_session_style(is_current, unread, hovered))
 }
 
 fn observe_session_unread(
@@ -1149,6 +1164,7 @@ struct TuiApp {
     question_hit_rows: HashMap<usize, usize>,
     pending_question_answer: Option<QuestionAction>,
     hover_divider: Option<HoverDivider>,
+    hover_sidebar_row: Option<usize>,
     last_copy_prefix_ends: Vec<usize>,
 }
 
@@ -1227,6 +1243,7 @@ impl TuiApp {
             question_hit_rows: HashMap::new(),
             pending_question_answer: None,
             hover_divider: None,
+            hover_sidebar_row: None,
             last_copy_prefix_ends: Vec::new(),
         }
     }
@@ -1271,8 +1288,17 @@ impl TuiApp {
             self.divider_hit_at(x, y, cols, rows)
                 .map(|handle| HoverDivider { handle, x, y })
         };
-        if new_hover != self.hover_divider {
+        let new_sidebar_row =
+            if self.question_modal.is_some() || self.resize_drag.is_some() || new_hover.is_some() {
+                None
+            } else {
+                let (sidebar_w, _) = self.layout_widths(cols);
+                (sidebar_w > 0 && x <= sidebar_w + 1 && self.session_hit_rows.contains_key(&y))
+                    .then_some(y)
+            };
+        if new_hover != self.hover_divider || new_sidebar_row != self.hover_sidebar_row {
             self.hover_divider = new_hover;
+            self.hover_sidebar_row = new_sidebar_row;
             self.dirty = true;
         }
     }
@@ -3502,15 +3528,20 @@ impl TuiApp {
                     };
                     let is_current = self.is_current_session(session);
                     let unread = self.unread_sessions.contains(&session_choice_key(session));
+                    let hit_rows = sidebar_session_hit_rows(line_idx, body_h);
+                    let hovered = self
+                        .hover_sidebar_row
+                        .is_some_and(|row| hit_rows.contains(&row));
                     let (text, style) = sidebar_session_text(
                         session,
                         sidebar_w,
                         is_current,
                         unread,
                         streaming_spinner(self.spinner_frame),
+                        hovered,
                     );
                     sidebar_lines[line_idx] = fixed_style(style, &text, sidebar_w);
-                    for hit_y in sidebar_session_hit_rows(line_idx, body_h) {
+                    for hit_y in hit_rows {
                         session_hit_rows.insert(hit_y, session.path.clone());
                     }
                 }
@@ -9822,7 +9853,7 @@ mod tests {
             first_message: "hello".into(),
             streaming: true,
         };
-        let (streaming_unread, _) = sidebar_session_text(&session, 28, false, true, "⠋");
+        let (streaming_unread, _) = sidebar_session_text(&session, 28, false, true, "⠋", false);
         assert!(display_width(&streaming_unread) <= 28, "{streaming_unread}");
         assert!(streaming_unread.starts_with(" ○ "), "{streaming_unread}");
         assert!(streaming_unread.contains(" ⠋"), "{streaming_unread}");
@@ -9836,11 +9867,17 @@ mod tests {
             streaming: false,
             ..session.clone()
         };
-        let (current_text, _) = sidebar_session_text(&current, 28, true, false, "⠋");
+        let (current_text, _) = sidebar_session_text(&current, 28, true, false, "⠋", false);
         assert!(current_text.starts_with(" ● "), "{current_text}");
         assert!(!current_text.contains('⠋'), "{current_text}");
         assert!(!current_text.contains("[streaming]"), "{current_text}");
         assert!(!current_text.contains('•'), "{current_text}");
+        let (_, hovered_style) = sidebar_session_text(&current, 28, false, false, "⠋", true);
+        assert_eq!(hovered_style, SIDEBAR_HOVER_STYLE);
+        let (_, current_hovered_style) = sidebar_session_text(&current, 28, true, false, "⠋", true);
+        assert_eq!(current_hovered_style, SIDEBAR_CURRENT_HOVER_STYLE);
+        let (_, unread_hovered_style) = sidebar_session_text(&session, 28, false, true, "⠋", true);
+        assert_eq!(unread_hovered_style, SIDEBAR_UNREAD_HOVER_STYLE);
 
         let parsed: SessionChoice = serde_json::from_value(json!({
             "path": "/tmp/sessions/s.jsonl",

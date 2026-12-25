@@ -658,3 +658,10 @@ Manual/PTY smoke tests performed:
   `Waiting for model …` appearing together after switching sessions. Added unit tests
   for unfinished-tool detection, completed-turn waiting-only status, and overlapping
   streaming-tool status; docs updated.
+
+- Session sidebar hover feedback: mouse motion over either clickable row of a session
+  slot (title row or following blank separator row) now highlights that session row
+  with a subtle gray background (`48;5;238`), combined with reverse for current and bold
+  for unread. Hover state is tracked separately from divider hover so the resize-zone
+  columns do not falsely highlight sessions, and moving away restores the normal style.
+  Added style helper/tests and PTY raw-frame hover verification.

@@ -255,3 +255,10 @@
   `Waiting for model …` never appear simultaneously.
 - Sidebar spinner animation shares the header frame generator (`⠋/⠙/⠹/⠸`); the main
   loop ticks at 80ms whenever the current or any sidebar session is streaming.
+
+- Sidebar session hover feedback: `hover_sidebar_row` records the terminal row under the
+  pointer only when it belongs to `session_hit_rows` and is not claimed by divider hover.
+  Render checks both rows of each session slot against that hovered row and applies
+  `48;5;238` background styling (combined with reverse/bold for current/unread). This
+  makes the enlarged two-row click target discoverable without affecting click mapping
+  or the draggable divider hit zones.

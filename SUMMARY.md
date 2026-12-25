@@ -251,3 +251,11 @@
 - 未读标记 `•` 只在非当前 session 的对话/流式结束（turn 完成）后出现，或在已空闲时收到新消息；thinking→调用工具→waiting model 等中间状态及 streaming 中的消息数增长不再提前显示未读。
 - 修复切换 session 后同时出现 `Calling command …` 和 `Waiting for model …`：恢复历史时仅当仍有未完成工具调用才把 ToolUse assistant 标记为 streaming；最新 assistant 已在 streaming 时不再附加 waiting 占位。
 - 单元测试、workspace 测试与 PTY smoke 验证通过；release 已部署。
+
+---
+
+## 优化（session 列表悬停反馈）
+
+- 鼠标移动到可点击的 session 槽位（标题行或其下方空白分隔行）时，对应 session 行会显示灰色背景高亮反馈；当前 session 保持反显、未读保持加粗并叠加悬停背景。
+- 悬停区域与实际可切换点击范围一致（不含右侧 divider 拖拽区域）；鼠标移开后恢复正常样式。
+- 单元测试与 PTY raw-frame 验证通过；release 已部署。

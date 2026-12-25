@@ -229,7 +229,10 @@ TUI crate was available in the offline crate cache). It provides:
 - Session sidebar list: `+ New session` has one blank row above and below it (matching
   the blank row between sessions). Each session occupies a two-row slot and its entire
   slot (title row plus the blank separator row below it) is clickable, making the
-  selection target taller/easier to hit. Rows show `●` for the current session / `○`
+  selection target taller/easier to hit. Hovering anywhere in a clickable session slot
+  highlights that session row with a subtle gray background (while preserving the
+  current/unread emphasis), so the switchable hit range is visible before clicking.
+  Rows show `●` for the current session / `○`
   otherwise, append the same animated spinner (`⠋`/`⠙`/`⠹`/`⠸`) used in the header
   while that live session is streaming (replacing the old `[streaming]` text), and
   append a `•` unread marker after a turn completes. Initial load is read; a

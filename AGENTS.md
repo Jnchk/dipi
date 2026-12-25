@@ -135,7 +135,10 @@ changes in this repository unless the user explicitly overrides them.
 - **Session sidebar list**: the left sidebar lists sessions with one blank row between
   items and one blank row above and below `+ New session` (same spacing as between
   sessions). Each session occupies a two-row slot whose **entire slot is clickable**
-  (title row + its blank separator row) to enlarge the selection target. Each row shows
+  (title row + its blank separator row) to enlarge the selection target. Hovering over
+  any clickable row of a session slot highlights that session row with a subtle
+  background (`48;5;238`, combined with reverse/bold for current/unread) so the
+  clickable range has immediate visual feedback. Each row shows
   `●` for the current session / `○` otherwise, appends the same animated header
   spinner (`⠋`/`⠙`/`⠹`/`⠸`) while that live session is streaming (not `[streaming]`
   text), and appends `•` for an unread session. Unread is client-local per TUI:
