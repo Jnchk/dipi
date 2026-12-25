@@ -33,6 +33,7 @@ const NOTICE_STYLE: &str = "\x1b[1;30;42m"; // black on green
 const COPIED_NOTICE: &str = "已复制所选内容";
 const AUTOCOMPLETE_MAX_ROWS: usize = 12;
 const SIDEBAR_SESSION_ITEM_HEIGHT: usize = 2;
+const STREAMING_SPINNER_FRAMES: [&str; 4] = ["⠋", "⠙", "⠹", "⠸"];
 const SIDEBAR_SESSIONS_TOP: usize = 4;
 const SIDEBAR_NEW_SESSION_LINE: usize = 2;
 const MAIN_CONTENT_MIN_WIDTH: usize = 64;
@@ -668,11 +669,16 @@ fn session_choice_key(session: &SessionChoice) -> String {
     }
 }
 
+fn streaming_spinner(frame: usize) -> &'static str {
+    STREAMING_SPINNER_FRAMES[frame % STREAMING_SPINNER_FRAMES.len()]
+}
+
 fn sidebar_session_text(
     session: &SessionChoice,
     width: usize,
     is_current: bool,
     unread: bool,
+    spinner: &str,
 ) -> (String, &'static str) {
     let raw_title = session
         .name
@@ -687,7 +693,7 @@ fn sidebar_session_text(
     let marker = if is_current { "●" } else { "○" };
     let mut flags = String::new();
     if session.streaming {
-        flags.push_str(" [streaming]");
+        flags.push_str(&format!(" {spinner}"));
     }
     if unread {
         flags.push_str(" •");
@@ -725,9 +731,14 @@ fn observe_session_unread(
             || (!current_file.is_empty() && session.path.to_string_lossy() == current_file);
         let previous = seen_counts.get(&key).copied();
         let was_streaming = seen_streaming.get(&key).copied().unwrap_or(false);
+        // Only mark unread when the non-current session is no longer streaming
+        // and either just finished a streaming turn or gained messages while idle.
+        // Message-count growth during streaming is internal turn progress and
+        // must not show the unread dot prematurely.
         if let Some(previous) = previous
             && !is_current
-            && (session.message_count > previous || (was_streaming && !session.streaming))
+            && !session.streaming
+            && (was_streaming || session.message_count > previous)
             && unread.insert(key.clone())
         {
             changed = true;
@@ -1218,6 +1229,12 @@ impl TuiApp {
             hover_divider: None,
             last_copy_prefix_ends: Vec::new(),
         }
+    }
+
+    fn any_sidebar_streaming(&self) -> bool {
+        self.sidebar_sessions
+            .iter()
+            .any(|session| session.streaming)
     }
 
     fn layout_widths(&self, cols: usize) -> (usize, usize) {
@@ -1760,6 +1777,7 @@ impl TuiApp {
             && self.current_assistant.is_none()
             && !had_live_tools
             && let Some(Entry::Assistant {
+                blocks,
                 stop_reason,
                 streaming,
                 ..
@@ -1770,9 +1788,12 @@ impl TuiApp {
                 )
             })
             && *stop_reason == StopReason::ToolUse
+            && has_unfinished_tool_call(blocks, &completed_tools)
         {
-            // History persisted the assistant tool-call message but the
+            // History persisted the assistant tool-call message but its
             // execution event has not arrived yet: keep the live phase status.
+            // If every tool call already has a persisted ToolResult, the turn is
+            // actually waiting for the next model response, not calling a tool.
             *streaming = true;
         }
         self.streaming = live_streaming;
@@ -3481,8 +3502,13 @@ impl TuiApp {
                     };
                     let is_current = self.is_current_session(session);
                     let unread = self.unread_sessions.contains(&session_choice_key(session));
-                    let (text, style) =
-                        sidebar_session_text(session, sidebar_w, is_current, unread);
+                    let (text, style) = sidebar_session_text(
+                        session,
+                        sidebar_w,
+                        is_current,
+                        unread,
+                        streaming_spinner(self.spinner_frame),
+                    );
                     sidebar_lines[line_idx] = fixed_style(style, &text, sidebar_w);
                     for hit_y in sidebar_session_hit_rows(line_idx, body_h) {
                         session_hit_rows.insert(hit_y, session.path.clone());
@@ -3623,8 +3649,7 @@ impl TuiApp {
         }
         // Header row.
         let spinning = if self.streaming {
-            const FRAMES: [&str; 4] = ["⠋", "⠙", "⠹", "⠸"];
-            FRAMES[self.spinner_frame % FRAMES.len()]
+            streaming_spinner(self.spinner_frame)
         } else {
             "●"
         };
@@ -5844,6 +5869,13 @@ fn tool_fold_key(id: &str, name: &str) -> usize {
     if key == 0 { 1 } else { key }
 }
 
+fn has_unfinished_tool_call(blocks: &[ContentBlock], completed: &BTreeSet<String>) -> bool {
+    blocks.iter().any(|block| match block {
+        ContentBlock::ToolCall { id, .. } => !completed.contains(id),
+        _ => false,
+    })
+}
+
 fn compact_args(args: &Value, max_chars: usize) -> String {
     let raw = args.to_string().replace('\n', " ");
     truncate_chars(&raw, max_chars)
@@ -6498,12 +6530,17 @@ fn build_transcript_with_tool_overrides(
             .iter()
             .rev()
             .find(|entry| !matches!(entry, Entry::Info { .. }));
+        let last_assistant_streaming = entries.iter().rev().find_map(|entry| match entry {
+            Entry::Assistant { streaming, .. } => Some(*streaming),
+            _ => None,
+        });
         let waiting_before_assistant = matches!(last_relevant, None | Some(Entry::User { .. }));
         let tool_finished = matches!(
             last_relevant,
             Some(Entry::Tool { status, .. }) if status != "running"
         ) || matches!(last_relevant, Some(Entry::ToolResult { .. }));
-        if waiting_before_assistant || tool_finished {
+        if !last_assistant_streaming.unwrap_or(false) && (waiting_before_assistant || tool_finished)
+        {
             ensure_blank(&mut out.lines);
             out.lines.push(RenderedLine::plain(
                 format!("{}Waiting for model …", content_marker("⏳")),
@@ -6927,9 +6964,10 @@ pub async fn run_tui(backend: SessionBackend, plan: PromptPlan) -> i32 {
         if disconnected {
             break;
         }
+        let animate_spinner = app.streaming || app.any_sidebar_streaming();
         let mut wait = if app.dirty {
             next_render.saturating_duration_since(std::time::Instant::now())
-        } else if app.streaming {
+        } else if animate_spinner {
             std::time::Duration::from_millis(80)
         } else {
             std::time::Duration::from_millis(250)
@@ -6950,7 +6988,7 @@ pub async fn run_tui(backend: SessionBackend, plan: PromptPlan) -> i32 {
             Ok(Some(TuiMsg::Event(event))) => app.handle_event(event),
             Ok(None) => break,
             Err(_) => {
-                if app.streaming && !app.dirty {
+                if animate_spinner && !app.dirty {
                     app.spinner_frame = app.spinner_frame.wrapping_add(1);
                     app.dirty = true;
                 }
@@ -9784,11 +9822,12 @@ mod tests {
             first_message: "hello".into(),
             streaming: true,
         };
-        let (streaming_unread, _) = sidebar_session_text(&session, 28, false, true);
+        let (streaming_unread, _) = sidebar_session_text(&session, 28, false, true, "⠋");
         assert!(display_width(&streaming_unread) <= 28, "{streaming_unread}");
         assert!(streaming_unread.starts_with(" ○ "), "{streaming_unread}");
+        assert!(streaming_unread.contains(" ⠋"), "{streaming_unread}");
         assert!(
-            streaming_unread.contains("[streaming]"),
+            !streaming_unread.contains("[streaming]"),
             "{streaming_unread}"
         );
         assert!(streaming_unread.ends_with(" •"), "{streaming_unread}");
@@ -9797,8 +9836,9 @@ mod tests {
             streaming: false,
             ..session.clone()
         };
-        let (current_text, _) = sidebar_session_text(&current, 28, true, false);
+        let (current_text, _) = sidebar_session_text(&current, 28, true, false, "⠋");
         assert!(current_text.starts_with(" ● "), "{current_text}");
+        assert!(!current_text.contains('⠋'), "{current_text}");
         assert!(!current_text.contains("[streaming]"), "{current_text}");
         assert!(!current_text.contains('•'), "{current_text}");
 
@@ -9869,8 +9909,8 @@ mod tests {
         ));
         assert!(!unread.contains("id:b"), "unread={unread:?}");
 
-        // A session that finishes streaming while another session is active
-        // becomes unread even if its persisted count is unchanged.
+        // A session in the middle of streaming must not become unread when its
+        // message count grows across internal state transitions.
         let b_streaming = vec![make("a", 1, false), make("b", 3, true)];
         assert!(!observe_session_unread(
             &b_streaming,
@@ -9881,7 +9921,20 @@ mod tests {
             &mut seen_streaming
         ));
         assert!(!unread.contains("id:b"));
-        let b_finished = vec![make("a", 1, false), make("b", 3, false)];
+        let b_streaming_more = vec![make("a", 1, false), make("b", 5, true)];
+        assert!(!observe_session_unread(
+            &b_streaming_more,
+            "a",
+            "",
+            &mut unread,
+            &mut seen_counts,
+            &mut seen_streaming
+        ));
+        assert!(
+            !unread.contains("id:b"),
+            "streaming progress must not mark unread: {unread:?}"
+        );
+        let b_finished = vec![make("a", 1, false), make("b", 6, false)];
         assert!(observe_session_unread(
             &b_finished,
             "a",
@@ -10317,6 +10370,112 @@ mod tests {
                 .filter(|line| line.plain_text().starts_with("      · "))
                 .count(),
             1
+        );
+    }
+
+    #[test]
+    fn unfinished_tool_call_detection_uses_completed_result_ids() {
+        let blocks = vec![ContentBlock::tool_call(
+            "call-1",
+            "bash",
+            serde_json::json!({"command": "echo hi"}),
+        )];
+        let mut completed = BTreeSet::new();
+        assert!(has_unfinished_tool_call(&blocks, &completed));
+        completed.insert("call-1".to_string());
+        assert!(!has_unfinished_tool_call(&blocks, &completed));
+    }
+
+    #[test]
+    fn waiting_for_model_does_not_duplicate_calling_command_after_restore() {
+        let completed_turn_entries = vec![
+            Entry::User {
+                text: "run".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::tool_call(
+                    "c1",
+                    "bash",
+                    serde_json::json!({"command": "echo hi"}),
+                )],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 5,
+            },
+            Entry::ToolResult {
+                tool_call_id: "c1".into(),
+                name: "bash".into(),
+                content: "hi".into(),
+                is_error: false,
+            },
+        ];
+        let built = build_transcript_with_tool_overrides(
+            &completed_turn_entries,
+            120,
+            false,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            true,
+        );
+        let text: String = built
+            .lines
+            .iter()
+            .map(|line| line.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("Waiting for model …"), "{text}");
+        assert!(
+            !text.contains("Calling command …"),
+            "completed tool calls must not still show Calling command: {text}"
+        );
+
+        // Even if a streaming assistant tool call overlaps a finished tool
+        // result, only one activity status may render.
+        let overlapping_entries = vec![
+            Entry::User {
+                text: "run".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::tool_call(
+                    "c1",
+                    "bash",
+                    serde_json::json!({"command": "echo hi"}),
+                )],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: true,
+                tokens: 5,
+            },
+            Entry::ToolResult {
+                tool_call_id: "c1".into(),
+                name: "bash".into(),
+                content: "hi".into(),
+                is_error: false,
+            },
+        ];
+        let built = build_transcript_with_tool_overrides(
+            &overlapping_entries,
+            120,
+            false,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            true,
+        );
+        let text: String = built
+            .lines
+            .iter()
+            .map(|line| line.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("Calling command …"), "{text}");
+        assert!(
+            !text.contains("Waiting for model …"),
+            "streaming assistant tool call must not also show Waiting for model: {text}"
         );
     }
 }

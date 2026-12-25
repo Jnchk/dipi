@@ -136,10 +136,14 @@ changes in this repository unless the user explicitly overrides them.
   items and one blank row above and below `+ New session` (same spacing as between
   sessions). Each session occupies a two-row slot whose **entire slot is clickable**
   (title row + its blank separator row) to enlarge the selection target. Each row shows
-  `●` for the current session / `○` otherwise, appends `[streaming]` while that live
-  session is streaming, and appends `•` for an unread session. Unread is client-local
-  per TUI: initial load is read; a non-current session becomes unread when its message
-  count increases or it finishes streaming, and is cleared when viewed/switched to.
+  `●` for the current session / `○` otherwise, appends the same animated header
+  spinner (`⠋`/`⠙`/`⠹`/`⠸`) while that live session is streaming (not `[streaming]`
+  text), and appends `•` for an unread session. Unread is client-local per TUI:
+  initial load is read; a non-current session becomes unread only when streaming ends
+  (turn completion) or messages grow while already idle — never on message-count growth
+  or transient state transitions during an active stream — and is cleared when
+  viewed/switched to. Spinner ticks whenever the current or another listed session is
+  streaming.
   Poll `list_live_sessions` periodically so background session streaming state updates
   without restarting; `list_sessions` includes the `streaming` field and `/sessions`
   prints `[streaming]`/`[unread]` tags too.
@@ -266,7 +270,10 @@ changes in this repository unless the user explicitly overrides them.
   merges the snapshot with persisted messages (deduping persisted assistant/tool
   results) to restore streaming header state, current assistant updates, running tool
   entries, fold summary (`0 files modified…`), and `Calling command …` /
-  `Executing command …` when switching back to a running session.
+  `Executing command …` when switching back to a running session. A persisted
+  `StopReason::ToolUse` assistant is only restored as streaming when at least one tool
+  call lacks a persisted `ToolResult`; otherwise show a single `Waiting for model …`
+  status and never duplicate `Calling command …` + `Waiting for model …`.
 - **Session cwd is a persisted session attribute**: `AgentSession::set_cwd` updates
   `self.cwd`, SessionManager cwd/header, reloads ResourceLoader context/skills/prompts,
   rebuilds system-message `cwd` sections, and rewrites persisted session JSONL

@@ -645,3 +645,16 @@ Manual/PTY smoke tests performed:
   10-space text. Copy-prefix width for thinking is 8 columns on every body row and
   strips the dot/indent while preserving content indentation. Added first-line-only dot
   and wrapped-continuation assertions plus PTY copy smoke; updated docs.
+
+- Session sidebar streaming/unread refinement: replaced `[streaming]` text with the
+  shared animated header spinner (`⠋/⠙/⠹/⠸`); main loop ticks the spinner when any
+  listed session is streaming. Unread `•` now appears only when a non-current session
+  ends streaming (turn completion) or grows while idle; mid-stream message-count growth
+  and thinking→tool→waiting transitions no longer mark unread prematurely.
+- Fixed duplicate activity status after session switch: `load_history` only restores a
+  persisted `StopReason::ToolUse` assistant as streaming when unfinished tool calls
+  remain, and the trailing `Waiting for model …` placeholder is suppressed while the
+  latest assistant is already streaming. This prevents `Calling command …` +
+  `Waiting for model …` appearing together after switching sessions. Added unit tests
+  for unfinished-tool detection, completed-turn waiting-only status, and overlapping
+  streaming-tool status; docs updated.

@@ -242,3 +242,12 @@
 - 后续行和自动换行行使用 8 空格缩进（`        ...`），不再出现额外点点或竖线；取消的思考保持浅橙色点点与正文。
 - 命令/MCP 输出仍保持纯 10 空格缩进、无竖线；复制 thinking 时每行都剥离 8 列 UI 前缀并保留内容自身缩进。
 - 单元测试（首行唯一点点 + 换行对齐）与 PTY copy smoke 验证通过；release 已部署。
+
+---
+
+## 修复（session 列表 streaming 图标、未读时机与切换后双状态）
+
+- session 列表中的 `[streaming]` 文本替换为与 header 相同的循环转动图标（`⠋/⠙/⠹/⠸`），只要有 session 在 streaming 就会持续转动。
+- 未读标记 `•` 只在非当前 session 的对话/流式结束（turn 完成）后出现，或在已空闲时收到新消息；thinking→调用工具→waiting model 等中间状态及 streaming 中的消息数增长不再提前显示未读。
+- 修复切换 session 后同时出现 `Calling command …` 和 `Waiting for model …`：恢复历史时仅当仍有未完成工具调用才把 ToolUse assistant 标记为 streaming；最新 assistant 已在 streaming 时不再附加 waiting 占位。
+- 单元测试、workspace 测试与 PTY smoke 验证通过；release 已部署。

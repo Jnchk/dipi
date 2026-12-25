@@ -230,11 +230,14 @@ TUI crate was available in the offline crate cache). It provides:
   the blank row between sessions). Each session occupies a two-row slot and its entire
   slot (title row plus the blank separator row below it) is clickable, making the
   selection target taller/easier to hit. Rows show `●` for the current session / `○`
-  otherwise, append `[streaming]` while that live session is streaming, and append a
-  `•` unread marker. Initial load is read; a non-current session becomes unread when
-  its message count increases or it finishes streaming, and is cleared when viewed.
-  Live streaming state is refreshed periodically from `list_live_sessions`; `/sessions`
-  prints matching `[streaming]`/`[unread]` tags.
+  otherwise, append the same animated spinner (`⠋`/`⠙`/`⠹`/`⠸`) used in the header
+  while that live session is streaming (replacing the old `[streaming]` text), and
+  append a `•` unread marker after a turn completes. Initial load is read; a
+  non-current session is marked unread only after streaming ends/turn completion (or
+  idle message growth), never from message-count growth during streaming/state
+  transitions, and is cleared when viewed. Live streaming state is refreshed
+  periodically from `list_live_sessions`; `/sessions` prints matching
+  `[streaming]`/`[unread]` tags.
 - Input editor auto-wraps by display width (CJK-aware) and grows vertically with
   wrapped rows (capped at 8 auto rows; manual separator drag overrides the height).
   Unsent input drafts and pending attachments are isolated per session: switching
@@ -259,7 +262,9 @@ TUI crate was available in the offline crate cache). It provides:
 - Switching between sessions preserves live background runs; switching back to a
   session that is still streaming restores its live phase summary, activity status
   (`Calling command …` / `Executing command …` / `Waiting for model …`), active tool
-  entries, and streaming assistant content from the server live-state snapshot
+  entries, and streaming assistant content from the server live-state snapshot without
+  duplicating activity rows (persisted tool-call turns are only treated as streaming
+  when unfinished tool calls remain).
 - Header shows the session current working directory (`cwd ~/project`) and live
   context-window occupancy (`ctx 10% 12.3k/128k`) refreshed after session/model
   changes; the working directory can be changed dynamically without restarting or

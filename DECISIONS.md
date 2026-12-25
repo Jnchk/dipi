@@ -173,8 +173,11 @@
   `list_live_sessions` every 800ms to update streaming/message counts without repeatedly
   parsing all JSONL files; unread is tracked client-side per TUI using seen message
   counts + streaming transitions so multiple clients keep independent unread state.
-  Sidebar items use two-row slots to increase click spacing; unread uses a trailing `•`
-  while streaming uses an explicit `[streaming]` suffix.
+  Sidebar items use two-row slots to increase click spacing; streaming sessions show
+  the same animated `⠋/⠙/⠹/⠸` spinner as the header (not `[streaming]` text), and unread
+  uses a trailing `•`. Unread is only added when a non-current session stops streaming
+  (turn completion) or grows while idle; mid-stream message-count growth/state changes
+  never add the dot.
 
 - Visible-only `Ctrl+O`: instead of flipping a global `details_expanded` default that
   changes off-screen folds, the key collects fold keys from the latest render's visible
@@ -243,3 +246,12 @@
   dot. Every thinking body row records 8-column `copy_prefix_width` so clean copy strips
   UI decoration but preserves content indentation. Command/MCP output lines remain plain
   10-space text without a bar.
+
+- Session-switch status restore: persisted `StopReason::ToolUse` assistant messages are
+  marked streaming in `load_history` only when their tool calls lack persisted
+  `ToolResult`s. If every call is completed, the phase stays settled and only the
+  top-level `Waiting for model …` placeholder renders; additionally, the placeholder is
+  suppressed when the latest assistant is already streaming so `Calling command …` and
+  `Waiting for model …` never appear simultaneously.
+- Sidebar spinner animation shares the header frame generator (`⠋/⠙/⠹/⠸`); the main
+  loop ticks at 80ms whenever the current or any sidebar session is streaming.
