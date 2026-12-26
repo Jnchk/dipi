@@ -912,3 +912,16 @@ Manual/PTY smoke tests performed:
   start, padding to slice end, and outside-main clicks are ignored. Added unit test
   for ASCII/wrapped/CJK click mapping and extended PTY smoke to verify click insertion
   at the clicked position and prefix click at row start.
+
+- Input footer spacing: raised the input footer slightly by restoring
+  `INPUT_FOOTER_BOTTOM_GAP = 1` (one blank row between input footer and key-hints
+  footer, reserved in input-block height); hardcoded, no new config. Docs synced and
+  layout/input-footer tests rerun.
+
+- Unified TUI state persistence: moved `TuiLayoutPrefs` into `TuiState.layout` in
+  `<agent_dir>/tui-state.json` (same file as session unread/seen state); removed the
+  separate write path for `tui-layout.json`, added automatic migration that merges a
+  valid legacy `tui-layout.json` into existing state, saves atomically, and removes
+  the legacy file (unified layout wins if both exist). Layout resize/exit saves now
+  write unified state. Updated/added unit tests for layout roundtrip, unified JSON,
+  backward-compatible missing `layout`, and legacy migration/removal.

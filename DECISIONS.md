@@ -469,3 +469,16 @@
   to the slice end, wrapped continuation rows map into their logical line offset, and
   double-width CJK characters treat the left cell as before and the right cell as
   after; clicks outside the bordered main content are ignored.
+
+- Input footer vertical spacing tuned back to one permanent blank gap row above the
+  bottom key-hints footer (`INPUT_FOOTER_BOTTOM_GAP = 1`) so the input footer sits
+  slightly higher instead of touching the footer; spacing remains hardcoded (not a
+  configuration option) and the gap still counts in input-block/transcript height.
+
+- Unified TUI state files: layout preferences (`sidebarWidth`, `rightWidth`,
+  `inputRows`) now live in the `layout` object of `<agent_dir>/tui-state.json` alongside
+  `sessions` unread/seen state, superseding the earlier separate `tui-layout.json`.
+  Startup migrates a valid legacy `tui-layout.json` into `layout` (preserving existing
+  session state) before atomically saving the unified file and removing the legacy
+  file; if the unified state already carries layout prefs those win and the stale
+  legacy file is removed. Resize commits and exit save the unified state atomically.

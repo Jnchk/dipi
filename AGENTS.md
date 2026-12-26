@@ -59,8 +59,10 @@ changes in this repository unless the user explicitly overrides them.
     `↕ Drag to scroll`), layout changed/saved messages, transient `status_message`
     feedback, and copied notice (`Copied selected content`) all render here.
 - **Input footer fields and responsive layout**: the input footer sits directly below
-  the editor and directly above the key-hints footer (no extra blank gap row). The
-  footer has symmetric 1-cell horizontal padding inside the bordered main content
+  the editor, followed by one permanent blank gap row before the key-hints footer
+  (that gap row is part of the input-block height and counts toward the transcript
+  height calculation). The footer has symmetric 1-cell horizontal padding inside the
+  bordered main content
   (occurring in the left and right border gaps); fitting and compression use the
   remaining inner width (`main_w - 2`). Left group is `cwd | status`; right group is
   `model | <level> | context` (thinking displays only the level value, e.g. `high`,
@@ -182,7 +184,8 @@ changes in this repository unless the user explicitly overrides them.
   and canceling the bottom-most pending prompt both work). Hovering a
   draggable line replaces the glyph at the pointer with `↔`/`↕` (and shows a hover hint
   notification in the Notification Center). Sidebar 8–60 cols, right reserve default 32 and user-widenable, input height
-  1..rows-4 rows; all persist to `<agent_dir>/tui-layout.json`.
+  1..rows-4 rows; all persist in the `layout` object of `<agent_dir>/tui-state.json`
+  (legacy `<agent_dir>/tui-layout.json` is auto-migrated into it and removed).
 - **Transcript scrollbar**: render a 1-column vertical scrollbar in the rightmost main
   content column (inside the right `│` border), visible only when the rendered
   transcript exceeds the transcript viewport height. Use a dim gray `│` track
@@ -298,8 +301,10 @@ changes in this repository unless the user explicitly overrides them.
   the session name. Unread is client-local and persisted by the TUI in
   `<agent_dir>/tui-state.json` (never in serve state or session JSONL). This is the
   generic top-level TUI state object (so future TUI-local state can be added beside
-  `sessions`); currently `version: 1` and `sessions` keyed by `id:<id>` / `path:<path>`
-  storing `seenMessages` + `unread`. On startup seed sidebar appearance from the file; a
+  `sessions`); currently `version: 1`, `sessions` keyed by `id:<id>` / `path:<path>`
+  storing `seenMessages` + `unread`, and `layout` storing `sidebarWidth`, `rightWidth`,
+  `inputRows` (merged from the former separate `tui-layout.json`, which is migrated
+  once and removed). On startup seed sidebar appearance from the file; a
   persisted entry whose current `messageCount` exceeds `seenMessages` (and is not
   currently streaming/current) becomes unread, and persisted unread flags are restored.
   Sessions with no saved entry are baselined at their current count as read. While the

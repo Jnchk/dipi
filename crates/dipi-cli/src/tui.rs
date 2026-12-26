@@ -86,7 +86,7 @@ const AUTO_EDITOR_MAX_ROWS: usize = 8;
 const SCROLLBAR_WIDTH: usize = 1;
 const SCROLLBAR_TRACK_STYLE: &str = "\x1b[38;5;238m";
 const SCROLLBAR_THUMB_STYLE: &str = "\x1b[38;5;250m";
-const INPUT_FOOTER_BOTTOM_GAP: usize = 0;
+const INPUT_FOOTER_BOTTOM_GAP: usize = 1;
 const INPUT_FOOTER_PAD_X: usize = 1;
 const INPUT_FOOTER_BG: &str = "\x1b[48;5;236m";
 const INPUT_FOOTER_CWD_STYLE: &str = "\x1b[38;5;81m";
@@ -151,7 +151,7 @@ fn indented_marker(icon: &str) -> String {
     }
 }
 
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TuiLayoutPrefs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -185,6 +185,8 @@ struct TuiState {
     version: u32,
     #[serde(default)]
     sessions: BTreeMap<String, TuiSessionState>,
+    #[serde(default)]
+    layout: TuiLayoutPrefs,
 }
 
 impl Default for TuiState {
@@ -192,6 +194,7 @@ impl Default for TuiState {
         Self {
             version: tui_state_version(),
             sessions: BTreeMap::new(),
+            layout: TuiLayoutPrefs::default(),
         }
     }
 }
@@ -1621,6 +1624,7 @@ struct TuiApp {
 impl TuiApp {
     fn new(backend: SessionBackend, startup_cwd: PathBuf) -> Self {
         let tui_state = load_tui_state();
+        let layout_prefs = tui_state.layout.clone();
         let (unread_sessions, sidebar_seen_counts) = sidebar_maps_from_state(&tui_state);
         Self {
             backend,
@@ -1693,7 +1697,7 @@ impl TuiApp {
             prev_frame: Vec::new(),
             prev_cursor: None,
             last_size: (0, 0),
-            layout_prefs: load_layout_prefs(),
+            layout_prefs,
             resize_drag: None,
             scrollbar_drag: None,
             hover_scrollbar: false,
@@ -3943,7 +3947,8 @@ impl TuiApp {
                     let rows = rows.max(1);
                     self.apply_resize_drag(handle, raw.col, raw.row, cols, rows);
                     self.hover_divider = None;
-                    if let Err(e) = save_layout_prefs(&self.layout_prefs) {
+                    self.tui_state.layout = self.layout_prefs.clone();
+                    if let Err(e) = save_tui_state(&self.tui_state) {
                         self.status_message = format!("Layout save failed: {e}");
                     } else {
                         let metrics = layout_metrics(cols, &self.layout_prefs);
@@ -5373,7 +5378,7 @@ fn tui_agent_dir() -> PathBuf {
         .unwrap_or_else(dipi_core::config::default_agent_dir)
 }
 
-fn tui_layout_prefs_path() -> PathBuf {
+fn legacy_tui_layout_prefs_path() -> PathBuf {
     tui_agent_dir().join("tui-layout.json")
 }
 
@@ -5381,29 +5386,10 @@ fn tui_state_path() -> PathBuf {
     tui_agent_dir().join("tui-state.json")
 }
 
-fn load_layout_prefs_from(path: &Path) -> TuiLayoutPrefs {
+fn read_layout_prefs_file(path: &Path) -> Option<TuiLayoutPrefs> {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
-}
-
-fn save_layout_prefs_to(path: &Path, prefs: &TuiLayoutPrefs) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
-    }
-    let raw = serde_json::to_string_pretty(prefs).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, raw).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("rename {}: {e}", path.display()))
-}
-
-fn load_layout_prefs() -> TuiLayoutPrefs {
-    load_layout_prefs_from(&tui_layout_prefs_path())
-}
-
-fn save_layout_prefs(prefs: &TuiLayoutPrefs) -> Result<(), String> {
-    save_layout_prefs_to(&tui_layout_prefs_path(), prefs)
 }
 
 fn load_tui_state_from(path: &Path) -> TuiState {
@@ -5423,8 +5409,27 @@ fn save_tui_state_to(path: &Path, state: &TuiState) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(|e| format!("rename {}: {e}", path.display()))
 }
 
+/// Load the unified TUI state file and migrate the legacy separate
+/// `tui-layout.json` into its `layout` object when present.
+fn load_tui_state_with_migration(state_path: &Path, legacy_layout_path: &Path) -> TuiState {
+    let mut state = load_tui_state_from(state_path);
+    if let Some(legacy_layout) = read_layout_prefs_file(legacy_layout_path) {
+        if state.layout == TuiLayoutPrefs::default() {
+            state.layout = legacy_layout;
+            if save_tui_state_to(state_path, &state).is_ok() {
+                let _ = std::fs::remove_file(legacy_layout_path);
+            }
+        } else {
+            // The unified state already carries layout prefs; drop the stale
+            // legacy file so only one state file remains authoritative.
+            let _ = std::fs::remove_file(legacy_layout_path);
+        }
+    }
+    state
+}
+
 fn load_tui_state() -> TuiState {
-    load_tui_state_from(&tui_state_path())
+    load_tui_state_with_migration(&tui_state_path(), &legacy_tui_layout_prefs_path())
 }
 
 fn save_tui_state(state: &TuiState) -> Result<(), String> {
@@ -9463,6 +9468,7 @@ pub async fn run_tui(
         })
         .await;
     }
+    app.tui_state.layout = app.layout_prefs.clone();
     let _ = save_tui_state(&app.tui_state);
     drop(guard);
     0
@@ -11899,14 +11905,18 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let path = dir.join("tui-layout.json");
+        let path = dir.join("tui-state.json");
         let saved = TuiLayoutPrefs {
             sidebar_width: Some(36),
             right_width: Some(64),
             input_rows: Some(5),
         };
-        save_layout_prefs_to(&path, &saved).unwrap();
-        let loaded = load_layout_prefs_from(&path);
+        let state = TuiState {
+            layout: saved.clone(),
+            ..Default::default()
+        };
+        save_tui_state_to(&path, &state).unwrap();
+        let loaded = load_tui_state_from(&path).layout;
         assert_eq!(loaded.sidebar_width, Some(36));
         assert_eq!(loaded.right_width, Some(64));
         assert_eq!(loaded.input_rows, Some(5));
@@ -13258,6 +13268,69 @@ mod tests {
     }
 
     #[test]
+    fn legacy_tui_layout_file_migrates_into_unified_tui_state() {
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-tui-state-migrate-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state_path = dir.join("tui-state.json");
+        let legacy_path = dir.join("tui-layout.json");
+        let mut initial = TuiState::default();
+        initial.sessions.insert(
+            "id:a".into(),
+            TuiSessionState {
+                seen_messages: 3,
+                unread: true,
+            },
+        );
+        save_tui_state_to(&state_path, &initial).unwrap();
+        std::fs::write(
+            &legacy_path,
+            r#"{"sidebarWidth":36,"rightWidth":64,"inputRows":5}"#,
+        )
+        .unwrap();
+        let merged = load_tui_state_with_migration(&state_path, &legacy_path);
+        assert_eq!(
+            merged.sessions.get("id:a"),
+            Some(&TuiSessionState {
+                seen_messages: 3,
+                unread: true,
+            })
+        );
+        assert_eq!(
+            merged.layout,
+            TuiLayoutPrefs {
+                sidebar_width: Some(36),
+                right_width: Some(64),
+                input_rows: Some(5),
+            }
+        );
+        assert!(
+            !legacy_path.exists(),
+            "legacy layout file should be removed"
+        );
+        let persisted = load_tui_state_from(&state_path);
+        assert_eq!(persisted, merged);
+
+        // If the unified state already has layout prefs, it wins and the stale
+        // legacy file is still removed.
+        std::fs::write(
+            &legacy_path,
+            r#"{"sidebarWidth":20,"rightWidth":30,"inputRows":2}"#,
+        )
+        .unwrap();
+        let kept = load_tui_state_with_migration(&state_path, &legacy_path);
+        assert_eq!(kept.layout.sidebar_width, Some(36));
+        assert!(!legacy_path.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn tui_state_file_roundtrip_and_defaults() {
         let dir = std::env::temp_dir().join(format!(
             "dipi-tui-state-{}-{}",
@@ -13283,12 +13356,26 @@ mod tests {
                 unread: false,
             },
         );
+        state.layout = TuiLayoutPrefs {
+            sidebar_width: Some(36),
+            right_width: Some(64),
+            input_rows: Some(5),
+        };
         save_tui_state_to(&path, &state).unwrap();
         let raw = std::fs::read_to_string(&path).unwrap();
         assert!(raw.contains("\"version\": 1"), "{raw}");
         assert!(raw.contains("\"seenMessages\": 4"), "{raw}");
         assert!(raw.contains("\"unread\": true"), "{raw}");
+        assert!(raw.contains("\"layout\""), "{raw}");
+        assert!(raw.contains("\"sidebarWidth\": 36"), "{raw}");
+        assert!(raw.contains("\"rightWidth\": 64"), "{raw}");
+        assert!(raw.contains("\"inputRows\": 5"), "{raw}");
         assert_eq!(load_tui_state_from(&path), state);
+        // Older state files without `layout` still load with default prefs.
+        std::fs::write(&path, "{\"version\":1,\"sessions\":{}}").unwrap();
+        let legacy_state = load_tui_state_from(&path);
+        assert_eq!(legacy_state.sessions, BTreeMap::new());
+        assert_eq!(legacy_state.layout, TuiLayoutPrefs::default());
         assert_eq!(
             load_tui_state_from(&dir.join("missing.json")),
             TuiState::default()

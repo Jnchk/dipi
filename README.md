@@ -274,8 +274,10 @@ TUI crate was available in the offline crate cache). It provides:
   zones expand 2 cells into the non-main side only — sidebar side for the left divider,
   right-panel side for the right divider — the horizontal separator is hittable only
   on its exact 1-cell row; visual line width stays 1 cell) and
-  positions persist to `<agent_dir>/tui-layout.json` and restore on the next launch
-  (sidebar 8–60 cols, right reserve ≥1, input height 1..rows-4 rows). Hovering a
+  positions persist in the `layout` object of `<agent_dir>/tui-state.json` and restore
+  on the next launch (sidebar 8–60 cols, right reserve ≥1, input height 1..rows-4
+  rows); an existing legacy `<agent_dir>/tui-layout.json` is migrated into that state
+  file and removed automatically. Hovering a
   draggable line shows the horizontal (`↔`) / vertical (`↕`) resize glyph on that row
   and a header hint. The transcript reserves the rightmost main-content column as a
   1-cell scrollbar gutter inside the right `│` border; when the rendered chat exceeds
@@ -306,9 +308,10 @@ TUI crate was available in the offline crate cache). It provides:
   near the sidebar's right edge with 2 columns of trailing padding (reduced only on
   very narrow sidebars), never appended directly to the session title. Unread is
   tracked client-locally in `<agent_dir>/tui-state.json` (never in server state or
-  session JSONL; this generic TUI state object can hold additional TUI-local state in
-  future): each session entry stores `seenMessages` and `unread` keyed by the session
-  id/path. A non-current session is marked unread only after streaming ends/turn
+  session JSONL; this unified TUI state object also stores the draggable layout as
+  `layout: { sidebarWidth, rightWidth, inputRows }`, replacing the former separate
+  `tui-layout.json`): each session entry stores `seenMessages` and `unread` keyed by
+  the session id/path. A non-current session is marked unread only after streaming ends/turn
   completion or idle message growth, never from message-count growth during
   streaming/state transitions, and is cleared when viewed. Reopening the TUI restores
   persisted unread marks and detects sessions that gained messages while the TUI was
@@ -326,8 +329,9 @@ TUI crate was available in the offline crate cache). It provides:
   background box with padding rows and a `>>> ` prompt prefix, clearly separating
   user turns from assistant replies.
 - New fixed **input footer** belongs to the input box: it sits directly below the
-  editor and directly above the key-hints footer (no extra blank gap row), spanning the
-  bordered main-content width with symmetric 1-cell padding inside both borders.
+  editor and one blank gap row above the key-hints footer (that gap row is reserved in
+  the input-block height), spanning the bordered main-content width with symmetric
+  1-cell padding inside both borders.
   Left side is `cwd | status`; right side is `model | <level> | context` (thinking
   level shown as just the value, e.g. `high`),
   with blank flexible middle when both groups fit on one line. The footer uses a
