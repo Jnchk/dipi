@@ -430,10 +430,15 @@ impl McpClient {
                     })
                     .await;
                 if let Err(e) = result {
-                    return Err(RpcFailure::Transport(format!(
+                    last_error = Some(RpcFailure::Transport(format!(
                         "MCP SSE read failed: {}",
                         e.message
                     )));
+                    if attempt < 2 {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
+                    break;
                 }
                 let found = values.into_iter().find_map(|v| {
                     if v.get("id").and_then(|i| i.as_u64()) == Some(id) {
@@ -446,25 +451,59 @@ impl McpClient {
                 });
                 return match found {
                     Some(res) => res,
-                    None => Err(RpcFailure::Transport(
-                        "MCP SSE response did not contain a response for the request".into(),
-                    )),
+                    None => {
+                        last_error = Some(RpcFailure::Transport(
+                            "MCP SSE response did not contain a response for the request".into(),
+                        ));
+                        if attempt < 2 {
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                            continue;
+                        }
+                        break;
+                    }
                 };
             }
-            let text = response
-                .text()
-                .await
-                .map_err(|e| RpcFailure::Transport(format!("MCP HTTP body read failed: {e}")))?;
+            let text = match response.text().await {
+                Ok(text) => text,
+                Err(e) => {
+                    last_error = Some(RpcFailure::Transport(format!(
+                        "MCP HTTP body read failed: {e}"
+                    )));
+                    if attempt < 2 {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
+                    break;
+                }
+            };
             if text.trim().is_empty() {
                 return Ok(Value::Null);
             }
-            let value: Value = serde_json::from_str(&text).map_err(|e| {
-                RpcFailure::Transport(format!(
-                    "Invalid MCP HTTP response JSON: {e}: {}",
-                    truncate_text(&text, 200)
-                ))
-            })?;
-            let value = normalize_batch_response(value, id)?;
+            let value: Value = match serde_json::from_str(&text) {
+                Ok(value) => value,
+                Err(e) => {
+                    last_error = Some(RpcFailure::Transport(format!(
+                        "Invalid MCP HTTP response JSON: {e}: {}",
+                        truncate_text(&text, 200)
+                    )));
+                    if attempt < 2 {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
+                    break;
+                }
+            };
+            let value = match normalize_batch_response(value, id) {
+                Ok(value) => value,
+                Err(err) => {
+                    last_error = Some(err);
+                    if attempt < 2 {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
+                    break;
+                }
+            };
             if let Some(error) = value.get("error") {
                 return Err(error_from_value(error));
             }

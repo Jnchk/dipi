@@ -90,6 +90,8 @@ pub async fn stream_model(req: StreamRequest, sink: EventSink) -> AssistantMessa
     match result {
         Ok(message) => message,
         Err(err) => {
+            let retryable = err.retryable;
+            let retry_after_ms = err.retry_after_ms;
             let mut message = if err.aborted {
                 let mut m = AssistantMessage::empty(&req.model);
                 m.stop_reason = crate::types::StopReason::Aborted;
@@ -98,6 +100,8 @@ pub async fn stream_model(req: StreamRequest, sink: EventSink) -> AssistantMessa
             } else {
                 AssistantMessage::error(&req.model, err.message)
             };
+            message.retryable = retryable;
+            message.retry_after_ms = retry_after_ms;
             message.thinking_level = Some(requested_thinking);
             sink.send(AssistantStreamEvent::Error {
                 reason: if message.stop_reason == crate::types::StopReason::Aborted {
@@ -121,14 +125,14 @@ pub async fn send_request(
         let fut = builder.send();
         if let Some(ms) = timeout_ms.filter(|ms| *ms > 0) {
             match tokio::time::timeout(std::time::Duration::from_millis(ms), fut).await {
-                Ok(res) => res.map_err(|e| ProviderError::new(format!("Request failed: {e}"))),
-                Err(_) => Err(ProviderError::new(format!(
+                Ok(res) => res.map_err(|e| ProviderError::from_reqwest("Request failed", e)),
+                Err(_) => Err(ProviderError::transport(format!(
                     "Request timed out after {ms}ms"
                 ))),
             }
         } else {
             fut.await
-                .map_err(|e| ProviderError::new(format!("Request failed: {e}")))
+                .map_err(|e| ProviderError::from_reqwest("Request failed", e))
         }
     };
     let cancel = signal.cancelled();

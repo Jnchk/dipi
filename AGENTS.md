@@ -131,6 +131,19 @@ changes in this repository unless the user explicitly overrides them.
 - **Add whitespace between distinct elements**: blank lines around fold summary blocks,
   thinking paragraphs, tool calls/outputs, assistant text, progress markers, and phase
   boundaries. Avoid duplicate blank lines and avoid elements sticking together.
+- **Transient failure retries**: provider/network failures must not abort a run on
+  the first transient error. Classify `ProviderError` with an explicit `retryable`
+  flag and preserve it through `ProviderError -> AssistantMessage -> agent retry`:
+  reqwest send/body/decode/source-chain errors, DNS/connect/TLS/handshake failures,
+  timeouts, stream read/EOF/invalid-JSON errors, HTTP 408/409/425/429/5xx, and
+  overloaded/rate-limit/service-unavailable responses are retryable. Permanent errors
+  (missing API key, unsupported API type, builder/redirect errors, non-retryable 4xx)
+  fail immediately. Use the configured exponential backoff
+  (`retry.maxRetries/baseDelayMs/maxAgentDelayMs`, defaults 3/2000/60000), honor
+  `Retry-After` up to the max delay, keep aborts working via cancel/`abort_retry`, and
+  apply the same retry policy to compaction summarization requests. MCP HTTP calls
+  retry transport/status/body/SSE-read failures as well; tool/MCP errors remain tool
+  results so the agent loop can continue.
 - **Global queue delivery modes**: `steeringMode` and `followUpMode` in
   `<agent_dir>/settings.json` are global settings for all sessions, each accepting
   `"one-at-a-time"` (default; drain one queued prompt per loop iteration) or `"all"`

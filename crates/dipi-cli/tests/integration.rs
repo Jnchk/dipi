@@ -33,6 +33,9 @@ enum Scenario {
         delay_ms: u64,
         rest: String,
     },
+    /// Close the TCP connection without writing any HTTP response, simulating a
+    /// transient network/send failure such as `error sending request for url (...)`.
+    DropConnection,
 }
 
 impl Scenario {
@@ -158,6 +161,10 @@ async fn handle_llm_conn(
         "openai"
     };
     match scenario {
+        Scenario::DropConnection => {
+            drop(write_half);
+            return Ok(());
+        }
         Scenario::HttpError { status, message } => {
             let body = json!({"error": {"message": message}}).to_string();
             let resp = format!(
@@ -763,6 +770,22 @@ fn retry_and_timeout_and_error_handling() {
         assert_eq!(code, 0, "stderr: {stderr}");
         assert!(stdout.contains("recovered"));
         assert_eq!(mock.requests().len(), 2);
+
+        // Transport/send failure (connection dropped before headers) must retry and recover.
+        let mock_drop = MockLlm::start(vec![
+            Scenario::DropConnection,
+            Scenario::text("recovered after send failure"),
+        ])
+        .await;
+        env.write_models(&mock_drop.addr, "openai-completions");
+        env.default_settings();
+        let (code, stdout, stderr) = env.run_cli(&["-p", "Retry send failure"], None).await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(
+            stdout.contains("recovered after send failure"),
+            "stdout: {stdout}"
+        );
+        assert_eq!(mock_drop.requests().len(), 2);
 
         // Timeout before headers: set provider timeout low and disable retry for speed.
         let mock_timeout = MockLlm::start(vec![Scenario::SlowHeaders {

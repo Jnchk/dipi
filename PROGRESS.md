@@ -925,3 +925,14 @@ Manual/PTY smoke tests performed:
   the legacy file (unified layout wins if both exist). Layout resize/exit saves now
   write unified state. Updated/added unit tests for layout roundtrip, unified JSON,
   backward-compatible missing `layout`, and legacy migration/removal.
+
+- Request fault tolerance: fixed reqwest transport/send errors (`Request failed: error
+  sending request for url (...)`) and stream/body read errors being treated as
+  non-retryable and terminating the turn; they now carry explicit retryable flags and
+  source-chain details, retry with configured exponential backoff + Retry-After, and
+  survive the ProviderError -> AssistantMessage -> agent retry path. Extended retry
+  classification (HTTP 408/409/425/429/5xx, timeouts, stream/EOF/JSON errors, generic
+  network phrases); added compaction summarization retries (events + cancel-aware
+  sleep); MCP HTTP body/SSE-read/JSON failures retry within its 3-attempt loop. Added
+  unit tests for retry classification and integration regression test dropping the
+  connection before headers then recovering on retry. Docs synced.

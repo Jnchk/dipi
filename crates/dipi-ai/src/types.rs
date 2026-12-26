@@ -413,6 +413,13 @@ pub struct AssistantMessage {
     pub end_turn: Option<bool>,
     #[serde(default)]
     pub timestamp: i64,
+    /// Transient in-memory retry classification propagated from ProviderError.
+    /// Never persisted; reloaded history does not need to retry old failures.
+    #[serde(skip)]
+    pub retryable: bool,
+    /// Optional provider-requested retry delay (milliseconds), transient.
+    #[serde(skip)]
+    pub retry_after_ms: Option<u64>,
 }
 
 impl AssistantMessage {
@@ -434,6 +441,8 @@ impl AssistantMessage {
             raw_stop_reason: None,
             end_turn: None,
             timestamp: now_ms(),
+            retryable: false,
+            retry_after_ms: None,
         }
     }
     pub fn error(model: &Model, message: impl Into<String>) -> Self {

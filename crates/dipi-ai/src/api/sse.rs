@@ -33,16 +33,16 @@ where
                 .await
                 {
                     Ok(item) => {
-                        item.map_err(|e| ProviderError::new(format!("Stream read error: {e}")))
+                        item.map_err(|e| ProviderError::from_reqwest("Stream read error", e))
                     }
-                    Err(_) => Err(ProviderError::new(
+                    Err(_) => Err(ProviderError::transport(
                         "Request timed out waiting for stream data",
                     )),
                 },
                 _ => response
                     .chunk()
                     .await
-                    .map_err(|e| ProviderError::new(format!("Stream read error: {e}"))),
+                    .map_err(|e| ProviderError::from_reqwest("Stream read error", e)),
             }
         };
         let cancel = signal.cancelled();
@@ -128,7 +128,7 @@ where
 
 pub fn parse_data_json(data: &str) -> Result<serde_json::Value, ProviderError> {
     serde_json::from_str(data).map_err(|e| {
-        ProviderError::new(format!(
+        ProviderError::transport(format!(
             "Invalid JSON in SSE data: {e}: {}",
             truncate(data, 300)
         ))

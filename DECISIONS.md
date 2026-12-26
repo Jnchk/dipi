@@ -482,3 +482,14 @@
   session state) before atomically saving the unified file and removing the legacy
   file; if the unified state already carries layout prefs those win and the stale
   legacy file is removed. Resize commits and exit save the unified state atomically.
+
+- Provider/network fault tolerance: `ProviderError` now carries retryability and
+  `Retry-After` explicitly; reqwest errors are normalized with their source chain and
+  classified retryable unless builder/redirect errors, and the retry flag/delay are
+  preserved transiently on `AssistantMessage` (serde-skipped) so the agent loop no
+  longer relies only on message substring guesses. Transport phrases like
+  `error sending request for url (...)` and `Stream read error` are retryable, as are
+  HTTP 408/409/425/429/5xx, timeouts, stream/JSON truncation, and overflow compaction
+  requests. Compaction summarization uses the same exponential backoff and emits the
+  existing summarization retry events; MCP HTTP body/SSE read failures retry within its
+  3-attempt loop.

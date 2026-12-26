@@ -462,3 +462,5 @@
 - 输入框 footer 上移一点：恢复为与底部 key-hints footer 之间保留 1 行固定空白行（该空白行计入输入区块高度并相应压缩 transcript 视口），不做配置项。
 
 - 合并 TUI 状态文件：布局偏好（`sidebarWidth` / `rightWidth` / `inputRows`）并入 `<agent_dir>/tui-state.json` 的 `layout` 字段，与 session 未读/已读状态共用同一个原子写入的状态文件；旧的 `<agent_dir>/tui-layout.json` 启动时自动迁移合并并删除（若统一状态已有布局则以统一状态为准），不再单独维护布局文件。
+
+- 请求容错与重试增强：修复网络发送失败（如 `Request failed: error sending request for url (...)`）、流读取/JSON 异常被当成不可重试错误直接终止流程的问题。现在会保留 ProviderError 的可重试标记与 Retry-After，经 AssistantMessage 传入 agent 重试循环，按指数退避重试（默认最多 3 次，可配置）；覆盖 DNS/连接/TLS/超时/流中断/HTTP 408/409/425/429/5xx/限流等临时错误，并支持取消/abort_retry。压缩摘要请求同样加入重试与事件，MCP HTTP 的 body/SSE 异常也会重试；配置类永久错误仍直接失败。新增单元与断连恢复集成测试。

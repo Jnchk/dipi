@@ -107,6 +107,18 @@ when an `AgentSession` starts for every session created by CLI/RPC/TUI/serve; th
 runtime RPC commands `set_steering_mode` / `set_follow_up_mode` can still override
 the current live session without editing settings.
 
+Automatic retries (`retry.enabled`, default true; `maxRetries` default `3`;
+`baseDelayMs` default `2000`; `maxAgentDelayMs` default `60000`) cover transient
+provider/network failures for both normal assistant requests and compaction
+summarization: transport/send errors (`error sending request for url (...)`),
+DNS/connect/TLS/handshake failures, timeouts, stream read/EOF/JSON errors, HTTP
+408/409/425/429/5xx, and provider `overloaded`/rate-limit/5xx responses. Retries use
+exponential backoff, honor `Retry-After` up to the max delay, are abortable via
+cancel/`abort_retry`, and emit retry notifications/events. Permanent errors such as
+missing API keys, invalid configuration, unsupported API types, and HTTP 4xx (except
+408/409/425/429) fail immediately without pointless retries. MCP HTTP transport calls
+also retry send/status/body/SSE-read failures (3 attempts).
+
 Auto-compaction (`compaction.enabled`, default true) triggers before the next model
 request when the projected context exceeds the safety reserve or reaches
 `compaction.thresholdPercent` (default `90`, also overridable per model in

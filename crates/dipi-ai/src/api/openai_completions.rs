@@ -588,9 +588,9 @@ pub async fn stream(
         let text = response
             .text()
             .await
-            .map_err(|e| ProviderError::new(format!("Failed reading response: {e}")))?;
+            .map_err(|e| ProviderError::from_reqwest("Failed reading response", e))?;
         let value: Value = serde_json::from_str(&text).map_err(|e| {
-            ProviderError::new(format!(
+            ProviderError::transport(format!(
                 "Invalid JSON response: {e}: {}",
                 truncate(&text, 300)
             ))
@@ -650,7 +650,7 @@ pub async fn stream(
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| err.to_string());
-            stream_error = Some(ProviderError::new(msg));
+            stream_error = Some(ProviderError::transport(msg));
             return Err(stream_error.clone().unwrap());
         }
         if let Some(usage) = value.get("usage").filter(|v| v.is_object()) {

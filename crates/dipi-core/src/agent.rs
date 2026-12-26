@@ -1394,10 +1394,12 @@ impl AgentSession {
             }
             if assistant.stop_reason == StopReason::Error {
                 let message = assistant.error_message.clone().unwrap_or_default();
-                let retryable = dipi_ai::errors::looks_retryable(&message)
-                    || message.contains("overloaded")
-                    || message.to_lowercase().contains("timeout")
-                    || !message.to_lowercase().contains("aborted") && message.contains("stream");
+                let lower = message.to_lowercase();
+                let retryable = assistant.retryable
+                    || dipi_ai::errors::looks_retryable(&message)
+                    || lower.contains("overloaded")
+                    || lower.contains("timeout")
+                    || (!lower.contains("aborted") && lower.contains("stream"));
                 if self.auto_retry_enabled.load(Ordering::SeqCst)
                     && retryable
                     && !cancel.is_cancelled()
@@ -1405,9 +1407,15 @@ impl AgentSession {
                 {
                     attempt += 1;
                     retried_attempt = Some(attempt);
-                    let delay = base_delay
+                    let backoff = base_delay
                         .saturating_mul(1u64 << (attempt - 1).min(10))
                         .min(max_delay.max(base_delay));
+                    let delay = backoff.max(
+                        assistant
+                            .retry_after_ms
+                            .unwrap_or(0)
+                            .min(max_delay.max(base_delay)),
+                    );
                     // End the failed message event before retrying.
                     if !started {
                         self.emit(SessionEvent::MessageStart {
@@ -1530,10 +1538,10 @@ impl AgentSession {
             Ok(message) => (message, started),
             Err(e) => {
                 let model = self.model.read().await.clone();
-                (
-                    AssistantMessage::error(&model, format!("Provider task failed: {e}")),
-                    started,
-                )
+                let mut message =
+                    AssistantMessage::error(&model, format!("Provider task failed: {e}"));
+                message.retryable = true;
+                (message, started)
             }
         }
     }
@@ -1580,17 +1588,63 @@ impl AgentSession {
                 *self.abort_slot.lock().unwrap() = Some(cancel.clone());
                 // Run the summarization HTTP request without holding the session
                 // mutex, so stats/state/messages RPCs stay responsive and the TUI
-                // keeps rendering while compaction is in progress.
-                let outcome = generate_summary(
-                    &prep,
-                    &model,
-                    &resolved,
-                    thinking,
-                    custom_instructions,
-                    cancel,
-                    Some(&compaction_session_id),
-                )
-                .await;
+                // keeps rendering while compaction is in progress. Transient provider
+                // failures are retried with the same backoff settings as the main loop.
+                let max_retries = self.settings.retry_max_retries();
+                let base_delay = self.settings.retry_base_delay_ms();
+                let max_delay = self.settings.retry_max_agent_delay_ms();
+                let mut retry_attempt = 0u32;
+                let outcome = loop {
+                    let attempt_outcome = generate_summary(
+                        &prep,
+                        &model,
+                        &resolved,
+                        thinking,
+                        custom_instructions,
+                        cancel.clone(),
+                        Some(&compaction_session_id),
+                    )
+                    .await;
+                    let retryable_error = match &attempt_outcome {
+                        Err(err) => Some(err.clone()),
+                        Ok(_) => None,
+                    };
+                    if let Some(err) = retryable_error
+                        && !cancel.is_cancelled()
+                        && retry_attempt < max_retries
+                        && dipi_ai::errors::looks_retryable(&err)
+                    {
+                        retry_attempt += 1;
+                        let delay = base_delay
+                            .saturating_mul(1u64 << (retry_attempt - 1).min(10))
+                            .min(max_delay.max(base_delay));
+                        self.emit(SessionEvent::SummarizationRetryScheduled {
+                            attempt: retry_attempt,
+                            max_attempts: max_retries,
+                            delay_ms: delay,
+                            error_message: err.clone(),
+                        });
+                        let sleep = tokio::time::sleep(std::time::Duration::from_millis(delay));
+                        let cancel_wait = cancel.cancelled();
+                        futures_util::pin_mut!(sleep);
+                        futures_util::pin_mut!(cancel_wait);
+                        if matches!(
+                            futures_util::future::select(sleep, cancel_wait).await,
+                            futures_util::future::Either::Right((_, _))
+                        ) {
+                            break Err("Compaction cancelled".into());
+                        }
+                        self.emit(SessionEvent::SummarizationRetryAttemptStart {
+                            source: "compaction".into(),
+                            reason: Some(err),
+                        });
+                        continue;
+                    }
+                    break attempt_outcome;
+                };
+                if retry_attempt > 0 {
+                    self.emit(SessionEvent::SummarizationRetryFinished);
+                }
                 *self.abort_slot.lock().unwrap() = None;
                 match outcome {
                     Ok(outcome) => {
