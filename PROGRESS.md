@@ -965,3 +965,18 @@ Manual/PTY smoke tests performed:
   glyphs (`⠋⠙⠹⠸`) to the complete 10-glyph revolution
   (`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`) while keeping 160ms per glyph, so each revolution is a full circle.
   Added a unit test for the frame order/wrap and synced docs.
+
+- Documentation constraint backfill audit: reviewed earlier implementation commits
+  (including `ddca3fb`, `c8aaa30`, `550b78c`, `b006644`, `c2c94c1`, `0e9a017`,
+  `18e879a`, `501ba8d`, `1764828`, `a28dfb7`, `ffa57f8`, `50c436a`, `d79fe7a`,
+  `1a6d88c`, `50001a3`, `a70471d`, `3584411`, and TUI cleanup commits) and filled
+  missing constraints in AGENTS/README/DECISIONS: provider header/timeout/thinking
+  clamp and budgets; compaction defaults, trigger/summary limits, file-op checkpoint
+  carry and concurrency; ask_user option/pending/answer validation and default tools;
+  modified-path normalization and no-fold pure-text phase rule; tool truncation,
+  shell/env/timeout and attachment limits; MCP naming/output/log/stdio limits; serve
+  env minimums and HTTP/WS caps; TUI scroll follow/jump, layout breakpoints/body-row
+  hit testing/state migration, title/unread rules, keybindings/autocomplete/slash
+  aliases and paste timeout/size; complete RPC command inventory; and local test skip
+  rule for the unavailable Pi fixture. No code behavior changed. Docs synced; README
+  command inventory and stale hover/queue wording corrected.

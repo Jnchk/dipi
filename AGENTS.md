@@ -51,7 +51,11 @@ changes in this repository unless the user explicitly overrides them.
   - Levels/colors/timeouts: Success `38;5;114` (copied notice, 3s); Info
     `38;5;183` (layout/action feedback/status messages, 4s); Warning `38;5;220`
     (pending count, confirmations, 4s); Error `38;5;203` (failed/error messages, 6s).
-    Do not emit hover/drag hint notifications for draggable scrollbar/dividers.
+    Status-message classification uses Error when the lowercased text contains
+    `failed`, `error`, `invalid`, `cannot`, or `unable`, Warning when it starts with
+    `Pending:`, `Confirm`, `Waiting for your answer`, or `Deleting session`, and Info
+    otherwise. An empty status message removes the Status pill. Do not emit hover/drag
+    hint notifications for draggable scrollbar/dividers.
   - Repeated updates of the same key replace the existing notification and move it to
     the top. Notification overlay content is non-interactive; underlying mouse hit
     testing/scroll/editor behavior is unchanged.
@@ -142,9 +146,16 @@ changes in this repository unless the user explicitly overrides them.
   fail immediately. Use the configured exponential backoff
   (`retry.maxRetries/baseDelayMs/maxAgentDelayMs`, defaults 3/2000/60000), honor
   `Retry-After` up to the max delay, keep aborts working via cancel/`abort_retry`, and
-  apply the same retry policy to compaction summarization requests. MCP HTTP calls
-  retry transport/status/body/SSE-read failures as well; tool/MCP errors remain tool
-  results so the agent loop can continue.
+  apply the same retry policy to compaction summarization requests. Backoff is
+  `baseDelay * 2^(attempt-1)` capped at `maxAgentDelayMs` (never below the base
+  delay), and `Retry-After` is honored capped to the same maximum; retries emit
+  `AgentEnd {will_retry:true}` / `AutoRetryStart` / `AutoRetryEnd`, while compaction
+  retries emit `SummarizationRetryScheduled` / `SummarizationRetryAttemptStart
+  {source:"compaction"}` / `SummarizationRetryFinished`. A context-overflow error
+  triggers one automatic compaction-and-retry (`reason:"overflow"`) when auto
+  compaction is enabled; aborted requests and permanent errors are not retried. MCP
+  HTTP calls retry transport/status/body/SSE-read failures as well (3 attempts, 100ms
+  delay); tool/MCP errors remain tool results so the agent loop can continue.
 - **Global queue delivery modes**: `steeringMode` and `followUpMode` in
   `<agent_dir>/settings.json` are global settings for all sessions, each accepting
   `"one-at-a-time"` (default; drain one queued prompt per loop iteration) or `"all"`
@@ -175,6 +186,15 @@ changes in this repository unless the user explicitly overrides them.
   no activity status. The input footer above it keeps the icon+label activity status
   always visible regardless of transcript scroll; transient status messages belong in
   the Notification Center overlay, not replacing either footer or the header.
+- **Transcript scroll follow and jump-to-bottom**: `PgUp`/`PgDn` scroll the transcript
+  by 10 rows per keypress and mouse wheel scrolls by 3 rows (a wheel over the sidebar
+  scrolls the session list by 3 rows instead). Scrolling up pins the absolute viewport
+  top (`scroll_pin_top`) so newly arriving transcript content grows below without
+  moving the visible lines; scrolling down to or past the maximum top restores
+  follow-bottom mode. `Ctrl+G` or `Ctrl+End` (CSI `1;5F` or `1;5~`) and clicking the
+  `↓ Bottom (Ctrl+G)` button (only rendered while not following, on the bottom footer
+  row) jump to bottom and resume following. Submitting a prompt, creating/switching
+  sessions, `/clear`, and scrollbar drag-to-bottom also restore follow-bottom mode.
 - **Main content width and right reserve**: the right-side future-content region
   defaults to **32 columns including its vertical border** (no longer a hard cap — users
   may drag it wider while the main content floor is preserved); all remaining available
@@ -197,9 +217,17 @@ changes in this repository unless the user explicitly overrides them.
   the first editor row or the last pending-prompt row, so copying the first input line
   and canceling the bottom-most pending prompt both work). Hovering a
   draggable line still replaces the glyph at the pointer with `↔`/`↕`, and hover/drag
-  events still update this state, but no Notification Center hint is emitted. Sidebar 8–60 cols, right reserve default 32 and user-widenable, input height
-  1..rows-4 rows; all persist in the `layout` object of `<agent_dir>/tui-state.json`
-  (legacy `<agent_dir>/tui-layout.json` is auto-migrated into it and removed).
+  events still update this state, but no Notification Center hint is emitted. Vertical
+  divider hit-testing only applies on body rows (`y` from 2 through `rows - 1`, never
+  the header or footer). Default sidebar width is 28 columns at `cols >= 100`, 24 at
+  `cols >= 78`, 20 at `cols >= 62`, and hidden below 62 columns. Sidebar width clamps
+  to 8–60 columns (and at most `cols - 3`), right reserve defaults to 32 columns,
+  right width is at least 1 and capped so main content keeps the 64-column floor when
+  possible, and input height is 1..rows-4 rows (further capped by input/footer/pending
+  rows); all persist in the `layout` object of `<agent_dir>/tui-state.json`
+  (version 1, atomic temp-file+rename writes). Legacy `<agent_dir>/tui-layout.json`
+  migrates into a default layout and is removed; if the unified state already has
+  non-default layout, the stale legacy file is dropped without overwriting it.
 - **Transcript scrollbar**: render a 1-column vertical scrollbar in the rightmost main
   content column (inside the right `│` border), visible only when the rendered
   transcript exceeds the transcript viewport height. Use a dim gray `│` track
@@ -238,39 +266,67 @@ changes in this repository unless the user explicitly overrides them.
   sidebar spinner 160ms) while keeping streaming summaries fresh.
 - **Input handling**: read stdin consistently from the raw fd (do not mix buffered
   `std::io::stdin()` with `poll`/`libc::read`), so escape sequences and mouse reports never
-  leak as literal characters. Support `PI_TUI_ESC_TIMEOUT`, SGR mouse wheel scrolling,
-  PgUp/PgDn scrolling, bracketed paste, and left-click on fold summary rows.
+  leak as literal characters. Support `PI_TUI_ESC_TIMEOUT` (positive milliseconds,
+  default 60ms), SGR mouse press/release/drag/motion/wheel reports, PgUp/PgDn
+  scrolling, bracketed paste (up to 10 MiB; without a 201~ terminator it ends at 2s
+  timeout), and left-click on fold summary rows. `Home`/`End` (`CSI H`/`F` or
+  `1~`/`4~`) move within the current editor line; `Delete` deletes forward;
+  `Ctrl+P` cycles the model, `Shift+Tab` cycles thinking level, `Ctrl+R` pre-fills
+  `/name `, `Ctrl+N` starts a new session, `Ctrl+G`/`Ctrl+End` jumps to bottom,
+  `Ctrl+O` toggles visible folds, and `Ctrl+Q` quits/detaches. `Tab` outside an active
+  autocomplete inserts two spaces.
   `Esc` aborts generation only while streaming; when idle `Esc` is a no-op and must not
   clear/cancel the editor input (still closes autocomplete and cancels modal dialogs).
   Idle `Ctrl+C` clears a non-empty draft; empty `Ctrl+C` quits. The idle footer omits
   `Esc abort`; the streaming footer keeps it.
   Up/Down: multiline cursor movement happens first; history is entered only when the
-  cursor is on the first line (Up) or last line (Down). First Up shows newest history,
-  repeated Up walks older and wraps at the oldest; Down walks newer and past newest
-  restores the saved draft exactly (including an empty draft = blank input).
+  cursor is on the first line (Up) or last line (Down). First Up shows newest history
+  while saving the current draft; repeated Up walks older and wraps from oldest back
+  to newest; Down walks newer and past newest restores the saved draft exactly
+  (including an empty draft = blank input).
   Autocomplete (`/` and `@`) overlays the bottom transcript rows above the editor
   (up to 12 visible items, up to 50 candidates) without shrinking/reflowing the
-  transcript or shifting history rows.
+  transcript or shifting history rows. Slash completion opens only when the trimmed
+  line starts with `/` and the current token has no whitespace; `@` opens file
+  completion at the token start; plain tokens containing `/` or starting with `.`
+  complete by prefix. `Enter` on slash completion accepts and executes the command;
+  `Tab`/click accepts into `/name ` without executing; file completion inserts the
+  path without `@` and keeps a directory completion open. Slash aliases are
+  `/file`=`/attach`, `/rename`=`/name`, `/exit`=`/quit`; `/compact [instructions]`
+  runs the RPC in the background; `/clear` clears transcript, pending attachments,
+  fold overrides, and selection and jumps to bottom; `/model [pattern]` cycles with no
+  argument or matches `provider/id`, id substring, or name substring; `/thinking
+  [level]` cycles or validates/clamps; `/detach [n]` uses 1-based image-then-text
+  numbering. `/models` prints at most 40 models plus a remaining count.
   **Steer/queue semantics**: while streaming, `Enter` submits with
   `streamingBehavior: "steer"` (delivered after the current assistant turn/tool calls
   before the next LLM request) and `Alt+Enter` (`ESC CR`/`ESC LF`) submits the
   follow-up queue with `streamingBehavior: "followUp"` (delivered after the current task
   finishes); when idle both submit a normal prompt. User-facing TUI terminology calls
-  the follow-up queue **queue**, never `follow-up`; pending `QueueUpdate` status is
-  `Pending: N steer · M queue`, and streaming footer hints show
-  `Enter steer · Alt+Enter queue`. Keep wire/RPC `followUp`/`follow_up` compatibility.
+  the follow-up queue **queue**, never `follow-up`; pending prompts render as the
+  strips described above (never as a `Pending: N steer · M queue` notification), and
+  streaming footer hints show `Enter steer · Alt+Enter queue`. Keep wire/RPC
+  `followUp`/`follow_up` compatibility.
 - **Markdown support**: render headings, bold/italic/strike, inline code, fenced code
   blocks (verbatim content), links, lists, blockquotes, horizontal rules, and pipe
   tables as aligned box-drawing tables with display-width-aware columns, alignment
   (`:---`, `---:`, `:---:`), auto-shrink to terminal width, and narrow-width fallback.
   Inline/block markup must not leak raw markers like `**`, backticks, or `|---|`.
-- **Model questions (`ask_user`)**: provide a built-in `ask_user` tool so the model can
-  ask for confirmation or missing information. TUI must show a modal/popup with
-  the question and selectable options; the **last option is always the user's own
-  free-text input**. Support keyboard selection (Up/Down, Enter, Esc cancel), typing a
-  custom answer, and mouse clicks; persist the pending question in `LiveState` so
-  reload/attach reopens it; answer via the `answer_question` RPC and return the answer
-  as the tool result.
+- **Model questions (`ask_user`)**: provide a built-in `ask_user` tool (included in
+  the default toolset) so the model can ask for confirmation or missing information.
+  `question` is required and trimmed non-empty; optional `options` accepts at most the
+  first 8 non-empty strings (or objects with `label`/`text`), and blank entries are
+  dropped. Only one question may wait at a time (a second call returns an error tool
+  result); question id is the tool call id. Answers trim to a non-empty string unless
+  `cancelled=true`; empty answers, id mismatches, and no-pending-question answers are
+  RPC errors. The tool result is `User answered: <answer>` or an error
+  `Question cancelled by user`; aborting/cancelling the run resolves the pending
+  question as cancelled. TUI must show a modal/popup with the question and selectable
+  options; the **last option is always the user's own free-text input**
+  (`✎ Other (type your own answer)`). Support keyboard selection (Up/Down, Enter;
+  `Esc` first leaves/clears custom input mode, then cancels), typing/pasting a custom
+  answer, and mouse clicks; persist the pending question in `LiveState` so
+  reload/attach reopens it; answer via the `answer_question` RPC.
 - **Mouse text selection and copy**: support left-button drag selection over rendered
   screen rows (SGR button-event tracking `1000` + `1002` + `1006`), confined to either
   the sidebar pane (left of the sidebar separator) or the main content pane (between
@@ -333,9 +389,15 @@ changes in this repository unless the user explicitly overrides them.
   streaming/idle status word or spinner (it shows only app name/version); streaming
   state is displayed only in the sidebar session rows (and input-footer activity
   status while a turn runs).
-  Poll `list_live_sessions` periodically so background session streaming state updates
+  Poll `list_live_sessions` every 800ms so background session streaming state updates
   without restarting; `list_sessions` includes the `streaming` field and `/sessions`
-  prints `[streaming]`/`[unread]` tags too. When no session is selected, keep the
+  prints `[streaming]`/`[unread]` tags too. A persisted `seenMessages` cursor
+  rebaselines downward when a session is compacted/rewritten; current sessions advance
+  the cursor and clear unread, while non-current entries mirror the in-memory unread
+  flag and missing entries are pruned. The TUI display title prefers a trimmed session
+  name, then the first non-empty user message truncated to 40 characters
+  (`chars().take(40)`), then local creation time `Session MM-DD HH:MM:SS` (invalid
+  timestamps fall back to `Session`). When no session is selected, keep the
   same sidebar/header/editor/footer structure but render the centered unattached
   title/shortcuts in the transcript area and reject editor input. Session lists scan all working-directory
   folders under `<agent_dir>/sessions` recursively (newest first), so every launch cwd
@@ -360,16 +422,18 @@ changes in this repository unless the user explicitly overrides them.
   1. modified files (`✎ N file(s) modified`, shown when > 0): count unique normalized
      paths only from successful `write`/`edit` outcomes (`Entry::Tool` status `done` or
      paired `ToolResult` with `is_error=false`); accept object or JSON-string
-     arguments; trim paths, normalize backslashes, strip leading `./`, collapse
-     duplicate `/`; ignore partial streaming args, `(unknown)`, running/aborted/failed
-     calls, and pending calls
+     arguments; trim paths, normalize backslashes to `/`, resolve `.`/`..` segments
+     while preserving absolute `/` roots, collapse duplicate `/`; ignore partial
+     streaming args, `(unknown)`, running/aborted/failed calls, and pending calls
   2. commands (`⌘ N command(s)`, shown when > 0; `bash`/`powershell`)
   3. MCP requests (`◎ N MCP request(s)`, shown when > 0; `mcp__*` and MCP resource
      tools)
   4. other tools (`⚙ N other tool(s)`, shown when > 0)
   5. thinking blocks (`◌ N thinking block(s)`, shown when > 0)
-  6. tokens (`∑ N tokens`) **always last**
-- Use correct English singular/plural labels and compact token formatting (`1.2k`, `1.2M`).
+  6. tokens (`∑ N tokens`) **always last when a process fold is emitted**
+- A pure text-only assistant phase with no process activity emits no fold block at all
+  even when it carries token usage; tokens alone never create a summary. Use correct
+  English singular/plural labels and compact token formatting (`1.2k`, `1.2M`).
 - **Expanded details must follow the chronological timeline**, not grouped by type:
   interleave thinking, tool calls, tool executions/results, and statuses in the order
   they actually occurred. Do not show all thinking first and tools afterwards.
@@ -461,6 +525,113 @@ changes in this repository unless the user explicitly overrides them.
   expanded while reusing current streaming content; other tools stay inline.
 - Streaming summaries/status indicators refresh continuously (throttled but frequent)
   as events arrive; usage/tool counts update live when data is available.
+
+## Providers, compaction, tools, attachments, and transport limits
+
+- **Provider request timeouts**: provider requests use `retry.provider.timeoutMs` when
+  set, otherwise `httpIdleTimeoutMs`; the default is 300000ms and the literal string
+  `"disabled"` disables the timeout. The same timeout bounds initial HTTP sends and
+  SSE idle waits (zero/non-positive values effectively disable it). Compaction
+  summarization uses a fixed 300s timeout. Request `max_tokens` is clamped to the
+  model's `max_tokens` when supplied.
+- **Provider headers and auth defaults**: central `request_headers` emits identity
+  `User-Agent: pi/<version> (<os>; rust; <arch>)`; OpenRouter targets also get
+  `HTTP-Referer: https://pi.dev`, `X-OpenRouter-Title: pi`, and
+  `X-OpenRouter-Categories: cli-agent`; NVIDIA targets get
+  `X-BILLING-INVOKE-ORIGIN: Pi`; OpenCode targets (provider `opencode`/`opencode-go`
+  or host `opencode.ai`) get `x-opencode-client: pi` and, with a session id,
+  `x-opencode-session: <sessionId>`. Session-affinity headers follow the API/compat
+  fields (`sendSessionAffinityHeaders`, `sessionAffinityFormat`) and are added in
+  Pi's precedence order; configured/caller headers override generated values
+  case-insensitively. Anthropic adds `anthropic-version: 2023-06-01` when absent and
+  adds `x-api-key` and `authorization: Bearer <key>` independently when each is
+  absent (the key may also be supplied via either auth header); Google adds
+  `x-goog-api-key` only if absent; SSE endpoints default `accept: text/event-stream`
+  only when `accept` is not already set.
+- **Thinking clamp and budgets**: non-reasoning models support only `Off`; a
+  `thinkingLevelMap` null entry hides that level; `Xhigh` and `Max` are only supported
+  when the map explicitly provides a non-null entry for them. An unsupported requested
+  level clamps to the next higher supported level, then the next lower level, then
+  `Off` if none exists. Default thinking budgets are `minimal=1024`, `low=2048`,
+  `medium=8192`, `high=16384` (overridable via `settings.thinkingBudgets`); missing
+  model/thinking configuration falls back to `medium` clamped by the model.
+- **Compaction settings**: `compaction.enabled` defaults true; `reserveTokens` default
+  16384, `keepRecentTokens` default 20000, and `thresholdPercent` default 90 are each
+  overridden per model by `compaction.modelOverrides["provider/model"]`, then by the
+  global compaction object. Before a model request, auto compaction triggers when
+  context tokens exceed `contextWindow - reserveTokens` OR (when thresholdPercent > 0)
+  reach `ceil(contextWindow * thresholdPercent / 100)`; a non-positive threshold
+  disables only the percentage trigger. Runtime `set_auto_compaction` controls the
+  live session. Manual `/compact`/RPC `compact` ignores the threshold and uses
+  `force_if_empty`, so short conversations still summarize all visible messages
+  (retain-none) instead of failing; custom `/compact <instructions>` is appended to
+  the prompt as `Additional focus: ...`.
+- **Compaction summarization request**: summarization uses the fixed system/user
+  prompts with the projected conversation wrapped in `<conversation>` and any prior
+  summary in `<previous-summary>`, sends no tools, passes the current thinking level
+  only when the model has `reasoning`, uses a 300s timeout, and caps `max_tokens` to
+  `model.max_tokens.clamp(1024, 16384)`. `StopReason::Error`, `Length` (incomplete
+  summary), `Aborted`, and any tool call in the summary response are compaction
+  errors. Recent context selection accumulates backwards until `keepRecentTokens`,
+  keeping the newest valid cut point when the total is smaller than the budget; if
+  the cut point is mid-turn, the turn prefix is folded into the same summary.
+- **Compaction checkpoints and file operations**: checkpoint details preserve prior
+  `readFiles`/`modifiedFiles` lists from dipi-created compactions (not `fromHook`
+  ones), add paths from assistant `read`/`write`/`edit` tool calls in the summarized
+  range, and exclude paths touched by `write`/`edit` from `readFiles`. The summary text
+  appends `<read-files>` and `<modified-files>` blocks when non-empty and stores the
+  same lists in `details`. Compaction preparation/finalization hold the session lock
+  only briefly around the network request; a retained `CompactionSummary` makes
+  `estimate_context_tokens` ignore assistant usage at or before the summary timestamp
+  (and error/aborted/zero usage), falling back to content-based estimates. Concurrent
+  compaction attempts fail with `Compaction already in progress`; prompts submitted
+  while compaction runs wait until it ends, and finalization rechecks that the session
+  id did not change during the network request.
+- **Default tool selection and limits**: default enabled tools are exactly `read`,
+  `bash`, `edit`, `write`, `cd`, and `ask_user` (grep/find/ls/powershell require
+  explicit enablement). `defaultTools` plain entries replace the inherited list,
+  `+name` appends if missing, and `-name` removes; `--no-tools` disables all.
+  Built-in truncation defaults are 2000 lines / 50KB (`read` head, `bash` tail),
+  100 matches / 50KB (`grep`, 500-char line truncation), 1000 results / 50KB (`find`),
+  and 500 entries / 50KB (`ls`, includes dotfiles, directories suffixed `/`). Truncated
+  bash output saves full stdout/stderr to a temp file and reports its path; `read`
+  reports offset continuation hints and rejects a first line exceeding 50KB with a
+  `sed` command suggestion. `read` supports `offset`/`limit`, `~` expansion, and image
+  magic/extension detection (png/jpeg/gif/webp/bmp); images are base64-attached only
+  when the model supports image input, otherwise a text explanation is returned.
+  `write` creates parent directories. `edit` applies all `edits` against the original
+  file, normalizes CRLF/CR to LF while preserving the file's original line-ending
+  style/BOM, and rejects empty `oldText`, non-unique matches, overlapping edits, and
+  no-op replacements. `bash` uses configured `shellPath` only when it exists, falls
+  back to `/bin/bash` then `sh`, prepends `shellCommandPrefix` on its own line, injects
+  `PI_SESSION_ID`/`PI_SESSION_FILE`/`PI_PROVIDER`/`PI_MODEL`/`PI_REASONING_LEVEL`,
+  supports a finite positive `timeout` up to 2147483.647 seconds with no default, kills
+  the process group on timeout/abort, and returns `is_error=true` for nonzero exit
+  codes. `grep`/`find` honor the repo's gitignore approximation and `grep` supports
+  regex/literal/ignoreCase/glob/context/limit; `ls` includes dotfiles and sorts
+  case-insensitively.
+- **Attachments**: `/attach <path>` (alias `/file`) resolves relative paths against the
+  session cwd or accepts absolute paths. Image extensions png/jpg/jpeg/gif/webp/bmp up
+  to 10 MiB are base64-encoded with MIME; other files are read as text up to 512 KiB
+  (truncated, NUL-containing files rejected as binary). With no path, `/attach` lists
+  pending attachments; `/detach [n]` clears all or removes a 1-based item numbered
+  images first then text. Pending text files are sent before the prompt as
+  `<file name="...">\ncontent\n</file>` blocks, images as `{data,mimeType}` prompt
+  images; pending attachments clear after send, on new/switch session, and `/clear`.
+  CLI `@path` arguments inject `<file name="...">` text blocks and supported image
+  content blocks.
+- **MCP and transport limits**: MCP server timeout defaults to 60s. MCP tool names are
+  `mcp__<server>__<tool>` sanitized to ASCII alphanumerics/underscore, max 64 chars,
+  with an `_<8 hex>` SHA-256 suffix when too long or colliding; results over 20 KiB
+  keep half head/half tail, append a truncation marker, and write the full content to a
+  temp `.txt` file. Stdio reader lines are capped at 16 MiB, stderr tail at 64 KiB,
+  logs rotate to `.log.1` past 5 MiB, and failed servers stay isolated. `dipi serve`
+  caps HTTP request headers at 64 KiB and WebSocket payloads at 32 MiB; idle live
+  sessions evict after `DIPI_IDLE_SESSION_TTL_SECS` (default 120s, minimum 1s) with
+  sweeps every `DIPI_PRUNE_INTERVAL_MS` (default 30000ms, minimum 50ms). `list_files`
+  and `search_files` cap at 2000 entries and skip `.git`, `node_modules`, `target`,
+  `.pi`, `dist`, `build`, `.next`, and `__pycache__`; `read_file` caps at 512 KiB and
+  rejects paths escaping canonical cwd or binary files.
 
 ## Session lifecycle, cwd, live state, and shared serve
 
@@ -558,7 +729,9 @@ changes in this repository unless the user explicitly overrides them.
 - After changes, run and pass:
   - `cargo fmt --all -- --check`
   - `cargo clippy --workspace --all-targets` (keep warning-free when possible)
-  - `cargo test --workspace`
+  - `cargo test --workspace -- --skip load_pi_fixture_session` (in this environment
+    `load_pi_fixture_session` needs an unavailable local Pi fixture; keep the test
+    intact and skip it rather than deleting it)
   - `cargo build --release`
 - For TUI behavior changes, add/extend unit tests and run a PTY smoke test when the
   change affects interactive rendering, input sequences, cursor placement, folding, or

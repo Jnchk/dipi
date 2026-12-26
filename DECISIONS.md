@@ -516,3 +516,25 @@
   `[done]`), `✗ [error]`, or `⊘ [cancelled]` with matching status colors. Expanded
   bodies reuse the existing generic call/output/result renderer unchanged so streaming
   content stays identical to prior behavior.
+
+- Documentation backfill audit (read-only review of earlier commit diffs; no runtime
+  changes): earlier docs recorded feature headlines but omitted several concrete
+  constraints that are already enforced in code/tests. Captured them in AGENTS/README:
+  provider timeout precedence and default 300s SSE/send timeout, generated identity/
+  routing/session-affinity headers and case-insensitive caller override precedence,
+  thinking-level map hiding/Xhigh-Max gating and default thinking budgets; compaction
+  reserve/keep/threshold defaults (16384/20000/90), model-override precedence,
+  trigger math, summary request timeout/max-token/tool restrictions, checkpoint file
+  operation carrying, concurrency guard and stale-usage rule; `ask_user` 8-option
+  cap, single pending question, answer/cancel/id validation and default toolset;
+  modified-path normalization including `.`/`..` and the rule that pure text phases
+  emit no fold/token summary; transcript follow pin/jump behavior and footer button;
+  TUI layout breakpoint defaults, body-row-only divider hits, state migration conflict
+  rule, 40-char title truncation, unread cursor rebaseline and 800ms live polling;
+  input keybindings, autocomplete trigger/accept rules, slash aliases/arguments and
+  10 MiB paste limit; built-in tool truncation/temp-file/shell/env/timeout limits,
+  attachment MIME/10 MiB/512 KiB/binary rules, MCP naming/hash/output/log/stdio
+  caps, serve HTTP 64 KiB header / 32 MiB WebSocket caps and session eviction env
+  defaults, and RPC command coverage. Also noted the known local test-skip rule for
+  `load_pi_fixture_session`. These are implementation facts, not new scope; future
+  changes must treat AGENTS/README as normative and sync them in the same commit.

@@ -472,3 +472,5 @@
 - 移除可拖动分隔线/滚动条的 Hover 提示通知：不再在 Notification Center 显示 `↕ Drag to resize input`、`↔ Drag to resize width`、`↕ Drag to scroll` 等拖动提示；移除不再使用的 Hover 通知 key 与 Hint 通知等级/颜色并更新测试。鼠标 hover/drag 事件、分隔线/滚动条命中区与拖动行为、分隔线悬停箭头及滚动条高亮均保留不变。文档同步更新。
 
 - 侧栏 streaming 图标改为完整转一圈：Braille 动画由 4 帧扩展为 10 帧完整循环（`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`），每帧保持 160ms，避免只转部分圈后跳回；新增帧顺序/回绕单元测试并同步文档。
+
+- 文档约束补全审计：通读历史提交差异，把已实现但文档漏写或表述不完整的约束补入 `AGENTS.md`/`README.md`/`DECISIONS.md`：Provider 超时优先级/请求头/思考等级裁剪与预算；Compaction 默认值（reserve 16384、keepRecent 20000、threshold 90）、模型覆盖优先级、触发条件、摘要请求限制、文件操作清单与并发/过期 usage 规则；`ask_user` 最多 8 个选项、单挂起问题、回答校验与默认工具集；修改路径 `.`/`..` 解析及纯文本 phase 不生成折叠摘要；工具截断/临时文件/Shell 超时与附件大小/二进制/MIME 规则；MCP 命名哈希/输出截断/日志/stdio 上限；Serve 环境变量最小值和 HTTP/WebSocket 大小上限；TUI 滚动冻结与跳转、布局断点/命中行/状态迁移、标题 40 字截断/未读重基准、快捷键/补全/斜杠别名与粘贴上限；完整 RPC 命令列表及本地知识库 fixture 测试跳过规则。同步修正 README 中过期的悬停提示与旧 `Pending:` 状态文案；本次仅文档变更。
