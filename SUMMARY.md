@@ -466,3 +466,5 @@
 - 请求容错与重试增强：修复网络发送失败（如 `Request failed: error sending request for url (...)`）、流读取/JSON 异常被当成不可重试错误直接终止流程的问题。现在会保留 ProviderError 的可重试标记与 Retry-After，经 AssistantMessage 传入 agent 重试循环，按指数退避重试（默认最多 3 次，可配置）；覆盖 DNS/连接/TLS/超时/流中断/HTTP 408/409/425/429/5xx/限流等临时错误，并支持取消/abort_retry。压缩摘要请求同样加入重试与事件，MCP HTTP 的 body/SSE 异常也会重试；配置类永久错误仍直接失败。新增单元与断连恢复集成测试。
 
 - 规划文档：新增 `docs/design_workspace_checkpoints.md`，记录二期工作区检查点（Workspace Checkpoints）需求与设计：工作区级基线快照、包含 bash 副作用的变更扫描、unified diff、逐文件/全部 Keep 与 Revert、按 session 持久化的内容寻址存储、RPC 协议、TUI `/changes` 与 diff/确认弹层、冲突检测、忽略目录/大小限制、测试计划与验收标准。该功能尚未实现，本次仅文档规划。
+
+- TUI 文件编辑折叠块：`write`/`edit` 工具调用和结果现在在展开的 phase 详情中拥有独立的 per-call 折叠块（默认折叠）。流式生成/运行中显示 `Write file <路径> [writing]` 或 `Edit file <路径> [editing]`；完成后显示 `[done (耗时)]`（历史结果 `[done]`）、`[error]`、`[cancelled]`，沿用标准状态图标与颜色。展开时保持相同文件路径标题，并原样复用现有流式调用/输出/结果内容；稳定 fold key 跨 generating → running → done 保留展开状态。新增各状态单元测试并更新原 phase 详情测试。

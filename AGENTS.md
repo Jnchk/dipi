@@ -378,15 +378,15 @@ changes in this repository unless the user explicitly overrides them.
 - **Fold blocks can be expanded/collapsed at any time**:
   - Left-clicking a summary row toggles that individual block;
   - `Ctrl+O` expands/collapses only fold blocks currently visible on screen (outer
-    phase folds plus visible child thinking/command/MCP folds); off-screen blocks and
-    their overrides stay untouched;
+    phase folds plus visible child thinking/command/MCP/file-edit folds); off-screen
+    blocks and their overrides stay untouched;
   - Expanding/collapsing folds emits no status/notification message; keep the toggle
     state/event behavior but display nothing;
   - Expanded details show thinking, tool call arguments/statuses, outputs/errors;
   - Summary arrows clearly indicate state (`▸` collapsed / `▾` expanded).
 - **Long expanded blocks and child folds keep headers reachable only while content is
   visible**: when scrolling/expanding pushes an expanded outer fold summary and/or an
-  expanded child thinking/command/MCP header above the viewport while its own
+  expanded child thinking/command/MCP/file-edit header above the viewport while its own
   summary/body still intersects the viewport, pin each header at the top of the
   transcript area with one blank padding row above it (outer then child, multiple sticky
   headers if both are active). Pinned headers remain clickable to collapse/toggle. Once
@@ -411,9 +411,10 @@ changes in this repository unless the user explicitly overrides them.
   Expanding an outer phase fold by click does not auto-expand its thinking
   children; `Ctrl+O` toggles only visible fold blocks (including visible thinking child
   rows) as described above.
-- **Process/tool indentation and expanded command/MCP blocks**: outer phase summary has
-  fold arrow at column 2, `✎` category icon at column 4 and summary text from column 6.
-  Child thinking/command/MCP fold rows are `    ▸ ✓ bash(...)` / `    ▸ ✗ bash(...)` /
+- **Process/tool indentation and expanded command/MCP/file-edit blocks**: outer phase
+  summary has fold arrow at column 2, `✎` category icon at column 4 and summary text
+  from column 6. Child thinking/command/MCP/file-edit fold rows are
+  `    ▸ ✓ bash(...)` / `    ▸ ✗ bash(...)` /
   `    ▸ ⊘ bash(...)` (arrow column 4, status/category icon column 6, name/label column
   8). Historical `ToolResult` command/MCP rows use the same `✓`/`✗`/`⊘` status icons
   and colors as live entries; `↳` is used only for result-title lines. Collapsed
@@ -426,8 +427,16 @@ changes in this repository unless the user explicitly overrides them.
   status icon + `[done]` / `[error]` / `[cancelled]`), followed by
   `      ⌘ bash(...)` / `      ◎ mcp(...)`, `      ↳ bash result:`, and plain
   10-space-indented output lines with **no vertical bar**. Clicking the header/call/result
-  line collapses the block again. Generic non-command tool calls/results use the same
-  icon-column-6 / name-column-8 headers and 10-space output body. Thinking bodies are
+  line collapses the block again. File-edit (`write`/`edit`) calls/results are folded
+  per-call as child folds by default even inside an expanded phase: collapsed and
+  expanded headers keep the full `    ▸ ✎ Write file <path> [writing]` /
+  `    ▸ ✎ Edit file <path> [editing]` form while streaming (generating) or running;
+  completed states use the normal status icon/color (`✓` `[done (duration)]` /
+  `[done]` for historical results, `✗` `[error]`, `⊘` `[cancelled]`). Expanded
+  file-edit folds keep the same header and render the existing generic streaming
+  call/output/result body unchanged; stable per-call keys preserve expansion across
+  generating → running → done. Other non-command/non-file-edit tool calls/results stay
+  inline with the same icon-column-6 / name-column-8 headers and 10-space output body. Thinking bodies are
   the exception: their first-line `·` dot aligns with the icon column and body text with
   the label column as described above; command/MCP output bodies still have no bar.
 - **Clean text copy for thinking/output**: selection copy strips UI decoration prefixes
@@ -442,11 +451,13 @@ changes in this repository unless the user explicitly overrides them.
 - **Expanded tool/command/MCP calls and results wrap** to terminal display width
   (no truncation with `…`); keep indent/prefix alignment on continuation rows and handle
   CJK display width correctly. Only collapsed summaries/previews may compact content.
-- **Per-call command/MCP output folding**: inside expanded phase details, `bash`/
-  `powershell` and MCP calls/results are individually collapsible rows that are
-  collapsed by default (`▸`/`▾`, summary includes args/status/output line count);
-  clicking toggles that call. Long commands are truncated in the collapsed summary but
-  expanded view shows the complete command plus wrapped output; other tools stay inline.
+- **Per-call command/MCP/file-edit output folding**: inside expanded phase details,
+  `bash`/`powershell`, MCP, and file-edit (`write`/`edit`) calls/results are
+  individually collapsible rows that are collapsed by default (`▸`/`▾`); clicking
+  toggles that call. Long commands are truncated in the collapsed summary but expanded
+  view shows the complete command plus wrapped output; file-edit rows show the full
+  path plus active `[writing]`/`[editing]` status and keep the same header when
+  expanded while reusing current streaming content; other tools stay inline.
 - Streaming summaries/status indicators refresh continuously (throttled but frequent)
   as events arrive; usage/tool counts update live when data is available.
 

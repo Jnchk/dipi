@@ -502,3 +502,13 @@
   hardcoded exclude directories/size limits, per-root baselines following session
   cwd changes, token-based conflict detection, and RPC commands shared by embedded
   mode, TUI, and `dipi serve`.
+
+- TUI file-edit fold blocks: `write`/`edit` tool calls/results now get dedicated
+  per-call collapsible child folds inside expanded phase details, collapsed by default
+  and toggled through the same `tool_overrides`/`tool_fold_lines`/stable-key
+  infrastructure as command/MCP folds. Collapsed and expanded rows both show
+  `    ▸/▾ ✎ Write file <path> [writing]` or `Edit file <path> [editing]` while
+  generating/running; completed rows use `✓ [done (duration)]` (historical results
+  `[done]`), `✗ [error]`, or `⊘ [cancelled]` with matching status colors. Expanded
+  bodies reuse the existing generic call/output/result renderer unchanged so streaming
+  content stays identical to prior behavior.

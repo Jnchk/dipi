@@ -943,3 +943,13 @@ Manual/PTY smoke tests performed:
   per-session content-addressed store, RPC commands, TUI `/changes` and diff/confirm
   modals, conflict detection, limits/ignore rules, tests, and acceptance criteria).
   Feature itself is not implemented yet; no runtime behavior changed.
+
+- TUI file-edit fold blocks: `write` and `edit` tool calls/results now render as
+  dedicated per-call collapsible child folds inside expanded phase details instead of
+  remaining inline. Active/generating/running headers are `Write file <path> [writing]`
+  and `Edit file <path> [editing]`; completed rows use `[done (duration)]` / historical
+  `[done]`, `[error]`, and `[cancelled]` with the standard status icons/colors.
+  Expanded rows keep the same header and reuse the existing streaming call/output/result
+  content unchanged; stable per-call keys preserve expansion across state transitions.
+  Added unit tests for generating/running/done/error/cancelled/historical file-edit
+  folds and updated the phase-detail test for collapsed-by-default file-edit blocks.

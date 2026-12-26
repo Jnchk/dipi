@@ -130,11 +130,14 @@ handles `compact` concurrently, so TUI stats, rendering, and input remain
 responsive; the input-footer context usage updates from a post-compaction estimate
 that ignores stale pre-compaction assistant usage.
 
-Command and MCP tool calls/results are folded per-call by default in the TUI
-regardless of command/output length (summary shows status, duration, and output line
-count; expanding reveals wrapped call/arguments and output). This is independent of
-phase-level folding: even short one-line commands such as `echo hi` stay folded until
-explicitly expanded.
+Command/MCP and file-edit (`write`/`edit`) tool calls/results are folded per-call by
+default in the TUI regardless of command/output length (summary shows status,
+duration, and output line count; expanding reveals wrapped call/arguments and output).
+File-edit fold rows are `Write file <path> [writing]` / `Edit file <path> [editing]`
+while streaming or running, and `[done (duration)]` / `[error]` / `[cancelled]` after
+completion; expanded rows keep the same file/path header and reuse the existing
+generic streaming call/result rendering. This is independent of phase-level folding:
+even short one-line commands such as `echo hi` stay folded until explicitly expanded.
 
 The built-in `ask_user` tool lets the model ask a clarifying/confirmation question
 with optional choices. The TUI shows a selectable popup (Up/Down, Enter, mouse, Esc
@@ -455,7 +458,11 @@ TUI crate was available in the offline crate cache). It provides:
   (including the first-line `·` dot) in the same light orange.
 - Command/MCP calls are folded during generation too: streaming tool calls show
   `    ▸ ⌘ bash({partial args}) [generating]` by default (not auto-expanded) and share
-  a stable fold key with the same call's running/done block. Expanded command/MCP
+  a stable fold key with the same call's running/done block. File-edit calls are
+  likewise folded during generation/running as `    ▸ ✎ Write file <path> [writing]`
+  or `    ▸ ✎ Edit file <path> [editing]`; their stable fold key survives transitions
+  to `[done (duration)]`, `[error]`, and `[cancelled]` (historical results use
+  `[done]`). Expanded command/MCP
   blocks retain a compact header without args/output count — `    ▾ ✓ bash [done
   (82ms)]`, `    ▾ ⌘ bash [running]`, `    ▾ ⌘ bash [generating]` — followed by call /
   result headers and output; clicking the header (or call/result header) collapses it.

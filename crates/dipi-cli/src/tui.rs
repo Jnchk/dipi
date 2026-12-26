@@ -8221,6 +8221,40 @@ fn is_command_or_mcp_name(name: &str) -> bool {
         )
 }
 
+fn is_file_edit_tool(name: &str) -> bool {
+    name == "write" || name == "edit"
+}
+
+fn file_edit_label(name: &str) -> &'static str {
+    if name == "edit" {
+        "Edit file"
+    } else {
+        "Write file"
+    }
+}
+
+fn file_edit_active_status(name: &str) -> &'static str {
+    if name == "edit" { "editing" } else { "writing" }
+}
+
+fn file_edit_summary(name: &str, args: &Value, status_text: &str) -> String {
+    let label = file_edit_label(name);
+    match tool_call_path(args) {
+        Some(path) => format!("{label} {path} [{status_text}]"),
+        None => format!("{label} [{status_text}]"),
+    }
+}
+
+fn file_edit_status_text(name: &str, status: &str, duration_ms: Option<u64>) -> String {
+    match status {
+        "generating" | "running" | "writing" => file_edit_active_status(name).to_string(),
+        "done" => duration_ms
+            .map(|d| format!("done ({d}ms)"))
+            .unwrap_or_else(|| "done".to_string()),
+        other => other.to_string(),
+    }
+}
+
 fn tool_category_icon(name: &str) -> &'static str {
     if name == "bash" || name == "powershell" {
         "⌘"
@@ -8539,6 +8573,32 @@ fn render_phase_details(
                         content_end: out.len(),
                         expanded,
                     });
+                } else if is_file_edit_tool(name) {
+                    let key = tool_fold_key(id, name);
+                    let expanded = tool_overrides.get(&key).copied().unwrap_or(false);
+                    let (icon, color) = tool_status_icon_color("running", name);
+                    let summary = file_edit_summary(name, args, file_edit_active_status(name));
+                    let summary_start = push_child_fold_summary(
+                        out,
+                        tool_fold_lines,
+                        key,
+                        expanded,
+                        icon,
+                        color,
+                        &summary,
+                        SUMMARY_STYLE,
+                        width,
+                    );
+                    if expanded {
+                        render_synthetic_tool_call(name, args, width, out);
+                    }
+                    child_folds.push(ChildFoldInfo {
+                        kind: StickyKind::Tool(key),
+                        summary_start,
+                        summary_len: 1,
+                        content_end: out.len(),
+                        expanded,
+                    });
                 } else {
                     render_synthetic_tool_call(name, args, width, out);
                 }
@@ -8636,6 +8696,43 @@ fn render_phase_details(
                             expanded,
                         });
                     }
+                    Entry::Tool {
+                        id,
+                        name,
+                        args,
+                        status,
+                        output,
+                        duration_ms,
+                        ..
+                    } if is_file_edit_tool(name) => {
+                        let key = tool_fold_key(id, name);
+                        let expanded = tool_overrides.get(&key).copied().unwrap_or(false);
+                        let display_status = normalized_tool_status(status, output);
+                        let (icon, color) = tool_status_icon_color(display_status, name);
+                        let status_text = file_edit_status_text(name, display_status, *duration_ms);
+                        let summary = file_edit_summary(name, args, &status_text);
+                        let summary_start = push_child_fold_summary(
+                            out,
+                            tool_fold_lines,
+                            key,
+                            expanded,
+                            icon,
+                            color,
+                            &summary,
+                            SUMMARY_STYLE,
+                            width,
+                        );
+                        if expanded {
+                            render_entry(entry, width, true, out);
+                        }
+                        child_folds.push(ChildFoldInfo {
+                            kind: StickyKind::Tool(key),
+                            summary_start,
+                            summary_len: 1,
+                            content_end: out.len(),
+                            expanded,
+                        });
+                    }
                     Entry::ToolResult {
                         tool_call_id,
                         name,
@@ -8651,7 +8748,45 @@ fn render_phase_details(
                         let display_name = paired
                             .map(|(_, call_name, _)| call_name.as_str())
                             .unwrap_or(name.as_str());
-                        if is_command_or_mcp_name(display_name) {
+                        if is_file_edit_tool(display_name) {
+                            let key = tool_fold_key(tool_call_id, display_name);
+                            let expanded = tool_overrides.get(&key).copied().unwrap_or(false);
+                            let display_status = tool_result_status(*is_error, content);
+                            let (icon, color) =
+                                tool_status_icon_color(display_status, display_name);
+                            let status_text =
+                                file_edit_status_text(display_name, display_status, None);
+                            let summary = match paired {
+                                Some((_, _, args)) => {
+                                    file_edit_summary(display_name, args, &status_text)
+                                }
+                                None => file_edit_summary(display_name, &Value::Null, &status_text),
+                            };
+                            let summary_start = push_child_fold_summary(
+                                out,
+                                tool_fold_lines,
+                                key,
+                                expanded,
+                                icon,
+                                color,
+                                &summary,
+                                SUMMARY_STYLE,
+                                width,
+                            );
+                            if expanded {
+                                if let Some((_, call_name, call_args)) = paired {
+                                    render_synthetic_tool_call(call_name, call_args, width, out);
+                                }
+                                render_entry(entry, width, true, out);
+                            }
+                            child_folds.push(ChildFoldInfo {
+                                kind: StickyKind::Tool(key),
+                                summary_start,
+                                summary_len: 1,
+                                content_end: out.len(),
+                                expanded,
+                            });
+                        } else if is_command_or_mcp_name(display_name) {
                             let key = tool_fold_key(tool_call_id, display_name);
                             let expanded = tool_overrides.get(&key).copied().unwrap_or(false);
                             let display_status = tool_result_status(*is_error, content);
@@ -9791,12 +9926,57 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        // Thinking blocks are folded by default even after expanding the phase.
+        // Thinking blocks and file-edit tool calls are folded by default even after
+        // expanding the phase.
         assert!(!all_expanded.contains("secret thought"), "{all_expanded}");
         assert!(all_expanded.contains("  ▸ ◌ Thinking"), "{all_expanded}");
-        assert!(all_expanded.contains("tool output secret"));
+        assert!(
+            all_expanded.contains("    ▸ ✓ Write file a.txt [done (1ms)]"),
+            "{all_expanded}"
+        );
+        assert!(
+            all_expanded.contains("    ▸ ✓ Write file [done]"),
+            "{all_expanded}"
+        );
+        assert!(
+            !all_expanded.contains("tool output secret"),
+            "{all_expanded}"
+        );
+        assert!(
+            !all_expanded.contains("tool result secret"),
+            "{all_expanded}"
+        );
         assert!(all_expanded.contains("▾"));
         assert!(all_expanded.contains("∑ 150 tokens"));
+        let mut tool_overrides: HashMap<usize, bool> = expanded_built
+            .tool_fold_lines
+            .values()
+            .map(|key| (*key, true))
+            .collect();
+        let with_tools = build_transcript_with_tool_overrides(
+            &entries,
+            200,
+            true,
+            &HashMap::new(),
+            &tool_overrides,
+            &HashMap::new(),
+            false,
+        );
+        let all_with_tools: String = with_tools
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            all_with_tools.contains("tool output secret"),
+            "{all_with_tools}"
+        );
+        assert!(
+            all_with_tools.contains("tool result secret"),
+            "{all_with_tools}"
+        );
+        tool_overrides.clear();
         // Expanding the individual thinking fold reveals the content.
         let mut thinking_overrides = HashMap::new();
         let thinking_key = expanded_built
@@ -9832,6 +10012,359 @@ mod tests {
         assert!(
             all_with_thought.contains(&format!("{NESTED_THINKING_PREFIX}secret thought")),
             "{all_with_thought}"
+        );
+    }
+
+    #[test]
+    fn file_edit_tool_blocks_fold_write_and_edit_live_states() {
+        let generating = vec![
+            Entry::User {
+                text: "edit files".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![
+                    ContentBlock::tool_call(
+                        "w1",
+                        "write",
+                        json!({"path": "src/main.rs", "content": "let x = 1;"}),
+                    ),
+                    ContentBlock::tool_call(
+                        "e1",
+                        "edit",
+                        json!({"path": "src/lib.rs", "edits": []}),
+                    ),
+                ],
+                stop_reason: StopReason::Pending,
+                error_message: None,
+                streaming: true,
+                tokens: 0,
+            },
+        ];
+        let built = build_transcript(&generating, 140, true, &HashMap::new(), false);
+        let text: String = built
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text.contains("    ▸ ✎ Write file src/main.rs [writing]"),
+            "{text}"
+        );
+        assert!(
+            text.contains("    ▸ ✎ Edit file src/lib.rs [editing]"),
+            "{text}"
+        );
+        assert!(
+            !text.lines().any(|line| line.starts_with("      ⚙ write(")),
+            "file edit folds must start collapsed: {text}"
+        );
+        assert!(
+            !text.lines().any(|line| line.starts_with("      ⚙ edit(")),
+            "file edit folds must start collapsed: {text}"
+        );
+        let keys: Vec<usize> = built.tool_fold_lines.values().copied().collect();
+        assert_eq!(keys.len(), 2);
+        let overrides: HashMap<usize, bool> = keys.into_iter().map(|key| (key, true)).collect();
+        let expanded = build_transcript_with_tool_overrides(
+            &generating,
+            140,
+            true,
+            &HashMap::new(),
+            &overrides,
+            &HashMap::new(),
+            false,
+        );
+        let expanded_text: String = expanded
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            expanded_text.contains("    ▾ ✎ Write file src/main.rs [writing]"),
+            "{expanded_text}"
+        );
+        assert!(
+            expanded_text.contains("    ▾ ✎ Edit file src/lib.rs [editing]"),
+            "{expanded_text}"
+        );
+        assert!(
+            expanded_text
+                .lines()
+                .any(|line| line.starts_with("      ⚙ write(") && line.contains("src/main.rs")),
+            "{expanded_text}"
+        );
+        assert!(
+            expanded_text
+                .lines()
+                .any(|line| line.starts_with("      ⚙ edit(") && line.contains("src/lib.rs")),
+            "{expanded_text}"
+        );
+
+        let running_entries = vec![
+            Entry::User {
+                text: "edit".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::tool_call(
+                    "e1",
+                    "edit",
+                    json!({"path": "src/lib.rs", "edits": []}),
+                )],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 5,
+            },
+            Entry::Tool {
+                id: "e1".into(),
+                name: "edit".into(),
+                args: json!({"path": "src/lib.rs", "edits": []}),
+                status: "running".into(),
+                output: String::new(),
+                duration_ms: None,
+            },
+        ];
+        let running = build_transcript(&running_entries, 140, true, &HashMap::new(), false);
+        let running_text: String = running
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            running_text.contains("    ▸ ✎ Edit file src/lib.rs [editing]"),
+            "{running_text}"
+        );
+        assert!(
+            !running_text
+                .lines()
+                .any(|line| line.starts_with("      ⚙ edit(")),
+            "{running_text}"
+        );
+        let running_key = *running
+            .tool_fold_lines
+            .values()
+            .next()
+            .expect("running edit fold key");
+        let gen_edit_key = built
+            .tool_fold_lines
+            .iter()
+            .find_map(|(line_idx, key)| {
+                let line = &built.lines[*line_idx];
+                if line.plain_text().contains("Edit file src/lib.rs") {
+                    Some(*key)
+                } else {
+                    None
+                }
+            })
+            .expect("generating edit fold key");
+        assert_eq!(gen_edit_key, running_key);
+        let mut running_overrides = HashMap::new();
+        running_overrides.insert(running_key, true);
+        let expanded_running = build_transcript_with_tool_overrides(
+            &running_entries,
+            140,
+            true,
+            &HashMap::new(),
+            &running_overrides,
+            &HashMap::new(),
+            false,
+        );
+        let expanded_running_text: String = expanded_running
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            expanded_running_text.contains("    ▾ ✎ Edit file src/lib.rs [editing]"),
+            "{expanded_running_text}"
+        );
+        assert!(
+            expanded_running_text
+                .lines()
+                .any(|line| line.starts_with("      ⚙ edit(") && line.contains("[running]")),
+            "{expanded_running_text}"
+        );
+    }
+
+    #[test]
+    fn file_edit_tool_blocks_show_done_error_cancelled_and_history_states() {
+        let with_tool = |name: &str,
+                         id: &str,
+                         path: &str,
+                         status: &str,
+                         output: &str,
+                         duration: Option<u64>| {
+            vec![
+                Entry::User {
+                    text: "run".into(),
+                    image_count: 0,
+                },
+                Entry::Assistant {
+                    blocks: vec![ContentBlock::tool_call(
+                        id,
+                        name,
+                        json!({"path": path, "content": "x"}),
+                    )],
+                    stop_reason: StopReason::ToolUse,
+                    error_message: None,
+                    streaming: false,
+                    tokens: 5,
+                },
+                Entry::Tool {
+                    id: id.into(),
+                    name: name.into(),
+                    args: json!({"path": path, "content": "x"}),
+                    status: status.into(),
+                    output: output.into(),
+                    duration_ms: duration,
+                },
+            ]
+        };
+        let done_entries = with_tool("write", "w1", "out.txt", "done", "wrote out.txt", Some(12));
+        let done = build_transcript(&done_entries, 140, true, &HashMap::new(), false);
+        let done_text = done
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            done_text.contains("    ▸ ✓ Write file out.txt [done (12ms)]"),
+            "{done_text}"
+        );
+        assert!(!done_text.contains("wrote out.txt"), "{done_text}");
+        let done_key = *done.tool_fold_lines.values().next().unwrap();
+        let mut overrides = HashMap::new();
+        overrides.insert(done_key, true);
+        let done_expanded = build_transcript_with_tool_overrides(
+            &done_entries,
+            140,
+            true,
+            &HashMap::new(),
+            &overrides,
+            &HashMap::new(),
+            false,
+        );
+        let done_expanded_text = done_expanded
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            done_expanded_text.contains("    ▾ ✓ Write file out.txt [done (12ms)]"),
+            "{done_expanded_text}"
+        );
+        assert!(
+            done_expanded_text.contains("wrote out.txt"),
+            "{done_expanded_text}"
+        );
+
+        let error_entries = with_tool("edit", "e2", "src/a.rs", "error", "edit failed", Some(2));
+        let error = build_transcript(&error_entries, 140, true, &HashMap::new(), false);
+        let error_text = error
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            error_text.contains("    ▸ ✗ Edit file src/a.rs [error]"),
+            "{error_text}"
+        );
+
+        let cancelled_entries = with_tool(
+            "edit",
+            "e3",
+            "src/b.rs",
+            "error",
+            "Operation aborted",
+            Some(2),
+        );
+        let cancelled = build_transcript(&cancelled_entries, 140, true, &HashMap::new(), false);
+        let cancelled_text = cancelled
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            cancelled_text.contains("    ▸ ⊘ Edit file src/b.rs [cancelled]"),
+            "{cancelled_text}"
+        );
+
+        let history_entries = vec![
+            Entry::User {
+                text: "edit".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::tool_call(
+                    "h1",
+                    "edit",
+                    json!({"path": "docs/a.md", "edits": []}),
+                )],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 5,
+            },
+            Entry::ToolResult {
+                tool_call_id: "h1".into(),
+                name: "edit".into(),
+                content: "edited docs/a.md".into(),
+                is_error: false,
+            },
+        ];
+        let history = build_transcript(&history_entries, 140, true, &HashMap::new(), false);
+        let history_text = history
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            history_text.contains("    ▸ ✓ Edit file docs/a.md [done]"),
+            "{history_text}"
+        );
+        assert!(!history_text.contains("edited docs/a.md"), "{history_text}");
+        let history_key = *history.tool_fold_lines.values().next().unwrap();
+        let mut history_overrides = HashMap::new();
+        history_overrides.insert(history_key, true);
+        let history_expanded = build_transcript_with_tool_overrides(
+            &history_entries,
+            140,
+            true,
+            &HashMap::new(),
+            &history_overrides,
+            &HashMap::new(),
+            false,
+        );
+        let history_expanded_text = history_expanded
+            .lines
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            history_expanded_text.contains("    ▾ ✓ Edit file docs/a.md [done]"),
+            "{history_expanded_text}"
+        );
+        assert!(
+            history_expanded_text
+                .lines()
+                .any(|line| line.starts_with("      ⚙ edit(")),
+            "{history_expanded_text}"
+        );
+        assert!(
+            history_expanded_text.contains("edited docs/a.md"),
+            "{history_expanded_text}"
         );
     }
 
