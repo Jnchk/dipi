@@ -431,3 +431,15 @@
   `AgentSession` at construction for every CLI/RPC/TUI/serve session. The existing
   `set_steering_mode`/`set_follow_up_mode` RPC commands remain live per-session
   overrides, and `get_state` exposes the effective values.
+
+- Pending steer/queue prompts are surfaced as compact orange strips between the
+  scrollable transcript and the input separator rather than only as a count in a
+  notification. Their wrapped line rows are reserved in layout (so transcript viewport
+  shrinks and content moves up), oldest strips stay above and new submissions append at
+  the bottom, up to 5 total; a 6th submission while streaming is rejected locally with an
+  error notification and editor kept. Each strip has `steer `/`queue ` type label and a
+  clickable right-side `[✕]` button; cancellation uses a new `cancel_queue_item` RPC
+  carrying kind+text/string match (the existing clear_queue only clears all, and index
+  cancellation would race queue draining). Queue ordering is reconciled from QueueUpdate
+  by preserving known items in local order and appending newly arrived unmatched items
+  after old ones; the old Pending count notification is removed.

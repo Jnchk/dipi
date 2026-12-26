@@ -138,6 +138,22 @@ changes in this repository unless the user explicitly overrides them.
   `set_steering_mode`/`set_follow_up_mode` remain available as per-session overrides
   and `get_state` reports the active modes. Steering still takes priority over the
   follow-up queue.
+- **Pending steer/queue prompt strips**: while streaming, pending steer/queue messages
+  render as compact full-width orange prompt strips (`PROMPT_STYLE` / `48;5;215` dark
+  bold text) at the bottom of the chat window, between the transcript viewport and the
+  input separator. They reserve rows (pushing the transcript viewport upward) rather
+  than overlaying it. Each strip has no blank padding rows inside; text wraps CJK-aware
+  to the main content width with a 6-column `steer ` / `queue ` prefix and a clickable
+  ` [✕]` cancel button right-aligned on the first line; one blank row separates
+  consecutive strips. New pending prompts append at the bottom (older ones shift up).
+  Show/submit at most 5 pending prompts total: a 6th streaming steer/queue submission
+  is rejected with an error notification (`Cannot queue: pending limit reached
+  (max 5)`) and keeps the editor/attachments intact. Per-prompt cancel sends
+  `cancel_queue_item {kind:"steer"|"queue", text}` (text-based removal avoids index
+  races) and the server emits QueueUpdate. Remove the old `Pending: N steer · M queue`
+  notification text; clear pending state on session switches/load_history and resize
+  layout calculations (transcript viewport, scrollbar, divider hit row, editor max
+  rows) for the reserved pending rows.
 - **Footer bars**: always keep the fixed key-hints footer at the bottom (plus
   streaming abort hint and the `↓ Bottom (Ctrl+G)` button when scrolled up); it holds
   no activity status. The input footer above it keeps the icon+label activity status

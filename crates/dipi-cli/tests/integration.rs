@@ -2824,13 +2824,38 @@ fn rpc_queues_follow_up_and_clear_queue() {
             .command("bad", json!({"type": "prompt", "message": "nope"}))
             .await;
         assert_eq!(err_resp["success"], false);
-        // queue follow_up while streaming, clear, queue again
+        // queue steer/follow_up while streaming, cancel one item, clear, queue again
         let (resp, _) = rpc
             .command("fu1", json!({"type": "follow_up", "message": "temporary"}))
             .await;
         assert_eq!(resp["success"], true);
         assert_eq!(resp["data"]["disposition"], "queued");
+        let (resp, _) = rpc
+            .command("s1", json!({"type": "steer", "message": "steer-one"}))
+            .await;
+        assert_eq!(resp["success"], true);
+        let (resp, _) = rpc
+            .command("s2", json!({"type": "steer", "message": "steer-two"}))
+            .await;
+        assert_eq!(resp["success"], true);
+        let (cancelled, _) = rpc
+            .command(
+                "cancel1",
+                json!({"type": "cancel_queue_item", "kind": "steer", "text": "steer-one"}),
+            )
+            .await;
+        assert_eq!(cancelled["success"], true);
+        assert_eq!(cancelled["data"]["removed"], true);
+        let (missing, _) = rpc
+            .command(
+                "cancel2",
+                json!({"type": "cancel_queue_item", "kind": "steer", "text": "missing"}),
+            )
+            .await;
+        assert_eq!(missing["success"], true);
+        assert_eq!(missing["data"]["removed"], false);
         let (clr, _) = rpc.command("cq", json!({"type": "clear_queue"})).await;
+        assert_eq!(clr["data"]["steering"], json!(["steer-two"]));
         assert_eq!(clr["data"]["followUp"][0], "temporary");
         let (resp, _) = rpc
             .command("fu2", json!({"type": "follow_up", "message": "after"}))

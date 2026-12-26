@@ -873,3 +873,16 @@ Manual/PTY smoke tests performed:
   overrides. Added core settings unit tests (defaults, global load, invalid
   diagnostic) and an RPC integration test checking `get_state` reflects configured
   modes. Docs synced.
+
+- Pending steer/queue prompt strips with cancel: TUI renders pending steer/queue
+  messages from QueueUpdate as compact full-width orange strips above the input
+  separator (transcript viewport and scroll/divider/editor layout reserve their wrapped
+  rows; newest append at bottom, max 5). Each strip has `steer `/`queue ` tag and a
+  right-aligned clickable `[✕]` button; clicking calls new RPC `cancel_queue_item`
+  (kind + text) backed by `AgentSession::cancel_queued` which removes one matching
+  queued item and emits QueueUpdate. Submission cap rejects a 6th queued prompt with an
+  error notification while preserving editor/attachments; old `Pending: N steer · M
+  queue` notification removed; pending displays clear on session switches. Added TUI
+  unit tests for merge ordering, max-5 rendering, wrapping/cancel hit geometry, and
+  integration coverage for single-item cancellation; PTY smoke verified steer+queue
+  strips, upward shift, and cancel button removal. Docs synced.

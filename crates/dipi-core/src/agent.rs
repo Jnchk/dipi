@@ -456,6 +456,25 @@ impl AgentSession {
         self.steering.lock().await.len() + self.follow_up.lock().await.len()
     }
 
+    /// Remove the first queued prompt matching `text` from the steering or
+    /// follow-up queue, emitting a fresh QueueUpdate when something changed.
+    pub async fn cancel_queued(&self, steering: bool, text: &str) -> Option<String> {
+        let queue = if steering {
+            &self.steering
+        } else {
+            &self.follow_up
+        };
+        let removed = {
+            let mut lock = queue.lock().await;
+            let pos = lock.iter().position(|prompt| prompt.text == text)?;
+            lock.remove(pos).map(|prompt| prompt.text)
+        };
+        if removed.is_some() {
+            self.emit_queue_update().await;
+        }
+        removed
+    }
+
     pub async fn expand_input(&self, text: &str) -> String {
         self.resources.lock().await.expand_input(text)
     }

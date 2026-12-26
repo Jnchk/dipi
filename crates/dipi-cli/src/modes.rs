@@ -649,6 +649,25 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
                 Some(json!({"steering": steering, "followUp": follow_up})),
             ))
         }
+        "cancel_queue_item" => {
+            let Some(kind) = as_string(&value, "kind") else {
+                return Err(err("cancel_queue_item requires kind".into()));
+            };
+            let Some(text) = as_string(&value, "text") else {
+                return Err(err("cancel_queue_item requires text".into()));
+            };
+            let steering = match kind.as_str() {
+                "steer" => true,
+                "queue" | "follow_up" | "followUp" => false,
+                other => return Err(err(format!("Invalid queue kind: {other}"))),
+            };
+            let removed = session.cancel_queued(steering, &text).await;
+            Ok(response_success(
+                id,
+                "cancel_queue_item",
+                Some(json!({"removed": removed.is_some(), "text": removed.unwrap_or_default()})),
+            ))
+        }
         "new_session" => match session.new_session().await {
             Ok(()) => Ok(response_success(
                 id,

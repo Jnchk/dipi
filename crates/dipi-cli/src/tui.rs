@@ -98,6 +98,10 @@ const INPUT_FOOTER_CONTEXT_STYLE: &str = "\x1b[38;5;114m";
 const INPUT_FOOTER_CONTEXT_WARN_STYLE: &str = "\x1b[38;5;220m";
 const INPUT_FOOTER_CONTEXT_HIGH_STYLE: &str = "\x1b[38;5;203m";
 const INPUT_FOOTER_SEP_STYLE: &str = "\x1b[38;5;60m";
+const MAX_PENDING_PROMPTS: usize = 5;
+const PENDING_PROMPT_PREFIX_WIDTH: usize = 6; // "steer " / "queue "
+const PENDING_PROMPT_CANCEL: &str = "[✕]";
+const PENDING_PROMPT_BUTTON_RESERVE: usize = 4; // " [✕]"
 const BOLD_CYAN: &str = "\x1b[1;36m";
 // Light orange background with dark text for user prompt blocks.
 const PROMPT_STYLE: &str = "\x1b[1;38;5;235;48;5;215m";
@@ -253,6 +257,48 @@ struct Notification {
     text: String,
     level: NotificationLevel,
     expires_at: Option<std::time::Instant>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum QueueKind {
+    Steer,
+    Queue,
+}
+
+impl QueueKind {
+    fn label(self) -> &'static str {
+        match self {
+            QueueKind::Steer => "steer",
+            QueueKind::Queue => "queue",
+        }
+    }
+
+    fn rpc_kind(self) -> &'static str {
+        match self {
+            QueueKind::Steer => "steer",
+            QueueKind::Queue => "queue",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingPrompt {
+    kind: QueueKind,
+    text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingPromptBlock {
+    /// `None` is a blank spacing row between compact prompt boxes.
+    rows: Vec<Option<String>>,
+    cancel_hits: Vec<PendingCancelHit>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PendingCancelHit {
+    row_offset: usize,
+    button_start_col: usize, // 1-based within main content
+    prompt_index: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -1515,6 +1561,8 @@ struct TuiApp {
     selection: Option<TextSelection>,
     pending_clipboard_escape: Option<String>,
     notifications: Vec<Notification>,
+    pending_prompts: Vec<PendingPrompt>,
+    pending_cancel_hit_rows: HashMap<usize, (usize, usize, usize)>,
     prev_frame: Vec<String>,
     prev_cursor: Option<(usize, usize)>,
     last_size: (usize, usize),
@@ -1605,6 +1653,8 @@ impl TuiApp {
             selection: None,
             pending_clipboard_escape: None,
             notifications: Vec::new(),
+            pending_prompts: Vec::new(),
+            pending_cancel_hit_rows: HashMap::new(),
             prev_frame: Vec::new(),
             prev_cursor: None,
             last_size: (0, 0),
@@ -1689,26 +1739,33 @@ impl TuiApp {
         input_footer_block_rows(main_w, &self.input_footer_content())
     }
 
+    fn pending_prompt_rows_now(&self, main_w: usize) -> usize {
+        pending_prompt_block_height(&self.pending_prompts, main_w)
+    }
+
     fn editor_rows_now(&self, main_w: usize, rows: usize) -> usize {
         let footer_rows = self.input_footer_rows_now(main_w);
+        let pending_rows = self.pending_prompt_rows_now(main_w);
         let visuals = wrap_editor_lines(&self.editor.lines, editor_content_width(main_w));
         editor_visible_rows(
             visuals.len(),
             self.layout_prefs.input_rows,
-            rows.saturating_sub(footer_rows),
+            rows.saturating_sub(footer_rows.saturating_add(pending_rows)),
         )
     }
 
     fn transcript_view_height_now(&self, main_w: usize, rows: usize) -> usize {
         let editor_rows = self.editor_rows_now(main_w, rows);
         let footer_rows = self.input_footer_rows_now(main_w);
-        transcript_height_for(rows, editor_rows, footer_rows)
+        let pending_rows = self.pending_prompt_rows_now(main_w);
+        transcript_height_for(rows, editor_rows, footer_rows, pending_rows)
     }
 
     fn divider_hit_at(&self, x: usize, y: usize, cols: usize, rows: usize) -> Option<ResizeHandle> {
         let (_, main_w) = self.layout_widths(cols);
         let editor_rows = self.editor_rows_now(main_w, rows);
         let footer_rows = self.input_footer_rows_now(main_w);
+        let pending_rows = self.pending_prompt_rows_now(main_w);
         divider_hit_at(
             x,
             y,
@@ -1716,6 +1773,7 @@ impl TuiApp {
             rows,
             editor_rows,
             footer_rows,
+            pending_rows,
             &self.layout_prefs,
         )
     }
@@ -1934,7 +1992,9 @@ impl TuiApp {
             ResizeHandle::Input => {
                 let (_, main_w) = self.layout_widths(cols);
                 let footer_rows = self.input_footer_rows_now(main_w);
-                self.layout_prefs.input_rows = Some(input_rows_from_drag_y(y, rows, footer_rows));
+                let pending_rows = self.pending_prompt_rows_now(main_w);
+                self.layout_prefs.input_rows =
+                    Some(input_rows_from_drag_y(y, rows, footer_rows, pending_rows));
             }
         }
         let metrics = layout_metrics(cols, &self.layout_prefs);
@@ -2271,6 +2331,8 @@ impl TuiApp {
             Ok(_) => {
                 self.save_current_session_draft();
                 self.entries.clear();
+                self.pending_prompts.clear();
+                self.pending_cancel_hit_rows.clear();
                 self.current_assistant = None;
                 self.streaming = false;
                 self.jump_to_bottom();
@@ -2345,6 +2407,8 @@ impl TuiApp {
 
     async fn load_history(&mut self) {
         self.entries.clear();
+        self.pending_prompts.clear();
+        self.pending_cancel_hit_rows.clear();
         self.fold_overrides.clear();
         self.tool_overrides.clear();
         self.thinking_overrides.clear();
@@ -2761,16 +2825,10 @@ impl TuiApp {
                 steering,
                 follow_up,
             } => {
-                if steering.is_empty() && follow_up.is_empty() {
-                    if self.status_message.starts_with("Pending:") {
-                        self.status_message.clear();
-                    }
-                } else {
-                    self.status_message = format!(
-                        "Pending: {} steer · {} queue",
-                        steering.len(),
-                        follow_up.len()
-                    );
+                self.pending_prompts =
+                    merge_pending_prompts(&self.pending_prompts, &steering, &follow_up);
+                if self.status_message.starts_with("Pending:") {
+                    self.status_message.clear();
                 }
                 self.dirty = true;
             }
@@ -3551,6 +3609,18 @@ impl TuiApp {
     }
 
     fn submit_editor(&mut self, as_queue: bool) {
+        let current = self.editor.text();
+        let has_content = !current.trim().is_empty() || self.attachment_count() > 0;
+        let is_slash = current.trim_start().starts_with('/');
+        if self.streaming
+            && has_content
+            && !is_slash
+            && self.pending_prompts.len() >= MAX_PENDING_PROMPTS
+        {
+            self.status_message = "Cannot queue: pending limit reached (max 5)".into();
+            self.dirty = true;
+            return;
+        }
         let text = self.editor.take();
         if text.trim().is_empty() && self.attachment_count() == 0 {
             return;
@@ -4167,6 +4237,20 @@ impl TuiApp {
         };
     }
 
+    fn cancel_pending_prompt(&mut self, index: usize) {
+        let Some(prompt) = self.pending_prompts.get(index).cloned() else {
+            return;
+        };
+        let backend = self.backend.clone();
+        let args = json!({
+            "kind": prompt.kind.rpc_kind(),
+            "text": prompt.text,
+        });
+        tokio::spawn(async move {
+            let _ = backend.request("cancel_queue_item", args).await;
+        });
+    }
+
     fn handle_click(&mut self, x: usize, y: usize) {
         if self.delete_confirm_modal.is_some() {
             if let Some(idx) = self.delete_confirm_hit_rows.get(&y).copied() {
@@ -4190,6 +4274,13 @@ impl TuiApp {
                     modal.input_mode = true;
                 }
             }
+            return;
+        }
+        if let Some((start, end, index)) = self.pending_cancel_hit_rows.get(&y).copied()
+            && x >= start
+            && x <= end
+        {
+            self.cancel_pending_prompt(index);
             return;
         }
         if !self.follow_bottom
@@ -4401,19 +4492,23 @@ impl TuiApp {
         let input_footer_content = self.input_footer_content();
         let input_footer_text_rows = input_footer_required_rows(main_w, &input_footer_content);
         let input_footer_rows = input_footer_text_rows + INPUT_FOOTER_BOTTOM_GAP;
+        let pending_block = build_pending_prompt_block(&self.pending_prompts, main_w);
+        let pending_rows = pending_block.rows.len();
         let editor_visuals = wrap_editor_lines(&self.editor.lines, editor_content_width(main_w));
         let editor_rows = editor_visible_rows(
             editor_visuals.len(),
             self.layout_prefs.input_rows,
-            rows.saturating_sub(input_footer_rows),
+            rows.saturating_sub(input_footer_rows.saturating_add(pending_rows)),
         );
-        let transcript_h = transcript_height_for(rows, editor_rows, input_footer_rows);
+        let transcript_h =
+            transcript_height_for(rows, editor_rows, input_footer_rows, pending_rows);
         let mut scrollbar_cells: Vec<Option<(char, &'static str)>> = vec![None; transcript_h];
         let pointer_hover = self.hover_divider;
         // The autocomplete menu overlays the bottom of the transcript instead of
         // shrinking it, so opening `/` or `@` never shifts history rows.
         let body_h = rows.saturating_sub(2);
         let mut frame: Vec<String> = vec![String::new(); rows];
+        let mut pending_cancel_hit_rows: HashMap<usize, (usize, usize, usize)> = HashMap::new();
         // Build the left sidebar (sessions only).
         let mut sidebar_lines: Vec<String> = vec![" ".repeat(sidebar_w); body_h];
         let mut session_hit_rows: HashMap<usize, PathBuf> = HashMap::new();
@@ -4734,8 +4829,30 @@ impl TuiApp {
                 autocomplete_hit_rows.insert(row + 1, idx);
             }
         }
+        // Pending steer/queue prompts sit at the bottom of the chat window,
+        // pushing the transcript viewport upward (max 5, newest at bottom).
+        let pending_start = header_h + transcript_h;
+        for (offset, pending_row) in pending_block.rows.iter().enumerate() {
+            let row_idx = pending_start + offset;
+            if row_idx >= rows.saturating_sub(1) {
+                break;
+            }
+            if let Some(line) = pending_row {
+                put_main(&mut frame, row_idx, line.clone());
+            }
+        }
+        let cancel_w = display_width(PENDING_PROMPT_CANCEL);
+        for hit in &pending_block.cancel_hits {
+            let row_idx = pending_start + hit.row_offset;
+            if row_idx >= rows.saturating_sub(1) {
+                continue;
+            }
+            let abs_start = main_x + hit.button_start_col;
+            let abs_end = abs_start + cancel_w.saturating_sub(1);
+            pending_cancel_hit_rows.insert(row_idx + 1, (abs_start, abs_end, hit.prompt_index));
+        }
         // Editor separator (draggable horizontally) and wrapped editor lines.
-        let sep_idx = header_h + transcript_h;
+        let sep_idx = header_h + transcript_h + pending_rows;
         if sep_idx < rows {
             let sep_hover_col = pointer_hover.and_then(|h| {
                 (h.handle == ResizeHandle::Input && h.y == sep_idx + 1)
@@ -4921,6 +5038,7 @@ impl TuiApp {
         self.last_copy_join_previous = copy_join_previous;
         self.question_hit_rows = question_hit_rows;
         self.delete_confirm_hit_rows = delete_confirm_hit_rows;
+        self.pending_cancel_hit_rows = pending_cancel_hit_rows;
     }
 }
 
@@ -5073,6 +5191,7 @@ fn layout_metrics(cols: usize, prefs: &TuiLayoutPrefs) -> LayoutMetrics {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn divider_hit_at(
     x: usize,
     y: usize,
@@ -5080,6 +5199,7 @@ fn divider_hit_at(
     rows: usize,
     editor_rows: usize,
     input_footer_rows: usize,
+    pending_prompt_rows: usize,
     prefs: &TuiLayoutPrefs,
 ) -> Option<ResizeHandle> {
     let metrics = layout_metrics(cols, prefs);
@@ -5105,17 +5225,25 @@ fn divider_hit_at(
             return Some(ResizeHandle::Right);
         }
     }
-    let sep_y = transcript_height_for(rows, editor_rows, input_footer_rows).saturating_add(2);
+    let sep_y = transcript_height_for(rows, editor_rows, input_footer_rows, pending_prompt_rows)
+        .saturating_add(pending_prompt_rows)
+        .saturating_add(2);
     if x > main_x && x <= main_x + metrics.main_w && y.abs_diff(sep_y) <= DIVIDER_HIT_HALF_HEIGHT {
         return Some(ResizeHandle::Input);
     }
     None
 }
 
-fn input_rows_from_drag_y(y: usize, rows: usize, input_footer_rows: usize) -> usize {
+fn input_rows_from_drag_y(
+    y: usize,
+    rows: usize,
+    input_footer_rows: usize,
+    pending_prompt_rows: usize,
+) -> usize {
     let max_rows = rows
         .saturating_sub(4)
         .saturating_sub(input_footer_rows)
+        .saturating_sub(pending_prompt_rows)
         .max(1);
     rows.saturating_sub(y)
         .saturating_sub(1)
@@ -5441,6 +5569,102 @@ fn editor_visual_text(line: &[char], visual: &EditorVisualLine) -> String {
         .collect()
 }
 
+fn merge_pending_prompts(
+    old: &[PendingPrompt],
+    steering: &[String],
+    follow_up: &[String],
+) -> Vec<PendingPrompt> {
+    let mut counts: HashMap<(QueueKind, String), usize> = HashMap::new();
+    for text in steering {
+        *counts.entry((QueueKind::Steer, text.clone())).or_default() += 1;
+    }
+    for text in follow_up {
+        *counts.entry((QueueKind::Queue, text.clone())).or_default() += 1;
+    }
+    let mut merged = Vec::new();
+    for prompt in old {
+        let key = (prompt.kind, prompt.text.clone());
+        if let Some(count) = counts.get_mut(&key)
+            && *count > 0
+        {
+            *count -= 1;
+            merged.push(prompt.clone());
+        }
+    }
+    for (kind, texts) in [(QueueKind::Steer, steering), (QueueKind::Queue, follow_up)] {
+        for text in texts {
+            let key = (kind, text.clone());
+            if let Some(count) = counts.get_mut(&key)
+                && *count > 0
+            {
+                *count -= 1;
+                merged.push(PendingPrompt {
+                    kind,
+                    text: text.clone(),
+                });
+            }
+        }
+    }
+    merged
+}
+
+fn build_pending_prompt_block(prompts: &[PendingPrompt], main_w: usize) -> PendingPromptBlock {
+    let mut rows: Vec<Option<String>> = Vec::new();
+    let mut cancel_hits = Vec::new();
+    let reserve_w = PENDING_PROMPT_BUTTON_RESERVE;
+    let text_width = main_w
+        .saturating_sub(PENDING_PROMPT_PREFIX_WIDTH + reserve_w)
+        .max(8);
+    let cancel_w = display_width(PENDING_PROMPT_CANCEL);
+    for (idx, prompt) in prompts.iter().take(MAX_PENDING_PROMPTS).enumerate() {
+        if idx > 0 {
+            rows.push(None);
+        }
+        let prefix = format!("{} ", prompt.kind.label());
+        let continuation_prefix = " ".repeat(PENDING_PROMPT_PREFIX_WIDTH);
+        let wrapped = wrap_text(&prompt.text, text_width);
+        let lines = if wrapped.is_empty() {
+            vec![String::new()]
+        } else {
+            wrapped
+        };
+        let suffix_first = format!(" {}", PENDING_PROMPT_CANCEL);
+        let suffix_continuation = " ".repeat(display_width(&suffix_first));
+        for (line_idx, line) in lines.iter().enumerate() {
+            let prefix_text = if line_idx == 0 {
+                prefix.as_str()
+            } else {
+                continuation_prefix.as_str()
+            };
+            let suffix = if line_idx == 0 {
+                suffix_first.as_str()
+            } else {
+                suffix_continuation.as_str()
+            };
+            let line_width = display_width(line);
+            let pad = text_width.saturating_sub(line_width);
+            let mut raw = format!("{prefix_text}{line}{}{suffix}", " ".repeat(pad));
+            let used = display_width(&raw);
+            if used < main_w {
+                raw.push_str(&" ".repeat(main_w - used));
+            }
+            if line_idx == 0 {
+                cancel_hits.push(PendingCancelHit {
+                    row_offset: rows.len(),
+                    button_start_col: main_w.saturating_sub(cancel_w) + 1,
+                    prompt_index: idx,
+                });
+            }
+            rows.push(Some(format!("{PROMPT_STYLE}{raw}{RESET}")));
+        }
+    }
+    PendingPromptBlock { rows, cancel_hits }
+}
+
+fn pending_prompt_block_height(prompts: &[PendingPrompt], main_w: usize) -> usize {
+    build_pending_prompt_block(prompts, main_w).rows.len()
+}
+
 fn editor_cursor_visual(
     visuals: &[EditorVisualLine],
     lines: &[Vec<char>],
@@ -5480,13 +5704,20 @@ fn editor_visible_rows(visual_count: usize, override_rows: Option<usize>, rows: 
     desired.clamp(1, max_rows)
 }
 
-fn transcript_height_for(rows: usize, editor_rows: usize, input_footer_rows: usize) -> usize {
+fn transcript_height_for(
+    rows: usize,
+    editor_rows: usize,
+    input_footer_rows: usize,
+    pending_prompt_rows: usize,
+) -> usize {
     let rows = rows.max(1);
-    // header (1) + transcript + separator (1) + editor_rows + input footer + key footer (1)
+    // header (1) + transcript + pending prompts + separator (1) + editor_rows
+    // + input footer + key footer (1)
     rows.saturating_sub(
         editor_rows
             .saturating_add(3)
-            .saturating_add(input_footer_rows),
+            .saturating_add(input_footer_rows)
+            .saturating_add(pending_prompt_rows),
     )
     .max(1)
 }
@@ -11048,6 +11279,121 @@ mod tests {
     }
 
     #[test]
+    fn pending_prompts_merge_newest_bottom_and_cancel_hits() {
+        let old = vec![
+            PendingPrompt {
+                kind: QueueKind::Queue,
+                text: "first queue".into(),
+            },
+            PendingPrompt {
+                kind: QueueKind::Steer,
+                text: "second steer".into(),
+            },
+        ];
+        let merged = merge_pending_prompts(
+            &old,
+            &["second steer".into(), "third steer".into()],
+            &["first queue".into(), "fourth queue".into()],
+        );
+        assert_eq!(
+            merged,
+            vec![
+                PendingPrompt {
+                    kind: QueueKind::Queue,
+                    text: "first queue".into()
+                },
+                PendingPrompt {
+                    kind: QueueKind::Steer,
+                    text: "second steer".into()
+                },
+                PendingPrompt {
+                    kind: QueueKind::Steer,
+                    text: "third steer".into()
+                },
+                PendingPrompt {
+                    kind: QueueKind::Queue,
+                    text: "fourth queue".into()
+                },
+            ]
+        );
+        // Drained items disappear while remaining order is preserved.
+        let trimmed =
+            merge_pending_prompts(&merged, &["third steer".into()], &["fourth queue".into()]);
+        assert_eq!(
+            trimmed,
+            vec![
+                PendingPrompt {
+                    kind: QueueKind::Steer,
+                    text: "third steer".into()
+                },
+                PendingPrompt {
+                    kind: QueueKind::Queue,
+                    text: "fourth queue".into()
+                },
+            ]
+        );
+
+        let prompts = vec![
+            PendingPrompt {
+                kind: QueueKind::Steer,
+                text: "short steer".into(),
+            },
+            PendingPrompt {
+                kind: QueueKind::Queue,
+                text: "a much longer queued prompt that will wrap across several rows in a narrow main pane".into(),
+            },
+        ];
+        let main_w = 48usize;
+        let block = build_pending_prompt_block(&prompts, main_w);
+        assert_eq!(
+            block.rows.len(),
+            pending_prompt_block_height(&prompts, main_w)
+        );
+        let first = block.rows[0].as_deref().unwrap();
+        assert!(first.starts_with(PROMPT_STYLE), "{first:?}");
+        let first_plain = strip_ansi_sequences(first);
+        assert_eq!(display_width(&first_plain), main_w);
+        assert!(first_plain.starts_with("steer "), "{first_plain:?}");
+        assert!(first_plain.ends_with(" [✕]"), "{first_plain:?}");
+        assert!(block.rows[1].is_none(), "blank gap between pending prompts");
+        let hit = block.cancel_hits[0];
+        assert_eq!(hit.row_offset, 0);
+        assert_eq!(hit.prompt_index, 0);
+        assert_eq!(hit.button_start_col, main_w - 2);
+        // Long prompt wraps with continuation prefix and no per-row cancel hit.
+        let long_lines: Vec<&String> = block.rows[2..]
+            .iter()
+            .filter_map(|row| row.as_ref())
+            .collect();
+        assert!(long_lines.len() > 1, "{long_lines:?}");
+        assert!(
+            strip_ansi_sequences(long_lines[0]).starts_with("queue "),
+            "{:?}",
+            long_lines[0]
+        );
+        assert!(
+            strip_ansi_sequences(long_lines[1]).starts_with("      "),
+            "{:?}",
+            long_lines[1]
+        );
+        assert_eq!(block.cancel_hits.len(), 2);
+
+        // Only the first 5 pending prompts are rendered.
+        let six: Vec<PendingPrompt> = (0..6)
+            .map(|idx| PendingPrompt {
+                kind: QueueKind::Steer,
+                text: format!("prompt {idx}"),
+            })
+            .collect();
+        let block = build_pending_prompt_block(&six, 48);
+        assert_eq!(block.rows.len(), 9); // 5 rows + 4 gap rows
+        assert_eq!(block.cancel_hits.len(), 5);
+        assert!(
+            strip_ansi_sequences(block.rows.last().unwrap().as_ref().unwrap()).contains("prompt 4")
+        );
+    }
+
+    #[test]
     fn notification_states_stack_colors_and_classification() {
         let now = std::time::Instant::now();
         let mut list = Vec::new();
@@ -11249,36 +11595,44 @@ mod tests {
         // sidebar border (29) + 2 sidebar columns; right border (149) + 2 right
         // panel columns. Main columns right next to a border never resize.
         assert_eq!(
-            divider_hit_at(29, 10, 180, 40, 2, 0, &prefs),
+            divider_hit_at(29, 10, 180, 40, 2, 0, 0, &prefs),
             Some(ResizeHandle::Sidebar)
         );
         assert_eq!(
-            divider_hit_at(27, 10, 180, 40, 2, 0, &prefs),
+            divider_hit_at(27, 10, 180, 40, 2, 0, 0, &prefs),
             Some(ResizeHandle::Sidebar)
         );
-        assert_eq!(divider_hit_at(31, 10, 180, 40, 2, 0, &prefs), None);
-        assert_eq!(divider_hit_at(25, 10, 180, 40, 2, 0, &prefs), None);
+        assert_eq!(divider_hit_at(31, 10, 180, 40, 2, 0, 0, &prefs), None);
+        assert_eq!(divider_hit_at(25, 10, 180, 40, 2, 0, 0, &prefs), None);
         assert_eq!(
-            divider_hit_at(149, 10, 180, 40, 2, 0, &prefs),
+            divider_hit_at(149, 10, 180, 40, 2, 0, 0, &prefs),
             Some(ResizeHandle::Right)
         );
-        assert_eq!(divider_hit_at(147, 10, 180, 40, 2, 0, &prefs), None);
+        assert_eq!(divider_hit_at(147, 10, 180, 40, 2, 0, 0, &prefs), None);
         assert_eq!(
-            divider_hit_at(151, 10, 180, 40, 2, 0, &prefs),
+            divider_hit_at(151, 10, 180, 40, 2, 0, 0, &prefs),
             Some(ResizeHandle::Right)
         );
-        assert_eq!(divider_hit_at(50, 10, 180, 40, 2, 0, &prefs), None);
+        assert_eq!(divider_hit_at(50, 10, 180, 40, 2, 0, 0, &prefs), None);
         // Horizontal input separator is hittable one row above/below across main width.
-        let sep_y = transcript_height_for(40, 3, 0) + 2;
+        let sep_y = transcript_height_for(40, 3, 0, 0) + 2;
         assert_eq!(
-            divider_hit_at(100, sep_y, 180, 40, 3, 0, &prefs),
+            divider_hit_at(100, sep_y, 180, 40, 3, 0, 0, &prefs),
+            Some(ResizeHandle::Input)
+        );
+        let sep_y_with_pending = transcript_height_for(40, 3, 0, 2) + 2 + 2;
+        assert_eq!(
+            divider_hit_at(100, sep_y_with_pending, 180, 40, 3, 0, 2, &prefs),
             Some(ResizeHandle::Input)
         );
         assert_eq!(
-            divider_hit_at(100, sep_y - 1, 180, 40, 3, 0, &prefs),
+            divider_hit_at(100, sep_y - 1, 180, 40, 3, 0, 0, &prefs),
             Some(ResizeHandle::Input)
         );
-        assert_eq!(divider_hit_at(100, sep_y + 2, 180, 40, 3, 0, &prefs), None);
+        assert_eq!(
+            divider_hit_at(100, sep_y + 2, 180, 40, 3, 0, 0, &prefs),
+            None
+        );
 
         prefs.sidebar_width = Some(40);
         prefs.right_width = Some(20);
@@ -11287,11 +11641,11 @@ mod tests {
         assert_eq!(metrics.right_w, 20);
         assert_eq!(metrics.main_w, 180 - 41 - 20);
         assert_eq!(
-            divider_hit_at(41, 10, 180, 40, 2, 0, &prefs),
+            divider_hit_at(41, 10, 180, 40, 2, 0, 0, &prefs),
             Some(ResizeHandle::Sidebar)
         );
         assert_eq!(
-            divider_hit_at(161, 10, 180, 40, 2, 0, &prefs),
+            divider_hit_at(161, 10, 180, 40, 2, 0, 0, &prefs),
             Some(ResizeHandle::Right)
         );
 
@@ -11542,7 +11896,8 @@ mod tests {
         let (bottom_start, bottom_end, _) = layout_viewport(grown, &[], &[], transcript_h, 0);
         assert_eq!(bottom_start, grown - transcript_h);
         assert_eq!(bottom_end, grown);
-        assert_eq!(transcript_height_for(40, 1, 0), 36);
+        assert_eq!(transcript_height_for(40, 1, 0, 0), 36);
+        assert_eq!(transcript_height_for(40, 1, 0, 3), 33);
         assert!(matches!(parse_csi_sequence("1;5F"), Some(Key::JumpBottom)));
         assert!(matches!(
             parse_csi_sequence("<35;10;5M"),
@@ -11716,10 +12071,10 @@ mod tests {
         assert_eq!(editor_visible_rows(20, None, 40), AUTO_EDITOR_MAX_ROWS);
         assert_eq!(editor_visible_rows(5, Some(3), 40), 3);
         assert_eq!(editor_visible_rows(5, Some(999), 40), 36);
-        assert_eq!(input_rows_from_drag_y(35, 40, 1), 3);
-        assert_eq!(input_rows_from_drag_y(39, 40, 1), 1);
-        assert_eq!(input_rows_from_drag_y(34, 40, 2), 3);
-        assert_eq!(input_rows_from_drag_y(38, 40, 2), 1);
+        assert_eq!(input_rows_from_drag_y(35, 40, 1, 0), 3);
+        assert_eq!(input_rows_from_drag_y(39, 40, 1, 0), 1);
+        assert_eq!(input_rows_from_drag_y(34, 40, 2, 0), 3);
+        assert_eq!(input_rows_from_drag_y(38, 40, 2, 0), 1);
     }
 
     #[test]

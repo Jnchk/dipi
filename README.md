@@ -237,7 +237,7 @@ records omit cumulative partial messages and carry
 
 JSONL commands on stdin, responses and events on stdout (see
 `../pi/packages/coding-agent/docs/rpc.md` and `rpc-commands.md`). Implemented
-commands include: `prompt`, `steer`, `follow_up`, `abort`, `clear_queue`,
+commands include: `prompt`, `steer`, `follow_up`, `abort`, `clear_queue`, `cancel_queue_item`,
 `new_session`, `get_state`, `get_messages`, `set_model`, `cycle_model`,
 `get_available_models`, `set_thinking_level`, `cycle_thinking_level`,
 `get_available_thinking_levels`, `set_steering_mode`, `set_follow_up_mode`
@@ -345,6 +345,17 @@ TUI crate was available in the offline crate cache). It provides:
   context to `ctx <percent>%`, compact thinking to its level, preserve cwd tail with a
   leading `…`, keep status icon+label over the scanner, and finally truncate the status
   label while keeping its icon.
+- Pending steer/queue prompts: while a turn is streaming, queued steer and queue
+  prompts appear as compact full-width orange prompt strips at the bottom of the chat
+  window (between the transcript viewport and the input separator), pushing the
+  transcript upward; one blank row separates consecutive strips. Each strip is only as
+  tall as its wrapped text, starts with a `steer ` / `queue ` type prefix, and has a
+  clickable `[✕]` cancel button on the right of its first row. New submissions append at
+  the bottom (older strips shift upward); up to 5 pending prompts are shown/submitted —
+  a 6th streaming steer/queue submission is rejected with a notification and the editor
+  is preserved. Clicking `[✕]` sends `cancel_queue_item` with the type and text and
+  removes only that queued item. The old `Pending: N steer · M queue` status notification
+  is gone; pending displays clear on session switches.
 - Activity status is derived from the **current** assistant/tool state and rendered in
   the input footer as a real pictorial icon + English label, never as a scrollable
   transcript line and never hidden when scrolling up: `💤 Idle` (no active generation

@@ -429,3 +429,11 @@
 - `settings.json` 新增全局配置 `steeringMode` / `followUpMode`，可选值 `"one-at-a-time"`（默认，每轮 drain 一条）或 `"all"`（一次 drain 当前队列全部条目并按顺序一起注入）；非法值会给出启动诊断并回退默认。
 - `AgentSession` 创建时从全局设置初始化两种队列模式，对 CLI/RPC/TUI/serve 创建的所有会话生效；原有 RPC `set_steering_mode` / `set_follow_up_mode` 继续作为当前会话的运行时覆盖，`get_state` 仍返回生效模式。
 - 单元测试与集成测试覆盖默认值、全局配置加载、非法值回退和 RPC `get_state` 生效结果，文档同步更新。
+
+---
+
+## 功能（pending steer/queue 紧凑提示词与取消）
+
+- 流式期间 pending 的 steer/queue 消息显示在聊天记录区底部（输入框分隔线上方），采用与用户提示词一致的橙色背景紧凑条，只包住换行后的文字；新消息追加在底部，整体将聊天记录视口向上推，最多显示/提交 5 条；第 6 条流式排队提交会被拒绝并显示错误通知，输入框内容保留。
+- 每条提示词带 `steer ` / `queue ` 前缀，右侧第一行有可点击的 `[✕]` 按钮；点击通过新增 RPC `cancel_queue_item`（按 kind + 文本匹配）取消单个排队项，服务端移除后重新发 `QueueUpdate` 刷新；不再显示旧的 `Pending: N steer · M queue` 通知，切换会话时清空 pending 显示。
+- 同步调整 transcript 视口、滚动条、输入分隔线命中与输入框拖动高度计算；单元测试、RPC 集成测试和 PTY smoke 验证堆叠、取消、最大 5 条与橙色样式，文档同步更新。
