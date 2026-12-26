@@ -48,16 +48,17 @@ changes in this repository unless the user explicitly overrides them.
   1-column blank gap separates stacked notifications. Active notifications are stacked
   newest-first: a new notification appears at the top and pushes older ones downward;
   when one expires/is removed, remaining ones compact upward preserving order.
-  - Levels/colors/timeouts: Success `38;5;114` (copied notice, 3s); Hint `38;5;81`
-    (hover/drag hints, stay only while hover/drag active); Info `38;5;183`
-    (layout/action feedback/status messages, 4s); Warning `38;5;220` (pending count,
-    confirmations, 4s); Error `38;5;203` (failed/error messages, 6s).
+  - Levels/colors/timeouts: Success `38;5;114` (copied notice, 3s); Info
+    `38;5;183` (layout/action feedback/status messages, 4s); Warning `38;5;220`
+    (pending count, confirmations, 4s); Error `38;5;203` (failed/error messages, 6s).
+    Do not emit hover/drag hint notifications for draggable scrollbar/dividers.
   - Repeated updates of the same key replace the existing notification and move it to
     the top. Notification overlay content is non-interactive; underlying mouse hit
     testing/scroll/editor behavior is unchanged.
-  - Former header hover hints (`↕ Drag to resize input`, `↔ Drag to resize width`,
-    `↕ Drag to scroll`), layout changed/saved messages, transient `status_message`
-    feedback, and copied notice (`Copied selected content`) all render here.
+  - Layout changed/saved messages, transient `status_message` feedback, and the
+    copied notice (`Copied selected content`) all render here. Hover/drag divider and
+    scrollbar events remain active for dragging and visual feedback, but emit no
+    `Drag to ...` notification hints.
 - **Input footer fields and responsive layout**: the input footer sits directly below
   the editor, followed by one permanent blank gap row before the key-hints footer
   (that gap row is part of the input-block height and counts toward the transcript
@@ -195,8 +196,8 @@ changes in this repository unless the user explicitly overrides them.
   horizontal input separator is hittable only on its exact 1-cell visual row (never on
   the first editor row or the last pending-prompt row, so copying the first input line
   and canceling the bottom-most pending prompt both work). Hovering a
-  draggable line replaces the glyph at the pointer with `↔`/`↕` (and shows a hover hint
-  notification in the Notification Center). Sidebar 8–60 cols, right reserve default 32 and user-widenable, input height
+  draggable line still replaces the glyph at the pointer with `↔`/`↕`, and hover/drag
+  events still update this state, but no Notification Center hint is emitted. Sidebar 8–60 cols, right reserve default 32 and user-widenable, input height
   1..rows-4 rows; all persist in the `layout` object of `<agent_dir>/tui-state.json`
   (legacy `<agent_dir>/tui-layout.json` is auto-migrated into it and removed).
 - **Transcript scrollbar**: render a 1-column vertical scrollbar in the rightmost main
@@ -207,8 +208,8 @@ changes in this repository unless the user explicitly overrides them.
   press on the thumb starts a drag preserving the grab offset; press on the track jumps
   the thumb center to the pointer and continues dragging. Dragging maps the pointer row
   (clamped to the track) back to the transcript top; dragging to the bottom resumes
-  follow-bottom mode. Hover/drag shows the `↕ Drag to scroll` hint notification in the
-  Notification Center; the footer stays unchanged. Scrollbar presses take precedence over text selection/click, the
+  follow-bottom mode. Hover/drag still highlights the thumb and drives dragging, but no
+  `Drag to scroll` hint notification is emitted; the footer stays unchanged. Scrollbar presses take precedence over text selection/click, the
   scrollbar gutter is excluded from main-pane text selection bounds, and autocomplete
   overlay rows hide the scrollbar column and are excluded from scrollbar hit testing.
   Scroll state is transient (not persisted).

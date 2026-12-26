@@ -417,9 +417,11 @@
   changing layout, scroll, or mouse hit boxes. Notifications are right-aligned gray
   pills (`48;5;236`) sized to their text with colored 1-cell rectangles on both sides
   and 1 blank row between; newest is inserted at the top (older notifications shift
-  downward) and removals compact upward. Keys (copied/hover/status) dedupe and move to
-  the top; timeouts are copied 3s, layout/action/status info 4s, errors 6s, hover hints
-  while active; status message classification maps failed/error/invalid/cannot to red
+  downward) and removals compact upward. Keys (copied/status) dedupe and move to the
+  top; timeouts are copied 3s, layout/action/status info 4s, errors 6s; hover/drag
+  divider and scrollbar events still drive dragging and glyph/highlight feedback but
+  no longer create hover hint notifications (the Hint notification level/style was
+  removed); status message classification maps failed/error/invalid/cannot to red
   6s, pending/confirm/waiting to amber 4s, otherwise lavender 4s. Attachment count
   messages were removed; copied confirmation is English (`Copied selected content`).
   Main loop expiration waits on the earliest notification deadline.

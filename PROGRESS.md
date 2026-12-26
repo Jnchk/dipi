@@ -953,3 +953,10 @@ Manual/PTY smoke tests performed:
   content unchanged; stable per-call keys preserve expansion across state transitions.
   Added unit tests for generating/running/done/error/cancelled/historical file-edit
   folds and updated the phase-detail test for collapsed-by-default file-edit blocks.
+
+- TUI hover hint removal: removed the Notification Center `Drag to ...` hover/drag
+  hints for draggable dividers and transcript scrollbar (`↕ Drag to resize input`,
+  `↔ Drag to resize width`, `↕ Drag to scroll`), dropped the now-unused Hover
+  notification key and Hint notification level/style, and updated notification tests.
+  Mouse hover/drag events, hit zones, drag resizing/scrollbar behavior, hover divider
+  glyph arrows, and scrollbar highlight are unchanged. Docs synced.

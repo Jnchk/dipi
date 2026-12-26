@@ -57,7 +57,6 @@ const SELECT_STYLE: &str = "\x1b[1;97;44m"; // bright white on blue
 const COPIED_NOTICE: &str = "Copied selected content";
 const NOTIFICATION_BG: &str = "\x1b[48;5;236m";
 const NOTIFICATION_SUCCESS_STYLE: &str = "\x1b[38;5;114m";
-const NOTIFICATION_HINT_STYLE: &str = "\x1b[38;5;81m";
 const NOTIFICATION_INFO_STYLE: &str = "\x1b[38;5;183m";
 const NOTIFICATION_WARNING_STYLE: &str = "\x1b[38;5;220m";
 const NOTIFICATION_ERROR_STYLE: &str = "\x1b[38;5;203m";
@@ -229,14 +228,12 @@ struct ScrollbarDrag {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NotificationKey {
     Copied,
-    Hover,
     Status,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NotificationLevel {
     Success,
-    Hint,
     Info,
     Warning,
     Error,
@@ -246,7 +243,6 @@ impl NotificationLevel {
     fn style(self) -> &'static str {
         match self {
             NotificationLevel::Success => NOTIFICATION_SUCCESS_STYLE,
-            NotificationLevel::Hint => NOTIFICATION_HINT_STYLE,
             NotificationLevel::Info => NOTIFICATION_INFO_STYLE,
             NotificationLevel::Warning => NOTIFICATION_WARNING_STYLE,
             NotificationLevel::Error => NOTIFICATION_ERROR_STYLE,
@@ -4472,45 +4468,9 @@ impl TuiApp {
 
     fn sync_notifications(&mut self) {
         self.prune_expired_notifications();
-        let hover_text = match self.hover_divider.map(|h| h.handle) {
-            Some(ResizeHandle::Input) => Some("↕ Drag to resize input"),
-            Some(ResizeHandle::Sidebar | ResizeHandle::Right) => Some("↔ Drag to resize width"),
-            None if self.hover_scrollbar || self.scrollbar_drag.is_some() => {
-                Some("↕ Drag to scroll")
-            }
-            None => None,
-        };
-        match hover_text {
-            Some(text) => {
-                let current = self
-                    .notifications
-                    .iter()
-                    .find(|notification| notification.key == NotificationKey::Hover)
-                    .map(|notification| notification.text.as_str());
-                if current != Some(text) {
-                    upsert_notification_item(
-                        &mut self.notifications,
-                        Notification {
-                            key: NotificationKey::Hover,
-                            text: text.to_string(),
-                            level: NotificationLevel::Hint,
-                            expires_at: None,
-                        },
-                    );
-                    self.dirty = true;
-                }
-            }
-            None => {
-                if let Some(pos) = self
-                    .notifications
-                    .iter()
-                    .position(|notification| notification.key == NotificationKey::Hover)
-                {
-                    self.notifications.remove(pos);
-                    self.dirty = true;
-                }
-            }
-        }
+        // Hover/drag events still update hover_divider/hover_scrollbar and drive
+        // divider glyphs and scrollbar highlighting, but no Hover notification
+        // hint is emitted for these affordances.
         if self.status_message.is_empty() {
             if let Some(pos) = self
                 .notifications
@@ -12165,15 +12125,6 @@ mod tests {
         upsert_notification_item(
             &mut list,
             Notification {
-                key: NotificationKey::Hover,
-                text: "↕ Drag to resize input".into(),
-                level: NotificationLevel::Hint,
-                expires_at: None,
-            },
-        );
-        upsert_notification_item(
-            &mut list,
-            Notification {
                 key: NotificationKey::Status,
                 text: "Layout saved".into(),
                 level: NotificationLevel::Info,
@@ -12182,16 +12133,12 @@ mod tests {
         );
         assert_eq!(
             list.iter().map(|n| n.key).collect::<Vec<_>>(),
-            vec![
-                NotificationKey::Status,
-                NotificationKey::Hover,
-                NotificationKey::Copied
-            ]
+            vec![NotificationKey::Status, NotificationKey::Copied]
         );
-        // Hover is pinned (no expiry); copied/status expire at their TTLs.
+        // copied/status expire at their TTLs.
         let removed = prune_notification_items(&mut list, now + COPIED_NOTIFICATION_TTL);
         assert_eq!(removed, vec![NotificationKey::Copied]);
-        assert_eq!(list.len(), 2);
+        assert_eq!(list.len(), 1);
 
         let (level, ttl) = classify_status_notification("Layout saved: sidebar 28");
         assert_eq!(level, NotificationLevel::Info);
@@ -12207,7 +12154,6 @@ mod tests {
             NotificationLevel::Success.style(),
             NOTIFICATION_SUCCESS_STYLE
         );
-        assert_eq!(NotificationLevel::Hint.style(), NOTIFICATION_HINT_STYLE);
         assert_eq!(NotificationLevel::Info.style(), NOTIFICATION_INFO_STYLE);
         assert_eq!(
             NotificationLevel::Warning.style(),

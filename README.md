@@ -393,11 +393,12 @@ TUI crate was available in the offline crate cache). It provides:
   rectangles on both sides (`▌ ... ▐`) and 1-space padding; stacked newest-first with
   one blank row between, so a new notification appears at the top and pushes older
   ones down, and expired/removed ones compact upward. Levels/timeouts: copied
-  (`Copied selected content`, green `38;5;114`, 3s), hover/drag hints (cyan
-  `38;5;81`, while active), layout/action/status info (lavender `38;5;183`, 4s),
-  pending/confirm warning (amber `38;5;220`, 4s), and errors (red `38;5;203`, 6s).
-  Same-key updates move to the top and refresh the timer. Former header hints,
-  layout changed/saved messages, action feedback, and copied notice all appear here.
+  (`Copied selected content`, green `38;5;114`, 3s), layout/action/status info
+  (lavender `38;5;183`, 4s), pending/confirm warning (amber `38;5;220`, 4s), and
+  errors (red `38;5;203`, 6s). Same-key updates move to the top and refresh the
+  timer. Layout changed/saved messages, action feedback, and the copied notice appear
+  here; hovering/dragging dividers or the scrollbar emits no hint notification (the
+  drag events and visual divider glyph/scrollbar highlight still work).
 - Active status blocks end with an opencode-style 8-cell Knight Rider scanner
   (`🤔 Thinking ■⬝⬝⬝⬝⬝⬝⬝`; `💤 Idle` has no scanner): active cells are `■`, inactive
   cells are `⬝`, with no spaces between cells. Frames advance every 40ms, moving 8
