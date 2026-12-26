@@ -54,8 +54,20 @@ const SIDEBAR_HOVER_STYLE: &str = "\x1b[48;5;238m";
 const SIDEBAR_CURRENT_HOVER_STYLE: &str = "\x1b[7;48;5;238m";
 const SIDEBAR_UNREAD_HOVER_STYLE: &str = "\x1b[1;48;5;238m";
 const SELECT_STYLE: &str = "\x1b[1;97;44m"; // bright white on blue
-const NOTICE_STYLE: &str = "\x1b[1;30;42m"; // black on green
-const COPIED_NOTICE: &str = "已复制所选内容";
+const COPIED_NOTICE: &str = "Copied selected content";
+const NOTIFICATION_BG: &str = "\x1b[48;5;236m";
+const NOTIFICATION_SUCCESS_STYLE: &str = "\x1b[38;5;114m";
+const NOTIFICATION_HINT_STYLE: &str = "\x1b[38;5;81m";
+const NOTIFICATION_INFO_STYLE: &str = "\x1b[38;5;183m";
+const NOTIFICATION_WARNING_STYLE: &str = "\x1b[38;5;220m";
+const NOTIFICATION_ERROR_STYLE: &str = "\x1b[38;5;203m";
+const NOTIFICATION_MARGIN_TOP: usize = 1;
+const NOTIFICATION_MARGIN_RIGHT: usize = 2;
+const NOTIFICATION_GAP_ROWS: usize = 1;
+const NOTIFICATION_MAX_PILL_WIDTH: usize = 44;
+const COPIED_NOTIFICATION_TTL: std::time::Duration = std::time::Duration::from_secs(3);
+const INFO_NOTIFICATION_TTL: std::time::Duration = std::time::Duration::from_secs(4);
+const ERROR_NOTIFICATION_TTL: std::time::Duration = std::time::Duration::from_secs(6);
 const AUTOCOMPLETE_MAX_ROWS: usize = 12;
 const SIDEBAR_SESSION_ITEM_HEIGHT: usize = 2;
 const STREAMING_SPINNER_FRAMES: [&str; 4] = ["⠋", "⠙", "⠹", "⠸"];
@@ -74,6 +86,18 @@ const AUTO_EDITOR_MAX_ROWS: usize = 8;
 const SCROLLBAR_WIDTH: usize = 1;
 const SCROLLBAR_TRACK_STYLE: &str = "\x1b[38;5;238m";
 const SCROLLBAR_THUMB_STYLE: &str = "\x1b[38;5;250m";
+const INPUT_FOOTER_BOTTOM_GAP: usize = 1;
+const INPUT_FOOTER_PAD_X: usize = 1;
+const INPUT_FOOTER_BG: &str = "\x1b[48;5;236m";
+const INPUT_FOOTER_CWD_STYLE: &str = "\x1b[38;5;81m";
+const INPUT_FOOTER_STATUS_STYLE: &str = "\x1b[38;5;220m";
+const INPUT_FOOTER_IDLE_STYLE: &str = "\x1b[38;5;109m";
+const INPUT_FOOTER_MODEL_STYLE: &str = "\x1b[38;5;183m";
+const INPUT_FOOTER_THINKING_STYLE: &str = "\x1b[38;5;215m";
+const INPUT_FOOTER_CONTEXT_STYLE: &str = "\x1b[38;5;114m";
+const INPUT_FOOTER_CONTEXT_WARN_STYLE: &str = "\x1b[38;5;220m";
+const INPUT_FOOTER_CONTEXT_HIGH_STYLE: &str = "\x1b[38;5;203m";
+const INPUT_FOOTER_SEP_STYLE: &str = "\x1b[38;5;60m";
 const BOLD_CYAN: &str = "\x1b[1;36m";
 // Light orange background with dark text for user prompt blocks.
 const PROMPT_STYLE: &str = "\x1b[1;38;5;235;48;5;215m";
@@ -103,13 +127,6 @@ fn content_marker(icon: &str) -> String {
         "{icon}{}",
         " ".repeat(CONTENT_COLUMN.saturating_sub(display_width(icon)))
     )
-}
-
-/// Activity status lines sit one step inward from the sidebar border, with
-/// exactly one standard space between the icon and the status text.
-fn activity_status_marker(icon: &str) -> String {
-    const ICON_COLUMN: usize = 2;
-    format!("{}{icon} ", " ".repeat(ICON_COLUMN))
 }
 
 /// Single-cell markers such as outer fold arrows and thinking circles sit at
@@ -200,6 +217,42 @@ struct ScrollbarGeometry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ScrollbarDrag {
     grab_offset: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NotificationKey {
+    Copied,
+    Hover,
+    Status,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NotificationLevel {
+    Success,
+    Hint,
+    Info,
+    Warning,
+    Error,
+}
+
+impl NotificationLevel {
+    fn style(self) -> &'static str {
+        match self {
+            NotificationLevel::Success => NOTIFICATION_SUCCESS_STYLE,
+            NotificationLevel::Hint => NOTIFICATION_HINT_STYLE,
+            NotificationLevel::Info => NOTIFICATION_INFO_STYLE,
+            NotificationLevel::Warning => NOTIFICATION_WARNING_STYLE,
+            NotificationLevel::Error => NOTIFICATION_ERROR_STYLE,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Notification {
+    key: NotificationKey,
+    text: String,
+    level: NotificationLevel,
+    expires_at: Option<std::time::Instant>,
 }
 
 #[derive(Debug, Clone)]
@@ -1452,6 +1505,7 @@ struct TuiApp {
     cached_child_folds: Vec<ChildFoldInfo>,
     cached_width: usize,
     cached_expanded: bool,
+    cached_activity_status: Option<ActivityKind>,
     fold_overrides: HashMap<usize, bool>,
     tool_overrides: HashMap<usize, bool>,
     thinking_overrides: HashMap<usize, bool>,
@@ -1460,7 +1514,7 @@ struct TuiApp {
     thinking_fold_hit_rows: HashMap<usize, usize>,
     selection: Option<TextSelection>,
     pending_clipboard_escape: Option<String>,
-    copied_notice_until: Option<std::time::Instant>,
+    notifications: Vec<Notification>,
     prev_frame: Vec<String>,
     prev_cursor: Option<(usize, usize)>,
     last_size: (usize, usize),
@@ -1541,6 +1595,7 @@ impl TuiApp {
             cached_child_folds: Vec::new(),
             cached_width: 0,
             cached_expanded: false,
+            cached_activity_status: None,
             fold_overrides: HashMap::new(),
             tool_overrides: HashMap::new(),
             thinking_overrides: HashMap::new(),
@@ -1549,7 +1604,7 @@ impl TuiApp {
             thinking_fold_hit_rows: HashMap::new(),
             selection: None,
             pending_clipboard_escape: None,
-            copied_notice_until: None,
+            notifications: Vec::new(),
             prev_frame: Vec::new(),
             prev_cursor: None,
             last_size: (0, 0),
@@ -1592,15 +1647,77 @@ impl TuiApp {
         self.dirty = true;
     }
 
+    fn input_footer_content(&self) -> InputFooterContent {
+        let cwd = display_cwd(&self.workspace_cwd);
+        let cwd = if cwd.trim().is_empty() {
+            "-".to_string()
+        } else {
+            cwd
+        };
+        let model = if self.current_model_label.trim().is_empty() {
+            "-".to_string()
+        } else {
+            self.current_model_label.clone()
+        };
+        let thinking = if self.current_thinking.trim().is_empty() {
+            "off".to_string()
+        } else {
+            self.current_thinking.clone()
+        };
+        let context_full = self
+            .context_usage
+            .header_label()
+            .unwrap_or_else(|| "ctx -".to_string());
+        let context_compact = self
+            .context_usage
+            .compact_label()
+            .unwrap_or_else(|| "ctx -".to_string());
+        let context_known = self.context_usage.tokens != 0 || self.context_usage.window != 0;
+        let context_style = context_usage_style(self.context_usage.percent, context_known);
+        InputFooterContent {
+            cwd,
+            status: self.cached_activity_status.unwrap_or(ActivityKind::Idle),
+            model,
+            thinking,
+            context_full,
+            context_compact,
+            context_style,
+        }
+    }
+
+    fn input_footer_rows_now(&self, main_w: usize) -> usize {
+        input_footer_block_rows(main_w, &self.input_footer_content())
+    }
+
     fn editor_rows_now(&self, main_w: usize, rows: usize) -> usize {
+        let footer_rows = self.input_footer_rows_now(main_w);
         let visuals = wrap_editor_lines(&self.editor.lines, editor_content_width(main_w));
-        editor_visible_rows(visuals.len(), self.layout_prefs.input_rows, rows)
+        editor_visible_rows(
+            visuals.len(),
+            self.layout_prefs.input_rows,
+            rows.saturating_sub(footer_rows),
+        )
+    }
+
+    fn transcript_view_height_now(&self, main_w: usize, rows: usize) -> usize {
+        let editor_rows = self.editor_rows_now(main_w, rows);
+        let footer_rows = self.input_footer_rows_now(main_w);
+        transcript_height_for(rows, editor_rows, footer_rows)
     }
 
     fn divider_hit_at(&self, x: usize, y: usize, cols: usize, rows: usize) -> Option<ResizeHandle> {
         let (_, main_w) = self.layout_widths(cols);
         let editor_rows = self.editor_rows_now(main_w, rows);
-        divider_hit_at(x, y, cols, rows, editor_rows, &self.layout_prefs)
+        let footer_rows = self.input_footer_rows_now(main_w);
+        divider_hit_at(
+            x,
+            y,
+            cols,
+            rows,
+            editor_rows,
+            footer_rows,
+            &self.layout_prefs,
+        )
     }
 
     fn update_hover(&mut self, x: usize, y: usize) {
@@ -1670,8 +1787,7 @@ impl TuiApp {
         if x != main_x + main_w {
             return None;
         }
-        let editor_rows = self.editor_rows_now(main_w, rows);
-        let transcript_h = transcript_height_for(rows, editor_rows);
+        let transcript_h = self.transcript_view_height_now(main_w, rows);
         if transcript_h == 0 || y < 2 || y >= transcript_h + 2 {
             return None;
         }
@@ -1699,8 +1815,7 @@ impl TuiApp {
 
     fn set_scroll_top_from_scrollbar(&mut self, top: usize, cols: usize, rows: usize) {
         let (_, main_w) = self.layout_widths(cols);
-        let editor_rows = self.editor_rows_now(main_w, rows);
-        let transcript_h = transcript_height_for(rows, editor_rows);
+        let transcript_h = self.transcript_view_height_now(main_w, rows);
         let len = self.cached_rendered.len();
         let max_top = len.saturating_sub(transcript_h);
         if top >= max_top {
@@ -1720,8 +1835,7 @@ impl TuiApp {
             return false;
         };
         let (_, main_w) = self.layout_widths(cols);
-        let editor_rows = self.editor_rows_now(main_w, rows);
-        let transcript_h = transcript_height_for(rows, editor_rows);
+        let transcript_h = self.transcript_view_height_now(main_w, rows);
         if transcript_h == 0 {
             return false;
         }
@@ -1772,8 +1886,7 @@ impl TuiApp {
         let cols = cols.max(20);
         let rows = rows.max(1);
         let (_, main_w) = self.layout_widths(cols);
-        let editor_rows = self.editor_rows_now(main_w, rows);
-        let transcript_h = transcript_height_for(rows, editor_rows);
+        let transcript_h = self.transcript_view_height_now(main_w, rows);
         let len = self.cached_rendered.len();
         let max_top = len.saturating_sub(transcript_h);
         let current_top = if self.follow_bottom {
@@ -1819,7 +1932,9 @@ impl TuiApp {
                 self.layout_prefs.right_width = Some(desired);
             }
             ResizeHandle::Input => {
-                self.layout_prefs.input_rows = Some(input_rows_from_drag_y(y, rows));
+                let (_, main_w) = self.layout_widths(cols);
+                let footer_rows = self.input_footer_rows_now(main_w);
+                self.layout_prefs.input_rows = Some(input_rows_from_drag_y(y, rows, footer_rows));
             }
         }
         let metrics = layout_metrics(cols, &self.layout_prefs);
@@ -1855,6 +1970,10 @@ impl TuiApp {
             .and_then(|m| m.get("id"))
             .and_then(|v| v.as_str())
             .unwrap_or("");
+        let model_name = state
+            .get("model")
+            .and_then(|m| m.get("name"))
+            .and_then(|v| v.as_str());
         let thinking = state
             .get("thinkingLevel")
             .and_then(|v| v.as_str())
@@ -1873,8 +1992,8 @@ impl TuiApp {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        if !provider.is_empty() || !model_id.is_empty() {
-            self.current_model_label = format!("{provider}/{model_id}");
+        if let Some(label) = model_display_label(provider, model_id, model_name) {
+            self.current_model_label = label;
         }
         self.current_thinking = thinking.to_string();
         if let Some(cwd) = state.get("cwd").and_then(|v| v.as_str())
@@ -3707,8 +3826,12 @@ impl TuiApp {
                         selection.finished = true;
                         self.selection = Some(selection);
                         self.pending_clipboard_escape = Some(osc52_clipboard_sequence(&text));
-                        self.copied_notice_until =
-                            Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+                        self.push_notification(
+                            NotificationKey::Copied,
+                            COPIED_NOTICE,
+                            NotificationLevel::Success,
+                            Some(COPIED_NOTIFICATION_TTL),
+                        );
                     }
                 }
             }
@@ -4132,16 +4255,117 @@ impl TuiApp {
         }
     }
 
-    fn expire_copied_notice(&mut self) {
-        if let Some(until) = self.copied_notice_until
-            && std::time::Instant::now() >= until
-        {
-            self.copied_notice_until = None;
+    fn push_notification(
+        &mut self,
+        key: NotificationKey,
+        text: impl Into<String>,
+        level: NotificationLevel,
+        ttl: Option<std::time::Duration>,
+    ) {
+        let expires_at = ttl.map(|ttl| std::time::Instant::now() + ttl);
+        upsert_notification_item(
+            &mut self.notifications,
+            Notification {
+                key,
+                text: text.into(),
+                level,
+                expires_at,
+            },
+        );
+        self.dirty = true;
+    }
+
+    fn prune_expired_notifications(&mut self) {
+        let removed = prune_notification_items(&mut self.notifications, std::time::Instant::now());
+        if removed.contains(&NotificationKey::Status) {
+            self.status_message.clear();
+        }
+        if !removed.is_empty() {
             self.dirty = true;
         }
     }
 
+    fn next_notification_expiry(&self) -> Option<std::time::Instant> {
+        self.notifications
+            .iter()
+            .filter_map(|notification| notification.expires_at)
+            .min()
+    }
+
+    fn sync_notifications(&mut self) {
+        self.prune_expired_notifications();
+        let hover_text = match self.hover_divider.map(|h| h.handle) {
+            Some(ResizeHandle::Input) => Some("↕ Drag to resize input"),
+            Some(ResizeHandle::Sidebar | ResizeHandle::Right) => Some("↔ Drag to resize width"),
+            None if self.hover_scrollbar || self.scrollbar_drag.is_some() => {
+                Some("↕ Drag to scroll")
+            }
+            None => None,
+        };
+        match hover_text {
+            Some(text) => {
+                let current = self
+                    .notifications
+                    .iter()
+                    .find(|notification| notification.key == NotificationKey::Hover)
+                    .map(|notification| notification.text.as_str());
+                if current != Some(text) {
+                    upsert_notification_item(
+                        &mut self.notifications,
+                        Notification {
+                            key: NotificationKey::Hover,
+                            text: text.to_string(),
+                            level: NotificationLevel::Hint,
+                            expires_at: None,
+                        },
+                    );
+                    self.dirty = true;
+                }
+            }
+            None => {
+                if let Some(pos) = self
+                    .notifications
+                    .iter()
+                    .position(|notification| notification.key == NotificationKey::Hover)
+                {
+                    self.notifications.remove(pos);
+                    self.dirty = true;
+                }
+            }
+        }
+        if self.status_message.is_empty() {
+            if let Some(pos) = self
+                .notifications
+                .iter()
+                .position(|notification| notification.key == NotificationKey::Status)
+            {
+                self.notifications.remove(pos);
+                self.dirty = true;
+            }
+        } else {
+            let current = self
+                .notifications
+                .iter()
+                .find(|notification| notification.key == NotificationKey::Status)
+                .map(|notification| notification.text.as_str());
+            if current != Some(self.status_message.as_str()) {
+                let (level, ttl) = classify_status_notification(&self.status_message);
+                upsert_notification_item(
+                    &mut self.notifications,
+                    Notification {
+                        key: NotificationKey::Status,
+                        text: self.status_message.clone(),
+                        level,
+                        expires_at: Some(std::time::Instant::now() + ttl),
+                    },
+                );
+                self.dirty = true;
+            }
+        }
+    }
+
     fn render(&mut self, out: &mut String) {
+        self.sync_notifications();
         let (cols, rows) = terminal_size();
         let cols = cols.max(20);
         let rows = rows.max(1);
@@ -4170,13 +4394,20 @@ impl TuiApp {
             self.cached_child_folds = built.child_folds;
             self.cached_width = transcript_w;
             self.cached_expanded = self.details_expanded;
+            self.cached_activity_status = built.activity_status;
             self.transcript_dirty = false;
         }
         let header_h = 1usize;
+        let input_footer_content = self.input_footer_content();
+        let input_footer_text_rows = input_footer_required_rows(main_w, &input_footer_content);
+        let input_footer_rows = input_footer_text_rows + INPUT_FOOTER_BOTTOM_GAP;
         let editor_visuals = wrap_editor_lines(&self.editor.lines, editor_content_width(main_w));
-        let editor_rows =
-            editor_visible_rows(editor_visuals.len(), self.layout_prefs.input_rows, rows);
-        let transcript_h = transcript_height_for(rows, editor_rows);
+        let editor_rows = editor_visible_rows(
+            editor_visuals.len(),
+            self.layout_prefs.input_rows,
+            rows.saturating_sub(input_footer_rows),
+        );
+        let transcript_h = transcript_height_for(rows, editor_rows, input_footer_rows);
         let mut scrollbar_cells: Vec<Option<(char, &'static str)>> = vec![None; transcript_h];
         let pointer_hover = self.hover_divider;
         // The autocomplete menu overlays the bottom of the transcript instead of
@@ -4472,66 +4703,10 @@ impl TuiApp {
                 );
             }
         }
-        // Header row. Streaming state lives only in the session sidebar (and
-        // activity footer), never in the header.
-        let transient = if self.status_message.is_empty() {
-            String::new()
-        } else {
-            format!(" | {}", self.status_message)
-        };
-        let hover_note = match self.hover_divider.map(|h| h.handle) {
-            Some(ResizeHandle::Input) => " | ↕ Drag to resize input",
-            Some(ResizeHandle::Sidebar | ResizeHandle::Right) => " | ↔ Drag to resize width",
-            None if self.hover_scrollbar || self.scrollbar_drag.is_some() => " | ↕ Drag to scroll",
-            None => "",
-        };
-        let attachment_count = self.attachment_count();
-        let attach_note = if attachment_count > 0 {
-            format!(
-                " | 📎 {} attachment{}",
-                attachment_count,
-                if attachment_count == 1 { "" } else { "s" }
-            )
-        } else {
-            String::new()
-        };
-        let cwd_note = if self.workspace_cwd.is_empty() {
-            String::new()
-        } else {
-            format!("cwd {} | ", display_cwd(&self.workspace_cwd))
-        };
-        let context_note = self
-            .context_usage
-            .header_label()
-            .map(|label| format!("{label} | "))
-            .unwrap_or_default();
-        let header = if self.has_session() {
-            format!(
-                " dipi {} | {}{}{} | thinking: {} | {}{}{}{}",
-                env!("CARGO_PKG_VERSION"),
-                cwd_note,
-                context_note,
-                self.current_model_label,
-                self.current_thinking,
-                self.current_session_label,
-                transient,
-                attach_note,
-                hover_note
-            )
-        } else {
-            format!(
-                " dipi {} | {}no session selected{}{}",
-                env!("CARGO_PKG_VERSION"),
-                cwd_note,
-                transient,
-                hover_note
-            )
-        };
-        let notice = self
-            .copied_notice_until
-            .filter(|deadline| std::time::Instant::now() < *deadline)
-            .map(|_| COPIED_NOTICE);
-        frame[0] = render_header_line(&header, notice, width);
+        // Branding-only header; all transient UI feedback goes to the
+        // top-right notification overlay.
+        let header = format!(" dipi {}", env!("CARGO_PKG_VERSION"));
+        frame[0] = render_header_line(&header, width);
         // Autocomplete popup overlays the bottom transcript rows above the editor.
         let mut autocomplete_hit_rows: HashMap<usize, usize> = HashMap::new();
         let (autocomplete_visible, autocomplete_offset) =
@@ -4611,7 +4786,23 @@ impl TuiApp {
                 }
             }
         }
-        // Footer status row.
+        // Input footer (part of the input box, below the editor and above the
+        // fixed key-hints footer): cwd | status on the left, model | thinking |
+        // context on the right, with two-line fallback on narrow widths.
+        let input_footer_start = editor_start + editor_rows;
+        for (offset, line) in
+            render_input_footer_rows(&input_footer_content, self.animation_frame, main_w)
+                .into_iter()
+                .take(input_footer_text_rows)
+                .enumerate()
+        {
+            let row = input_footer_start + offset;
+            if row >= rows.saturating_sub(1) {
+                break;
+            }
+            put_main(&mut frame, row, line);
+        }
+        // Fixed key-hints footer.
         if rows > 0 {
             let mut status = if self.has_session() {
                 footer_text(self.streaming)
@@ -4684,6 +4875,7 @@ impl TuiApp {
                 }
             }
         }
+        draw_notification_overlay(&mut frame, &self.notifications, cols, rows);
         let cursor_row_1 = cursor_row.min(rows.saturating_sub(1)) + 1;
         let cursor_col_1 = cursor_col.min(cols.max(1));
 
@@ -4729,6 +4921,24 @@ impl TuiApp {
         self.last_copy_join_previous = copy_join_previous;
         self.question_hit_rows = question_hit_rows;
         self.delete_confirm_hit_rows = delete_confirm_hit_rows;
+    }
+}
+
+fn model_display_label(provider: &str, id: &str, name: Option<&str>) -> Option<String> {
+    let provider = provider.trim();
+    let id = id.trim();
+    let name = name.map(str::trim).filter(|n| !n.is_empty() && *n != id);
+    if let Some(name) = name {
+        return Some(name.to_string());
+    }
+    if provider.is_empty() && id.is_empty() {
+        None
+    } else if provider.is_empty() {
+        Some(id.to_string())
+    } else if id.is_empty() {
+        Some(provider.to_string())
+    } else {
+        Some(format!("{provider}/{id}"))
     }
 }
 
@@ -4869,6 +5079,7 @@ fn divider_hit_at(
     cols: usize,
     rows: usize,
     editor_rows: usize,
+    input_footer_rows: usize,
     prefs: &TuiLayoutPrefs,
 ) -> Option<ResizeHandle> {
     let metrics = layout_metrics(cols, prefs);
@@ -4894,17 +5105,22 @@ fn divider_hit_at(
             return Some(ResizeHandle::Right);
         }
     }
-    let sep_y = transcript_height_for(rows, editor_rows).saturating_add(2);
+    let sep_y = transcript_height_for(rows, editor_rows, input_footer_rows).saturating_add(2);
     if x > main_x && x <= main_x + metrics.main_w && y.abs_diff(sep_y) <= DIVIDER_HIT_HALF_HEIGHT {
         return Some(ResizeHandle::Input);
     }
     None
 }
 
-fn input_rows_from_drag_y(y: usize, rows: usize) -> usize {
+fn input_rows_from_drag_y(y: usize, rows: usize, input_footer_rows: usize) -> usize {
+    let max_rows = rows
+        .saturating_sub(4)
+        .saturating_sub(input_footer_rows)
+        .max(1);
     rows.saturating_sub(y)
         .saturating_sub(1)
-        .clamp(1, rows.saturating_sub(4).max(1))
+        .saturating_sub(input_footer_rows)
+        .clamp(1, max_rows)
 }
 
 fn layout_widths_with(cols: usize, prefs: &TuiLayoutPrefs) -> (usize, usize) {
@@ -5264,10 +5480,15 @@ fn editor_visible_rows(visual_count: usize, override_rows: Option<usize>, rows: 
     desired.clamp(1, max_rows)
 }
 
-fn transcript_height_for(rows: usize, editor_rows: usize) -> usize {
+fn transcript_height_for(rows: usize, editor_rows: usize, input_footer_rows: usize) -> usize {
     let rows = rows.max(1);
-    // header (1) + transcript + separator (1) + editor_rows + footer (1)
-    rows.saturating_sub(editor_rows.saturating_add(3)).max(1)
+    // header (1) + transcript + separator (1) + editor_rows + input footer + key footer (1)
+    rows.saturating_sub(
+        editor_rows
+            .saturating_add(3)
+            .saturating_add(input_footer_rows),
+    )
+    .max(1)
 }
 
 fn scroll_offset_for_pinned_top(
@@ -5290,6 +5511,314 @@ fn footer_text(streaming: bool) -> String {
         "Ctrl+Q quit"
     };
     format!(" {hints} | {suffix}")
+}
+
+fn activity_status_text(kind: ActivityKind) -> String {
+    format!("{} {}", kind.icon(), kind.label())
+}
+
+fn activity_status_text_width(kind: ActivityKind) -> usize {
+    display_width(kind.icon()) + 1 + display_width(kind.label())
+}
+
+fn activity_status_style(kind: ActivityKind) -> &'static str {
+    if kind.is_active() {
+        INPUT_FOOTER_STATUS_STYLE
+    } else {
+        INPUT_FOOTER_IDLE_STYLE
+    }
+}
+
+fn activity_status_visible_width(kind: ActivityKind, include_scanner: bool) -> usize {
+    let base = activity_status_text_width(kind);
+    if kind.is_active() && include_scanner {
+        base + 1 + ACTIVITY_SCANNER_WIDTH
+    } else {
+        base
+    }
+}
+
+fn max_active_activity_status_width() -> usize {
+    [
+        ActivityKind::WaitingForModel,
+        ActivityKind::Thinking,
+        ActivityKind::GeneratingResponse,
+        ActivityKind::CallingCommand,
+        ActivityKind::CallingMcpRequest,
+        ActivityKind::CallingFileEdit,
+        ActivityKind::CallingTool,
+    ]
+    .into_iter()
+    .map(|kind| activity_status_visible_width(kind, true))
+    .max()
+    .unwrap_or(0)
+}
+
+fn activity_status_ansi(kind: ActivityKind, frame: usize, include_scanner: bool) -> String {
+    let text = activity_status_text(kind);
+    let style = activity_status_style(kind);
+    if kind.is_active() && include_scanner {
+        let width = activity_status_text_width(kind) + 1 + ACTIVITY_SCANNER_WIDTH;
+        RenderedLine::activity(text, style).to_ansi_with_frame(width, frame)
+    } else {
+        format!("{style}{text}{RESET}")
+    }
+}
+
+fn truncate_left_with_ellipsis(text: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    if display_width(text) <= width {
+        return text.to_string();
+    }
+    if width == 1 {
+        return "…".to_string();
+    }
+    let budget = width - 1;
+    let mut used = 0usize;
+    let mut tail: Vec<char> = Vec::new();
+    for c in text.chars().rev() {
+        let w = char_display_width(c);
+        if used + w > budget {
+            break;
+        }
+        used += w;
+        tail.push(c);
+    }
+    tail.reverse();
+    let mut out = String::from("…");
+    out.extend(tail);
+    out
+}
+
+fn input_footer_inner_width(main_w: usize) -> usize {
+    let pad = INPUT_FOOTER_PAD_X.min(main_w / 2);
+    main_w.saturating_sub(pad * 2).max(1)
+}
+
+fn input_footer_right_full(model: &str, thinking: &str, context: &str) -> String {
+    format!("{model} | thinking: {thinking} | {context}")
+}
+
+fn fit_input_footer_right_parts(
+    model: &str,
+    thinking: &str,
+    context_full: &str,
+    context_compact: &str,
+    width: usize,
+) -> (String, Option<String>, Option<String>) {
+    let thinking_full = format!("thinking: {thinking}");
+    let stages = [
+        (thinking_full.as_str(), context_full),
+        (thinking_full.as_str(), context_compact),
+        (thinking, context_compact),
+    ];
+    for (thinking_field, context_field) in stages {
+        let fixed = display_width(thinking_field) + display_width(context_field) + 6;
+        if fixed + 1 > width {
+            continue;
+        }
+        let budget = width - fixed;
+        let model_fit = truncate_chars(model, budget);
+        let line = format!("{model_fit} | {thinking_field} | {context_field}");
+        if display_width(&line) <= width {
+            return (
+                model_fit,
+                Some(thinking_field.to_string()),
+                Some(context_field.to_string()),
+            );
+        }
+    }
+    let compact = format!("{model} | {thinking} | {context_compact}");
+    (truncate_chars(&compact, width), None, None)
+}
+
+#[cfg(test)]
+fn fit_input_footer_right(
+    model: &str,
+    thinking: &str,
+    context_full: &str,
+    context_compact: &str,
+    width: usize,
+) -> String {
+    let (model, thinking, context) =
+        fit_input_footer_right_parts(model, thinking, context_full, context_compact, width);
+    let mut parts = vec![model];
+    if let Some(thinking) = thinking {
+        parts.push(thinking);
+    }
+    if let Some(context) = context {
+        parts.push(context);
+    }
+    parts.join(" | ")
+}
+
+fn input_footer_sep_ansi() -> String {
+    format!("{INPUT_FOOTER_SEP_STYLE} | {RESET}")
+}
+
+fn render_input_footer_right_ansi(
+    model: &str,
+    thinking: Option<&str>,
+    context: Option<&str>,
+    context_style: &str,
+) -> String {
+    let mut out = format!("{INPUT_FOOTER_MODEL_STYLE}{model}{RESET}");
+    if let Some(thinking) = thinking {
+        out.push_str(&input_footer_sep_ansi());
+        out.push_str(&format!("{INPUT_FOOTER_THINKING_STYLE}{thinking}{RESET}"));
+    }
+    if let Some(context) = context {
+        out.push_str(&input_footer_sep_ansi());
+        out.push_str(&format!("{context_style}{context}{RESET}"));
+    }
+    out
+}
+
+fn fit_input_footer_left(
+    cwd: &str,
+    kind: ActivityKind,
+    frame: usize,
+    width: usize,
+) -> (String, usize) {
+    let mut include_scanner = kind.is_active();
+    loop {
+        let status_w = activity_status_visible_width(kind, include_scanner);
+        let needed = 3 + 1 + status_w;
+        if width >= needed {
+            let cwd_budget = width - 3 - status_w;
+            let cwd_fit = truncate_left_with_ellipsis(cwd, cwd_budget);
+            let status_ansi = activity_status_ansi(kind, frame, include_scanner);
+            let used = display_width(&cwd_fit) + 3 + status_w;
+            let line = format!(
+                "{INPUT_FOOTER_CWD_STYLE}{cwd_fit}{RESET}{INPUT_FOOTER_SEP_STYLE} | {RESET}{status_ansi}"
+            );
+            return (line, used);
+        }
+        if include_scanner {
+            include_scanner = false;
+            continue;
+        }
+        break;
+    }
+    // Extremely narrow: keep the real status icon and truncate its label.
+    let icon = kind.icon();
+    let icon_w = display_width(icon);
+    let label_budget = width.saturating_sub(icon_w + 1);
+    let label = if label_budget >= 2 {
+        truncate_chars(kind.label(), label_budget)
+    } else {
+        String::new()
+    };
+    let text = if label.is_empty() {
+        icon.to_string()
+    } else {
+        format!("{icon} {label}")
+    };
+    let used = display_width(&text).min(width);
+    let style = activity_status_style(kind);
+    (format!("{style}{text}{RESET}"), used)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InputFooterContent {
+    cwd: String,
+    status: ActivityKind,
+    model: String,
+    thinking: String,
+    context_full: String,
+    context_compact: String,
+    context_style: &'static str,
+}
+
+fn input_footer_required_rows(main_w: usize, content: &InputFooterContent) -> usize {
+    let inner_w = input_footer_inner_width(main_w);
+    let left_w = display_width(&content.cwd) + 3 + max_active_activity_status_width();
+    let right_w = display_width(&input_footer_right_full(
+        &content.model,
+        &content.thinking,
+        &content.context_full,
+    ));
+    if left_w.saturating_add(2).saturating_add(right_w) <= inner_w {
+        1
+    } else {
+        2
+    }
+}
+
+fn input_footer_block_rows(main_w: usize, content: &InputFooterContent) -> usize {
+    input_footer_required_rows(main_w, content) + INPUT_FOOTER_BOTTOM_GAP
+}
+
+fn with_input_footer_bg(raw: &str) -> String {
+    let rebg = format!("{RESET}{INPUT_FOOTER_BG}");
+    format!("{INPUT_FOOTER_BG}{}{RESET}", raw.replace(RESET, &rebg))
+}
+
+fn wrap_input_footer_inner(inner_ansi: &str, main_w: usize) -> String {
+    let pad = INPUT_FOOTER_PAD_X.min(main_w / 2);
+    let inner_w = input_footer_inner_width(main_w);
+    let inner = pad_ansi_to_width(inner_ansi, inner_w);
+    let right_pad = main_w.saturating_sub(pad + inner_w);
+    let raw = format!("{}{}{}", " ".repeat(pad), inner, " ".repeat(right_pad));
+    with_input_footer_bg(&raw)
+}
+
+fn render_input_footer_rows(
+    content: &InputFooterContent,
+    frame: usize,
+    main_w: usize,
+) -> Vec<String> {
+    let inner_w = input_footer_inner_width(main_w);
+    if input_footer_required_rows(main_w, content) == 1 {
+        let (left_ansi, left_w) =
+            fit_input_footer_left(&content.cwd, content.status, frame, inner_w);
+        let thinking_field = format!("thinking: {}", content.thinking);
+        let right_plain =
+            input_footer_right_full(&content.model, &content.thinking, &content.context_full);
+        let right_w = display_width(&right_plain);
+        if left_w.saturating_add(2).saturating_add(right_w) <= inner_w {
+            let gap = inner_w - left_w - right_w;
+            let right_ansi = render_input_footer_right_ansi(
+                &content.model,
+                Some(&thinking_field),
+                Some(&content.context_full),
+                content.context_style,
+            );
+            let inner = format!("{left_ansi}{}{right_ansi}", " ".repeat(gap));
+            return vec![wrap_input_footer_inner(&inner, main_w)];
+        }
+    }
+    let (left_ansi, _) = fit_input_footer_left(&content.cwd, content.status, frame, inner_w);
+    let (model_part, thinking_part, context_part) = fit_input_footer_right_parts(
+        &content.model,
+        &content.thinking,
+        &content.context_full,
+        &content.context_compact,
+        inner_w,
+    );
+    let right_w = display_width(&model_part)
+        + thinking_part
+            .as_ref()
+            .map(|part| 3 + display_width(part))
+            .unwrap_or(0)
+        + context_part
+            .as_ref()
+            .map(|part| 3 + display_width(part))
+            .unwrap_or(0);
+    let right_ansi = render_input_footer_right_ansi(
+        &model_part,
+        thinking_part.as_deref(),
+        context_part.as_deref(),
+        content.context_style,
+    );
+    let left_pad = inner_w.saturating_sub(right_w);
+    let inner_right = format!("{}{right_ansi}", " ".repeat(left_pad));
+    vec![
+        wrap_input_footer_inner(&left_ansi, main_w),
+        wrap_input_footer_inner(&inner_right, main_w),
+    ]
 }
 
 fn styled_line(style: &str, text: &str, width: usize) -> String {
@@ -5536,23 +6065,208 @@ fn highlight_ansi_range(line: &str, start_col: usize, end_col: usize) -> String 
     out
 }
 
-fn render_header_line(header: &str, notice: Option<&str>, width: usize) -> String {
-    let Some(notice) = notice else {
-        return styled_line(REVERSE, header, width);
-    };
-    let badge = format!(" {notice} ");
-    let badge_width = display_width(&badge);
-    if badge_width >= width {
-        return format!("{NOTICE_STYLE}{}{RESET}", truncate_chars(&badge, width));
+fn render_header_line(header: &str, width: usize) -> String {
+    styled_line(REVERSE, header, width)
+}
+
+fn classify_status_notification(text: &str) -> (NotificationLevel, std::time::Duration) {
+    let lower = text.to_lowercase();
+    let is_error = ["failed", "error", "invalid", "cannot", "unable"]
+        .iter()
+        .any(|needle| lower.contains(needle));
+    if is_error {
+        (NotificationLevel::Error, ERROR_NOTIFICATION_TTL)
+    } else if text.starts_with("Pending:")
+        || text.starts_with("Confirm")
+        || text.starts_with("Waiting for your answer")
+        || text.starts_with("Deleting session")
+    {
+        (NotificationLevel::Warning, INFO_NOTIFICATION_TTL)
+    } else {
+        (NotificationLevel::Info, INFO_NOTIFICATION_TTL)
     }
-    let base = truncate_chars(header, width.saturating_sub(badge_width));
-    let pad = width
-        .saturating_sub(display_width(&base))
-        .saturating_sub(badge_width);
-    format!(
-        "{REVERSE}{base}{}{NOTICE_STYLE}{badge}{RESET}",
-        " ".repeat(pad)
-    )
+}
+
+fn upsert_notification_item(list: &mut Vec<Notification>, item: Notification) {
+    if let Some(pos) = list.iter().position(|existing| existing.key == item.key) {
+        list.remove(pos);
+    }
+    list.insert(0, item);
+}
+
+fn prune_notification_items(
+    list: &mut Vec<Notification>,
+    now: std::time::Instant,
+) -> Vec<NotificationKey> {
+    let mut removed = Vec::new();
+    list.retain(|notification| {
+        if notification
+            .expires_at
+            .is_some_and(|deadline| now >= deadline)
+        {
+            removed.push(notification.key);
+            false
+        } else {
+            true
+        }
+    });
+    removed
+}
+
+fn with_notification_bg(raw: &str) -> String {
+    let rebg = format!("{RESET}{NOTIFICATION_BG}");
+    format!("{NOTIFICATION_BG}{}{RESET}", raw.replace(RESET, &rebg))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NotificationOverlayRow {
+    row_offset: usize,
+    segment: String,
+}
+
+fn build_notification_overlay_rows(
+    notifications: &[Notification],
+    cols: usize,
+    max_rows: usize,
+) -> (usize, Vec<NotificationOverlayRow>) {
+    if notifications.is_empty() || max_rows == 0 {
+        return (0, Vec::new());
+    }
+    let max_pill_width = NOTIFICATION_MAX_PILL_WIDTH
+        .min(cols.saturating_sub(NOTIFICATION_MARGIN_RIGHT + 1))
+        .max(8);
+    let max_text_width = max_pill_width.saturating_sub(4).max(4);
+    let wrapped: Vec<Vec<String>> = notifications
+        .iter()
+        .map(|notification| wrap_text(&notification.text, max_text_width))
+        .collect();
+    let pill_widths: Vec<usize> = wrapped
+        .iter()
+        .map(|lines| {
+            let text_width = lines
+                .iter()
+                .map(|line| display_width(line))
+                .max()
+                .unwrap_or(0);
+            (text_width + 4).min(max_pill_width)
+        })
+        .collect();
+    let rect_width = pill_widths.iter().copied().max().unwrap_or(0);
+    let mut rows = Vec::new();
+    'outer: for (idx, notification) in notifications.iter().enumerate() {
+        let lines = &wrapped[idx];
+        let text_max_width = lines
+            .iter()
+            .map(|line| display_width(line))
+            .max()
+            .unwrap_or(0);
+        let pill_width = pill_widths[idx];
+        let style = notification.level.style();
+        for line in lines {
+            if rows.len() >= max_rows {
+                break 'outer;
+            }
+            let line_width = display_width(line);
+            let mut text_padded = line.clone();
+            if line_width < text_max_width {
+                text_padded.push_str(&" ".repeat(text_max_width - line_width));
+            }
+            let raw = format!("{style}▌{RESET} {style}{text_padded}{RESET} {style}▐{RESET}");
+            let pill = with_notification_bg(&raw);
+            let leading = rect_width.saturating_sub(pill_width);
+            rows.push(NotificationOverlayRow {
+                row_offset: rows.len(),
+                segment: format!("{}{pill}", " ".repeat(leading)),
+            });
+        }
+        if idx + 1 < notifications.len() {
+            for _ in 0..NOTIFICATION_GAP_ROWS {
+                if rows.len() >= max_rows {
+                    break 'outer;
+                }
+                rows.push(NotificationOverlayRow {
+                    row_offset: rows.len(),
+                    segment: " ".repeat(rect_width),
+                });
+            }
+        }
+    }
+    (rect_width, rows)
+}
+
+fn ansi_prefix_to_width(line: &str, max_width: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0usize;
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            out.push(c);
+            match chars.peek().copied() {
+                Some('[') => {
+                    out.push(chars.next().unwrap());
+                    for n in chars.by_ref() {
+                        out.push(n);
+                        if ('@'..='~').contains(&n) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    out.push(chars.next().unwrap());
+                    let mut esc = false;
+                    for n in chars.by_ref() {
+                        out.push(n);
+                        if n == '\x07' || (esc && n == '\\') {
+                            break;
+                        }
+                        esc = n == '\x1b';
+                    }
+                }
+                Some(_) => out.push(chars.next().unwrap()),
+                None => {}
+            }
+            continue;
+        }
+        let width = char_display_width(c);
+        if used + width > max_width {
+            break;
+        }
+        out.push(c);
+        used += width;
+        if used == max_width {
+            break;
+        }
+    }
+    out
+}
+
+fn draw_notification_overlay(
+    frame: &mut [String],
+    notifications: &[Notification],
+    cols: usize,
+    rows: usize,
+) {
+    let max_rows = rows.saturating_sub(NOTIFICATION_MARGIN_TOP + 1);
+    let (rect_width, overlay_rows) = build_notification_overlay_rows(notifications, cols, max_rows);
+    if rect_width == 0 || cols < NOTIFICATION_MARGIN_RIGHT + rect_width {
+        return;
+    }
+    let start_col = cols - NOTIFICATION_MARGIN_RIGHT - rect_width;
+    for overlay_row in overlay_rows {
+        let row_idx = NOTIFICATION_MARGIN_TOP + overlay_row.row_offset;
+        if row_idx >= frame.len() || row_idx >= rows.saturating_sub(1) {
+            continue;
+        }
+        let prefix = ansi_prefix_to_width(&frame[row_idx], start_col);
+        let mut line = prefix;
+        let prefix_width = display_width(&strip_ansi_sequences(&line));
+        if prefix_width < start_col {
+            line.push_str(&" ".repeat(start_col - prefix_width));
+        }
+        line.push_str(RESET);
+        line.push_str(&overlay_row.segment);
+        frame[row_idx] = line;
+    }
 }
 
 fn osc52_clipboard_sequence(text: &str) -> String {
@@ -6256,6 +6970,18 @@ fn format_tokens(tokens: u64) -> String {
     }
 }
 
+fn context_usage_style(percent: f64, known: bool) -> &'static str {
+    if !known {
+        INPUT_FOOTER_IDLE_STYLE
+    } else if percent >= 90.0 {
+        INPUT_FOOTER_CONTEXT_HIGH_STYLE
+    } else if percent >= 70.0 {
+        INPUT_FOOTER_CONTEXT_WARN_STYLE
+    } else {
+        INPUT_FOOTER_CONTEXT_STYLE
+    }
+}
+
 #[derive(Default, Clone, Copy)]
 struct ContextUsage {
     tokens: u64,
@@ -6299,6 +7025,17 @@ impl ContextUsage {
                 format_tokens(self.tokens),
                 format_tokens(self.window)
             ))
+        } else {
+            Some(format!("ctx {} tokens", format_tokens(self.tokens)))
+        }
+    }
+
+    fn compact_label(&self) -> Option<String> {
+        if self.tokens == 0 && self.window == 0 {
+            return None;
+        }
+        if self.window > 0 {
+            Some(format!("ctx {:.0}%", self.percent))
         } else {
             Some(format!("ctx {} tokens", format_tokens(self.tokens)))
         }
@@ -6637,6 +7374,50 @@ impl Phase {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActivityKind {
+    Idle,
+    WaitingForModel,
+    Thinking,
+    GeneratingResponse,
+    CallingCommand,
+    CallingMcpRequest,
+    CallingFileEdit,
+    CallingTool,
+}
+
+impl ActivityKind {
+    fn icon(self) -> &'static str {
+        match self {
+            ActivityKind::Idle => "💤",
+            ActivityKind::WaitingForModel => "⏳",
+            ActivityKind::Thinking => "🤔",
+            ActivityKind::GeneratingResponse => "💬",
+            ActivityKind::CallingCommand => "💻",
+            ActivityKind::CallingMcpRequest => "🔌",
+            ActivityKind::CallingFileEdit => "📝",
+            ActivityKind::CallingTool => "⚙",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            ActivityKind::Idle => "Idle",
+            ActivityKind::WaitingForModel => "Waiting for model",
+            ActivityKind::Thinking => "Thinking",
+            ActivityKind::GeneratingResponse => "Generating response",
+            ActivityKind::CallingCommand => "Calling command",
+            ActivityKind::CallingMcpRequest => "Calling MCP request",
+            ActivityKind::CallingFileEdit => "Calling file edit",
+            ActivityKind::CallingTool => "Calling tool",
+        }
+    }
+
+    fn is_active(self) -> bool {
+        !matches!(self, ActivityKind::Idle)
+    }
+}
+
 struct BuiltTranscript {
     lines: Vec<RenderedLine>,
     /// Map rendered line index -> fold block id for clickable summary lines.
@@ -6649,6 +7430,8 @@ struct BuiltTranscript {
     fold_blocks: Vec<FoldBlockInfo>,
     /// Per-child fold ranges (thinking / command / MCP) for sticky child headers.
     child_folds: Vec<ChildFoldInfo>,
+    /// Current activity status for the fixed footer (real icon + label, never scrolled away).
+    activity_status: Option<ActivityKind>,
 }
 
 #[derive(Debug, Clone)]
@@ -6864,52 +7647,24 @@ fn activity_scanner_cell(frame: usize, char_index: usize) -> (char, &'static str
     }
 }
 
-fn tool_activity_icon_label(name: &str, running: bool) -> (&'static str, &'static str) {
+fn tool_activity_kind(name: &str) -> ActivityKind {
     let is_mcp = name.starts_with("mcp__")
         || matches!(
             name,
             "list_mcp_resources" | "list_mcp_resource_templates" | "read_mcp_resource"
         );
     if name == "bash" || name == "powershell" {
-        (
-            "⌘",
-            if running {
-                "Executing command"
-            } else {
-                "Calling command"
-            },
-        )
+        ActivityKind::CallingCommand
     } else if is_mcp {
-        (
-            "◎",
-            if running {
-                "Executing MCP request"
-            } else {
-                "Calling MCP request"
-            },
-        )
+        ActivityKind::CallingMcpRequest
     } else if name == "write" || name == "edit" {
-        (
-            "✎",
-            if running {
-                "Editing file"
-            } else {
-                "Calling file edit"
-            },
-        )
+        ActivityKind::CallingFileEdit
     } else {
-        (
-            "⚙",
-            if running {
-                "Executing tool"
-            } else {
-                "Calling tool"
-            },
-        )
+        ActivityKind::CallingTool
     }
 }
 
-fn phase_activity_status(phase: &Phase, entries: &[Entry]) -> Option<(&'static str, &'static str)> {
+fn phase_activity_status(phase: &Phase, entries: &[Entry]) -> Option<ActivityKind> {
     let running_name =
         phase
             .tool_entry_indices
@@ -6928,16 +7683,16 @@ fn phase_activity_status(phase: &Phase, entries: &[Entry]) -> Option<(&'static s
         return None;
     }
     if let Some(name) = running_name {
-        return Some(tool_activity_icon_label(name, true));
+        return Some(tool_activity_kind(name));
     }
     if tool_running {
-        return Some(("⚙", "Executing tool"));
+        return Some(ActivityKind::CallingTool);
     }
     if !phase.streaming {
         return None;
     }
     if phase.waiting_for_token {
-        return Some(("⏳", "Waiting for model"));
+        return Some(ActivityKind::WaitingForModel);
     }
     // Decide the activity from the *current* assistant message (latest block
     // first). Earlier completed tool calls in a multi-turn phase must not mask
@@ -6945,24 +7700,24 @@ fn phase_activity_status(phase: &Phase, entries: &[Entry]) -> Option<(&'static s
     for block in phase.last_assistant_blocks.iter().rev() {
         match block {
             ContentBlock::Text { text, .. } if !text.trim().is_empty() => {
-                return Some(("●", "Generating response"));
+                return Some(ActivityKind::GeneratingResponse);
             }
             ContentBlock::Thinking { thinking, .. } if !thinking.trim().is_empty() => {
-                return Some(("◌", "Thinking"));
+                return Some(ActivityKind::Thinking);
             }
             ContentBlock::ToolCall { name, .. } => {
-                return Some(tool_activity_icon_label(name, false));
+                return Some(tool_activity_kind(name));
             }
             _ => {}
         }
     }
     if phase.stats.thinking_blocks > 0 && phase.texts.is_empty() {
-        return Some(("◌", "Thinking"));
+        return Some(ActivityKind::Thinking);
     }
-    Some(("●", "Generating response"))
+    Some(ActivityKind::GeneratingResponse)
 }
 
-fn render_phase_texts(phase: &Phase, entries: &[Entry], width: usize, out: &mut Vec<RenderedLine>) {
+fn render_phase_texts(phase: &Phase, width: usize, out: &mut Vec<RenderedLine>) {
     let mut first_text = true;
     for text in &phase.texts {
         let prefix = if first_text { "● " } else { "  " };
@@ -6996,12 +7751,6 @@ fn render_phase_texts(phase: &Phase, entries: &[Entry], width: usize, out: &mut 
                 ));
             }
         }
-    } else if let Some((icon, label)) = phase_activity_status(phase, entries) {
-        ensure_blank(out);
-        out.push(RenderedLine::activity(
-            format!("{}{label}", activity_status_marker(icon)),
-            YELLOW,
-        ));
     } else if phase.stop_reason == Some(StopReason::Length) {
         ensure_blank(out);
         out.push(RenderedLine::plain(
@@ -7571,6 +8320,15 @@ fn flush_phase(
     out: &mut BuiltTranscript,
 ) {
     phase.apply_modified_files(entries);
+    let activity_status = if phase
+        .error_message
+        .as_deref()
+        .is_some_and(|e| !e.is_empty())
+    {
+        None
+    } else {
+        phase_activity_status(&phase, entries)
+    };
     let has_process = phase.has_process();
     let emit_fold = phase.stats.has_assistant && has_process;
     let tool_running = phase.tool_entry_indices.iter().any(
@@ -7628,10 +8386,11 @@ fn flush_phase(
         }
         ensure_blank(&mut out.lines);
     }
-    render_phase_texts(&phase, entries, width, &mut out.lines);
+    render_phase_texts(&phase, width, &mut out.lines);
     if out.lines.len() > start_len {
         ensure_blank(&mut out.lines);
     }
+    out.activity_status = activity_status;
 }
 
 #[cfg(test)]
@@ -7669,6 +8428,7 @@ fn build_transcript_with_tool_overrides(
         thinking_fold_lines: HashMap::new(),
         fold_blocks: Vec::new(),
         child_folds: Vec::new(),
+        activity_status: None,
     };
     let mut pending = Phase::default();
     let mut block_counter = 0usize;
@@ -7766,12 +8526,7 @@ fn build_transcript_with_tool_overrides(
         ) || matches!(last_relevant, Some(Entry::ToolResult { .. }));
         if !last_assistant_streaming.unwrap_or(false) && (waiting_before_assistant || tool_finished)
         {
-            ensure_blank(&mut out.lines);
-            out.lines.push(RenderedLine::activity(
-                format!("{}Waiting for model", activity_status_marker("⏳")),
-                YELLOW,
-            ));
-            ensure_blank(&mut out.lines);
+            out.activity_status = Some(ActivityKind::WaitingForModel);
         }
     }
     out
@@ -8124,7 +8879,7 @@ pub async fn run_tui(
         if app.should_quit {
             break;
         }
-        app.expire_copied_notice();
+        app.prune_expired_notifications();
         // Drain all queued input/events and coalesce them into one frame when possible.
         let mut disconnected = false;
         loop {
@@ -8232,11 +8987,10 @@ pub async fn run_tui(
         } else {
             std::time::Duration::from_millis(250)
         };
-        if let Some(until) = app.copied_notice_until {
+        if let Some(until) = app.next_notification_expiry() {
             let now = std::time::Instant::now();
             if now >= until {
-                app.copied_notice_until = None;
-                app.dirty = true;
+                app.prune_expired_notifications();
                 wait = std::time::Duration::from_millis(1);
             } else {
                 wait = wait.min(until.saturating_duration_since(now));
@@ -8930,8 +9684,10 @@ mod tests {
         assert!(!text.contains("files modified"), "{text}");
         assert!(text.contains("◌ 1 thinking block"), "{text}");
         assert!(!text.lines().any(|l| l.trim() == "…"));
-        assert!(text.contains(&format!("{}Thinking", activity_status_marker("◌"))));
+        assert_eq!(built.activity_status, Some(ActivityKind::Thinking));
+        assert!(!text.contains("Thinking") || text.contains("▸ ◌ Thinking"));
         let expanded = build_transcript(&entries, 100, true, &HashMap::new(), false);
+        assert_eq!(expanded.activity_status, Some(ActivityKind::Thinking));
         let expanded_text = expanded
             .lines
             .iter()
@@ -9017,20 +9773,19 @@ mod tests {
             .position(|t| t.contains("1 thinking block"))
             .unwrap();
         let ans = c.iter().position(|t| t.contains("answer body")).unwrap();
-        let status = c
-            .iter()
-            .position(|t| t.contains("Generating response"))
-            .unwrap();
         assert!(
             c[sum + 1].trim().is_empty(),
             "blank after fold block: {c:?}"
         );
         assert!(ans > sum + 1);
-        assert!(
-            c[status - 1].trim().is_empty(),
-            "blank before generating status: {c:?}"
+        assert!(c[ans + 1].trim().is_empty(), "blank after phase: {c:?}");
+        // Activity state is reported separately for the fixed footer, never a
+        // scrollable transcript line.
+        assert_eq!(
+            build_transcript(&entries, 120, false, &HashMap::new(), false).activity_status,
+            Some(ActivityKind::GeneratingResponse)
         );
-        assert!(c[status + 1].trim().is_empty(), "blank after phase: {c:?}");
+        assert!(!c.iter().any(|line| line.contains("Generating response")));
 
         let mut overrides = HashMap::new();
         overrides.insert(0usize, true);
@@ -9083,20 +9838,12 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(waiting_text.contains(&format!(
-            "{}Waiting for model",
-            activity_status_marker("⏳")
-        )));
+        assert_eq!(waiting.activity_status, Some(ActivityKind::WaitingForModel));
+        assert!(!waiting_text.contains("Waiting for model"));
         assert!(waiting_text.contains("> hello"));
         // Not shown when idle (e.g. old historical session ending with a user message).
         let idle = build_transcript(&user_entry, 100, false, &HashMap::new(), false);
-        let idle_text: String = idle
-            .lines
-            .iter()
-            .map(|l| l.plain_text())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(!idle_text.contains("Waiting for model"));
+        assert_eq!(idle.activity_status, None);
 
         // Empty streaming assistant message (HTTP response arrived, no token yet).
         let entries = vec![
@@ -9119,15 +9866,8 @@ mod tests {
             .map(|l| l.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert_eq!(
-            text.matches(&format!(
-                "{}Waiting for model",
-                activity_status_marker("⏳")
-            ))
-            .count(),
-            1,
-            "{text:?}"
-        );
+        assert_eq!(built.activity_status, Some(ActivityKind::WaitingForModel));
+        assert!(!text.contains("Waiting for model"));
         assert!(!text.contains("Generating response"));
         // Once content starts streaming the placeholder switches to the specific stage.
         let entries2 = vec![
@@ -9144,14 +9884,7 @@ mod tests {
             },
         ];
         let built2 = build_transcript(&entries2, 100, false, &HashMap::new(), true);
-        let text2: String = built2
-            .lines
-            .iter()
-            .map(|l| l.plain_text())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(text2.contains(&format!("{}Thinking", activity_status_marker("◌"))));
-        assert!(!text2.contains("Waiting for model"));
+        assert_eq!(built2.activity_status, Some(ActivityKind::Thinking));
     }
 
     #[test]
@@ -9825,23 +10558,35 @@ mod tests {
     }
     #[test]
     fn phase_status_icons_follow_activity() {
+        assert_eq!(tool_activity_kind("bash"), ActivityKind::CallingCommand);
+        assert_eq!(ActivityKind::CallingCommand.icon(), "💻");
+        assert_eq!(ActivityKind::CallingCommand.label(), "Calling command");
         assert_eq!(
-            tool_activity_icon_label("bash", true),
-            ("⌘", "Executing command")
+            tool_activity_kind("mcp__github__search"),
+            ActivityKind::CallingMcpRequest
         );
+        assert_eq!(ActivityKind::CallingMcpRequest.icon(), "🔌");
+        assert_eq!(tool_activity_kind("edit"), ActivityKind::CallingFileEdit);
+        assert_eq!(ActivityKind::CallingFileEdit.icon(), "📝");
+        assert_eq!(ActivityKind::CallingFileEdit.label(), "Calling file edit");
+        assert_eq!(tool_activity_kind("read"), ActivityKind::CallingTool);
+        assert_eq!(ActivityKind::CallingTool.icon(), "⚙");
+        assert_eq!(ActivityKind::CallingTool.label(), "Calling tool");
+        assert_eq!(ActivityKind::WaitingForModel.icon(), "⏳");
+        assert_eq!(ActivityKind::WaitingForModel.label(), "Waiting for model");
+        assert_eq!(ActivityKind::Thinking.icon(), "🤔");
+        assert_eq!(ActivityKind::Thinking.label(), "Thinking");
+        assert_eq!(ActivityKind::GeneratingResponse.icon(), "💬");
         assert_eq!(
-            tool_activity_icon_label("mcp__github__search", true),
-            ("◎", "Executing MCP request")
+            ActivityKind::GeneratingResponse.label(),
+            "Generating response"
         );
-        assert_eq!(
-            tool_activity_icon_label("edit", false),
-            ("✎", "Calling file edit")
-        );
-        assert_eq!(
-            tool_activity_icon_label("read", false),
-            ("⚙", "Calling tool")
-        );
+        assert_eq!(ActivityKind::Idle.icon(), "💤");
+        assert_eq!(ActivityKind::Idle.label(), "Idle");
+        assert!(!ActivityKind::Idle.is_active());
+        assert!(ActivityKind::Thinking.is_active());
     }
+
     #[test]
     fn command_and_mcp_outputs_fold_by_default_and_long_command_folds_with_output() {
         let long_cmd = format!("echo start {} end-marker", "x".repeat(120));
@@ -9953,6 +10698,7 @@ mod tests {
         });
         let usage = ContextUsage::from_stats(&stats).unwrap();
         assert_eq!(usage.header_label().as_deref(), Some("ctx 10% 12.3k/128k"));
+        assert_eq!(usage.compact_label().as_deref(), Some("ctx 10%"));
         let detail = usage.detail_text();
         assert!(detail.contains("12.3k / 128k tokens (10%)"), "{detail}");
         assert!(detail.contains("Remaining: ~115.7k tokens"), "{detail}");
@@ -9963,6 +10709,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             unknown_window.header_label().as_deref(),
+            Some("ctx 900 tokens")
+        );
+        assert_eq!(
+            unknown_window.compact_label().as_deref(),
             Some("ctx 900 tokens")
         );
         assert!(ContextUsage::from_stats(&json!({})).is_none());
@@ -10044,7 +10794,8 @@ mod tests {
             .join("\n");
         assert!(!text.contains("files modified"), "{text}");
         assert!(text.contains("⌘ 1 command"), "{text}");
-        assert!(text.contains("Calling command"), "{text}");
+        assert_eq!(built.activity_status, Some(ActivityKind::CallingCommand));
+        assert!(!text.contains("Calling command"));
 
         let mut with_running_tool = entries;
         with_running_tool[1] = Entry::Assistant {
@@ -10082,7 +10833,8 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(!text.contains("files modified"), "{text}");
-        assert!(text.contains("Executing command"), "{text}");
+        assert_eq!(built.activity_status, Some(ActivityKind::CallingCommand));
+        assert!(!text.contains("Executing command"));
     }
 
     #[test]
@@ -10209,13 +10961,80 @@ mod tests {
     }
 
     #[test]
-    fn copied_notice_and_osc52_clipboard() {
-        let line = render_header_line("dipi header", Some(COPIED_NOTICE), 80);
-        assert!(strip_ansi_sequences(&line).contains(COPIED_NOTICE));
-        assert!(display_width(&strip_ansi_sequences(&line)) <= 80);
-        assert!(line.contains(NOTICE_STYLE));
-        let plain = render_header_line("dipi header", None, 80);
-        assert!(!plain.contains(COPIED_NOTICE));
+    fn copied_notice_is_english_and_overlay_renders_right_aligned() {
+        assert_eq!(COPIED_NOTICE, "Copied selected content");
+        let now = std::time::Instant::now();
+        let mut list = Vec::new();
+        upsert_notification_item(
+            &mut list,
+            Notification {
+                key: NotificationKey::Status,
+                text: "Layout saved: sidebar 28".into(),
+                level: NotificationLevel::Info,
+                expires_at: Some(now + INFO_NOTIFICATION_TTL),
+            },
+        );
+        upsert_notification_item(
+            &mut list,
+            Notification {
+                key: NotificationKey::Copied,
+                text: COPIED_NOTICE.into(),
+                level: NotificationLevel::Success,
+                expires_at: Some(now + COPIED_NOTIFICATION_TTL),
+            },
+        );
+        // Newest is first.
+        assert_eq!(list[0].key, NotificationKey::Copied);
+        assert_eq!(list[1].key, NotificationKey::Status);
+        let cols = 80usize;
+        let rows_h = 12usize;
+        let mut frame = vec!["x".repeat(cols); rows_h];
+        draw_notification_overlay(&mut frame, &list, cols, rows_h);
+        let copied_line = strip_ansi_sequences(&frame[1]);
+        let gap_plain = strip_ansi_sequences(&frame[2]);
+        let status_line = strip_ansi_sequences(&frame[3]);
+        assert!(
+            copied_line.contains("▌ Copied selected content ▐"),
+            "{copied_line:?}"
+        );
+        assert!(
+            status_line.contains("▌ Layout saved: sidebar 28 ▐"),
+            "{status_line:?}"
+        );
+        let (rect_width, _) = build_notification_overlay_rows(&list, cols, 10);
+        let start_col = cols - NOTIFICATION_MARGIN_RIGHT - rect_width;
+        assert_eq!(display_width(&gap_plain), cols - NOTIFICATION_MARGIN_RIGHT);
+        assert!(gap_plain.chars().skip(start_col).all(|c| c == ' '));
+        // Both notifications end at the same right-aligned edge, 2 cols from the right.
+        let last_pill_col = cols - NOTIFICATION_MARGIN_RIGHT;
+        for line in [&copied_line, &status_line] {
+            let before_right = line.chars().take_while(|c| *c != '▐').collect::<String>();
+            assert_eq!(display_width(&before_right) + 1, last_pill_col, "{line:?}");
+        }
+        // Background band, colored accent rectangles and right margin.
+        assert!(frame[1].contains(NOTIFICATION_BG), "{:?}", frame[1]);
+        assert!(
+            frame[1].contains(NOTIFICATION_SUCCESS_STYLE),
+            "{:?}",
+            frame[1]
+        );
+        assert!(frame[3].contains(NOTIFICATION_INFO_STYLE), "{:?}", frame[3]);
+        assert_eq!(
+            display_width(&strip_ansi_sequences(&frame[1])),
+            cols - NOTIFICATION_MARGIN_RIGHT
+        );
+
+        // Pruning the newest (top) shifts the older notification up.
+        let removed = prune_notification_items(
+            &mut list,
+            now + COPIED_NOTIFICATION_TTL + std::time::Duration::from_millis(1),
+        );
+        assert_eq!(removed, vec![NotificationKey::Copied]);
+        let mut frame2 = vec!["x".repeat(cols); rows_h];
+        draw_notification_overlay(&mut frame2, &list, cols, rows_h);
+        let shifted = strip_ansi_sequences(&frame2[1]);
+        assert!(shifted.contains("Layout saved: sidebar 28"), "{shifted:?}");
+
         let osc = osc52_clipboard_sequence("复制 me");
         assert!(osc.starts_with("\x1b]52;c;"));
         assert!(osc.ends_with('\x07'));
@@ -10228,6 +11047,79 @@ mod tests {
         assert_eq!(String::from_utf8(decoded).unwrap(), "复制 me");
     }
 
+    #[test]
+    fn notification_states_stack_colors_and_classification() {
+        let now = std::time::Instant::now();
+        let mut list = Vec::new();
+        upsert_notification_item(
+            &mut list,
+            Notification {
+                key: NotificationKey::Copied,
+                text: "Copied selected content".into(),
+                level: NotificationLevel::Success,
+                expires_at: Some(now + COPIED_NOTIFICATION_TTL),
+            },
+        );
+        upsert_notification_item(
+            &mut list,
+            Notification {
+                key: NotificationKey::Hover,
+                text: "↕ Drag to resize input".into(),
+                level: NotificationLevel::Hint,
+                expires_at: None,
+            },
+        );
+        upsert_notification_item(
+            &mut list,
+            Notification {
+                key: NotificationKey::Status,
+                text: "Layout saved".into(),
+                level: NotificationLevel::Info,
+                expires_at: Some(now + INFO_NOTIFICATION_TTL),
+            },
+        );
+        assert_eq!(
+            list.iter().map(|n| n.key).collect::<Vec<_>>(),
+            vec![
+                NotificationKey::Status,
+                NotificationKey::Hover,
+                NotificationKey::Copied
+            ]
+        );
+        // Hover is pinned (no expiry); copied/status expire at their TTLs.
+        let removed = prune_notification_items(&mut list, now + COPIED_NOTIFICATION_TTL);
+        assert_eq!(removed, vec![NotificationKey::Copied]);
+        assert_eq!(list.len(), 2);
+
+        let (level, ttl) = classify_status_notification("Layout saved: sidebar 28");
+        assert_eq!(level, NotificationLevel::Info);
+        assert_eq!(ttl, INFO_NOTIFICATION_TTL);
+        let (level, ttl) = classify_status_notification("Pending: 1 steer · 0 queue");
+        assert_eq!(level, NotificationLevel::Warning);
+        assert_eq!(ttl, INFO_NOTIFICATION_TTL);
+        let (level, ttl) = classify_status_notification("Layout save failed: denied");
+        assert_eq!(level, NotificationLevel::Error);
+        assert_eq!(ttl, ERROR_NOTIFICATION_TTL);
+
+        assert_eq!(
+            NotificationLevel::Success.style(),
+            NOTIFICATION_SUCCESS_STYLE
+        );
+        assert_eq!(NotificationLevel::Hint.style(), NOTIFICATION_HINT_STYLE);
+        assert_eq!(NotificationLevel::Info.style(), NOTIFICATION_INFO_STYLE);
+        assert_eq!(
+            NotificationLevel::Warning.style(),
+            NOTIFICATION_WARNING_STYLE
+        );
+        assert_eq!(NotificationLevel::Error.style(), NOTIFICATION_ERROR_STYLE);
+
+        let header = render_header_line(" dipi 0.1.0", 30);
+        let plain = strip_ansi_sequences(&header);
+        assert!(plain.starts_with(" dipi 0.1.0"), "{plain:?}");
+        assert!(!plain.contains("attachment"), "{plain:?}");
+        assert!(!plain.contains("Session"), "{plain:?}");
+        assert!(!plain.contains(COPIED_NOTICE), "{plain:?}");
+    }
     #[test]
     fn phase_activity_status_follows_current_assistant_block_not_old_tool_calls() {
         // Prior turn in the same phase emitted a bash tool call.
@@ -10248,7 +11140,10 @@ mod tests {
             streaming: true,
             tokens: 0,
         });
-        assert_eq!(phase_activity_status(&phase, &[]), Some(("◌", "Thinking")));
+        assert_eq!(
+            phase_activity_status(&phase, &[]),
+            Some(ActivityKind::Thinking)
+        );
 
         // Once output text appears after thinking, show generating response.
         phase.add_assistant(&Entry::Assistant {
@@ -10263,7 +11158,7 @@ mod tests {
         });
         assert_eq!(
             phase_activity_status(&phase, &[]),
-            Some(("●", "Generating response"))
+            Some(ActivityKind::GeneratingResponse)
         );
 
         // Streaming MCP tool-call arguments show the MCP calling status.
@@ -10280,7 +11175,7 @@ mod tests {
         });
         assert_eq!(
             phase_activity_status(&phase, &[]),
-            Some(("◎", "Calling MCP request"))
+            Some(ActivityKind::CallingMcpRequest)
         );
 
         // An actually running tool overrides the assistant streaming status.
@@ -10312,7 +11207,7 @@ mod tests {
         running_phase.tool_entry_indices.push(1);
         assert_eq!(
             phase_activity_status(&running_phase, &entries),
-            Some(("⌘", "Executing command"))
+            Some(ActivityKind::CallingCommand)
         );
         // Settled phases do not render an activity status.
         let idle_phase = Phase::default();
@@ -10328,11 +11223,14 @@ mod tests {
         };
         assert_eq!(
             phase_activity_status(&phase, &[]),
-            Some(("⏳", "Waiting for model"))
+            Some(ActivityKind::WaitingForModel)
         );
         phase.waiting_for_token = false;
         phase.stats.thinking_blocks = 1;
-        assert_eq!(phase_activity_status(&phase, &[]), Some(("◌", "Thinking")));
+        assert_eq!(
+            phase_activity_status(&phase, &[]),
+            Some(ActivityKind::Thinking)
+        );
     }
 
     #[test]
@@ -10351,36 +11249,36 @@ mod tests {
         // sidebar border (29) + 2 sidebar columns; right border (149) + 2 right
         // panel columns. Main columns right next to a border never resize.
         assert_eq!(
-            divider_hit_at(29, 10, 180, 40, 2, &prefs),
+            divider_hit_at(29, 10, 180, 40, 2, 0, &prefs),
             Some(ResizeHandle::Sidebar)
         );
         assert_eq!(
-            divider_hit_at(27, 10, 180, 40, 2, &prefs),
+            divider_hit_at(27, 10, 180, 40, 2, 0, &prefs),
             Some(ResizeHandle::Sidebar)
         );
-        assert_eq!(divider_hit_at(31, 10, 180, 40, 2, &prefs), None);
-        assert_eq!(divider_hit_at(25, 10, 180, 40, 2, &prefs), None);
+        assert_eq!(divider_hit_at(31, 10, 180, 40, 2, 0, &prefs), None);
+        assert_eq!(divider_hit_at(25, 10, 180, 40, 2, 0, &prefs), None);
         assert_eq!(
-            divider_hit_at(149, 10, 180, 40, 2, &prefs),
+            divider_hit_at(149, 10, 180, 40, 2, 0, &prefs),
             Some(ResizeHandle::Right)
         );
-        assert_eq!(divider_hit_at(147, 10, 180, 40, 2, &prefs), None);
+        assert_eq!(divider_hit_at(147, 10, 180, 40, 2, 0, &prefs), None);
         assert_eq!(
-            divider_hit_at(151, 10, 180, 40, 2, &prefs),
+            divider_hit_at(151, 10, 180, 40, 2, 0, &prefs),
             Some(ResizeHandle::Right)
         );
-        assert_eq!(divider_hit_at(50, 10, 180, 40, 2, &prefs), None);
+        assert_eq!(divider_hit_at(50, 10, 180, 40, 2, 0, &prefs), None);
         // Horizontal input separator is hittable one row above/below across main width.
-        let sep_y = transcript_height_for(40, 3) + 2;
+        let sep_y = transcript_height_for(40, 3, 0) + 2;
         assert_eq!(
-            divider_hit_at(100, sep_y, 180, 40, 3, &prefs),
+            divider_hit_at(100, sep_y, 180, 40, 3, 0, &prefs),
             Some(ResizeHandle::Input)
         );
         assert_eq!(
-            divider_hit_at(100, sep_y - 1, 180, 40, 3, &prefs),
+            divider_hit_at(100, sep_y - 1, 180, 40, 3, 0, &prefs),
             Some(ResizeHandle::Input)
         );
-        assert_eq!(divider_hit_at(100, sep_y + 2, 180, 40, 3, &prefs), None);
+        assert_eq!(divider_hit_at(100, sep_y + 2, 180, 40, 3, 0, &prefs), None);
 
         prefs.sidebar_width = Some(40);
         prefs.right_width = Some(20);
@@ -10389,11 +11287,11 @@ mod tests {
         assert_eq!(metrics.right_w, 20);
         assert_eq!(metrics.main_w, 180 - 41 - 20);
         assert_eq!(
-            divider_hit_at(41, 10, 180, 40, 2, &prefs),
+            divider_hit_at(41, 10, 180, 40, 2, 0, &prefs),
             Some(ResizeHandle::Sidebar)
         );
         assert_eq!(
-            divider_hit_at(161, 10, 180, 40, 2, &prefs),
+            divider_hit_at(161, 10, 180, 40, 2, 0, &prefs),
             Some(ResizeHandle::Right)
         );
 
@@ -10644,7 +11542,7 @@ mod tests {
         let (bottom_start, bottom_end, _) = layout_viewport(grown, &[], &[], transcript_h, 0);
         assert_eq!(bottom_start, grown - transcript_h);
         assert_eq!(bottom_end, grown);
-        assert_eq!(transcript_height_for(40, 1), 36);
+        assert_eq!(transcript_height_for(40, 1, 0), 36);
         assert!(matches!(parse_csi_sequence("1;5F"), Some(Key::JumpBottom)));
         assert!(matches!(
             parse_csi_sequence("<35;10;5M"),
@@ -10818,8 +11716,10 @@ mod tests {
         assert_eq!(editor_visible_rows(20, None, 40), AUTO_EDITOR_MAX_ROWS);
         assert_eq!(editor_visible_rows(5, Some(3), 40), 3);
         assert_eq!(editor_visible_rows(5, Some(999), 40), 36);
-        assert_eq!(input_rows_from_drag_y(36, 40), 3);
-        assert_eq!(input_rows_from_drag_y(40, 40), 1);
+        assert_eq!(input_rows_from_drag_y(35, 40, 1), 3);
+        assert_eq!(input_rows_from_drag_y(39, 40, 1), 1);
+        assert_eq!(input_rows_from_drag_y(34, 40, 2), 3);
+        assert_eq!(input_rows_from_drag_y(38, 40, 2), 1);
     }
 
     #[test]
@@ -10893,14 +11793,11 @@ mod tests {
             .join("\n");
         assert!(live_text.contains("  ▸ ◌ Thinking …"), "{live_text}");
         assert!(!live_text.contains("streamed thought"), "{live_text}");
-        // The phase activity footer remains visible even while the expanded
-        // live thinking child row also shows Thinking …; the footer label itself
-        // ends with the animated scanner instead of an ellipsis.
+        // The live activity status is reported as icon+label in the fixed footer,
+        // never as a scrollable transcript text line.
+        assert_eq!(live.activity_status, Some(ActivityKind::Thinking));
         assert_eq!(live_text.matches("Thinking …").count(), 1, "{live_text}");
-        assert!(
-            live_text.contains(&format!("{}Thinking", activity_status_marker("◌"))),
-            "{live_text}"
-        );
+        assert!(!live_text.contains("  ◌ Thinking"));
         let live_key = *live
             .thinking_fold_lines
             .values()
@@ -10934,8 +11831,9 @@ mod tests {
         assert_eq!(
             live_expanded_text.matches("Thinking …").count(),
             1,
-            "only the child fold summary keeps an ellipsis; footer uses scanner: {live_expanded_text}"
+            "only the child fold summary keeps an ellipsis; footer is icon+label: {live_expanded_text}"
         );
+        assert_eq!(live_expanded.activity_status, Some(ActivityKind::Thinking));
         let body_line = live_expanded
             .lines
             .iter()
@@ -12301,14 +13199,12 @@ mod tests {
             .map(|line| line.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains("Waiting for model"), "{text}");
-        assert!(
-            !text.contains("Calling command"),
-            "completed tool calls must not still show Calling command: {text}"
-        );
+        assert_eq!(built.activity_status, Some(ActivityKind::WaitingForModel));
+        assert!(!text.contains("Waiting for model"));
+        assert!(!text.contains("Calling command"));
 
         // Even if a streaming assistant tool call overlaps a finished tool
-        // result, only one activity status may render.
+        // result, the current assistant status wins and only one status shows.
         let overlapping_entries = vec![
             Entry::User {
                 text: "run".into(),
@@ -12347,11 +13243,9 @@ mod tests {
             .map(|line| line.plain_text())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains("Calling command"), "{text}");
-        assert!(
-            !text.contains("Waiting for model"),
-            "streaming assistant tool call must not also show Waiting for model: {text}"
-        );
+        assert_eq!(built.activity_status, Some(ActivityKind::CallingCommand));
+        assert!(!text.contains("Calling command"));
+        assert!(!text.contains("Waiting for model"));
     }
 
     #[test]
@@ -12380,38 +13274,259 @@ mod tests {
     }
 
     #[test]
-    fn activity_status_line_renders_eight_block_scanner_without_ellipsis() {
-        let line = RenderedLine::activity(
-            format!("{}Waiting for model", activity_status_marker("⏳")),
-            YELLOW,
+    fn model_display_label_prefers_name_and_falls_back_to_provider_id() {
+        assert_eq!(
+            model_display_label(
+                "opencode-go",
+                "deepseek-v4.1-flash",
+                Some("DeepSeek V4.1 Flash")
+            ),
+            Some("DeepSeek V4.1 Flash".to_string())
         );
-        assert!(!line.plain_text().contains('…'));
-        let column_of = |line: &RenderedLine, needle: char| {
-            line.plain_text()
-                .chars()
-                .take_while(|c| *c != needle)
-                .map(char_display_width)
-                .sum::<usize>()
+        // A defaulted name equal to the id counts as "no name".
+        assert_eq!(
+            model_display_label(
+                "opencode-go",
+                "deepseek-v4.1-flash",
+                Some("deepseek-v4.1-flash")
+            ),
+            Some("opencode-go/deepseek-v4.1-flash".to_string())
+        );
+        assert_eq!(
+            model_display_label("opencode-go", "deepseek-v4.1-flash", None),
+            Some("opencode-go/deepseek-v4.1-flash".to_string())
+        );
+    }
+
+    #[test]
+    fn input_footer_activity_icons_are_real_icons_with_labels() {
+        let plain = |kind: ActivityKind, frame: usize| {
+            strip_ansi_sequences(&activity_status_ansi(kind, frame, true))
         };
-        assert_eq!(activity_status_marker("◌"), "  ◌ ");
-        assert_eq!(column_of(&line, '⏳'), 2);
-        assert_eq!(column_of(&line, 'W'), 2 + display_width("⏳") + 1);
-        let frame0 = strip_ansi_sequences(&line.to_ansi_with_frame(120, 0));
-        let frame1 = strip_ansi_sequences(&line.to_ansi_with_frame(120, 1));
-        let frame17 = strip_ansi_sequences(&line.to_ansi_with_frame(120, 17));
-        assert!(frame0.ends_with(" ■⬝⬝⬝⬝⬝⬝⬝"), "{frame0:?}");
-        assert!(frame1.ends_with(" ■■⬝⬝⬝⬝⬝⬝"), "{frame1:?}");
-        assert!(frame17.ends_with(" ⬝⬝⬝⬝⬝⬝■■"), "{frame17:?}");
+        assert_eq!(plain(ActivityKind::Idle, 0), "💤 Idle");
+        assert_eq!(
+            plain(ActivityKind::WaitingForModel, 0),
+            "⏳ Waiting for model ■⬝⬝⬝⬝⬝⬝⬝"
+        );
+        assert_eq!(plain(ActivityKind::Thinking, 0), "🤔 Thinking ■⬝⬝⬝⬝⬝⬝⬝");
+        assert_eq!(plain(ActivityKind::Thinking, 1), "🤔 Thinking ■■⬝⬝⬝⬝⬝⬝");
+        assert_eq!(plain(ActivityKind::Thinking, 17), "🤔 Thinking ⬝⬝⬝⬝⬝⬝■■");
+        assert_eq!(
+            plain(ActivityKind::GeneratingResponse, 0),
+            "💬 Generating response ■⬝⬝⬝⬝⬝⬝⬝"
+        );
+        assert_eq!(
+            plain(ActivityKind::CallingCommand, 0),
+            "💻 Calling command ■⬝⬝⬝⬝⬝⬝⬝"
+        );
+        assert_eq!(
+            plain(ActivityKind::CallingMcpRequest, 0),
+            "🔌 Calling MCP request ■⬝⬝⬝⬝⬝⬝⬝"
+        );
+        assert_eq!(
+            plain(ActivityKind::CallingFileEdit, 0),
+            "📝 Calling file edit ■⬝⬝⬝⬝⬝⬝⬝"
+        );
+        assert_eq!(
+            plain(ActivityKind::CallingTool, 0),
+            "⚙ Calling tool ■⬝⬝⬝⬝⬝⬝⬝"
+        );
         assert!(
-            line.to_ansi_with_frame(120, 0)
+            activity_status_ansi(ActivityKind::Thinking, 0, true)
                 .contains(ACTIVITY_TRAIL_STYLES[0])
         );
         assert!(
-            line.to_ansi_with_frame(120, 1)
+            activity_status_ansi(ActivityKind::Thinking, 1, true)
                 .contains(ACTIVITY_TRAIL_STYLES[1])
         );
-        // Narrow widths clip the scanner instead of overflowing the row.
-        let narrow = strip_ansi_sequences(&line.to_ansi_with_frame(18, 0));
-        assert!(display_width(&narrow) <= 18, "{narrow:?}");
+        assert_eq!(
+            strip_ansi_sequences(&activity_status_ansi(ActivityKind::Thinking, 0, false)),
+            "🤔 Thinking"
+        );
+        // Idle never gets a scanner.
+        assert!(!plain(ActivityKind::Idle, 0).contains('■'));
+    }
+
+    fn footer_content(
+        cwd: &str,
+        status: ActivityKind,
+        model: &str,
+        thinking: &str,
+        context: &str,
+    ) -> InputFooterContent {
+        InputFooterContent {
+            cwd: cwd.to_string(),
+            status,
+            model: model.to_string(),
+            thinking: thinking.to_string(),
+            context_full: context.to_string(),
+            context_compact: "ctx 13%".to_string(),
+            context_style: INPUT_FOOTER_CONTEXT_STYLE,
+        }
+    }
+
+    #[test]
+    fn input_footer_wide_single_line_left_right_with_middle_gap() {
+        let content = footer_content(
+            "~/workspace/dipi",
+            ActivityKind::Thinking,
+            "DeepSeek V4.1 Flash",
+            "high",
+            "ctx 13% 132.3k/1M",
+        );
+        assert_eq!(input_footer_required_rows(120, &content), 1);
+        assert_eq!(
+            input_footer_block_rows(120, &content),
+            input_footer_required_rows(120, &content) + INPUT_FOOTER_BOTTOM_GAP
+        );
+        let rows = render_input_footer_rows(&content, 0, 120);
+        assert_eq!(rows.len(), 1);
+        let ansi = &rows[0];
+        assert!(ansi.contains(INPUT_FOOTER_BG), "{ansi:?}");
+        assert!(ansi.contains(INPUT_FOOTER_CWD_STYLE), "{ansi:?}");
+        assert!(ansi.contains(INPUT_FOOTER_STATUS_STYLE), "{ansi:?}");
+        assert!(ansi.contains(INPUT_FOOTER_MODEL_STYLE), "{ansi:?}");
+        assert!(ansi.contains(INPUT_FOOTER_THINKING_STYLE), "{ansi:?}");
+        assert!(ansi.contains(INPUT_FOOTER_CONTEXT_STYLE), "{ansi:?}");
+        assert!(ansi.contains(INPUT_FOOTER_SEP_STYLE), "{ansi:?}");
+        let plain = strip_ansi_sequences(ansi);
+        assert!(
+            plain.starts_with(" ~/workspace/dipi | 🤔 Thinking ■⬝⬝⬝⬝⬝⬝⬝"),
+            "{plain:?}"
+        );
+        assert!(
+            plain.ends_with("DeepSeek V4.1 Flash | thinking: high | ctx 13% 132.3k/1M "),
+            "{plain:?}"
+        );
+        // Symmetric 1-cell padding inside both borders.
+        assert_eq!(plain.len() - plain.trim_start().len(), 1, "{plain:?}");
+        assert_eq!(plain.len() - plain.trim_end().len(), 1, "{plain:?}");
+        assert_eq!(display_width(&plain), 120);
+        // Middle gap is blank spaces, preserving left/right alignment.
+        let end_marker = "⬝⬝⬝⬝⬝⬝⬝";
+        let left_end = plain.find(end_marker).unwrap() + end_marker.len();
+        let right_start = plain.rfind("DeepSeek").unwrap();
+        let gap = &plain[left_end..right_start];
+        assert!(gap.len() >= 2, "{plain:?}");
+        assert!(gap.chars().all(|c| c == ' '), "{plain:?}");
+        // Idle has no scanner.
+        let idle = footer_content(
+            "~/workspace/dipi",
+            ActivityKind::Idle,
+            "DeepSeek V4.1 Flash",
+            "high",
+            "ctx 13% 132.3k/1M",
+        );
+        let rows = render_input_footer_rows(&idle, 0, 120);
+        assert!(rows[0].contains(INPUT_FOOTER_IDLE_STYLE));
+        let plain = strip_ansi_sequences(&rows[0]);
+        assert!(
+            plain.starts_with(" ~/workspace/dipi | 💤 Idle"),
+            "{plain:?}"
+        );
+    }
+
+    #[test]
+    fn input_footer_narrow_uses_two_lines_and_compresses_fields() {
+        let content = footer_content(
+            "/home/jinchk/workspace/dipi",
+            ActivityKind::GeneratingResponse,
+            "DeepSeek V4.1 Flash",
+            "high",
+            "ctx 13% 132.3k/1M",
+        );
+        assert_eq!(input_footer_required_rows(64, &content), 2);
+        let rows = render_input_footer_rows(&content, 0, 64);
+        assert_eq!(rows.len(), 2);
+        let l1 = strip_ansi_sequences(&rows[0]);
+        let l2 = strip_ansi_sequences(&rows[1]);
+        assert!(
+            l1.starts_with(" /home/jinchk/workspace/dipi | 💬 Generating response"),
+            "{l1:?}"
+        );
+        assert_eq!(
+            l2.trim(),
+            "DeepSeek V4.1 Flash | thinking: high | ctx 13% 132.3k/1M"
+        );
+        // Line 2 is right-aligned; both lines are padded to the input width.
+        assert_eq!(display_width(&l1), 64);
+        assert_eq!(display_width(&l2), 64);
+        assert!(l1.starts_with(' ') && l1.ends_with(' '), "{l1:?}");
+        assert!(l2.starts_with(' ') && l2.ends_with(' '), "{l2:?}");
+
+        // Model truncates first when the right group is tight.
+        let fitted = fit_input_footer_right(
+            "DeepSeek V4.1 Flash",
+            "high",
+            "ctx 13% 132.3k/1M",
+            "ctx 13%",
+            45,
+        );
+        assert!(fitted.starts_with("DeepSe"), "{fitted:?}");
+        assert!(fitted.contains('…'), "{fitted:?}");
+        assert!(fitted.contains("thinking: high"), "{fitted:?}");
+        assert!(fitted.contains("ctx 13% 132.3k/1M"), "{fitted:?}");
+        assert!(display_width(&fitted) <= 45, "{fitted:?}");
+
+        // Tighter width compacts context, then thinking, then truncates model.
+        let compact_ctx = fit_input_footer_right(
+            "DeepSeek V4.1 Flash",
+            "high",
+            "ctx 13% 132.3k/1M",
+            "ctx 13%",
+            36,
+        );
+        assert!(compact_ctx.contains("ctx 13%"), "{compact_ctx:?}");
+        assert!(!compact_ctx.contains("132.3k"), "{compact_ctx:?}");
+        let compact_thinking = fit_input_footer_right(
+            "DeepSeek V4.1 Flash",
+            "high",
+            "ctx 13% 132.3k/1M",
+            "ctx 13%",
+            26,
+        );
+        assert!(compact_thinking.contains("high"), "{compact_thinking:?}");
+        assert!(
+            !compact_thinking.contains("thinking:"),
+            "{compact_thinking:?}"
+        );
+        assert!(compact_thinking.contains("ctx 13%"), "{compact_thinking:?}");
+        assert!(
+            display_width(&compact_thinking) <= 26,
+            "{compact_thinking:?}"
+        );
+
+        // Very long cwd keeps its tail with a leading ellipsis; status stays.
+        let long_cwd = footer_content(
+            "/very/long/path/to/some/deep/workspace/dipi",
+            ActivityKind::Thinking,
+            "DeepSeek V4.1 Flash",
+            "high",
+            "ctx 13% 132.3k/1M",
+        );
+        let rows = render_input_footer_rows(&long_cwd, 0, 48);
+        let l1 = strip_ansi_sequences(&rows[0]);
+        assert!(l1.starts_with(" …"), "{l1:?}");
+        assert!(l1.trim_end().ends_with("🤔 Thinking ■⬝⬝⬝⬝⬝⬝⬝"), "{l1:?}");
+        assert_eq!(display_width(&l1), 48);
+    }
+
+    #[test]
+    fn input_footer_context_color_tracks_usage() {
+        assert_eq!(context_usage_style(10.0, true), INPUT_FOOTER_CONTEXT_STYLE);
+        assert_eq!(context_usage_style(69.9, true), INPUT_FOOTER_CONTEXT_STYLE);
+        assert_eq!(
+            context_usage_style(70.0, true),
+            INPUT_FOOTER_CONTEXT_WARN_STYLE
+        );
+        assert_eq!(
+            context_usage_style(89.9, true),
+            INPUT_FOOTER_CONTEXT_WARN_STYLE
+        );
+        assert_eq!(
+            context_usage_style(90.0, true),
+            INPUT_FOOTER_CONTEXT_HIGH_STYLE
+        );
+        assert_eq!(context_usage_style(0.0, false), INPUT_FOOTER_IDLE_STYLE);
     }
 }

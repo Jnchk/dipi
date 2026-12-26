@@ -829,3 +829,37 @@ Manual/PTY smoke tests performed:
   mapping, track cells, selection bounds, and transcript width; PTY smoke verified the
   rendered track/thumb at 120x40, hover active color, and dragging the thumb from the
   bottom to the top changes the visible transcript. Docs synced.
+
+- Input-box footer with metadata and activity status: added a fixed footer row area
+  below the editor (above the retained key-hints footer) using the bordered main-content
+  width. Left group is `cwd | status`; right group is `model | thinking: <level> |
+  context`, with flexible middle gap on a single line and a two-line fallback on narrow
+  widths plus priority compression (model truncate -> compact `ctx 13%` -> compact
+  thinking value -> leading-ellipsis cwd tail -> status label/scanner). Moved cwd,
+  model, thinking, and context out of the header (header now keeps version, session
+  name, attachments, transient/hover hints); model shows configured display `name`
+  when distinct, otherwise falls back to `provider/model-id`. Activity status is
+  real-icon + label + scanner, adds `💤 Idle` when settled, removes separate executing
+  arrow states (running tools keep Calling labels), and stays visible while scrolling.
+  Transcript viewport height now accounts for the input footer (scrollbar/selection/
+  divider hit testing and input resize drag updated); global key-hints footer no longer
+  carries status on the right. Added unit tests for model-label fallback, input-footer
+  responsive rows/compression, icon+label statuses, and updated layout tests; PTY smoke
+  verified wide idle and 120-col streaming layouts, header removal, line placement of
+  both footers, and status persistence after PgUp scrolling. Docs synced. Follow-up polish in the same commit: added one
+  permanent blank gap row below the input footer before the key-hints footer, symmetric
+  1-cell left/right padding inside the bordered input footer (`main_w - 2` inner fit
+  width), and the approved dark-band color scheme (`48;5;236` background; cwd
+  `38;5;81`, active status `38;5;220`, Idle `38;5;109`, model `38;5;183`, thinking
+  `38;5;215`, separators `38;5;60`, context `38;5;114`/`38;5;220`/`38;5;203` at
+  <70%/70-89%/90%+). Updated layout height/scroll math for the gap row and added
+  unit/PTY smoke assertions for padding, blank gap, and color sequences. Follow-up notification center in the
+  same commit: header reduced to branding-only ` dipi <version>`; added a top-right
+  floating overlay notification center (no layout effect, covers underlying content)
+  with newest-first right-aligned gray pills, colored left/right rectangles, 1-space
+  padding, 1 blank row between entries, and upward compaction on timeout. Converted
+  copied notice (English `Copied selected content`, 3s), hover/drag hints, layout and
+  status messages into deduped notifications with level colors/timeouts; removed the
+  attachment summary note. Updated main loop wakeups for earliest notification expiry
+  and added unit/PTY smoke tests (stacking, timeout reorder, hover removal, header
+  branding, no attachments). Docs synced.

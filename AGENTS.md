@@ -27,36 +27,93 @@ changes in this repository unless the user explicitly overrides them.
 ## TUI look, language, and layout
 
 - **All TUI UI text must be English** (summary labels, progress/status messages, hints,
-  errors). Content produced by models/users may be any language. The sole explicit
-  exception is the user-requested copy confirmation popup text `已复制所选内容`.
-- **Activity status labels/icons are fixed and category-specific** (labels have no
-  trailing ellipsis; the animated scanner is appended at render time):
+  errors, notifications). Content produced by models/users may be any language. The
+  copy confirmation is English too: `Copied selected content`.
+- **Header/input-footer split**: the top header is a branding bar showing only
+  ` dipi <version>` (app name and version); it never shows session name, cwd, model,
+  thinking level, context usage, activity status, attachments, or transient hints.
+  The active session is identified only by the left sidebar. Cwd, model, thinking level,
+  and context usage live in the dedicated fixed **input footer** that is part of the
+  input box: directly below the editor and above the retained key-hints footer, using
+  the bordered main-content width. The key-hints footer stays fixed at the bottom and
+  no longer carries activity status on the right. Do not show any attachment summary
+  message (no `📎 N attachment(s)`) in the header, footers, or notifications.
+- **Notification Center**: all transient UI feedback lives in one floating overlay
+  anchored top-right, independent of layout and covering underlying bars/content (it
+  never shifts transcripts, sidebars, footers, or hit boxes). It uses margin 1 row from
+  top and 2 columns from right, a dark card background (`48;5;236`), and notification
+  pills right-aligned with width determined by their text length (CJK-aware wrapping,
+  max pill width 44 clamped to terminal). Each pill is
+  `▌ <text> ▐` with 1-cell colored rectangles on both sides and 1-space padding; a
+  1-column blank gap separates stacked notifications. Active notifications are stacked
+  newest-first: a new notification appears at the top and pushes older ones downward;
+  when one expires/is removed, remaining ones compact upward preserving order.
+  - Levels/colors/timeouts: Success `38;5;114` (copied notice, 3s); Hint `38;5;81`
+    (hover/drag hints, stay only while hover/drag active); Info `38;5;183`
+    (layout/action feedback/status messages, 4s); Warning `38;5;220` (pending count,
+    confirmations, 4s); Error `38;5;203` (failed/error messages, 6s).
+  - Repeated updates of the same key replace the existing notification and move it to
+    the top. Notification overlay content is non-interactive; underlying mouse hit
+    testing/scroll/editor behavior is unchanged.
+  - Former header hover hints (`↕ Drag to resize input`, `↔ Drag to resize width`,
+    `↕ Drag to scroll`), layout changed/saved messages, transient `status_message`
+    feedback, and copied notice (`Copied selected content`) all render here.
+- **Input footer fields and responsive layout**: the input footer sits directly below
+  the editor, followed by one permanent blank gap row before the key-hints footer
+  (that gap row is part of the input-block height and counts toward the transcript
+  height calculation). The footer has symmetric 1-cell horizontal padding inside the
+  bordered main content (occurring in the left and right border gaps); fitting and
+  compression use the remaining inner width (`main_w - 2`). Left group is
+  `cwd | status`; right group is `model | thinking: <level> | context` (cwd uses the
+  existing `~`-shortened display; model shows its configured display `name` when it
+  differs from the id, otherwise falls back to `provider/model-id`; context uses
+  `ctx <percent>% <used>/<window>` and shows `ctx -` when unavailable).
+  - Colors: paint all input-footer rows with a subtle dark background band
+    (`48;5;236`); cwd `38;5;81`; active status text `38;5;220`; Idle `38;5;109`;
+    model `38;5;183`; thinking level `38;5;215`; separators `38;5;60`; context
+    dynamically colored by usage: `38;5;114` below 70%, `38;5;220` from 70% to
+    below 90%, `38;5;203` at 90%+, and `38;5;109` when unknown. Do not render the
+    input footer in the same plain DIM gray as the key-hints footer.
+  - Wide widths: single line, left group flush-left, right group flush-right, with a
+    blank flexible middle and at least 2 cells gap. Decide height using the widest
+    active status so the row count does not jump on status changes.
+  - Narrow widths (full groups + max active status do not fit): two-line fallback
+    inside the input footer: line 1 left group (left-aligned), line 2 right group
+    (right-aligned). Never use more than 2 rows.
+  - Compression priority when still too narrow: truncate model first (trailing `…`),
+    compact context to `ctx <percent>%`, compact thinking to just `<level>`, keep cwd
+    tail with a leading `…` (e.g. `…/workspace/dipi`), keep status icon + label over
+    the scanner (drop scanner only as a last resort), and finally truncate the status
+    label while preserving its real icon. Never overflow horizontally.
+- **Activity status is real icon + label**: status is fixed in the input footer (never
+  a scrollable transcript line, never hidden by scrolling). Use real pictorial/emoji
+  icons, not bare geometric fake icons (do not use `◌`/`◎`/`✎`/`●`/`▶` for activity
+  status); each active state is `<icon> <label> <scanner>` while settled/idle is
+  `💤 Idle` without a scanner. There are no separate executing statuses/arrows; tools
+  actually running keep the corresponding Calling status:
+  - `💤 Idle` (no generation or tool running)
   - `⏳ Waiting for model` (immediately after submit / between turns before content)
-  - `◌ Thinking` (streaming thinking blocks)
-  - `● Generating response` (streaming assistant text)
-  - `⌘ Calling command` / `◎ Calling MCP request` / `✎ Calling file edit` /
-    `⚙ Calling tool` (streaming tool-call arguments, not yet executing)
-  - `⌘ Executing command` / `◎ Executing MCP request` / `✎ Editing file` /
-    `⚙ Executing tool` (a tool call is actually running)
-  - Activity status layout: icon at column 2 (clear gap from the sidebar border),
-    followed by exactly one standard space before the status label; do not place the
-    icon against the border or add extra padding between icon and text.
+  - `🤔 Thinking` (streaming thinking blocks)
+  - `💬 Generating response` (streaming assistant text)
+  - `💻 Calling command` / `🔌 Calling MCP request` / `📝 Calling file edit` /
+    `⚙ Calling tool` (streaming tool-call arguments or tool actually running)
   - Status precedence: a running tool entry wins; otherwise only streaming phases show
     activity, chosen from the current latest assistant message's blocks in reverse order
     (text → Generating, thinking → Thinking, tool call → Calling category). Earlier
     completed tool calls accumulated in the same multi-turn phase must never mask a new
-    assistant's thinking/content status. Settled phases show no activity status.
+    assistant's thinking/content status. Settled phases show `💤 Idle`.
 - **Show an explicit initial state** immediately after prompt submission before any
-  model event arrives (`⏳ Waiting for model` + scanner), and again while waiting for the
-  next model response after tool execution.
-- **Activity status Knight Rider scanner** (opencode-style): every activity status line
-  appends one space + 8 character cells with no spaces between them, using active `■`
-  and inactive `⬝`. Frame advance is 40ms; bidirectional path is 8 forward positions,
-  9-frame right-edge hold, 7 backward positions, 30-frame left-edge hold (54 frames per
-  cycle). A 6-step warm amber trail (`226/220/214/172/136/94`) fades behind the moving
-  head and inactive `⬝` glyphs use a dim gray ramp (235..240). Render the scanner
-  dynamically from line metadata using the current animation frame; never rebuild the
-  cached transcript just to animate it. Do not use `…` on activity status lines.
+  model event arrives (`⏳ Waiting for model` + scanner in the input footer), and again
+  while waiting for the next model response after tool execution.
+- **Activity status Knight Rider scanner** (opencode-style): each active input-footer
+  status block is icon + one space + label followed by exactly one space and 8
+  character cells with no spaces between them, using active `■` and inactive `⬝`.
+  Frame advance is 40ms; bidirectional path is 8 forward positions, 9-frame right-edge
+  hold, 7 backward positions, 30-frame left-edge hold (54 frames per cycle). A 6-step
+  warm amber trail (`226/220/214/172/136/94`) fades behind the moving head and inactive
+  `⬝` glyphs use a dim gray ramp (235..240). Render the scanner dynamically from the
+  cached activity state using the current animation frame; never rebuild the cached
+  transcript just to animate it. Do not use `…` in the input-footer status block.
 - **Ellipsis spacing**: every remaining UI-generated `…` preceded by text keeps one
   space between the text and the ellipsis (e.g. child fold summary `Thinking …`,
   truncated previews `text …`); leading ellipses like `… N more lines` are unchanged.
@@ -72,8 +129,11 @@ changes in this repository unless the user explicitly overrides them.
 - **Add whitespace between distinct elements**: blank lines around fold summary blocks,
   thinking paragraphs, tool calls/outputs, assistant text, progress markers, and phase
   boundaries. Avoid duplicate blank lines and avoid elements sticking together.
-- **Footer bar must remain stable**: always show the fixed key hints (plus streaming
-  abort hint); transient status messages belong in the header, not replacing the footer.
+- **Footer bars**: always keep the fixed key-hints footer at the bottom (plus
+  streaming abort hint and the `↓ Bottom (Ctrl+G)` button when scrolled up); it holds
+  no activity status. The input footer above it keeps the icon+label activity status
+  always visible regardless of transcript scroll; transient status messages belong in
+  the Notification Center overlay, not replacing either footer or the header.
 - **Main content width and right reserve**: the right-side future-content region
   defaults to **32 columns including its vertical border** (no longer a hard cap — users
   may drag it wider while the main content floor is preserved); all remaining available
@@ -84,7 +144,8 @@ changes in this repository unless the user explicitly overrides them.
   remain blank for future content. Transcript rendering reserves the rightmost 1 column
   of the main content area as a scrollbar gutter inside that border (transcript wrapping
   uses the remaining width), while editor lines, input separator, autocomplete overlay,
-  and cursor clamping use the bordered content width; header/footer remain full-width
+  and cursor clamping use the bordered content width; the input footer uses the
+  bordered main-content width, while header and key-hints footer remain full-width
   status bars.
 - **Mouse-draggable layout**: SGR mouse tracking includes motion (`1003`) for hover.
   Both vertical `│` dividers and the horizontal line above the input are draggable.
@@ -92,8 +153,8 @@ changes in this repository unless the user explicitly overrides them.
   divider: border + two sidebar columns; right divider: border + two right-panel
   columns), so clicks on main content near a border never start a resize; horizontal
   hit zones are ±1 row while the drawn line keeps its 1-cell visual width. Hovering a
-  draggable line replaces the glyph at the pointer with `↔`/`↕` (and shows a header
-  hint). Sidebar 8–60 cols, right reserve default 32 and user-widenable, input height
+  draggable line replaces the glyph at the pointer with `↔`/`↕` (and shows a hover hint
+  notification in the Notification Center). Sidebar 8–60 cols, right reserve default 32 and user-widenable, input height
   1..rows-4 rows; all persist to `<agent_dir>/tui-layout.json`.
 - **Transcript scrollbar**: render a 1-column vertical scrollbar in the rightmost main
   content column (inside the right `│` border), visible only when the rendered
@@ -103,8 +164,8 @@ changes in this repository unless the user explicitly overrides them.
   press on the thumb starts a drag preserving the grab offset; press on the track jumps
   the thumb center to the pointer and continues dragging. Dragging maps the pointer row
   (clamped to the track) back to the transcript top; dragging to the bottom resumes
-  follow-bottom mode. Hover/drag shows the header hint `↕ Drag to scroll`; the footer
-  stays unchanged. Scrollbar presses take precedence over text selection/click, the
+  follow-bottom mode. Hover/drag shows the `↕ Drag to scroll` hint notification in the
+  Notification Center; the footer stays unchanged. Scrollbar presses take precedence over text selection/click, the
   scrollbar gutter is excluded from main-pane text selection bounds, and autocomplete
   overlay rows hide the scrollbar column and are excluded from scrollbar hit testing.
   Scroll state is transient (not persisted).
@@ -170,8 +231,9 @@ changes in this repository unless the user explicitly overrides them.
   position, so selection never crosses `│`, grabs the scrollbar, or copies from the
   other pane. Highlight selected text with
   display-width-aware colors, copy normalized selected text via OSC 52 on mouse
-  release, and show a temporary top-right popup `已复制所选内容` for 3 seconds. Plain
-  click without drag keeps existing fold/sidebar click behavior.
+  release, and show an English `Copied selected content` notification in the floating
+  Notification Center for 3 seconds. Plain click without drag keeps existing
+  fold/sidebar click behavior.
 - **Session sidebar list**: the left sidebar lists sessions with one blank row between
   items, one blank row above the `Sessions` heading, and one blank row above and below
   `+ New session` (same spacing as between sessions). Each session occupies a two-row slot whose **entire slot is clickable**
@@ -181,8 +243,8 @@ changes in this repository unless the user explicitly overrides them.
   clickable range has immediate visual feedback. Each row shows
   `●` for the current session / `○` otherwise. While a session is streaming show the
   animated Braille spinner (`⠋`/`⠙`/`⠹`/`⠸`, not `[streaming]` text, 80ms rotation)
-  at the **right edge** of the sidebar row, colored with the footer scanner's active
-  warm amber (`38;5;226`; reverse-video current rows use the reverse-aware
+  at the **right edge** of the sidebar row, colored with the input-footer scanner's
+  active warm amber (`38;5;226`; reverse-video current rows use the reverse-aware
   `48;5;172` background encoding so dots stay amber on the row background rather than
   becoming a yellow block with dark dots) while keeping the spinner glyphs/rotation
   unchanged; show
@@ -206,8 +268,9 @@ changes in this repository unless the user explicitly overrides them.
   via temp file + rename. A session still streaming at reconnect shows only the spinner
   until it finishes, then gets persisted unread if not current. Spinner ticks whenever
   the current or another listed session is streaming. The header must not show a
-  streaming/idle status word or spinner; streaming state is displayed only in the
-  sidebar session rows (and activity footer while a turn runs).
+  streaming/idle status word or spinner (it shows only app name/version); streaming
+  state is displayed only in the sidebar session rows (and input-footer activity
+  status while a turn runs).
   Poll `list_live_sessions` periodically so background session streaming state updates
   without restarting; `list_sessions` includes the `streaming` field and `/sessions`
   prints `[streaming]`/`[unread]` tags too. When no session is selected, keep the
@@ -279,9 +342,10 @@ changes in this repository unless the user explicitly overrides them.
   aligns with the `Thinking`/`bash` label column (column 8): `      · content...`.
   Continuation and wrapped rows use 8 spaces (`        ...`) with no dot. Cancelled
   thinking uses the same dot/body in light orange.
-  Always keep the phase activity footer/status (`◌ Thinking …`) visible while thinking is streaming,
-  including when the expanded thinking child fold row also shows `Thinking …`; do not
-  suppress it. Expanding an outer phase fold by click does not auto-expand its thinking
+  Always keep the fixed input-footer activity status (`🤔 Thinking` + scanner) visible
+  while thinking is streaming, including when the expanded thinking child fold row also
+  shows `Thinking …`; do not suppress it or duplicate it as a transcript text line.
+  Expanding an outer phase fold by click does not auto-expand its thinking
   children; `Ctrl+O` toggles only visible fold blocks (including visible thinking child
   rows) as described above.
 - **Process/tool indentation and expanded command/MCP blocks**: outer phase summary has
@@ -373,22 +437,23 @@ changes in this repository unless the user explicitly overrides them.
   `get_messages` returns `messages + liveState + isStreaming`. TUI `load_history()`
   merges the snapshot with persisted messages (deduping persisted assistant/tool
   results) to restore sidebar/session streaming state, current assistant updates, running tool
-  entries, fold summary (`0 files modified…`), and `Calling command` /
-  `Executing command` activity status (with scanner) when switching back to a running
-  session. A persisted
-  `StopReason::ToolUse` assistant is only restored as streaming when at least one tool
-  call lacks a persisted `ToolResult`; otherwise show only the single `Waiting for model`
-  activity status and never duplicate `Calling command` + `Waiting for model`.
+  entries, fold summary (`0 files modified…`), and the fixed input-footer activity
+  icon+label (`💻 Calling command`, etc., with scanner) when switching back to a running
+  session. A persisted `StopReason::ToolUse` assistant is only restored as streaming
+  when at least one tool call lacks a persisted `ToolResult`; otherwise show only the
+  single `⏳ Waiting for model` status and never duplicate calling/waiting statuses.
 - **Session cwd is a persisted session attribute**: `AgentSession::set_cwd` updates
   `self.cwd`, SessionManager cwd/header, reloads ResourceLoader context/skills/prompts,
   rebuilds system-message `cwd` sections, and rewrites persisted session JSONL
   header/entries. `/cd <dir>` / `/cwd <dir>` and the default-enabled agent `cd` tool
   change the current session dynamically (no restart/new session), emit `cwd_changed`,
-  update TUI header/`/session`, and subsequent tools/workspace RPCs use the new cwd.
+  update the TUI input footer (cwd) and `/session`, and subsequent tools/workspace
+  RPCs use the new cwd.
   Reopening via `-c/--continue` or `--session` must restore the session's modified cwd,
-  not the launch directory. Header shows version, `cwd <path>` (home shortened to `~`),
-  context usage `ctx <percent>% <used>/<window>`, model/thinking, and session name
-  (never streaming/idle state), refreshed after state/session changes;
+  not the launch directory. Header shows only app name and version; session name/title
+  lives in the sidebar. The input footer shows `cwd` (home shortened to `~`), status,
+  model (name if distinct, else `provider/id`), thinking level, and context usage
+  `ctx <percent>% <used>/<window>`, refreshed after state/session changes;
   `/context` prints detailed usage/remaining/window and `/session` includes cwd/context.
 - Transport must stay decoupled from session protocol: newline-delimited JSON over
   Unix sockets locally; optional explicit `serve --http <addr>` enables the HTTP +

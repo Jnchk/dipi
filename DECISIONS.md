@@ -388,3 +388,38 @@
   transient/client-local (no layout/state persistence) because it reflects the live
   transcript viewport, and main-pane selection excludes the gutter so copy never
   includes scrollbar glyphs.
+
+- Input footer and activity status placement: the metadata/status footer is part of
+  the input box (below the editor, above the fixed key-hints footer), with left group
+  `cwd | status` and right group `model | thinking: <level> | context`; wide layouts
+  use one justified line with a flexible middle gap, and narrow layouts fall back to
+  two lines with the priority compression order (model truncation, compact context,
+  compact thinking, cwd tail with leading ellipsis, then status label truncation while
+  preserving its real icon; the scanner is dropped only at extreme widths). Row count
+  is decided with the widest active status so it stays stable across status changes.
+  Activity stays icon + English label (never icon-only) with real pictorial emoji
+  icons (`💤` Idle, `⏳` Waiting, `🤔` Thinking, `💬` Generating, `💻`/`🔌`/`📝`/`⚙`
+  for Calling command/MCP/file edit/tool, with no separate executing arrows/states) and
+  remains visible while scrolling. Model display prefers a configured name and falls
+  back to `provider/id` when the
+  name is absent/equal to the id. The transcript no longer emits activity lines, so
+  status transitions do not change transcript height or scroll position.
+  Visual polish: the input footer gets symmetric 1-cell left/right padding inside the
+  borders (fit/compression uses `main_w - 2`) and a permanent blank gap row below it
+  before the key-hints footer, plus a dark background band (`48;5;236`) with
+  field-specific colors (cwd cyan, active status amber, idle slate, model lavender,
+  thinking orange, separators dark blue, context teal/amber/red by 70%/90% usage
+  thresholds). Layout calculations (transcript viewport, scrollbar, editor resize)
+  reserve both the input-footer rows and the gap row.
+- Header became branding-only (` dipi <version>`) and all transient UI feedback moved
+  into a floating Notification Center overlay at the top-right. It is rendered into the
+  frame after all normal content (covering underlying bars/right panel) without
+  changing layout, scroll, or mouse hit boxes. Notifications are right-aligned gray
+  pills (`48;5;236`) sized to their text with colored 1-cell rectangles on both sides
+  and 1 blank row between; newest is inserted at the top (older notifications shift
+  downward) and removals compact upward. Keys (copied/hover/status) dedupe and move to
+  the top; timeouts are copied 3s, layout/action/status info 4s, errors 6s, hover hints
+  while active; status message classification maps failed/error/invalid/cannot to red
+  6s, pending/confirm/waiting to amber 4s, otherwise lavender 4s. Attachment count
+  messages were removed; copied confirmation is English (`Copied selected content`).
+  Main loop expiration waits on the earliest notification deadline.

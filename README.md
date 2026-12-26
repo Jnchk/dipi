@@ -102,8 +102,8 @@ records read/modified file operations in the checkpoint; manual `/compact` ignor
 the threshold and retains its original always-compact behavior. Compaction runs
 without holding the session lock during the summarization request and the server
 handles `compact` concurrently, so TUI stats, rendering, and input remain
-responsive; the header context usage updates from a post-compaction estimate that
-ignores stale pre-compaction assistant usage.
+responsive; the input-footer context usage updates from a post-compaction estimate
+that ignores stale pre-compaction assistant usage.
 
 Command and MCP tool calls/results are folded per-call by default in the TUI
 regardless of command/output length (summary shows status, duration, and output line
@@ -312,44 +312,74 @@ TUI crate was available in the offline crate cache). It provides:
   Transcript user prompts render as a full-width light-orange (`256-color 215`)
   background box with padding rows and a `>>> ` prompt prefix, clearly separating
   user turns from assistant replies.
-- Streaming activity status is derived from the **current** assistant/tool state with
-  explicit English labels: `⏳ Waiting for model` (submitted/between turns before
-  content), `◌ Thinking` (streaming thinking blocks), `● Generating response`
-  (streaming text), `⌘ Calling command` / `◎ Calling MCP request` /
-  `✎ Calling file edit` / `⚙ Calling tool` (streaming tool-call arguments), and
-  `⌘ Executing command` / `◎ Executing MCP request` / `✎ Editing file` /
-  `⚙ Executing tool` (a tool is actually running). Activity for the latest
-  assistant message/block takes priority over earlier completed tool calls in the
-  same multi-turn phase. The activity footer remains visible while expanded even when
-  the live thinking child fold summary also shows `Thinking …`.
-- Activity status lines end with an opencode-style 8-cell Knight Rider scanner instead
-  of `…`: active cells are `■`, inactive cells are `⬝`, with no spaces between cells
-  (`  ⏳ Waiting for model ■⬝⬝⬝⬝⬝⬝⬝`; icon column 2, then one space before the label).
-  Frames advance every 40ms, moving 8 steps right,
-  holding 9 frames at the right edge, moving 7 steps left, and holding 30 frames at the
-  left edge; a 6-level warm amber trail fades behind the scanner head and inactive dots
-  fade between dim/bright gray levels.
+- New fixed **input footer** belongs to the input box: it sits directly below the
+  editor, followed by one blank gap row above the key-hints footer, and spans the
+  bordered main-content width with symmetric 1-cell padding inside both borders.
+  Left side is `cwd | status`; right side is `model | thinking: <level> | context`,
+  with blank flexible middle when both groups fit on one line. The footer uses a
+  subtle dark background band (`48;5;236`) and colored fields: cwd cyan
+  (`38;5;81`), active status amber (`38;5;220`), Idle muted slate (`38;5;109`),
+  model lavender (`38;5;183`), thinking light orange (`38;5;215`), separators dark
+  blue (`38;5;60`), and context by occupancy: teal (`38;5;114`) below 70%, amber
+  (`38;5;220`) from 70% to below 90%, red (`38;5;203`) at 90%+, slate when unknown.
+  Model shows its display `name` when configured (falling back to
+  `provider/model-id` only when there is no distinct name); context shows
+  `ctx <percent>% <used>/<window>` (or `ctx -`). The top header is branding-only
+  (` dipi 0.1.0`); session identification comes from the sidebar, and no attachment
+  summary message is shown anywhere.
+  On narrow widths the input footer falls back to two lines (left group, then
+  right-aligned right group) and compresses in priority order: truncate model, compact
+  context to `ctx <percent>%`, compact thinking to its level, preserve cwd tail with a
+  leading `…`, keep status icon+label over the scanner, and finally truncate the status
+  label while keeping its icon.
+- Activity status is derived from the **current** assistant/tool state and rendered in
+  the input footer as a real pictorial icon + English label, never as a scrollable
+  transcript line and never hidden when scrolling up: `💤 Idle` (no active generation
+  or tool), `⏳ Waiting for model` (submitted/between turns before content),
+  `🤔 Thinking` (streaming thinking blocks), `💬 Generating response` (streaming
+  text), `💻 Calling command` / `🔌 Calling MCP request` / `📝 Calling file edit` /
+  `⚙ Calling tool` (streaming tool-call arguments or the tool actually running; there
+  are no separate executing states/arrows). Real emoji icons replace crude geometric
+  shapes. Activity for the latest assistant message/block takes priority over earlier
+  completed tool calls in the same multi-turn phase.
+- Floating **Notification Center** overlay at the top-right (1-row top margin,
+  2-column right margin) covers underlying bars/content without affecting layout or
+  hit testing. Notifications are right-aligned gray pills (`48;5;236`) whose width
+  follows the text length, wrapped CJK-aware up to 44 columns, with colored 1-cell
+  rectangles on both sides (`▌ ... ▐`) and 1-space padding; stacked newest-first with
+  one blank row between, so a new notification appears at the top and pushes older
+  ones down, and expired/removed ones compact upward. Levels/timeouts: copied
+  (`Copied selected content`, green `38;5;114`, 3s), hover/drag hints (cyan
+  `38;5;81`, while active), layout/action/status info (lavender `38;5;183`, 4s),
+  pending/confirm warning (amber `38;5;220`, 4s), and errors (red `38;5;203`, 6s).
+  Same-key updates move to the top and refresh the timer. Former header hints,
+  layout changed/saved messages, action feedback, and copied notice all appear here.
+- Active status blocks end with an opencode-style 8-cell Knight Rider scanner
+  (`🤔 Thinking ■⬝⬝⬝⬝⬝⬝⬝`; `💤 Idle` has no scanner): active cells are `■`, inactive
+  cells are `⬝`, with no spaces between cells. Frames advance every 40ms, moving 8
+  steps right, holding 9 frames at the right edge, moving 7 steps left, and holding 30
+  frames at the left edge; a 6-level warm amber trail fades behind the scanner head
+  and inactive dots fade between dim/bright gray levels.
 - All remaining UI-generated ellipses keep one space before `…` when preceded by text
   (e.g. child fold summary `Thinking …`, truncated previews like `bash({"cmd …`);
   leading ellipses such as `… N more lines` are unchanged.
 - Switching between sessions preserves live background runs; switching back to a
-  session that is still streaming restores its live phase summary, activity status
-  (`Calling command` / `Executing command` / `Waiting for model`), active tool
+  session that is still streaming restores its live phase summary, input-footer
+  activity icon+label (`💻 Calling command`, `⏳ Waiting for model`, etc.), active tool
   entries, and streaming assistant content from the server live-state snapshot without
-  duplicating activity rows (persisted tool-call turns are only treated as streaming
-  when unfinished tool calls remain).
-- Header shows the version, session current working directory (`cwd ~/project`), live
-  context-window occupancy (`ctx 10% 12.3k/128k`), model, thinking level, and session
-  name (or a creation-time label such as `Session 12-25 22:34:36` for unnamed
-  sessions); it does not show a streaming/idle indicator or spinner (the session sidebar is
-  the canonical streaming status display). Header fields are refreshed after session/model
-  changes; the working directory can be changed dynamically without restarting or
-  creating a session via `/cd <dir>` (or `/new <dir>` to open a fresh session there)
-  or by asking the agent to use the built-in `cd` tool. Cwd is a persisted session
-  attribute in the JSONL header (and refreshed system prompt), so resuming the session
-  later keeps the modified directory instead of the launch directory. `/context`
-  prints detailed usage/remaining tokens and `/session` includes both cwd and context
-  usage
+  duplicating activity markers (persisted
+  tool-call turns are only treated as streaming when unfinished tool calls remain).
+- Header shows only app name and version (` dipi 0.1.0`); session name/title is shown in
+  the sidebar (including creation-time labels for unnamed sessions). Cwd, model,
+  thinking level, context usage, and activity status live in the input footer; all
+  transient feedback lives in the Notification Center overlay. Header/footer fields
+  are refreshed after session/model/cwd changes; the working
+  directory can be changed dynamically without restarting or creating a session via
+  `/cd <dir>` (or `/new <dir>` to open a fresh session there) or by asking the agent to
+  use the built-in `cd` tool. Cwd is a persisted session attribute in the JSONL header
+  (and refreshed system prompt), so resuming the session later keeps the modified
+  directory instead of the launch directory. `/context` prints detailed
+  usage/remaining tokens and `/session` includes both cwd and context usage
 - Process folding: consecutive thinking/tool/MCP activity since the last assistant text
   is collapsed by default into one summary block per phase, with fixed summary order
   (`files modified · commands · MCP requests · other tools · thinking blocks · tokens`)
@@ -362,9 +392,8 @@ TUI crate was available in the offline crate cache). It provides:
   `0 files modified` placeholder until its result arrives; `∑ tokens` is always shown
 - Transcript user prompts render with a `>>> ` prefix inside a full-width light orange
   background box; main text aligns at column 4 (prompt `>>>` and assistant `●` markers
-  at column 0). Activity status lines indent their icon to column 2 and place exactly
-  one standard space between the icon and the status text, keeping clear spacing from
-  the sidebar border without over-separating the label.
+  at column 0). Activity status is a real icon + label in the fixed input footer; it
+  is never rendered as a scrollable transcript text line.
 - Process detail indentation and status icons: outer phase fold summary has arrow at
   column 2 and category icon `✎` at column 4 (summary text from 6). Child
   thinking/command/MCP fold rows indent one step deeper: `    ▸ ◌ Thinking …` /
@@ -412,8 +441,9 @@ TUI crate was available in the offline crate cache). It provides:
   the fold blocks currently visible on screen (outer phase folds plus visible child
   thinking/command/MCP folds), leaving off-screen folds unchanged;
   left-button drag selects screen text without crossing the sidebar separator (`│`),
-  copies it with OSC 52 on release, and shows a 3-second top-right `已复制所选内容`
-  popup; `Up`/`Down` move between multiline editor rows first and only trigger input
+  copies it with OSC 52 on release, and shows a 3-second `Copied selected content`
+  notification in the floating Notification Center; `Up`/`Down` move between multiline
+  editor rows first and only trigger input
   history at the top/bottom row (first `Up` shows the newest submitted prompt; `Down`
   past newest restores the saved draft, including an empty draft); `PgUp`/`PgDn`,
   mouse wheel, and the draggable transcript scrollbar scroll the transcript; bracketed
