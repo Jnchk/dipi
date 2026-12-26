@@ -44,6 +44,13 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
   cursor/resume buffer beyond current snapshot+live broadcast.
 - `dipi serve --stop` / status CLI convenience wrapper.
 
+## Compaction quality
+
+- Implement the structured compaction summary v2 (9-section prompt, `<analysis>` /
+  `<summary>` extraction, previous-checkpoint merge rules, trusted tool-result
+  handling) with legacy `compaction.summaryFormat: "pi"` rollback per
+  [`docs/design_compaction_prompt_improvements.md`](docs/design_compaction_prompt_improvements.md).
+
 ## Parity improvements
 
 - Implement Pi's `codemode` (QuickJS sandbox) and `tool_search` deferred tool

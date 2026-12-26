@@ -470,3 +470,5 @@
 - TUI 文件编辑折叠块：`write`/`edit` 工具调用和结果现在在展开的 phase 详情中拥有独立的 per-call 折叠块（默认折叠）。流式生成/运行中显示 `Write file <路径> [writing]` 或 `Edit file <路径> [editing]`；完成后显示 `[done (耗时)]`（历史结果 `[done]`）、`[error]`、`[cancelled]`，沿用标准状态图标与颜色。展开时保持相同文件路径标题，并原样复用现有流式调用/输出/结果内容；稳定 fold key 跨 generating → running → done 保留展开状态。新增各状态单元测试并更新原 phase 详情测试。
 
 - 移除可拖动分隔线/滚动条的 Hover 提示通知：不再在 Notification Center 显示 `↕ Drag to resize input`、`↔ Drag to resize width`、`↕ Drag to scroll` 等拖动提示；移除不再使用的 Hover 通知 key 与 Hint 通知等级/颜色并更新测试。鼠标 hover/drag 事件、分隔线/滚动条命中区与拖动行为、分隔线悬停箭头及滚动条高亮均保留不变。文档同步更新。
+
+- 侧栏 streaming 图标改为完整转一圈：Braille 动画由 4 帧扩展为 10 帧完整循环（`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`），每帧保持 160ms，避免只转部分圈后跳回；新增帧顺序/回绕单元测试并同步文档。

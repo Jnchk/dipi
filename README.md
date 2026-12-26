@@ -315,7 +315,7 @@ TUI crate was available in the offline crate cache). It provides:
   current/unread emphasis), so the switchable hit range is visible before clicking.
   Rows show `●` for the current session / `○`
   otherwise. While a live session is streaming, the animated Braille spinner
-  (`⠋`/`⠙`/`⠹`/`⠸`, slowed to 160ms rotation = every 4th 40ms frame, replacing the old `[streaming]` text) is
+  (`⠋`/`⠙`/`⠹`/`⠸`/`⠼`/`⠴`/`⠦`/`⠧`/`⠇`/`⠏`, one full rotation over 10 glyphs, slowed to 160ms per glyph = every 4th 40ms frame, replacing the old `[streaming]` text) is
   rendered in the footer scanner's active warm amber (`38;5;226`; on reverse-video
   current rows the color is encoded through `48;5;172` so the dots stay amber on the
   row background instead of turning into a yellow cell with dark dots), and a

@@ -302,7 +302,7 @@ changes in this repository unless the user explicitly overrides them.
   background (`48;5;238`, combined with reverse/bold for current/unread) so the
   clickable range has immediate visual feedback. Each row shows
   `●` for the current session / `○` otherwise. While a session is streaming show the
-  animated Braille spinner (`⠋`/`⠙`/`⠹`/`⠸`, not `[streaming]` text, 160ms rotation = every 4th 40ms animation frame)
+  animated Braille spinner (`⠋`/`⠙`/`⠹`/`⠸`/`⠼`/`⠴`/`⠦`/`⠧`/`⠇`/`⠏`, one full rotation over 10 glyphs, not `[streaming]` text, 160ms per glyph = every 4th 40ms animation frame)
   at the **right edge** of the sidebar row, colored with the input-footer scanner's
   active warm amber (`38;5;226`; reverse-video current rows use the reverse-aware
   `48;5;172` background encoding so dots stay amber on the row background rather than

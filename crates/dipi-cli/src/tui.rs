@@ -69,7 +69,7 @@ const INFO_NOTIFICATION_TTL: std::time::Duration = std::time::Duration::from_sec
 const ERROR_NOTIFICATION_TTL: std::time::Duration = std::time::Duration::from_secs(6);
 const AUTOCOMPLETE_MAX_ROWS: usize = 12;
 const SIDEBAR_SESSION_ITEM_HEIGHT: usize = 2;
-const STREAMING_SPINNER_FRAMES: [&str; 4] = ["⠋", "⠙", "⠹", "⠸"];
+const STREAMING_SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SIDEBAR_SPINNER_TICK_FRAMES: usize = 4; // 4 * 40ms = 160ms per glyph
 const SIDEBAR_SESSIONS_TOP: usize = 5;
 const SIDEBAR_NEW_SESSION_LINE: usize = 3;
@@ -13587,6 +13587,16 @@ mod tests {
         let (text, _) = sidebar_session_text(&session, 40, true, false, "", false);
         assert!(text.contains("Session "), "{text:?}");
         assert!(!text.contains("01a2adad"), "{text:?}");
+    }
+
+    #[test]
+    fn streaming_spinner_makes_full_braille_revolution() {
+        let frames: Vec<&str> = (0..10).map(streaming_spinner).collect();
+        assert_eq!(
+            frames,
+            vec!["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+        );
+        assert_eq!(streaming_spinner(10), "⠋");
     }
 
     #[test]

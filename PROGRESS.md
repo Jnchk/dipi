@@ -960,3 +960,8 @@ Manual/PTY smoke tests performed:
   notification key and Hint notification level/style, and updated notification tests.
   Mouse hover/drag events, hit zones, drag resizing/scrollbar behavior, hover divider
   glyph arrows, and scrollbar highlight are unchanged. Docs synced.
+
+- Sidebar streaming spinner full rotation: expanded the Braille animation from 4
+  glyphs (`⠋⠙⠹⠸`) to the complete 10-glyph revolution
+  (`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`) while keeping 160ms per glyph, so each revolution is a full circle.
+  Added a unit test for the frame order/wrap and synced docs.

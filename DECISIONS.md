@@ -174,7 +174,7 @@
   parsing all JSONL files; unread is tracked client-side per TUI using seen message
   counts + streaming transitions so multiple clients keep independent unread state.
   Sidebar items use two-row slots to increase click spacing; streaming sessions show
-  the same animated `⠋/⠙/⠹/⠸` spinner as the header (not `[streaming]` text), and unread
+  the full-cycle animated `⠋/⠙/⠹/⠸/⠼/⠴/⠦/⠧/⠇/⠏` Braille spinner (not `[streaming]` text), and unread
   uses a trailing `•`. Unread is only added when a non-current session stops streaming
   (turn completion) or grows while idle; mid-stream message-count growth/state changes
   never add the dot.
@@ -253,8 +253,9 @@
   top-level `Waiting for model …` placeholder renders; additionally, the placeholder is
   suppressed when the latest assistant is already streaming so `Calling command …` and
   `Waiting for model …` never appear simultaneously.
-- Sidebar spinner animation shares the header frame generator (`⠋/⠙/⠹/⠸`); the main
-  loop ticks at 80ms whenever the current or any sidebar session is streaming.
+- Sidebar spinner animation uses a full-cycle 10-frame Braille generator
+  (`⠋/⠙/⠹/⠸/⠼/⠴/⠦/⠧/⠇/⠏`); the main loop ticks at 40ms whenever the current or any sidebar
+  session is streaming, advancing one glyph every 4 ticks (160ms).
 
 - Sidebar session hover feedback: `hover_sidebar_row` records the terminal row under the
   pointer only when it belongs to `session_hit_rows` and is not claimed by divider hover.
@@ -312,8 +313,9 @@
 
 - Streaming display is centralized in sidebar session rows (plus the transcript activity
   footer); the header no longer renders a streaming/idle status or spinner. Sidebar
-  streaming spinner keeps the existing Braille glyph sequence (`⠋/⠙/⠹/⠸`) and 80ms
-  cadence, but its foreground is overridden at render time with the footer scanner's
+  streaming spinner uses the full-cycle Braille glyph sequence
+  (`⠋/⠙/⠹/⠸/⠼/⠴/⠦/⠧/⠇/⠏`) at the 160ms-per-glyph cadence, and its foreground is
+  overridden at render time with the footer scanner's
   active amber (`ACTIVITY_TRAIL_STYLES[0]`) while preserving the base row style,
   right alignment, padding, and unread marker.
 
@@ -449,7 +451,7 @@
 - Final UI polish batch: input separator hit zone reduced to the exact separator row
   (no +/-1 row), restoring selection of the first editor line and cancellation of the
   bottom pending prompt; sidebar streaming Braille spinner slowed to 160ms per glyph
-  (4 x 40ms) while the input-footer scanner stays 40ms; removed the blank gap row
+  (4 x 40ms per glyph, full 10-glyph circle) while the input-footer scanner stays 40ms; removed the blank gap row
   between input footer and key-hints footer (INPUT_FOOTER_BOTTOM_GAP=0); fold
   expand/collapse clicks and Ctrl+O no longer emit status/notification messages while
   retaining fold override/event behavior; thinking strength in the input footer shows
