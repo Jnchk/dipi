@@ -551,6 +551,10 @@ changes in this repository unless the user explicitly overrides them.
 - For TUI behavior changes, add/extend unit tests and run a PTY smoke test when the
   change affects interactive rendering, input sequences, cursor placement, folding, or
   mouse events.
+- **Planned workspace checkpoints**: the future workspace-level change review
+  feature must be implemented according to `docs/design_workspace_checkpoints.md`
+  (phase 2 only: workspace baseline + scan + diff + Keep/Revert; no phase-1
+  tool snapshots, no CoW/sandbox, no external git in the MVP).
 - **Documentation sync is mandatory for every change**: update the affected docs in the
   same commit — `README.md` (user-facing behavior/config/layout/CLI), `PROGRESS.md`
   (what changed + verification), `SUMMARY.md` (cumulative summary),

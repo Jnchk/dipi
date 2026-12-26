@@ -936,3 +936,10 @@ Manual/PTY smoke tests performed:
   sleep); MCP HTTP body/SSE-read/JSON failures retry within its 3-attempt loop. Added
   unit tests for retry classification and integration regression test dropping the
   connection before headers then recovering on retry. Docs synced.
+
+- Planning: added `docs/design_workspace_checkpoints.md` — requirements and design for
+  phase-2 workspace checkpoints (workspace baseline snapshots, change scanning
+  including bash side effects, unified diff, per-file/all Keep/Revert, persistent
+  per-session content-addressed store, RPC commands, TUI `/changes` and diff/confirm
+  modals, conflict detection, limits/ignore rules, tests, and acceptance criteria).
+  Feature itself is not implemented yet; no runtime behavior changed.

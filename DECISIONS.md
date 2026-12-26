@@ -493,3 +493,12 @@
   requests. Compaction summarization uses the same exponential backoff and emits the
   existing summarization retry events; MCP HTTP body/SSE read failures retry within its
   3-attempt loop.
+
+- Workspace checkpoints (planned, not implemented): follow
+  `docs/design_workspace_checkpoints.md` and implement phase 2 directly (workspace-level
+  baseline + scan + diff + per-file/all Keep/Revert) without phase-1 tool-level
+  snapshots, CoW/overlay/VM sandboxes, or external `git`. Storage is a per-session
+  pure-Rust content-addressed snapshot store under `<agent_dir>/checkpoints/`, with
+  hardcoded exclude directories/size limits, per-root baselines following session
+  cwd changes, token-based conflict detection, and RPC commands shared by embedded
+  mode, TUI, and `dipi serve`.

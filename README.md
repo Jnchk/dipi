@@ -613,6 +613,10 @@ The agent loop is provider-agnostic: providers emit normalized
 persistence/events sit behind `EventBus`. Extension integration is reserved via
 `dipi_core::extensions::ExtensionHost` traits; no extension execution is included.
 
+Planned workspace checkpoint/change-review feature (phase 2: workspace baselines,
+diff, Keep/Revert; not yet implemented) is specified in
+[`docs/design_workspace_checkpoints.md`](docs/design_workspace_checkpoints.md).
+
 ## Tests
 
 - `dipi-tools`: truncation, read/write/edit roundtrip, bash, grep/find/ls, and

@@ -1,5 +1,13 @@
 # TODO / Future Work
 
+## Workspace checkpoints / change review (planned, phase 2)
+
+- Implement workspace-level baseline snapshots, change listing, diff, Keep, and
+  Revert across `write`/`edit`/`bash` side effects per
+  [`docs/design_workspace_checkpoints.md`](docs/design_workspace_checkpoints.md). This is the
+  phase-2 design only: no tool-level phase-1 snapshots, no CoW/overlay sandbox, and
+  no external `git` dependency in the MVP.
+
 ## Extension system boundary (explicitly deferred)
 
 The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_call` /
