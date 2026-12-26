@@ -443,3 +443,12 @@
   cancellation would race queue draining). Queue ordering is reconciled from QueueUpdate
   by preserving known items in local order and appending newly arrived unmatched items
   after old ones; the old Pending count notification is removed.
+
+- Final UI polish batch: input separator hit zone reduced to the exact separator row
+  (no +/-1 row), restoring selection of the first editor line and cancellation of the
+  bottom pending prompt; sidebar streaming Braille spinner slowed to 160ms per glyph
+  (4 x 40ms) while the input-footer scanner stays 40ms; removed the blank gap row
+  between input footer and key-hints footer (INPUT_FOOTER_BOTTOM_GAP=0); fold
+  expand/collapse clicks and Ctrl+O no longer emit status/notification messages while
+  retaining fold override/event behavior; thinking strength in the input footer shows
+  only the value (`high`) without the `thinking:` prefix.

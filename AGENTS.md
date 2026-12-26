@@ -59,15 +59,15 @@ changes in this repository unless the user explicitly overrides them.
     `↕ Drag to scroll`), layout changed/saved messages, transient `status_message`
     feedback, and copied notice (`Copied selected content`) all render here.
 - **Input footer fields and responsive layout**: the input footer sits directly below
-  the editor, followed by one permanent blank gap row before the key-hints footer
-  (that gap row is part of the input-block height and counts toward the transcript
-  height calculation). The footer has symmetric 1-cell horizontal padding inside the
-  bordered main content (occurring in the left and right border gaps); fitting and
-  compression use the remaining inner width (`main_w - 2`). Left group is
-  `cwd | status`; right group is `model | thinking: <level> | context` (cwd uses the
-  existing `~`-shortened display; model shows its configured display `name` when it
-  differs from the id, otherwise falls back to `provider/model-id`; context uses
-  `ctx <percent>% <used>/<window>` and shows `ctx -` when unavailable).
+  the editor and directly above the key-hints footer (no extra blank gap row). The
+  footer has symmetric 1-cell horizontal padding inside the bordered main content
+  (occurring in the left and right border gaps); fitting and compression use the
+  remaining inner width (`main_w - 2`). Left group is `cwd | status`; right group is
+  `model | <level> | context` (thinking displays only the level value, e.g. `high`,
+  without a `thinking:` prefix; cwd uses the existing `~`-shortened display; model
+  shows its configured display `name` when it differs from the id, otherwise falls
+  back to `provider/model-id`; context uses `ctx <percent>% <used>/<window>` and shows
+  `ctx -` when unavailable).
   - Colors: paint all input-footer rows with a subtle dark background band
     (`48;5;236`); cwd `38;5;81`; active status text `38;5;220`; Idle `38;5;109`;
     model `38;5;183`; thinking level `38;5;215`; separators `38;5;60`; context
@@ -81,10 +81,10 @@ changes in this repository unless the user explicitly overrides them.
     inside the input footer: line 1 left group (left-aligned), line 2 right group
     (right-aligned). Never use more than 2 rows.
   - Compression priority when still too narrow: truncate model first (trailing `…`),
-    compact context to `ctx <percent>%`, compact thinking to just `<level>`, keep cwd
-    tail with a leading `…` (e.g. `…/workspace/dipi`), keep status icon + label over
-    the scanner (drop scanner only as a last resort), and finally truncate the status
-    label while preserving its real icon. Never overflow horizontally.
+    compact context to `ctx <percent>%`, keep cwd tail with a leading `…`
+    (e.g. `…/workspace/dipi`), keep status icon + label over the scanner (drop scanner
+    only as a last resort), and finally truncate the status label while preserving its
+    real icon. Never overflow horizontally.
 - **Activity status is real icon + label**: status is fixed in the input footer (never
   a scrollable transcript line, never hidden by scrolling). Use real pictorial/emoji
   icons, not bare geometric fake icons (do not use `◌`/`◎`/`✎`/`●`/`▶` for activity
@@ -176,8 +176,10 @@ changes in this repository unless the user explicitly overrides them.
   Both vertical `│` dividers and the horizontal line above the input are draggable.
   Vertical divider hit zones expand two columns into the **non-main side only** (left
   divider: border + two sidebar columns; right divider: border + two right-panel
-  columns), so clicks on main content near a border never start a resize; horizontal
-  hit zones are ±1 row while the drawn line keeps its 1-cell visual width. Hovering a
+  columns), so clicks on main content near a border never start a resize; the
+  horizontal input separator is hittable only on its exact 1-cell visual row (never on
+  the first editor row or the last pending-prompt row, so copying the first input line
+  and canceling the bottom-most pending prompt both work). Hovering a
   draggable line replaces the glyph at the pointer with `↔`/`↕` (and shows a hover hint
   notification in the Notification Center). Sidebar 8–60 cols, right reserve default 32 and user-widenable, input height
   1..rows-4 rows; all persist to `<agent_dir>/tui-layout.json`.
@@ -216,7 +218,7 @@ changes in this repository unless the user explicitly overrides them.
 - **Avoid screen flicker**: render via row-level diff; never clear the whole screen per
   frame; clear only on startup/resize; wrap updates in synchronized-output escapes;
   cache transcript formatting; coalesce/ throttle redraws (currently 8ms frame interval,
-  spinner 80ms) while keeping streaming summaries fresh.
+  sidebar spinner 160ms) while keeping streaming summaries fresh.
 - **Input handling**: read stdin consistently from the raw fd (do not mix buffered
   `std::io::stdin()` with `poll`/`libc::read`), so escape sequences and mouse reports never
   leak as literal characters. Support `PI_TUI_ESC_TIMEOUT`, SGR mouse wheel scrolling,
@@ -267,7 +269,7 @@ changes in this repository unless the user explicitly overrides them.
   background (`48;5;238`, combined with reverse/bold for current/unread) so the
   clickable range has immediate visual feedback. Each row shows
   `●` for the current session / `○` otherwise. While a session is streaming show the
-  animated Braille spinner (`⠋`/`⠙`/`⠹`/`⠸`, not `[streaming]` text, 80ms rotation)
+  animated Braille spinner (`⠋`/`⠙`/`⠹`/`⠸`, not `[streaming]` text, 160ms rotation = every 4th 40ms animation frame)
   at the **right edge** of the sidebar row, colored with the input-footer scanner's
   active warm amber (`38;5;226`; reverse-video current rows use the reverse-aware
   `48;5;172` background encoding so dots stay amber on the row background rather than
@@ -344,6 +346,8 @@ changes in this repository unless the user explicitly overrides them.
   - `Ctrl+O` expands/collapses only fold blocks currently visible on screen (outer
     phase folds plus visible child thinking/command/MCP folds); off-screen blocks and
     their overrides stay untouched;
+  - Expanding/collapsing folds emits no status/notification message; keep the toggle
+    state/event behavior but display nothing;
   - Expanded details show thinking, tool call arguments/statuses, outputs/errors;
   - Summary arrows clearly indicate state (`▸` collapsed / `▾` expanded).
 - **Long expanded blocks and child folds keep headers reachable only while content is

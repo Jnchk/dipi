@@ -71,6 +71,7 @@ const ERROR_NOTIFICATION_TTL: std::time::Duration = std::time::Duration::from_se
 const AUTOCOMPLETE_MAX_ROWS: usize = 12;
 const SIDEBAR_SESSION_ITEM_HEIGHT: usize = 2;
 const STREAMING_SPINNER_FRAMES: [&str; 4] = ["⠋", "⠙", "⠹", "⠸"];
+const SIDEBAR_SPINNER_TICK_FRAMES: usize = 4; // 4 * 40ms = 160ms per glyph
 const SIDEBAR_SESSIONS_TOP: usize = 5;
 const SIDEBAR_NEW_SESSION_LINE: usize = 3;
 const MAIN_CONTENT_MIN_WIDTH: usize = 64;
@@ -80,13 +81,12 @@ const SIDEBAR_MAX_WIDTH: usize = 60;
 const SIDEBAR_RIGHT_PADDING: usize = 2;
 const SIDEBAR_FLAG_GAP: usize = 1;
 const DIVIDER_HIT_HALF_WIDTH: usize = 2;
-const DIVIDER_HIT_HALF_HEIGHT: usize = 1;
 const EDITOR_PREFIX_WIDTH: usize = 2;
 const AUTO_EDITOR_MAX_ROWS: usize = 8;
 const SCROLLBAR_WIDTH: usize = 1;
 const SCROLLBAR_TRACK_STYLE: &str = "\x1b[38;5;238m";
 const SCROLLBAR_THUMB_STYLE: &str = "\x1b[38;5;250m";
-const INPUT_FOOTER_BOTTOM_GAP: usize = 1;
+const INPUT_FOOTER_BOTTOM_GAP: usize = 0;
 const INPUT_FOOTER_PAD_X: usize = 1;
 const INPUT_FOOTER_BG: &str = "\x1b[48;5;236m";
 const INPUT_FOOTER_CWD_STYLE: &str = "\x1b[38;5;81m";
@@ -4219,7 +4219,7 @@ impl TuiApp {
         let visible_tools: HashSet<usize> = self.tool_fold_hit_rows.values().copied().collect();
         let visible_thinking: HashSet<usize> =
             self.thinking_fold_hit_rows.values().copied().collect();
-        let target = toggle_visible_fold_overrides(
+        let _ = toggle_visible_fold_overrides(
             &visible_blocks,
             &visible_tools,
             &visible_thinking,
@@ -4230,11 +4230,6 @@ impl TuiApp {
         );
         self.transcript_dirty = true;
         self.dirty = true;
-        self.status_message = match target {
-            Some(true) => "Visible folds expanded".into(),
-            Some(false) => "Visible folds collapsed".into(),
-            None => "No visible fold blocks".into(),
-        };
     }
 
     fn cancel_pending_prompt(&mut self, index: usize) {
@@ -4320,29 +4315,14 @@ impl TuiApp {
                 .unwrap_or(self.details_expanded);
             self.fold_overrides.insert(block_id, !current);
             self.transcript_dirty = true;
-            self.status_message = if !current {
-                "Fold block expanded (click to collapse)".into()
-            } else {
-                "Fold block collapsed (click to expand)".into()
-            };
         } else if let Some(key) = self.tool_fold_hit_rows.get(&y).copied() {
             let current = self.tool_overrides.get(&key).copied().unwrap_or(false);
             self.tool_overrides.insert(key, !current);
             self.transcript_dirty = true;
-            self.status_message = if current {
-                "Command/MCP output folded (click to expand)".into()
-            } else {
-                "Command/MCP output expanded (click to collapse)".into()
-            };
         } else if let Some(key) = self.thinking_fold_hit_rows.get(&y).copied() {
             let current = self.thinking_overrides.get(&key).copied().unwrap_or(false);
             self.thinking_overrides.insert(key, !current);
             self.transcript_dirty = true;
-            self.status_message = if current {
-                "Thinking block folded (click to expand)".into()
-            } else {
-                "Thinking block expanded (click to collapse)".into()
-            };
         }
     }
 
@@ -4570,7 +4550,8 @@ impl TuiApp {
                     let hovered = self
                         .hover_sidebar_row
                         .is_some_and(|row| hit_rows.contains(&row));
-                    let spinner = streaming_spinner(self.animation_frame / 2);
+                    let spinner =
+                        streaming_spinner(self.animation_frame / SIDEBAR_SPINNER_TICK_FRAMES);
                     let (text, style) = sidebar_session_text(
                         session, sidebar_w, is_current, unread, spinner, hovered,
                     );
@@ -5228,7 +5209,7 @@ fn divider_hit_at(
     let sep_y = transcript_height_for(rows, editor_rows, input_footer_rows, pending_prompt_rows)
         .saturating_add(pending_prompt_rows)
         .saturating_add(2);
-    if x > main_x && x <= main_x + metrics.main_w && y.abs_diff(sep_y) <= DIVIDER_HIT_HALF_HEIGHT {
+    if x > main_x && x <= main_x + metrics.main_w && y == sep_y {
         return Some(ResizeHandle::Input);
     }
     None
@@ -5829,7 +5810,7 @@ fn input_footer_inner_width(main_w: usize) -> usize {
 }
 
 fn input_footer_right_full(model: &str, thinking: &str, context: &str) -> String {
-    format!("{model} | thinking: {thinking} | {context}")
+    format!("{model} | {thinking} | {context}")
 }
 
 fn fit_input_footer_right_parts(
@@ -5839,24 +5820,18 @@ fn fit_input_footer_right_parts(
     context_compact: &str,
     width: usize,
 ) -> (String, Option<String>, Option<String>) {
-    let thinking_full = format!("thinking: {thinking}");
-    let stages = [
-        (thinking_full.as_str(), context_full),
-        (thinking_full.as_str(), context_compact),
-        (thinking, context_compact),
-    ];
-    for (thinking_field, context_field) in stages {
-        let fixed = display_width(thinking_field) + display_width(context_field) + 6;
+    for context_field in [context_full, context_compact] {
+        let fixed = display_width(thinking) + display_width(context_field) + 6;
         if fixed + 1 > width {
             continue;
         }
         let budget = width - fixed;
         let model_fit = truncate_chars(model, budget);
-        let line = format!("{model_fit} | {thinking_field} | {context_field}");
+        let line = format!("{model_fit} | {thinking} | {context_field}");
         if display_width(&line) <= width {
             return (
                 model_fit,
-                Some(thinking_field.to_string()),
+                Some(thinking.to_string()),
                 Some(context_field.to_string()),
             );
         }
@@ -6005,7 +5980,7 @@ fn render_input_footer_rows(
     if input_footer_required_rows(main_w, content) == 1 {
         let (left_ansi, left_w) =
             fit_input_footer_left(&content.cwd, content.status, frame, inner_w);
-        let thinking_field = format!("thinking: {}", content.thinking);
+        let thinking_field = content.thinking.clone();
         let right_plain =
             input_footer_right_full(&content.model, &content.thinking, &content.context_full);
         let right_w = display_width(&right_plain);
@@ -11614,7 +11589,8 @@ mod tests {
             Some(ResizeHandle::Right)
         );
         assert_eq!(divider_hit_at(50, 10, 180, 40, 2, 0, 0, &prefs), None);
-        // Horizontal input separator is hittable one row above/below across main width.
+        // Horizontal input separator is hittable only on its exact visual row so
+        // adjacent editor lines / pending-prompt rows remain clickable/copyable.
         let sep_y = transcript_height_for(40, 3, 0, 0) + 2;
         assert_eq!(
             divider_hit_at(100, sep_y, 180, 40, 3, 0, 0, &prefs),
@@ -11626,11 +11602,15 @@ mod tests {
             Some(ResizeHandle::Input)
         );
         assert_eq!(
-            divider_hit_at(100, sep_y - 1, 180, 40, 3, 0, 0, &prefs),
-            Some(ResizeHandle::Input)
+            divider_hit_at(100, sep_y_with_pending - 1, 180, 40, 3, 0, 2, &prefs),
+            None
         );
         assert_eq!(
-            divider_hit_at(100, sep_y + 2, 180, 40, 3, 0, 0, &prefs),
+            divider_hit_at(100, sep_y - 1, 180, 40, 3, 0, 0, &prefs),
+            None
+        );
+        assert_eq!(
+            divider_hit_at(100, sep_y + 1, 180, 40, 3, 0, 0, &prefs),
             None
         );
 
@@ -12665,6 +12645,11 @@ mod tests {
             "{styled:?}"
         );
         assert_eq!(display_width(&strip_ansi_sequences(&styled)), 28);
+        assert_eq!(SIDEBAR_SPINNER_TICK_FRAMES, 4);
+        assert_eq!(
+            SIDEBAR_SPINNER_TICK_FRAMES * ACTIVITY_FRAME_MS as usize,
+            160
+        );
 
         // Current rows use reverse video; the spinner must stay amber dots rather
         // than becoming a yellow cell with dark dots.
@@ -13750,7 +13735,7 @@ mod tests {
             "{plain:?}"
         );
         assert!(
-            plain.ends_with("DeepSeek V4.1 Flash | thinking: high | ctx 13% 132.3k/1M "),
+            plain.ends_with("DeepSeek V4.1 Flash | high | ctx 13% 132.3k/1M "),
             "{plain:?}"
         );
         // Symmetric 1-cell padding inside both borders.
@@ -13799,10 +13784,7 @@ mod tests {
             l1.starts_with(" /home/jinchk/workspace/dipi | 💬 Generating response"),
             "{l1:?}"
         );
-        assert_eq!(
-            l2.trim(),
-            "DeepSeek V4.1 Flash | thinking: high | ctx 13% 132.3k/1M"
-        );
+        assert_eq!(l2.trim(), "DeepSeek V4.1 Flash | high | ctx 13% 132.3k/1M");
         // Line 2 is right-aligned; both lines are padded to the input width.
         assert_eq!(display_width(&l1), 64);
         assert_eq!(display_width(&l2), 64);
@@ -13819,37 +13801,36 @@ mod tests {
         );
         assert!(fitted.starts_with("DeepSe"), "{fitted:?}");
         assert!(fitted.contains('…'), "{fitted:?}");
-        assert!(fitted.contains("thinking: high"), "{fitted:?}");
+        assert!(fitted.contains("high"), "{fitted:?}");
+        assert!(!fitted.contains("thinking:"), "{fitted:?}");
         assert!(fitted.contains("ctx 13% 132.3k/1M"), "{fitted:?}");
         assert!(display_width(&fitted) <= 45, "{fitted:?}");
 
-        // Tighter width compacts context, then thinking, then truncates model.
+        // Tighter widths compact context, then fall back to truncating the
+        // compact line if even that cannot fit with a model cell.
         let compact_ctx = fit_input_footer_right(
             "DeepSeek V4.1 Flash",
             "high",
             "ctx 13% 132.3k/1M",
             "ctx 13%",
-            36,
+            27,
         );
         assert!(compact_ctx.contains("ctx 13%"), "{compact_ctx:?}");
         assert!(!compact_ctx.contains("132.3k"), "{compact_ctx:?}");
-        let compact_thinking = fit_input_footer_right(
+        assert!(compact_ctx.contains("high"), "{compact_ctx:?}");
+        assert!(!compact_ctx.contains("thinking:"), "{compact_ctx:?}");
+        assert!(display_width(&compact_ctx) <= 27, "{compact_ctx:?}");
+        let tiny = fit_input_footer_right(
             "DeepSeek V4.1 Flash",
             "high",
             "ctx 13% 132.3k/1M",
             "ctx 13%",
-            26,
+            18,
         );
-        assert!(compact_thinking.contains("high"), "{compact_thinking:?}");
-        assert!(
-            !compact_thinking.contains("thinking:"),
-            "{compact_thinking:?}"
-        );
-        assert!(compact_thinking.contains("ctx 13%"), "{compact_thinking:?}");
-        assert!(
-            display_width(&compact_thinking) <= 26,
-            "{compact_thinking:?}"
-        );
+        assert!(tiny.contains("high"), "{tiny:?}");
+        assert!(tiny.contains("ctx 13%"), "{tiny:?}");
+        assert!(!tiny.contains("thinking:"), "{tiny:?}");
+        assert!(display_width(&tiny) <= 18, "{tiny:?}");
 
         // Very long cwd keeps its tail with a leading ellipsis; status stays.
         let long_cwd = footer_content(

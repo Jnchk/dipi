@@ -886,3 +886,12 @@ Manual/PTY smoke tests performed:
   unit tests for merge ordering, max-5 rendering, wrapping/cancel hit geometry, and
   integration coverage for single-item cancellation; PTY smoke verified steer+queue
   strips, upward shift, and cancel button removal. Docs synced.
+
+- UI polish batch (one commit): reduced horizontal input-separator hit zone to the
+  exact separator row so copy selection on the first editor line and bottom pending
+  prompt cancel button work; slowed sidebar streaming Braille spinner to 160ms per
+  glyph (SIDEBAR_SPINNER_TICK_FRAMES=4 at 40ms); set INPUT_FOOTER_BOTTOM_GAP=0 so the
+  input footer sits directly above key-hints footer; removed fold expand/collapse
+  status notifications for mouse clicks and Ctrl+O while keeping state/events; changed
+  input footer right group to `model | <level> | context` (no `thinking:` prefix).
+  Updated layout/input-footer tests and docs.

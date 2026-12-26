@@ -272,8 +272,8 @@ TUI crate was available in the offline crate cache). It provides:
   it larger while preserving the main content floor. Both vertical `│` dividers and
   the horizontal line above the prompt input box are mouse-draggable (vertical line hit
   zones expand 2 cells into the non-main side only — sidebar side for the left divider,
-  right-panel side for the right divider — horizontal line ±1 row; visual line width
-  stays 1 cell) and
+  right-panel side for the right divider — the horizontal separator is hittable only
+  on its exact 1-cell row; visual line width stays 1 cell) and
   positions persist to `<agent_dir>/tui-layout.json` and restore on the next launch
   (sidebar 8–60 cols, right reserve ≥1, input height 1..rows-4 rows). Hovering a
   draggable line shows the horizontal (`↔`) / vertical (`↕`) resize glyph on that row
@@ -298,7 +298,7 @@ TUI crate was available in the offline crate cache). It provides:
   current/unread emphasis), so the switchable hit range is visible before clicking.
   Rows show `●` for the current session / `○`
   otherwise. While a live session is streaming, the animated Braille spinner
-  (`⠋`/`⠙`/`⠹`/`⠸`, same 80ms rotation, replacing the old `[streaming]` text) is
+  (`⠋`/`⠙`/`⠹`/`⠸`, slowed to 160ms rotation = every 4th 40ms frame, replacing the old `[streaming]` text) is
   rendered in the footer scanner's active warm amber (`38;5;226`; on reverse-video
   current rows the color is encoded through `48;5;172` so the dots stay amber on the
   row background instead of turning into a yellow cell with dark dots), and a
@@ -326,9 +326,10 @@ TUI crate was available in the offline crate cache). It provides:
   background box with padding rows and a `>>> ` prompt prefix, clearly separating
   user turns from assistant replies.
 - New fixed **input footer** belongs to the input box: it sits directly below the
-  editor, followed by one blank gap row above the key-hints footer, and spans the
+  editor and directly above the key-hints footer (no extra blank gap row), spanning the
   bordered main-content width with symmetric 1-cell padding inside both borders.
-  Left side is `cwd | status`; right side is `model | thinking: <level> | context`,
+  Left side is `cwd | status`; right side is `model | <level> | context` (thinking
+  level shown as just the value, e.g. `high`),
   with blank flexible middle when both groups fit on one line. The footer uses a
   subtle dark background band (`48;5;236`) and colored fields: cwd cyan
   (`38;5;81`), active status amber (`38;5;220`), Idle muted slate (`38;5;109`),
@@ -342,9 +343,9 @@ TUI crate was available in the offline crate cache). It provides:
   summary message is shown anywhere.
   On narrow widths the input footer falls back to two lines (left group, then
   right-aligned right group) and compresses in priority order: truncate model, compact
-  context to `ctx <percent>%`, compact thinking to its level, preserve cwd tail with a
-  leading `…`, keep status icon+label over the scanner, and finally truncate the status
-  label while keeping its icon.
+  context to `ctx <percent>%`, preserve cwd tail with a leading `…`, keep status
+  icon+label over the scanner, and finally truncate the status label while keeping its
+  icon.
 - Pending steer/queue prompts: while a turn is streaming, queued steer and queue
   prompts appear as compact full-width orange prompt strips at the bottom of the chat
   window (between the transcript viewport and the input separator), pushing the
@@ -461,7 +462,8 @@ TUI crate was available in the offline crate cache). It provides:
   old title/child header stops pinning. Pinned child headers work for thinking and
   command/MCP folds (e.g. parent summary + expanded `bash` header stacked above the
   visible output).
-- Individual folds toggle by clicking summary rows (SGR mouse); `Ctrl+O` toggles only
+- Individual folds toggle silently by clicking summary rows (SGR mouse; no status
+  notification); `Ctrl+O` toggles only
   the fold blocks currently visible on screen (outer phase folds plus visible child
   thinking/command/MCP folds), leaving off-screen folds unchanged;
   left-button drag selects screen text without crossing the sidebar separator (`│`),
