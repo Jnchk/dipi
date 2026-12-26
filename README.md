@@ -82,7 +82,7 @@ loaded unless `--no-approve` is passed.
 
 | File | Purpose |
 |---|---|
-| `settings.json` | Default model/provider/thinking level, `defaultTools`, compaction/retry settings, `sessionDir`, shell path/prefix, skills/prompts paths, `httpIdleTimeoutMs` |
+| `settings.json` | Default model/provider/thinking level, `defaultTools`, compaction/retry settings, `sessionDir`, `steeringMode`/`followUpMode`, shell path/prefix, skills/prompts paths, `httpIdleTimeoutMs` |
 | `models.json` | Providers (`baseUrl`, `api`, `apiKey`, `headers`, `compat`), chat model definitions, `modelOverrides` |
 | `auth.json` | Provider API keys / OAuth access tokens (simple static keys; browser login flows are out of scope) |
 | `mcp.json` | `mcpServers` stdio/Streamable HTTP server definitions |
@@ -93,6 +93,19 @@ loaded unless `--no-approve` is passed.
 
 `maxTurns` is optional and has no default cap — conversations end naturally unless a
 limit is explicitly configured.
+
+Queue delivery modes are global settings in `<agent_dir>/settings.json`:
+```json
+{
+  "steeringMode": "one-at-a-time",
+  "followUpMode": "one-at-a-time"
+}
+```
+Both accept `"one-at-a-time"` (default: drain one queued prompt per loop iteration)
+or `"all"` (drain all currently queued prompts in order together). They are applied
+when an `AgentSession` starts for every session created by CLI/RPC/TUI/serve; the
+runtime RPC commands `set_steering_mode` / `set_follow_up_mode` can still override
+the current live session without editing settings.
 
 Auto-compaction (`compaction.enabled`, default true) triggers before the next model
 request when the projected context exceeds the safety reserve or reaches

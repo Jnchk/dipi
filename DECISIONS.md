@@ -423,3 +423,11 @@
   6s, pending/confirm/waiting to amber 4s, otherwise lavender 4s. Attachment count
   messages were removed; copied confirmation is English (`Copied selected content`).
   Main loop expiration waits on the earliest notification deadline.
+
+- Queue delivery modes (`steeringMode`, `followUpMode`) are global settings in
+  `<agent_dir>/settings.json` rather than per-session persisted state or CLI flags:
+  each accepts `"one-at-a-time"` (default) or `"all"`, is validated at settings load
+  with an invalid-value diagnostic falling back to the default, and seeds
+  `AgentSession` at construction for every CLI/RPC/TUI/serve session. The existing
+  `set_steering_mode`/`set_follow_up_mode` RPC commands remain live per-session
+  overrides, and `get_state` exposes the effective values.

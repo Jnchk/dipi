@@ -169,6 +169,8 @@ impl AgentSession {
     pub async fn new(config: AgentSessionConfig) -> Arc<Self> {
         let auto_compaction_enabled = config.settings.compaction_enabled();
         let auto_retry_enabled = config.settings.retry_enabled();
+        let steering_mode = config.settings.steering_mode().to_string();
+        let follow_up_mode = config.settings.follow_up_mode().to_string();
         let thinking_level = config.model.clamp_thinking(config.thinking_level);
         let initial_cwd = config.paths.cwd.clone();
         Arc::new(Self {
@@ -194,8 +196,8 @@ impl AgentSession {
             idle_notify: Notify::new(),
             steering: Mutex::new(VecDeque::new()),
             follow_up: Mutex::new(VecDeque::new()),
-            steering_mode: StdMutex::new("one-at-a-time".into()),
-            follow_up_mode: StdMutex::new("one-at-a-time".into()),
+            steering_mode: StdMutex::new(steering_mode),
+            follow_up_mode: StdMutex::new(follow_up_mode),
             auto_compaction_enabled: AtomicBool::new(auto_compaction_enabled),
             auto_retry_enabled: AtomicBool::new(auto_retry_enabled),
             extensions: config.extensions,

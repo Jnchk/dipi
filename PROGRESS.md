@@ -863,3 +863,13 @@ Manual/PTY smoke tests performed:
   attachment summary note. Updated main loop wakeups for earliest notification expiry
   and added unit/PTY smoke tests (stacking, timeout reorder, hover removal, header
   branding, no attachments). Docs synced.
+
+- Global queue delivery mode settings: added `steeringMode` and `followUpMode` to
+  `Settings` (`settings.json`, camelCase) with `"one-at-a-time"` default and `"all"`
+  support, validation diagnostics for invalid values (falling back to default), and
+  `Settings::steering_mode()`/`follow_up_mode()` helpers. `AgentSession::new` now
+  seeds its steering/follow-up modes from global settings for every session;
+  runtime `set_steering_mode`/`set_follow_up_mode` RPCs remain as per-session
+  overrides. Added core settings unit tests (defaults, global load, invalid
+  diagnostic) and an RPC integration test checking `get_state` reflects configured
+  modes. Docs synced.

@@ -421,3 +421,11 @@
 - 模型优先显示配置的 name（如 `DeepSeek V4.1 Flash`），没有独立名字时才显示 `provider/id`。
 - 状态使用真实 emoji 图标 + 英文文字：`💤 Idle`、`⏳ Waiting for model`、`🤔 Thinking`、`💬 Generating response`、`💻 Calling command`、`🔌 Calling MCP request`、`📝 Calling file edit`、`⚙ Calling tool`；取消单独的 executing 状态和大箭头，工具实际执行时仍显示 Calling；活跃状态带 8 格扫描器，Idle 不带扫描器；上滚聊天记录后状态仍固定可见。
 - 同步更新 transcript 视口高度、滚动条/选择/分隔线命中与输入框拖动高度计算；单元测试与 PTY smoke（宽屏 idle、窄屏流式两行 footer、上滚保持状态、header 已移除字段）通过，文档同步更新。 视觉调整（同一提交）：输入框 footer 下方增加 1 行永久留白与快捷键 footer 拉开距离；左右边框内侧各留 1 格对称边距（按 `main_w - 2` 计算排版与压缩）；整行加深色底带 `48;5;236`，并按字段配色：工作目录青色、活跃状态暖黄、Idle 蓝灰、模型淡紫、思考强度浅橙、分隔符暗蓝、context 按占用率 <70% 青绿 / 70–89% 暖黄 / ≥90% 红色（未知为蓝灰）。同步调整视口高度/滚动/输入框拖动计算，单元测试与 PTY smoke 验证留白、对称边距和颜色无误。 Header 进一步精简为仅显示 ` dipi <版本>`（会话名仅由左侧栏体现）；所有临时反馈（布局变更/保存、悬停拖拽提示、复制提示、状态/错误/待处理消息）迁移到右上角浮动 Notification Center 覆盖层，不影响布局与命中区域。通知按最新在上堆叠，超时后下方通知自动上移；每条为右对齐灰色胶囊底（`48;5;236`），宽度按文本长度自适应，左右各有一个彩色小矩形 `▌`/`▐`，间距 1 行空白；级别配色/超时：复制成功绿色 3s、悬停提示青色（仅悬停期间）、信息淡紫 4s、警告暖黄 4s、错误浅红 6s；复制提示改为英文 `Copied selected content`，并移除附件数量提示。单元测试与 PTY smoke 验证了堆叠、超时上移、悬停消失、纯品牌 header 与无附件信息，文档同步。
+
+---
+
+## 功能（全局队列模式配置）
+
+- `settings.json` 新增全局配置 `steeringMode` / `followUpMode`，可选值 `"one-at-a-time"`（默认，每轮 drain 一条）或 `"all"`（一次 drain 当前队列全部条目并按顺序一起注入）；非法值会给出启动诊断并回退默认。
+- `AgentSession` 创建时从全局设置初始化两种队列模式，对 CLI/RPC/TUI/serve 创建的所有会话生效；原有 RPC `set_steering_mode` / `set_follow_up_mode` 继续作为当前会话的运行时覆盖，`get_state` 仍返回生效模式。
+- 单元测试与集成测试覆盖默认值、全局配置加载、非法值回退和 RPC `get_state` 生效结果，文档同步更新。

@@ -2767,6 +2767,28 @@ fn rpc_ask_user_question_popup_flow_and_custom_answer() {
 }
 
 #[test]
+fn settings_queue_modes_apply_globally() {
+    run_async(async {
+        let env = TestEnv::new("queue_modes_settings");
+        let mock = MockLlm::start(vec![]).await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.write_settings(json!({
+            "defaultProvider": "mock",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "steeringMode": "all",
+            "followUpMode": "all"
+        }));
+        let mut rpc = RpcClient::start(&env, &["--no-session"]).await;
+        let (state, _) = rpc.command("s", json!({"type": "get_state"})).await;
+        assert_eq!(state["data"]["steeringMode"], "all");
+        assert_eq!(state["data"]["followUpMode"], "all");
+        let code = rpc.close().await;
+        assert_eq!(code, 0);
+    });
+}
+
+#[test]
 fn rpc_queues_follow_up_and_clear_queue() {
     run_async(async {
         let env = TestEnv::new("rpc_queues");

@@ -129,6 +129,15 @@ changes in this repository unless the user explicitly overrides them.
 - **Add whitespace between distinct elements**: blank lines around fold summary blocks,
   thinking paragraphs, tool calls/outputs, assistant text, progress markers, and phase
   boundaries. Avoid duplicate blank lines and avoid elements sticking together.
+- **Global queue delivery modes**: `steeringMode` and `followUpMode` in
+  `<agent_dir>/settings.json` are global settings for all sessions, each accepting
+  `"one-at-a-time"` (default; drain one queued prompt per loop iteration) or `"all"`
+  (drain all currently queued prompts of that kind together in order). Invalid values
+  fall back to `"one-at-a-time"` with a settings diagnostic. `AgentSession::new`
+  initializes its queue modes from `Settings`; existing runtime RPC setters
+  `set_steering_mode`/`set_follow_up_mode` remain available as per-session overrides
+  and `get_state` reports the active modes. Steering still takes priority over the
+  follow-up queue.
 - **Footer bars**: always keep the fixed key-hints footer at the bottom (plus
   streaming abort hint and the `↓ Bottom (Ctrl+G)` button when scrolled up); it holds
   no activity status. The input footer above it keeps the icon+label activity status

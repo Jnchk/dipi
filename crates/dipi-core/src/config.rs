@@ -204,6 +204,10 @@ pub struct Settings {
     pub hide_thinking_block: Option<bool>,
     #[serde(default)]
     pub max_turns: Option<u32>,
+    #[serde(default)]
+    pub steering_mode: Option<String>,
+    #[serde(default)]
+    pub follow_up_mode: Option<String>,
     #[serde(flatten, default)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -243,6 +247,18 @@ pub fn load_settings(
             Settings::default()
         }
     };
+    for (field, value) in [
+        ("steeringMode", settings.steering_mode.as_deref()),
+        ("followUpMode", settings.follow_up_mode.as_deref()),
+    ] {
+        if let Some(value) = value
+            && !matches!(value, "one-at-a-time" | "all")
+        {
+            diagnostics.push(format!(
+                "Invalid {field} {value:?}: expected \"one-at-a-time\" or \"all\"; using default"
+            ));
+        }
+    }
     (settings, diagnostics)
 }
 
@@ -374,6 +390,24 @@ impl Settings {
     pub fn max_turns(&self) -> Option<u32> {
         self.max_turns
     }
+
+    /// Global steering queue delivery mode: `"one-at-a-time"` (default) or `"all"`.
+    pub fn steering_mode(&self) -> &'static str {
+        queue_mode_value(self.steering_mode.as_deref())
+    }
+
+    /// Global follow-up queue delivery mode: `"one-at-a-time"` (default) or `"all"`.
+    pub fn follow_up_mode(&self) -> &'static str {
+        queue_mode_value(self.follow_up_mode.as_deref())
+    }
+}
+
+fn queue_mode_value(value: Option<&str>) -> &'static str {
+    if value == Some("all") {
+        "all"
+    } else {
+        "one-at-a-time"
+    }
 }
 
 /// Apply Pi `defaultTools` semantics: plain names replace, `+name` adds, `-name` removes.
@@ -436,5 +470,40 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(settings.max_turns(), Some(5));
+    }
+
+    #[test]
+    fn queue_modes_default_and_load_from_global_settings() {
+        let settings = Settings::default();
+        assert_eq!(settings.steering_mode(), "one-at-a-time");
+        assert_eq!(settings.follow_up_mode(), "one-at-a-time");
+
+        let dir = tempfile::tempdir().unwrap();
+        let agent_dir = dir.path().join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::write(
+            agent_dir.join("settings.json"),
+            r#"{"steeringMode":"all","followUpMode":"one-at-a-time"}"#,
+        )
+        .unwrap();
+        let (settings, diagnostics) = load_settings(&agent_dir, dir.path(), false);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(settings.steering_mode(), "all");
+        assert_eq!(settings.follow_up_mode(), "one-at-a-time");
+
+        std::fs::write(
+            agent_dir.join("settings.json"),
+            r#"{"steeringMode":"bogus","followUpMode":"all"}"#,
+        )
+        .unwrap();
+        let (settings, diagnostics) = load_settings(&agent_dir, dir.path(), false);
+        assert_eq!(settings.steering_mode(), "one-at-a-time");
+        assert_eq!(settings.follow_up_mode(), "all");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.contains("steeringMode") && d.contains("bogus")),
+            "{diagnostics:?}"
+        );
     }
 }
