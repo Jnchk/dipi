@@ -376,3 +376,15 @@
 - Sidebar spacing adds one blank row above the `Sessions` heading for visual
   breathing room; `+ New session` and session item/slot hit rows remain shifted
   consistently with the rendered lines.
+
+- The transcript scrollbar occupies a reserved 1-column gutter inside the main
+  content area rather than overlaying the last text column or the right border:
+  reserving the column keeps wrapping stable when content crosses the viewport
+  height and prevents the thumb from hiding characters, while keeping the existing
+  draggable right `│` divider and the reserved right panel separate. Thumb size and
+  position are derived purely from rendered line count, viewport height, and pinned
+  top; pointer drags map track rows back to the top offset with a preserved grab
+  offset, and reaching the bottom restores follow-bottom mode. Scrollbar state stays
+  transient/client-local (no layout/state persistence) because it reflects the live
+  transcript viewport, and main-pane selection excludes the gutter so copy never
+  includes scrollbar glyphs.

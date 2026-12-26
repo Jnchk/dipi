@@ -71,6 +71,9 @@ const DIVIDER_HIT_HALF_WIDTH: usize = 2;
 const DIVIDER_HIT_HALF_HEIGHT: usize = 1;
 const EDITOR_PREFIX_WIDTH: usize = 2;
 const AUTO_EDITOR_MAX_ROWS: usize = 8;
+const SCROLLBAR_WIDTH: usize = 1;
+const SCROLLBAR_TRACK_STYLE: &str = "\x1b[38;5;238m";
+const SCROLLBAR_THUMB_STYLE: &str = "\x1b[38;5;250m";
 const BOLD_CYAN: &str = "\x1b[1;36m";
 // Light orange background with dark text for user prompt blocks.
 const PROMPT_STYLE: &str = "\x1b[1;38;5;235;48;5;215m";
@@ -184,6 +187,19 @@ struct HoverDivider {
     handle: ResizeHandle,
     x: usize,
     y: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ScrollbarGeometry {
+    max_top: usize,
+    thumb_top: usize,
+    thumb_height: usize,
+    track_height: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ScrollbarDrag {
+    grab_offset: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -765,10 +781,7 @@ fn unattached_center_lines(workspace_cwd: &str) -> Vec<(String, &'static str)> {
         (String::new(), ""),
         (new_line, CYAN),
         ("Ctrl+R  Resume latest session".to_string(), CYAN),
-        (
-            "Click a session in the sidebar to open it".to_string(),
-            DIM,
-        ),
+        ("Click a session in the sidebar to open it".to_string(), DIM),
     ]
 }
 
@@ -1453,6 +1466,8 @@ struct TuiApp {
     last_size: (usize, usize),
     layout_prefs: TuiLayoutPrefs,
     resize_drag: Option<ResizeHandle>,
+    scrollbar_drag: Option<ScrollbarDrag>,
+    hover_scrollbar: bool,
     question_modal: Option<QuestionModal>,
     question_hit_rows: HashMap<usize, usize>,
     pending_question_answer: Option<QuestionAction>,
@@ -1540,6 +1555,8 @@ impl TuiApp {
             last_size: (0, 0),
             layout_prefs: load_layout_prefs(),
             resize_drag: None,
+            scrollbar_drag: None,
+            hover_scrollbar: false,
             question_modal: None,
             question_hit_rows: HashMap::new(),
             pending_question_answer: None,
@@ -1612,11 +1629,142 @@ impl TuiApp {
             (sidebar_w > 0 && x <= sidebar_w + 1 && self.session_hit_rows.contains_key(&y))
                 .then_some(y)
         };
-        if new_hover != self.hover_divider || new_sidebar_row != self.hover_sidebar_row {
+        let new_scrollbar_hover = if self.scrollbar_drag.is_some() {
+            true
+        } else if self.question_modal.is_some()
+            || self.delete_confirm_modal.is_some()
+            || self.resize_drag.is_some()
+            || new_hover.is_some()
+            || new_sidebar_row.is_some()
+        {
+            false
+        } else {
+            self.scrollbar_hit_at(x, y, cols, rows).is_some()
+        };
+        if new_hover != self.hover_divider
+            || new_sidebar_row != self.hover_sidebar_row
+            || new_scrollbar_hover != self.hover_scrollbar
+        {
             self.hover_divider = new_hover;
             self.hover_sidebar_row = new_sidebar_row;
+            self.hover_scrollbar = new_scrollbar_hover;
             self.dirty = true;
         }
+    }
+
+    fn scrollbar_hit_at(
+        &self,
+        x: usize,
+        y: usize,
+        cols: usize,
+        rows: usize,
+    ) -> Option<(ScrollbarGeometry, usize)> {
+        if !self.has_session()
+            || self.question_modal.is_some()
+            || self.delete_confirm_modal.is_some()
+        {
+            return None;
+        }
+        let (sidebar_w, main_w) = self.layout_widths(cols);
+        let main_x = if sidebar_w > 0 { sidebar_w + 1 } else { 0 };
+        if x != main_x + main_w {
+            return None;
+        }
+        let editor_rows = self.editor_rows_now(main_w, rows);
+        let transcript_h = transcript_height_for(rows, editor_rows);
+        if transcript_h == 0 || y < 2 || y >= transcript_h + 2 {
+            return None;
+        }
+        let local = y - 2;
+        let (autocomplete_visible, autocomplete_offset) =
+            autocomplete_overlay_geometry(transcript_h, self.autocomplete_items.len());
+        if autocomplete_visible > 0
+            && local >= autocomplete_offset
+            && local < autocomplete_offset + autocomplete_visible
+        {
+            return None;
+        }
+        let len = self.cached_rendered.len();
+        let max_top = len.saturating_sub(transcript_h);
+        let top = if self.follow_bottom {
+            max_top
+        } else {
+            self.scroll_pin_top
+                .unwrap_or(self.last_view_top)
+                .min(max_top)
+        };
+        let geometry = scrollbar_geometry(len, transcript_h, top)?;
+        Some((geometry, local))
+    }
+
+    fn set_scroll_top_from_scrollbar(&mut self, top: usize, cols: usize, rows: usize) {
+        let (_, main_w) = self.layout_widths(cols);
+        let editor_rows = self.editor_rows_now(main_w, rows);
+        let transcript_h = transcript_height_for(rows, editor_rows);
+        let len = self.cached_rendered.len();
+        let max_top = len.saturating_sub(transcript_h);
+        if top >= max_top {
+            self.jump_to_bottom();
+            self.last_view_top = max_top;
+            return;
+        }
+        self.follow_bottom = false;
+        self.scroll_pin_top = Some(top);
+        self.scroll_from_bottom = scroll_offset_for_pinned_top(len, transcript_h, top);
+        self.last_view_top = top;
+        self.dirty = true;
+    }
+
+    fn update_scrollbar_drag(&mut self, y: usize, cols: usize, rows: usize) -> bool {
+        let Some(drag) = self.scrollbar_drag else {
+            return false;
+        };
+        let (_, main_w) = self.layout_widths(cols);
+        let editor_rows = self.editor_rows_now(main_w, rows);
+        let transcript_h = transcript_height_for(rows, editor_rows);
+        if transcript_h == 0 {
+            return false;
+        }
+        let len = self.cached_rendered.len();
+        let max_top = len.saturating_sub(transcript_h);
+        let top = if self.follow_bottom {
+            max_top
+        } else {
+            self.scroll_pin_top
+                .unwrap_or(self.last_view_top)
+                .min(max_top)
+        };
+        let Some(geometry) = scrollbar_geometry(len, transcript_h, top) else {
+            return false;
+        };
+        let local = y.saturating_sub(2).min(transcript_h.saturating_sub(1));
+        let new_top = scrollbar_top_for_pointer(&geometry, local, drag.grab_offset);
+        self.set_scroll_top_from_scrollbar(new_top, cols, rows);
+        true
+    }
+
+    fn start_scrollbar_drag(&mut self, x: usize, y: usize, cols: usize, rows: usize) -> bool {
+        let Some((geometry, local)) = self.scrollbar_hit_at(x, y, cols, rows) else {
+            return false;
+        };
+        let on_thumb = local >= geometry.thumb_top
+            && local < geometry.thumb_top.saturating_add(geometry.thumb_height);
+        let grab_offset = if on_thumb {
+            local - geometry.thumb_top
+        } else {
+            geometry.thumb_height / 2
+        };
+        self.selection = None;
+        self.resize_drag = None;
+        self.hover_divider = None;
+        self.hover_sidebar_row = None;
+        self.scrollbar_drag = Some(ScrollbarDrag { grab_offset });
+        self.hover_scrollbar = true;
+        if !on_thumb {
+            self.update_scrollbar_drag(y, cols, rows);
+        }
+        self.dirty = true;
+        true
     }
 
     fn scroll_transcript(&mut self, delta: isize) {
@@ -2514,6 +2662,7 @@ impl TuiApp {
             } => {
                 self.autocomplete_items.clear();
                 self.hover_divider = None;
+                self.hover_scrollbar = false;
                 self.question_modal = Some(QuestionModal {
                     question_id,
                     question,
@@ -3452,6 +3601,9 @@ impl TuiApp {
                     self.dirty = true;
                     return;
                 }
+                if self.start_scrollbar_drag(raw.col, raw.row, cols, rows) {
+                    return;
+                }
                 let (min_col, max_col) =
                     selection_pane_bounds_with(raw.col, cols, &self.layout_prefs);
                 let anchor = ScreenPos {
@@ -3478,6 +3630,12 @@ impl TuiApp {
                         x: raw.col,
                         y: raw.row,
                     });
+                    return;
+                }
+                if self.scrollbar_drag.is_some() {
+                    self.update_scrollbar_drag(raw.row, cols, rows);
+                    self.hover_scrollbar = true;
+                    self.dirty = true;
                     return;
                 }
                 if let Some(selection) = &mut self.selection
@@ -3514,6 +3672,11 @@ impl TuiApp {
                         };
                     }
                     self.update_hover(raw.col, raw.row);
+                    return;
+                }
+                if self.scrollbar_drag.take().is_some() {
+                    self.update_hover(raw.col, raw.row);
+                    self.dirty = true;
                     return;
                 }
                 let Some(mut selection) = self.selection.take() else {
@@ -3648,6 +3811,7 @@ impl TuiApp {
         self.selection = None;
         self.hover_divider = None;
         self.hover_sidebar_row = None;
+        self.hover_scrollbar = false;
         self.delete_confirm_hit_rows.clear();
         self.delete_confirm_modal = Some(DeleteConfirmModal {
             path,
@@ -3983,14 +4147,15 @@ impl TuiApp {
         let rows = rows.max(1);
         let width = cols;
         let (sidebar_w, main_w) = self.layout_widths(cols);
+        let transcript_w = transcript_content_width(main_w);
         let main_x = if sidebar_w > 0 { sidebar_w + 1 } else { 0 };
         if self.transcript_dirty
-            || self.cached_width != main_w
+            || self.cached_width != transcript_w
             || self.cached_expanded != self.details_expanded
         {
             let built = build_transcript_with_tool_overrides(
                 &self.entries,
-                main_w,
+                transcript_w,
                 self.details_expanded,
                 &self.fold_overrides,
                 &self.tool_overrides,
@@ -4003,7 +4168,7 @@ impl TuiApp {
             self.cached_thinking_fold_lines = built.thinking_fold_lines;
             self.cached_fold_blocks = built.fold_blocks;
             self.cached_child_folds = built.child_folds;
-            self.cached_width = main_w;
+            self.cached_width = transcript_w;
             self.cached_expanded = self.details_expanded;
             self.transcript_dirty = false;
         }
@@ -4012,6 +4177,7 @@ impl TuiApp {
         let editor_rows =
             editor_visible_rows(editor_visuals.len(), self.layout_prefs.input_rows, rows);
         let transcript_h = transcript_height_for(rows, editor_rows);
+        let mut scrollbar_cells: Vec<Option<(char, &'static str)>> = vec![None; transcript_h];
         let pointer_hover = self.hover_divider;
         // The autocomplete menu overlays the bottom of the transcript instead of
         // shrinking it, so opening `/` or `@` never shifts history rows.
@@ -4134,6 +4300,33 @@ impl TuiApp {
             let padded = pad_ansi_to_width(&main_line, main_w);
             frame[row] = format!("{prefix}{padded}{}", border_glyph(row, ResizeHandle::Right));
         };
+        let put_transcript =
+            |frame: &mut Vec<String>,
+             row: usize,
+             main_line: String,
+             scrollbar: Option<(char, &'static str)>| {
+                if row >= rows {
+                    return;
+                }
+                let prefix = if sidebar_w > 0 {
+                    let line = sidebar_lines
+                        .get(row.saturating_sub(1))
+                        .cloned()
+                        .unwrap_or_else(|| " ".repeat(sidebar_w));
+                    format!("{line}{}", border_glyph(row, ResizeHandle::Sidebar))
+                } else {
+                    String::new()
+                };
+                let padded = pad_ansi_to_width(&main_line, transcript_w);
+                let scrollbar = match scrollbar {
+                    Some((glyph, style)) => format!("{style}{glyph}{RESET}"),
+                    None => " ".to_string(),
+                };
+                frame[row] = format!(
+                    "{prefix}{padded}{scrollbar}{}",
+                    border_glyph(row, ResizeHandle::Right)
+                );
+            };
 
         let mut fold_hit_rows: HashMap<usize, usize> = HashMap::new();
         let mut tool_fold_hit_rows: HashMap<usize, usize> = HashMap::new();
@@ -4179,21 +4372,38 @@ impl TuiApp {
                 scroll_from_bottom,
             );
             self.last_view_top = view_end.saturating_sub(transcript_h);
+            let current_top = max_scroll.saturating_sub(scroll_from_bottom);
+            let geometry = scrollbar_geometry(len, transcript_h, current_top);
+            scrollbar_cells = scrollbar_track_cells(
+                geometry,
+                transcript_h,
+                self.scrollbar_drag.is_some() || self.hover_scrollbar,
+            );
+            let scrollbar_cell = |row: usize| -> Option<(char, &'static str)> {
+                row.checked_sub(header_h)
+                    .and_then(|offset| scrollbar_cells.get(offset).copied().flatten())
+            };
             let mut sticky_row = header_h;
             for sticky_header in &sticky_headers {
                 sticky_h += 1 + sticky_header.summary_len;
                 if sticky_row < rows.saturating_sub(1) {
-                    put_main(&mut frame, sticky_row, String::new());
+                    put_transcript(
+                        &mut frame,
+                        sticky_row,
+                        String::new(),
+                        scrollbar_cell(sticky_row),
+                    );
                 }
                 sticky_row += 1;
                 for line in &self.cached_rendered[sticky_header.summary_start
                     ..sticky_header.summary_start + sticky_header.summary_len]
                 {
                     if sticky_row < rows.saturating_sub(1) {
-                        put_main(
+                        put_transcript(
                             &mut frame,
                             sticky_row,
-                            line.to_ansi_with_frame(main_w, self.animation_frame),
+                            line.to_ansi_with_frame(transcript_w, self.animation_frame),
+                            scrollbar_cell(sticky_row),
                         );
                         let y = sticky_row + 1;
                         match sticky_header.kind {
@@ -4220,10 +4430,11 @@ impl TuiApp {
                 {
                     let row = content_row_start + i;
                     if row < header_h + transcript_h && row < rows.saturating_sub(1) {
-                        put_main(
+                        put_transcript(
                             &mut frame,
                             row,
-                            line.to_ansi_with_frame(main_w, self.animation_frame),
+                            line.to_ansi_with_frame(transcript_w, self.animation_frame),
+                            scrollbar_cell(row),
                         );
                         if line.copy_prefix_width > 0 {
                             let content_start = (main_x + 1) + line.copy_prefix_width;
@@ -4249,14 +4460,15 @@ impl TuiApp {
                     }
                 }
             } else if rows > content_row_start {
-                put_main(
+                put_transcript(
                     &mut frame,
                     content_row_start,
                     styled_line(
                         DIM,
                         "    Start typing a message, or /help for commands.",
-                        main_w,
+                        transcript_w,
                     ),
+                    scrollbar_cell(content_row_start),
                 );
             }
         }
@@ -4270,6 +4482,7 @@ impl TuiApp {
         let hover_note = match self.hover_divider.map(|h| h.handle) {
             Some(ResizeHandle::Input) => " | ↕ Drag to resize input",
             Some(ResizeHandle::Sidebar | ResizeHandle::Right) => " | ↔ Drag to resize width",
+            None if self.hover_scrollbar || self.scrollbar_drag.is_some() => " | ↕ Drag to scroll",
             None => "",
         };
         let attachment_count = self.attachment_count();
@@ -4538,6 +4751,79 @@ fn shorten_cwd_with_home(cwd: &str, home: Option<&str>) -> String {
 fn display_cwd(cwd: &str) -> String {
     let home = std::env::var("HOME").ok();
     shorten_cwd_with_home(cwd, home.as_deref())
+}
+
+fn transcript_content_width(main_w: usize) -> usize {
+    main_w.saturating_sub(SCROLLBAR_WIDTH).max(1)
+}
+
+fn scrollbar_geometry(
+    total_lines: usize,
+    viewport_h: usize,
+    top: usize,
+) -> Option<ScrollbarGeometry> {
+    if viewport_h == 0 || total_lines <= viewport_h {
+        return None;
+    }
+    let max_top = total_lines - viewport_h;
+    let top = top.min(max_top);
+    let thumb_height = ((viewport_h * viewport_h) / total_lines)
+        .max(1)
+        .min(viewport_h);
+    let travel = viewport_h.saturating_sub(thumb_height);
+    let thumb_top = if travel == 0 || max_top == 0 {
+        0
+    } else {
+        ((top * travel) + max_top / 2) / max_top
+    }
+    .min(travel);
+    Some(ScrollbarGeometry {
+        max_top,
+        thumb_top,
+        thumb_height,
+        track_height: viewport_h,
+    })
+}
+
+fn scrollbar_top_for_pointer(
+    geometry: &ScrollbarGeometry,
+    track_offset: usize,
+    grab_offset: usize,
+) -> usize {
+    let travel = geometry.track_height.saturating_sub(geometry.thumb_height);
+    if travel == 0 || geometry.max_top == 0 {
+        return 0;
+    }
+    let thumb_top = track_offset.saturating_sub(grab_offset).min(travel);
+    (thumb_top * geometry.max_top + travel / 2) / travel
+}
+
+fn scrollbar_track_cells(
+    geometry: Option<ScrollbarGeometry>,
+    height: usize,
+    active: bool,
+) -> Vec<Option<(char, &'static str)>> {
+    match geometry {
+        None => vec![None; height],
+        Some(geometry) => (0..height)
+            .map(|idx| {
+                if idx >= geometry.thumb_top
+                    && idx < geometry.thumb_top.saturating_add(geometry.thumb_height)
+                {
+                    Some((
+                        '█',
+                        if active {
+                            BOLD_CYAN
+                        } else {
+                            SCROLLBAR_THUMB_STYLE
+                        },
+                    ))
+                } else {
+                    Some(('│', SCROLLBAR_TRACK_STYLE))
+                }
+            })
+            .collect(),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5282,13 +5568,14 @@ fn autocomplete_overlay_geometry(transcript_h: usize, item_count: usize) -> (usi
 fn selection_pane_bounds_with(x: usize, cols: usize, prefs: &TuiLayoutPrefs) -> (usize, usize) {
     let cols = cols.max(20);
     let (sidebar_w, main_w) = layout_widths_with(cols, prefs);
+    let main_text_w = transcript_content_width(main_w);
     if sidebar_w == 0 {
-        (1, main_w.min(cols))
+        (1, main_text_w.min(cols))
     } else if x <= sidebar_w {
         (1, sidebar_w)
     } else {
         let start = sidebar_w + 2;
-        let end = (sidebar_w + 1 + main_w).min(cols).max(start);
+        let end = (sidebar_w + 1 + main_text_w).min(cols).max(start);
         (start, end)
     }
 }
@@ -9867,9 +10154,9 @@ mod tests {
     #[test]
     fn selection_is_confined_to_sidebar_or_main_pane() {
         assert_eq!(selection_pane_bounds(5, 120), (1, 28));
-        assert_eq!(selection_pane_bounds(29, 120), (30, 93));
-        assert_eq!(selection_pane_bounds(35, 120), (30, 93));
-        assert_eq!(selection_pane_bounds(5, 50), (1, 49));
+        assert_eq!(selection_pane_bounds(29, 120), (30, 92));
+        assert_eq!(selection_pane_bounds(35, 120), (30, 92));
+        assert_eq!(selection_pane_bounds(5, 50), (1, 48));
         let sidebar = format!("{:<28}", "  session one");
         let frame = vec![
             format!("{sidebar}│main text here 中文"),
@@ -10149,10 +10436,11 @@ mod tests {
         assert_eq!(loaded.sidebar_width, Some(36));
         assert_eq!(loaded.right_width, Some(64));
         assert_eq!(loaded.input_rows, Some(5));
-        // Selection bounds follow the resized panes and exclude both borders.
+        // Selection bounds follow the resized panes and exclude both borders
+        // plus the rightmost transcript scrollbar gutter column.
         let metrics = layout_metrics(180, &loaded);
         let main_start = metrics.sidebar_w + 2;
-        let main_end = metrics.sidebar_w + 1 + metrics.main_w;
+        let main_end = metrics.sidebar_w + metrics.main_w;
         assert_eq!(
             selection_pane_bounds_with(main_start, 180, &loaded),
             (main_start, main_end)
@@ -10162,6 +10450,47 @@ mod tests {
             (1, metrics.sidebar_w)
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn scrollbar_geometry_and_drag_mapping() {
+        assert_eq!(scrollbar_geometry(10, 20, 0), None);
+        let top = scrollbar_geometry(100, 20, 0).unwrap();
+        assert_eq!(top.max_top, 80);
+        assert_eq!(top.thumb_height, 4);
+        assert_eq!(top.thumb_top, 0);
+        let middle = scrollbar_geometry(100, 20, 40).unwrap();
+        assert_eq!(middle.thumb_top, 8);
+        let bottom = scrollbar_geometry(100, 20, 80).unwrap();
+        assert_eq!(bottom.thumb_top, 16);
+        // Short thumb floor and non-divisible rounding.
+        let small = scrollbar_geometry(21, 20, 1).unwrap();
+        assert_eq!(small.thumb_height, 19);
+        assert_eq!(small.thumb_top, 1);
+        // Pointer mapping round-trips thumb positions and clamps at both ends.
+        let middle = scrollbar_geometry(100, 20, 40).unwrap();
+        assert_eq!(scrollbar_top_for_pointer(&middle, 0, 0), 0);
+        assert_eq!(scrollbar_top_for_pointer(&middle, 16, 0), 80);
+        assert_eq!(scrollbar_top_for_pointer(&middle, 8, 0), 40);
+        assert_eq!(scrollbar_top_for_pointer(&middle, 99, 0), 80);
+        assert_eq!(scrollbar_top_for_pointer(&middle, 8, 2), 30);
+        // Track cells always reserve the gutter; thumb uses block glyph, track
+        // uses a thin vertical line, and active hover/drag recolors the thumb.
+        let cells = scrollbar_track_cells(Some(middle), 20, false);
+        assert_eq!(cells.len(), 20);
+        assert_eq!(cells[7], Some(('│', SCROLLBAR_TRACK_STYLE)));
+        assert_eq!(cells[8], Some(('█', SCROLLBAR_THUMB_STYLE)));
+        assert_eq!(cells[11], Some(('█', SCROLLBAR_THUMB_STYLE)));
+        assert_eq!(cells[12], Some(('│', SCROLLBAR_TRACK_STYLE)));
+        let active = scrollbar_track_cells(Some(middle), 20, true);
+        assert_eq!(active[8], Some(('█', BOLD_CYAN)));
+        assert!(
+            scrollbar_track_cells(None, 5, false)
+                .iter()
+                .all(Option::is_none)
+        );
+        assert_eq!(transcript_content_width(119), 118);
+        assert_eq!(transcript_content_width(1), 1);
     }
 
     #[test]
@@ -11031,9 +11360,15 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(text.contains("No session selected"), "{text}");
-        assert!(text.contains("Ctrl+N  New session (cwd ~/project)"), "{text}");
+        assert!(
+            text.contains("Ctrl+N  New session (cwd ~/project)"),
+            "{text}"
+        );
         assert!(text.contains("Ctrl+R  Resume latest session"), "{text}");
-        assert!(text.contains("Click a session in the sidebar to open it"), "{text}");
+        assert!(
+            text.contains("Click a session in the sidebar to open it"),
+            "{text}"
+        );
     }
 
     #[test]

@@ -1585,9 +1585,18 @@ fn serve_unattached_client_lists_new_and_switches_sessions() {
         assert_eq!(init["success"], true, "{init}");
         let before = uds_rpc(&mut reader, &mut writer, 2, json!({"type": "get_state"})).await;
         assert_eq!(before["success"], false, "{before}");
-        let list0 = uds_rpc(&mut reader, &mut writer, 3, json!({"type": "list_sessions"})).await;
+        let list0 = uds_rpc(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({"type": "list_sessions"}),
+        )
+        .await;
         assert_eq!(list0["success"], true, "{list0}");
-        assert!(list0["data"]["sessions"].as_array().unwrap().is_empty(), "{list0}");
+        assert!(
+            list0["data"]["sessions"].as_array().unwrap().is_empty(),
+            "{list0}"
+        );
         let created = uds_rpc(&mut reader, &mut writer, 4, json!({"type": "new_session"})).await;
         assert_eq!(created["success"], true, "{created}");
         let state1 = &created["data"]["state"];
@@ -1598,7 +1607,13 @@ fn serve_unattached_client_lists_new_and_switches_sessions() {
             std::fs::canonicalize(state1["cwd"].as_str().unwrap()).unwrap(),
             std::fs::canonicalize(&env.cwd).unwrap()
         );
-        let list1 = uds_rpc(&mut reader, &mut writer, 5, json!({"type": "list_sessions"})).await;
+        let list1 = uds_rpc(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({"type": "list_sessions"}),
+        )
+        .await;
         assert_eq!(list1["success"], true, "{list1}");
         let listed = list1["data"]["sessions"]
             .as_array()
@@ -1606,7 +1621,10 @@ fn serve_unattached_client_lists_new_and_switches_sessions() {
             .iter()
             .find(|s| s["id"] == id1)
             .unwrap_or_else(|| panic!("new session missing from preattach list: {list1}"));
-        assert!(listed["created"].as_str().is_some_and(|v| !v.is_empty()), "{list1}");
+        assert!(
+            listed["created"].as_str().is_some_and(|v| !v.is_empty()),
+            "{list1}"
+        );
 
         // A fresh unattached connection from another cwd can see and open the
         // existing session, and new_session uses that launch cwd.
@@ -1621,10 +1639,29 @@ fn serve_unattached_client_lists_new_and_switches_sessions() {
         )
         .await;
         assert_eq!(init2["success"], true, "{init2}");
-        let list2 = uds_rpc(&mut reader2, &mut writer2, 2, json!({"type": "list_sessions"})).await;
+        let list2 = uds_rpc(
+            &mut reader2,
+            &mut writer2,
+            2,
+            json!({"type": "list_sessions"}),
+        )
+        .await;
         assert_eq!(list2["success"], true, "{list2}");
-        assert!(list2["data"]["sessions"].as_array().unwrap().iter().any(|s| s["id"] == id1), "{list2}");
-        let created2 = uds_rpc(&mut reader2, &mut writer2, 3, json!({"type": "new_session"})).await;
+        assert!(
+            list2["data"]["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["id"] == id1),
+            "{list2}"
+        );
+        let created2 = uds_rpc(
+            &mut reader2,
+            &mut writer2,
+            3,
+            json!({"type": "new_session"}),
+        )
+        .await;
         assert_eq!(created2["success"], true, "{created2}");
         assert_ne!(created2["data"]["state"]["sessionId"], id1, "{created2}");
         assert_eq!(

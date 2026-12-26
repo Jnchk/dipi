@@ -814,3 +814,18 @@ Manual/PTY smoke tests performed:
 - Sidebar top padding: added one blank row above the `Sessions` heading and shifted
   the `+ New session` line and session list/hit rows down by one row accordingly;
   updated layout tests and docs.
+
+- Transcript scrollbar: reserved a 1-column gutter at the right edge of the main
+  content area (transcript wraps at `main_w - 1`; editor/input/autocomplete widths
+  unchanged) and render a vertical scrollbar whenever rendered transcript lines exceed
+  the viewport. Dim `│` track plus proportional `█` thumb (minimum 1 row, bottom-aligned
+  while following bottom), recolored bold cyan while hovered or dragged; hidden when
+  content fits. Mouse press/drag on the thumb or track maps pointer rows to the
+  transcript top using the pure `scrollbar_geometry` / `scrollbar_top_for_pointer`
+  helpers, preserves a grab offset, clamps at both ends, resumes follow-bottom at the
+  bottom, and shows the header hint `↕ Drag to scroll` without changing the footer.
+  Main-pane text selection bounds now exclude the scrollbar gutter, and autocomplete
+  overlay rows exclude scrollbar hit testing. Added unit tests for geometry, drag
+  mapping, track cells, selection bounds, and transcript width; PTY smoke verified the
+  rendered track/thumb at 120x40, hover active color, and dragging the thumb from the
+  bottom to the top changes the visible transcript. Docs synced.

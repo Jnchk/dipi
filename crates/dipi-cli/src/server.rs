@@ -553,13 +553,14 @@ impl ConnHandler {
     }
 
     fn launch_base_cwd(&self) -> PathBuf {
-        self.launch_cwd.clone().unwrap_or_else(|| {
-            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-        })
+        self.launch_cwd
+            .clone()
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
     }
 
     fn launch_dirs(&self) -> (PathBuf, Option<PathBuf>, PathBuf) {
-        let cwd = dipi_core::config::normalize_path(&self.launch_base_cwd(), &self.launch_base_cwd());
+        let cwd =
+            dipi_core::config::normalize_path(&self.launch_base_cwd(), &self.launch_base_cwd());
         let options = self.launch_options.clone().unwrap_or_default();
         let agent_dir = if let Some(dir) = &options.agent_dir {
             dipi_core::config::normalize_path(dir, &cwd)
@@ -638,7 +639,11 @@ impl ConnHandler {
                     match serde_json::from_value(options) {
                         Ok(args) => args,
                         Err(e) => {
-                            self.send(response_error(id, "init_client", format!("Invalid options: {e}")));
+                            self.send(response_error(
+                                id,
+                                "init_client",
+                                format!("Invalid options: {e}"),
+                            ));
                             return;
                         }
                     }
@@ -752,7 +757,11 @@ impl ConnHandler {
                     let options_value = match serde_json::to_value(&args) {
                         Ok(v) => v,
                         Err(e) => {
-                            self.send(response_error(id, "new_session", format!("serialize options: {e}")));
+                            self.send(response_error(
+                                id,
+                                "new_session",
+                                format!("serialize options: {e}"),
+                            ));
                             return;
                         }
                     };
@@ -799,7 +808,11 @@ impl ConnHandler {
                     let options_value = match serde_json::to_value(&args) {
                         Ok(v) => v,
                         Err(e) => {
-                            self.send(response_error(id, "switch_session", format!("serialize options: {e}")));
+                            self.send(response_error(
+                                id,
+                                "switch_session",
+                                format!("serialize options: {e}"),
+                            ));
                             return;
                         }
                     };

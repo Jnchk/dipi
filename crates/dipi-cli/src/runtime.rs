@@ -5,9 +5,7 @@ use dipi_core::config::{AppPaths, Settings, load_settings, normalize_path};
 use dipi_core::context::{ResourceLoader, ResourceLoaderOptions, resolve_prompt_arg};
 use dipi_core::extensions::NoopExtensionHost;
 use dipi_core::model_registry::ModelRegistry;
-use dipi_core::session::{
-    SessionManager, find_most_recent_session, resolve_session_path,
-};
+use dipi_core::session::{SessionManager, find_most_recent_session, resolve_session_path};
 use dipi_core::tools_registry::resolve_tool_selection;
 use dipi_mcp::{McpManager, load_mcp_config, resolve_servers};
 use dipi_skills::resolve_path as resolve_skill_path;

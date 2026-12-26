@@ -81,9 +81,11 @@ changes in this repository unless the user explicitly overrides them.
   terminals the reserve shrinks/disappears to keep at least ~64 columns for main content
   when possible. Body rows render a gray right `│` border immediately after the main
   content column, matching the sidebar separator style on the left; columns beyond it
-  remain blank for future content. Transcript wrapping, editor lines, input separator,
-  autocomplete overlay, cursor clamping, and main-pane mouse selection must all use this
-  bordered content width; header/footer remain full-width status bars.
+  remain blank for future content. Transcript rendering reserves the rightmost 1 column
+  of the main content area as a scrollbar gutter inside that border (transcript wrapping
+  uses the remaining width), while editor lines, input separator, autocomplete overlay,
+  and cursor clamping use the bordered content width; header/footer remain full-width
+  status bars.
 - **Mouse-draggable layout**: SGR mouse tracking includes motion (`1003`) for hover.
   Both vertical `│` dividers and the horizontal line above the input are draggable.
   Vertical divider hit zones expand two columns into the **non-main side only** (left
@@ -93,6 +95,19 @@ changes in this repository unless the user explicitly overrides them.
   draggable line replaces the glyph at the pointer with `↔`/`↕` (and shows a header
   hint). Sidebar 8–60 cols, right reserve default 32 and user-widenable, input height
   1..rows-4 rows; all persist to `<agent_dir>/tui-layout.json`.
+- **Transcript scrollbar**: render a 1-column vertical scrollbar in the rightmost main
+  content column (inside the right `│` border), visible only when the rendered
+  transcript exceeds the transcript viewport height. Use a dim gray `│` track
+  (`38;5;238`) with a proportional bright `█` thumb (`38;5;250`, minimum 1 row,
+  bottom-aligned when following bottom), turning `BOLD_CYAN` on hover or drag. Mouse
+  press on the thumb starts a drag preserving the grab offset; press on the track jumps
+  the thumb center to the pointer and continues dragging. Dragging maps the pointer row
+  (clamped to the track) back to the transcript top; dragging to the bottom resumes
+  follow-bottom mode. Hover/drag shows the header hint `↕ Drag to scroll`; the footer
+  stays unchanged. Scrollbar presses take precedence over text selection/click, the
+  scrollbar gutter is excluded from main-pane text selection bounds, and autocomplete
+  overlay rows hide the scrollbar column and are excluded from scrollbar hit testing.
+  Scroll state is transient (not persisted).
 - **Per-session prompt input drafts**: sessions must not share the editor or pending
   attachment state. Before switching sessions (sidebar click, `/resume`, Ctrl+N,
   `/new`), save the current session's editor draft (text + cursor) and pending
@@ -150,9 +165,10 @@ changes in this repository unless the user explicitly overrides them.
 - **Mouse text selection and copy**: support left-button drag selection over rendered
   screen rows (SGR button-event tracking `1000` + `1002` + `1006`), confined to either
   the sidebar pane (left of the sidebar separator) or the main content pane (between
-  the left sidebar separator and the right content border, excluding both `│` borders
-  and the reserved right region) based on the press position, so selection never
-  crosses `│` or copies from the other pane. Highlight selected text with
+  the left sidebar separator and the right content border, excluding both `│` borders,
+  the scrollbar gutter column, and the reserved right region) based on the press
+  position, so selection never crosses `│`, grabs the scrollbar, or copies from the
+  other pane. Highlight selected text with
   display-width-aware colors, copy normalized selected text via OSC 52 on mouse
   release, and show a temporary top-right popup `已复制所选内容` for 3 seconds. Plain
   click without drag keeps existing fold/sidebar click behavior.

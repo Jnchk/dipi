@@ -546,8 +546,8 @@ pub fn session_list_values(
     dipi_core::session::list_sessions_in_dir(dir)
         .into_iter()
         .map(|info| {
-            let is_current = info.id == current_id
-                || current_file.is_some_and(|f| f == info.path.as_path());
+            let is_current =
+                info.id == current_id || current_file.is_some_and(|f| f == info.path.as_path());
             json!({
                 "path": info.path.to_string_lossy(),
                 "id": info.id,

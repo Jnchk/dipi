@@ -2044,7 +2044,10 @@ mod tests {
         std::fs::create_dir_all(&cwd2).unwrap();
         let mut first = SessionManager::create(&cwd1, &agent_dir, None, true, None, None).unwrap();
         let path1 = PathBuf::from(first.path_string().unwrap());
-        assert!(path1.exists(), "empty session header should be persisted at create");
+        assert!(
+            path1.exists(),
+            "empty session header should be persisted at create"
+        );
         assert_eq!(parse_session_info(&path1).unwrap().message_count, 0);
         let sessions = list_sessions_in_dir(&agent_dir.join("sessions"));
         assert_eq!(sessions.len(), 1);
@@ -2058,7 +2061,10 @@ mod tests {
         );
         first.new_session(Some("second-session"), None).unwrap();
         let path2 = PathBuf::from(first.path_string().unwrap());
-        assert!(path2.exists(), "empty /new session should be persisted immediately");
+        assert!(
+            path2.exists(),
+            "empty /new session should be persisted immediately"
+        );
         assert_ne!(path1, path2);
         std::thread::sleep(std::time::Duration::from_millis(5));
         let mut other = SessionManager::create(&cwd2, &agent_dir, None, true, None, None).unwrap();

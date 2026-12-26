@@ -264,7 +264,12 @@ TUI crate was available in the offline crate cache). It provides:
   positions persist to `<agent_dir>/tui-layout.json` and restore on the next launch
   (sidebar 8–60 cols, right reserve ≥1, input height 1..rows-4 rows). Hovering a
   draggable line shows the horizontal (`↔`) / vertical (`↕`) resize glyph on that row
-  and a header hint.
+  and a header hint. The transcript reserves the rightmost main-content column as a
+  1-cell scrollbar gutter inside the right `│` border; when the rendered chat exceeds
+  the viewport, a dim `│` track and bright `█` proportional thumb appear (turning bold
+  cyan on hover/drag), and the thumb can be dragged or the track clicked/dragged with
+  the mouse to scroll. The scrollbar is hidden when content fits; main-pane text
+  selection excludes the gutter.
 - Unattached startup state: opening the TUI without selecting a session keeps the
   normal layout/sidebar/header/editor/footer unchanged, but the center of the
   transcript area shows a title plus `Ctrl+N` (new session), `Ctrl+R` (resume latest)
@@ -410,8 +415,9 @@ TUI crate was available in the offline crate cache). It provides:
   copies it with OSC 52 on release, and shows a 3-second top-right `已复制所选内容`
   popup; `Up`/`Down` move between multiline editor rows first and only trigger input
   history at the top/bottom row (first `Up` shows the newest submitted prompt; `Down`
-  past newest restores the saved draft, including an empty draft); `PgUp`/`PgDn` and
-  mouse wheel scroll the transcript; bracketed paste multiline editor
+  past newest restores the saved draft, including an empty draft); `PgUp`/`PgDn`,
+  mouse wheel, and the draggable transcript scrollbar scroll the transcript; bracketed
+  paste multiline editor
 - `/` and `@` autocomplete appears as an overlay list above the input (up to 12 rows,
   up to 50 candidates) covering the bottom transcript rows without shrinking the
   transcript or pushing history upward
