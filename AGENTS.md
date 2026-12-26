@@ -223,6 +223,10 @@ changes in this repository unless the user explicitly overrides them.
   `std::io::stdin()` with `poll`/`libc::read`), so escape sequences and mouse reports never
   leak as literal characters. Support `PI_TUI_ESC_TIMEOUT`, SGR mouse wheel scrolling,
   PgUp/PgDn scrolling, bracketed paste, and left-click on fold summary rows.
+  `Esc` aborts generation only while streaming; when idle `Esc` is a no-op and must not
+  clear/cancel the editor input (still closes autocomplete and cancels modal dialogs).
+  Idle `Ctrl+C` clears a non-empty draft; empty `Ctrl+C` quits. The idle footer omits
+  `Esc abort`; the streaming footer keeps it.
   Up/Down: multiline cursor movement happens first; history is entered only when the
   cursor is on the first line (Up) or last line (Down). First Up shows newest history,
   repeated Up walks older and wraps at the oldest; Down walks newer and past newest
@@ -256,11 +260,23 @@ changes in this repository unless the user explicitly overrides them.
   the left sidebar separator and the right content border, excluding both `│` borders,
   the scrollbar gutter column, and the reserved right region) based on the press
   position, so selection never crosses `│`, grabs the scrollbar, or copies from the
-  other pane. Highlight selected text with
-  display-width-aware colors, copy normalized selected text via OSC 52 on mouse
+  other pane. Selections starting on input-editor rows include the full bordered
+  main-content width (editor rows have no scrollbar gutter). Highlight selected text
+  with display-width-aware colors, copy normalized selected text via OSC 52 on mouse
   release, and show an English `Copied selected content` notification in the floating
   Notification Center for 3 seconds. Plain click without drag keeps existing
-  fold/sidebar click behavior.
+  fold/sidebar click behavior. Input-editor copy uses the same clean metadata as
+  thinking blocks: strip the `> `/two-space line prefix, exclude frame padding,
+  preserve real trailing spaces, and join soft-wrapped visual continuation rows
+  without inserting newlines while preserving logical newlines. After a finished
+  selection inside the input editor, `Backspace` and `Delete` delete the entire
+  selected editor range in one action (selections outside the editor clear normally
+  and perform the usual editor edit). A plain click without drag inside an input
+  editor row places the text cursor at the clicked character boundary: clicks on the
+  prefix map to the visual slice start, clicks past visible text map to the slice end,
+  wrapped continuation rows map to their logical line offset, CJK left/right cells
+  map before/after the character, and clicks outside the bordered main content are
+  ignored.
 - **Session sidebar list**: the left sidebar lists sessions with one blank row between
   items, one blank row above the `Sessions` heading, and one blank row above and below
   `+ New session` (same spacing as between sessions). Each session occupies a two-row slot whose **entire slot is clickable**

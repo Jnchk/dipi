@@ -452,3 +452,20 @@
   expand/collapse clicks and Ctrl+O no longer emit status/notification messages while
   retaining fold override/event behavior; thinking strength in the input footer shows
   only the value (`high`) without the `thinking:` prefix.
+
+- Input/selection interaction cleanup: removed the idle `Esc` clear-input shortcut so
+  accidental repeated `Esc` cannot lead to an abort (streaming `Esc`/`Ctrl+C` still
+  aborts, modal/autocomplete `Esc` still closes; idle footer omits `Esc abort`).
+  Mouse drag selection inside the input editor now maps across wrapped visual rows to
+  contiguous editor character ranges, strips editor prefixes/padding and joins
+  soft-wrapped rows on copy exactly like thinking blocks (preserving real trailing
+  spaces and logical newlines), uses the full bordered width for editor rows (no
+  transcript scrollbar gutter exclusion), and lets `Backspace`/`Delete` remove the
+  complete selected input range in one operation.
+
+- Input editor mouse cursor placement: plain clicks on rendered editor rows move the
+  editor cursor to the clicked character boundary using the same visual-row geometry
+  as selection copy/delete. Prefix clicks map to the visual slice start, padding maps
+  to the slice end, wrapped continuation rows map into their logical line offset, and
+  double-width CJK characters treat the left cell as before and the right cell as
+  after; clicks outside the bordered main content are ignored.

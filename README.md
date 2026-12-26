@@ -468,7 +468,13 @@ TUI crate was available in the offline crate cache). It provides:
   thinking/command/MCP folds), leaving off-screen folds unchanged;
   left-button drag selects screen text without crossing the sidebar separator (`│`),
   copies it with OSC 52 on release, and shows a 3-second `Copied selected content`
-  notification in the floating Notification Center; `Up`/`Down` move between multiline
+  notification in the floating Notification Center; dragging inside the input editor
+  selects text with clean copy behavior (no `> `/indent prefix, padding, or extra
+  newlines/spaces from soft wrapping; logical input lines keep their newlines), and
+  pressing `Backspace`/`Delete` deletes the whole selected editor range at once, and
+  plain-clicking text in the editor places the cursor at that character position
+  (wrapped continuation rows and CJK cell boundaries included); `Up`/`Down` move
+  between multiline
   editor rows first and only trigger input
   history at the top/bottom row (first `Up` shows the newest submitted prompt; `Down`
   past newest restores the saved draft, including an empty draft); `PgUp`/`PgDn`,
@@ -500,7 +506,9 @@ TUI crate was available in the offline crate cache). It provides:
   switches to the most recently active other session (or starts a fresh empty session
   if none remain); `/delete <n|id|path>` keeps deleting an explicit saved session
   directly.
-- `Esc`/`Ctrl+C` cancel generation; `Ctrl+Q` or empty `Ctrl+C` quits
+- `Esc`/`Ctrl+C` cancel generation while streaming; when idle `Esc` does nothing
+  (it no longer clears the draft, avoiding accidental follow-up aborts), `Ctrl+C`
+  clears a non-empty draft, and `Ctrl+Q` or empty `Ctrl+C` quits
 
 ## Shared serve
 

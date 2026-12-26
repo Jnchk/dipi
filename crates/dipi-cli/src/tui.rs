@@ -756,6 +756,40 @@ impl Editor {
             self.lines[self.row].extend(next);
         }
     }
+    /// Delete an exclusive editor range `[start, end)` while clamping invalid
+    /// positions, then place the cursor at the range start.
+    fn delete_range(
+        &mut self,
+        start_line: usize,
+        start_col: usize,
+        end_line: usize,
+        end_col: usize,
+    ) {
+        if self.lines.is_empty() || start_line >= self.lines.len() {
+            return;
+        }
+        let start_line = start_line.min(self.lines.len() - 1);
+        let start_col = start_col.min(self.lines[start_line].len());
+        let end_line = end_line.min(self.lines.len() - 1);
+        if end_line < start_line {
+            return;
+        }
+        let end_col = end_col.min(self.lines[end_line].len());
+        if end_line == start_line {
+            if start_col < end_col {
+                self.lines[start_line].drain(start_col..end_col);
+            }
+            self.row = start_line;
+            self.col = start_col;
+            return;
+        }
+        let tail: Vec<char> = self.lines[end_line][end_col..].to_vec();
+        self.lines[start_line].truncate(start_col);
+        self.lines[start_line].extend(tail);
+        self.lines.drain(start_line + 1..=end_line);
+        self.row = start_line;
+        self.col = start_col;
+    }
     fn move_left(&mut self) {
         if self.col > 0 {
             self.col -= 1;
@@ -1581,6 +1615,7 @@ struct TuiApp {
     last_copy_prefix_ends: Vec<usize>,
     last_copy_content_ends: Vec<usize>,
     last_copy_join_previous: Vec<bool>,
+    editor_row_geometries: Vec<EditorRowGeometry>,
 }
 
 impl TuiApp {
@@ -1673,6 +1708,7 @@ impl TuiApp {
             last_copy_prefix_ends: Vec::new(),
             last_copy_content_ends: Vec::new(),
             last_copy_join_previous: Vec::new(),
+            editor_row_geometries: Vec::new(),
         }
     }
 
@@ -3634,6 +3670,68 @@ impl TuiApp {
         }
     }
 
+    fn delete_selected_editor_text(&mut self) -> bool {
+        let Some(selection) = self
+            .selection
+            .as_ref()
+            .filter(|selection| selection.finished)
+        else {
+            return false;
+        };
+        let Some((start, end)) =
+            editor_selection_char_range(selection, &self.editor_row_geometries, &self.editor.lines)
+        else {
+            return false;
+        };
+        self.editor.delete_range(start.0, start.1, end.0, end.1);
+        self.selection = None;
+        true
+    }
+
+    fn selection_bounds_for_point(&self, x: usize, y: usize, cols: usize) -> (usize, usize) {
+        let (min_col, mut max_col) = selection_pane_bounds_with(x, cols, &self.layout_prefs);
+        let (sidebar_w, main_w) = self.layout_widths(cols);
+        // The main transcript selection reserves the scrollbar gutter column,
+        // but editor rows have no scrollbar and use the full bordered width.
+        if x > sidebar_w
+            && self
+                .editor_row_geometries
+                .iter()
+                .any(|geometry| geometry.screen_row == y)
+        {
+            let editor_end = if sidebar_w > 0 {
+                sidebar_w.saturating_add(1).saturating_add(main_w)
+            } else {
+                main_w
+            };
+            max_col = max_col.max(editor_end.min(cols));
+        }
+        (min_col.max(1), max_col)
+    }
+
+    fn place_editor_cursor_from_click(&mut self, x: usize, y: usize) -> bool {
+        if !self.has_session() {
+            return false;
+        }
+        let cols = terminal_size().0.max(20);
+        let (sidebar_w, main_w) = self.layout_widths(cols);
+        let main_x = if sidebar_w > 0 { sidebar_w + 1 } else { 0 };
+        let Some((row, col)) = editor_cursor_at_screen_pos(
+            x,
+            y,
+            &self.editor_row_geometries,
+            &self.editor.lines,
+            main_x + 1,
+            main_x + main_w,
+        ) else {
+            return false;
+        };
+        self.editor.row = row.min(self.editor.lines.len().saturating_sub(1));
+        self.editor.col = col.min(self.editor.lines[self.editor.row].len());
+        self.dirty = true;
+        true
+    }
+
     fn handle_key(&mut self, key: Key) {
         if let Key::MouseMove { x, y } = key {
             let raw = clamp_screen_pos(x, y);
@@ -3685,8 +3783,12 @@ impl TuiApp {
             key,
             Key::MouseDown { .. } | Key::MouseDrag { .. } | Key::MouseUp { .. }
         ) {
-            self.selection = None;
             self.resize_drag = None;
+            if matches!(key, Key::Backspace | Key::Delete) && self.delete_selected_editor_text() {
+                self.update_autocomplete();
+                return;
+            }
+            self.selection = None;
         }
         if !self.autocomplete_items.is_empty() {
             match &key {
@@ -3747,8 +3849,6 @@ impl TuiApp {
                         let _ = backend.request("abort", Value::Null).await;
                     });
                     self.status_message = "Cancelling generation …".into();
-                } else {
-                    self.editor.clear();
                 }
             }
             Key::CtrlN => {
@@ -3793,8 +3893,7 @@ impl TuiApp {
                 if self.start_scrollbar_drag(raw.col, raw.row, cols, rows) {
                     return;
                 }
-                let (min_col, max_col) =
-                    selection_pane_bounds_with(raw.col, cols, &self.layout_prefs);
+                let (min_col, max_col) = self.selection_bounds_for_point(raw.col, raw.row, cols);
                 let anchor = ScreenPos {
                     row: raw.row,
                     col: raw.col.clamp(min_col, max_col),
@@ -4293,6 +4392,9 @@ impl TuiApp {
                 self.autocomplete_selected = idx;
                 self.accept_autocomplete();
             }
+            return;
+        }
+        if self.place_editor_cursor_from_click(x, y) {
             return;
         }
         let cols = terminal_size().0.max(20);
@@ -4860,6 +4962,7 @@ impl TuiApp {
         };
         let mut cursor_row = editor_start;
         let mut cursor_col = main_x + 3;
+        self.editor_row_geometries.clear();
         if editor_start < rows.saturating_sub(1) {
             for (offset, visual_idx) in
                 (start_visual..editor_visuals.len().min(start_visual + editor_rows)).enumerate()
@@ -4878,6 +4981,27 @@ impl TuiApp {
                 let text = format!("{prefix}{visible}");
                 let style = if self.has_session() { CYAN } else { DIM };
                 put_main(&mut frame, row, styled_line(style, &text, main_w));
+                // Editor selection copy uses the same clean content metadata as
+                // thinking blocks: strip the `> `/two-space prefix, exclude
+                // frame padding, preserve real trailing spaces, and join
+                // soft-wrapped continuation rows without inserting newlines.
+                let content_start = main_x + 3;
+                let content_width = display_width(&visible);
+                if content_width > 0 {
+                    copy_prefix_ends[row] = content_start;
+                    copy_content_ends[row] = content_start + content_width - 1;
+                }
+                if !visual.is_first {
+                    copy_join_previous[row] = true;
+                }
+                self.editor_row_geometries.push(EditorRowGeometry {
+                    screen_row: row + 1,
+                    line_idx: visual.line_idx,
+                    start: visual.start,
+                    end: visual.end,
+                    content_start_col: content_start,
+                    content_width,
+                });
                 if visual_idx == cursor_visual_idx {
                     cursor_row = row;
                     cursor_col = (main_x + 3 + cursor_cells).min(main_x + main_w).min(cols);
@@ -5493,6 +5617,122 @@ struct EditorVisualLine {
     is_first: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EditorRowGeometry {
+    screen_row: usize, // 1-based terminal row
+    line_idx: usize,
+    start: usize,             // inclusive char offset in the logical line
+    end: usize,               // exclusive char offset in the logical line
+    content_start_col: usize, // 1-based screen column of the first content cell
+    content_width: usize,     // display width of the visible slice
+}
+
+/// Map a finished screen selection onto an editor range. Wrapped visual rows
+/// share one logical line, so a selection spanning them maps to a contiguous
+/// character range; selection across logical lines keeps the newline between
+/// them. Returns exclusive `(line, col)` boundaries.
+fn editor_selection_char_range(
+    selection: &TextSelection,
+    rows: &[EditorRowGeometry],
+    lines: &[Vec<char>],
+) -> Option<((usize, usize), (usize, usize))> {
+    let (start, end) = selection.normalized();
+    let mut first: Option<(usize, usize)> = None;
+    let mut last_end: Option<(usize, usize)> = None;
+    for geometry in rows {
+        if geometry.screen_row < start.row || geometry.screen_row > end.row {
+            continue;
+        }
+        let sel_start = if geometry.screen_row == start.row {
+            start.col
+        } else {
+            selection.min_col
+        };
+        let sel_end = if geometry.screen_row == end.row {
+            end.col
+        } else {
+            selection.max_col
+        };
+        if sel_end < sel_start {
+            continue;
+        }
+        let Some(line) = lines.get(geometry.line_idx) else {
+            continue;
+        };
+        let slice_start = geometry.start.min(line.len());
+        let slice_end = geometry.end.min(line.len());
+        if slice_start >= slice_end {
+            continue;
+        }
+        let slice = &line[slice_start..slice_end];
+        let mut cell_start = geometry.content_start_col;
+        let mut local_first: Option<usize> = None;
+        let mut local_end: Option<usize> = None;
+        for (offset, ch) in slice.iter().enumerate() {
+            let width = char_display_width(*ch).max(1);
+            let cell_end = cell_start + width - 1;
+            if cell_end >= sel_start && cell_start <= sel_end {
+                if local_first.is_none() {
+                    local_first = Some(offset);
+                }
+                local_end = Some(offset + 1);
+            }
+            cell_start += width;
+        }
+        if let (Some(lo), Some(hi)) = (local_first, local_end) {
+            if first.is_none() {
+                first = Some((geometry.line_idx, slice_start + lo));
+            }
+            last_end = Some((geometry.line_idx, slice_start + hi));
+        }
+    }
+    let (start_pos, end_pos) = (first?, last_end?);
+    if start_pos < end_pos {
+        Some((start_pos, end_pos))
+    } else {
+        None
+    }
+}
+
+/// Map a terminal click inside the input editor to an editor cursor `(row, col)`.
+/// Returns `None` when the click is outside the bordered main-content columns or
+/// not on a rendered editor row. Clicking on the left prefix maps to the start of
+/// the visual slice; clicking beyond the visible text maps to its end. Double-width
+/// characters treat the left cell as before and the right cell as after.
+fn editor_cursor_at_screen_pos(
+    x: usize,
+    y: usize,
+    rows: &[EditorRowGeometry],
+    lines: &[Vec<char>],
+    main_start_col: usize,
+    main_end_col: usize,
+) -> Option<(usize, usize)> {
+    if x < main_start_col || x > main_end_col {
+        return None;
+    }
+    let geometry = rows.iter().find(|geometry| geometry.screen_row == y)?;
+    let line = lines.get(geometry.line_idx)?;
+    let slice_start = geometry.start.min(line.len());
+    let slice_end = geometry.end.min(line.len());
+    let slice = &line[slice_start..slice_end];
+    if slice.is_empty() {
+        return Some((geometry.line_idx, slice_start));
+    }
+    let mut cell = geometry.content_start_col;
+    for (idx, ch) in slice.iter().enumerate() {
+        let width = char_display_width(*ch).max(1);
+        if x < cell {
+            return Some((geometry.line_idx, slice_start + idx));
+        }
+        if x < cell + width {
+            let boundary = if x == cell { idx } else { idx + 1 };
+            return Some((geometry.line_idx, slice_start + boundary));
+        }
+        cell += width;
+    }
+    Some((geometry.line_idx, slice_end))
+}
+
 fn wrap_editor_lines(lines: &[Vec<char>], content_width: usize) -> Vec<EditorVisualLine> {
     let width = content_width.max(1);
     let mut out = Vec::new();
@@ -5715,7 +5955,7 @@ fn footer_text(streaming: bool) -> String {
     let hints = if streaming {
         FOOTER_HINTS.replacen("Enter send", "Enter steer · Alt+Enter queue", 1)
     } else {
-        FOOTER_HINTS.to_string()
+        FOOTER_HINTS.replacen("Esc abort · ", "", 1)
     };
     let suffix = if streaming {
         "Ctrl+C abort"
@@ -9944,8 +10184,10 @@ mod tests {
         assert!(idle.contains("Enter send"));
         assert!(idle.contains("Ctrl+O details"));
         assert!(idle.contains("Ctrl+Q quit"));
+        assert!(!idle.contains("Esc abort"));
         assert!(streaming.contains("Enter steer"));
         assert!(streaming.contains("Alt+Enter queue"));
+        assert!(streaming.contains("Esc abort"));
         assert!(streaming.contains("Ctrl+C abort"));
         assert!(!streaming.contains("follow-up"));
         assert!(!idle.contains("follow-up"));
@@ -12304,6 +12546,240 @@ mod tests {
                 &join_previous
             ),
             "gamma"
+        );
+    }
+
+    #[test]
+    fn input_editor_copy_matches_thinking_clean_wrap_and_padding_behavior() {
+        // main_x = 0 => editor content starts at screen column 3 after `> `/`  `.
+        let frame = vec![
+            "> abcd       ".to_string(),
+            "   ef        ".to_string(),
+            "> gh         ".to_string(),
+        ];
+        let selection = TextSelection {
+            anchor: ScreenPos { row: 1, col: 1 },
+            focus: ScreenPos { row: 3, col: 20 },
+            finished: false,
+            min_col: 1,
+            max_col: 20,
+        };
+        // `abcd` + soft-wrapped ` ef` (real leading space preserved, no newline),
+        // then logical newline + `gh ` (real trailing space preserved, padding
+        // after the real content excluded).
+        let prefixes = vec![3, 3, 3];
+        let content_ends = vec![6, 5, 5];
+        let join_previous = vec![false, true, false];
+        let text = extract_selected_text_with_metadata(
+            &frame,
+            &selection,
+            &prefixes,
+            &content_ends,
+            &join_previous,
+        );
+        assert_eq!(text, "abcd ef\ngh ");
+    }
+
+    #[test]
+    fn editor_selection_maps_wrapped_rows_and_deletes_whole_selection() {
+        let mut editor = Editor::new();
+        editor.set_text("abcdef\nxy");
+        let visuals = wrap_editor_lines(&editor.lines, 3);
+        assert_eq!(visuals.len(), 3);
+        let content_start = 31usize;
+        let rows: Vec<EditorRowGeometry> = visuals
+            .iter()
+            .enumerate()
+            .map(|(offset, visual)| {
+                let visible = editor_visual_text(&editor.lines[visual.line_idx], visual);
+                EditorRowGeometry {
+                    screen_row: 10 + offset,
+                    line_idx: visual.line_idx,
+                    start: visual.start,
+                    end: visual.end,
+                    content_start_col: content_start,
+                    content_width: display_width(&visible),
+                }
+            })
+            .collect();
+        // Select `b` through `e` across the soft wrap.
+        let wrapped_sel = TextSelection {
+            anchor: ScreenPos {
+                row: 10,
+                col: content_start + 1,
+            },
+            focus: ScreenPos {
+                row: 11,
+                col: content_start + 2,
+            },
+            finished: true,
+            min_col: 1,
+            max_col: 80,
+        };
+        let (start, end) = editor_selection_char_range(&wrapped_sel, &rows, &editor.lines)
+            .expect("wrapped editor selection");
+        assert_eq!(start, (0, 1));
+        assert_eq!(end, (0, 6));
+        editor.delete_range(start.0, start.1, end.0, end.1);
+        assert_eq!(editor.text(), "a\nxy");
+
+        // Select from `b` on line 0 through `y` on line 1; deleting removes the
+        // logical newline as well, and places the cursor after `a`.
+        let mut editor = Editor::new();
+        editor.set_text("abcdef\nxy");
+        let visuals = wrap_editor_lines(&editor.lines, 3);
+        let rows: Vec<EditorRowGeometry> = visuals
+            .iter()
+            .enumerate()
+            .map(|(offset, visual)| {
+                let visible = editor_visual_text(&editor.lines[visual.line_idx], visual);
+                EditorRowGeometry {
+                    screen_row: 10 + offset,
+                    line_idx: visual.line_idx,
+                    start: visual.start,
+                    end: visual.end,
+                    content_start_col: content_start,
+                    content_width: display_width(&visible),
+                }
+            })
+            .collect();
+        let multiline_sel = TextSelection {
+            anchor: ScreenPos {
+                row: 10,
+                col: content_start + 1,
+            },
+            focus: ScreenPos {
+                row: 12,
+                col: content_start + 1,
+            },
+            finished: true,
+            min_col: 1,
+            max_col: 80,
+        };
+        let (start, end) = editor_selection_char_range(&multiline_sel, &rows, &editor.lines)
+            .expect("multiline editor selection");
+        assert_eq!(start, (0, 1));
+        assert_eq!(end, (1, 2));
+        editor.delete_range(start.0, start.1, end.0, end.1);
+        assert_eq!(editor.text(), "a");
+        assert_eq!((editor.row, editor.col), (0, 1));
+    }
+
+    #[test]
+    fn editor_selection_includes_double_width_characters_whole() {
+        let lines = vec![vec!['你', '好', 'x']];
+        let rows = vec![EditorRowGeometry {
+            screen_row: 1,
+            line_idx: 0,
+            start: 0,
+            end: 3,
+            content_start_col: 10,
+            content_width: 5,
+        }];
+        let selection = TextSelection {
+            anchor: ScreenPos { row: 1, col: 11 },
+            focus: ScreenPos { row: 1, col: 11 },
+            finished: true,
+            min_col: 1,
+            max_col: 40,
+        };
+        assert_eq!(
+            editor_selection_char_range(&selection, &rows, &lines),
+            Some(((0, 0), (0, 1)))
+        );
+        let selection = TextSelection {
+            anchor: ScreenPos { row: 1, col: 12 },
+            focus: ScreenPos { row: 1, col: 13 },
+            finished: true,
+            min_col: 1,
+            max_col: 40,
+        };
+        assert_eq!(
+            editor_selection_char_range(&selection, &rows, &lines),
+            Some(((0, 1), (0, 2)))
+        );
+    }
+
+    #[test]
+    fn editor_click_maps_to_visible_character_cursor_position() {
+        let lines = vec![vec!['a', 'b', 'c', 'd', 'e', 'f'], vec!['你', '好', 'x']];
+        let rows = vec![
+            EditorRowGeometry {
+                screen_row: 20,
+                line_idx: 0,
+                start: 0,
+                end: 3,
+                content_start_col: 31,
+                content_width: 3,
+            },
+            EditorRowGeometry {
+                screen_row: 21,
+                line_idx: 0,
+                start: 3,
+                end: 6,
+                content_start_col: 31,
+                content_width: 3,
+            },
+            EditorRowGeometry {
+                screen_row: 22,
+                line_idx: 1,
+                start: 0,
+                end: 3,
+                content_start_col: 31,
+                content_width: 5,
+            },
+        ];
+        // Click outside the bordered main-content columns is ignored.
+        assert_eq!(
+            editor_cursor_at_screen_pos(29, 20, &rows, &lines, 30, 93),
+            None
+        );
+        assert_eq!(
+            editor_cursor_at_screen_pos(94, 20, &rows, &lines, 30, 93),
+            None
+        );
+        // Main-content prefix/padding and character cells on the first visual row.
+        assert_eq!(
+            editor_cursor_at_screen_pos(30, 20, &rows, &lines, 30, 93),
+            Some((0, 0))
+        );
+        assert_eq!(
+            editor_cursor_at_screen_pos(31, 20, &rows, &lines, 30, 93),
+            Some((0, 0))
+        );
+        assert_eq!(
+            editor_cursor_at_screen_pos(33, 20, &rows, &lines, 30, 93),
+            Some((0, 2))
+        );
+        assert_eq!(
+            editor_cursor_at_screen_pos(90, 20, &rows, &lines, 30, 93),
+            Some((0, 3))
+        );
+        // Continuation row maps into the same logical line at its wrap offset.
+        assert_eq!(
+            editor_cursor_at_screen_pos(31, 21, &rows, &lines, 30, 93),
+            Some((0, 3))
+        );
+        assert_eq!(
+            editor_cursor_at_screen_pos(34, 21, &rows, &lines, 30, 93),
+            Some((0, 6))
+        );
+        // CJK: left cell is before the character, right cell is after it.
+        assert_eq!(
+            editor_cursor_at_screen_pos(31, 22, &rows, &lines, 30, 93),
+            Some((1, 0))
+        );
+        assert_eq!(
+            editor_cursor_at_screen_pos(32, 22, &rows, &lines, 30, 93),
+            Some((1, 1))
+        );
+        assert_eq!(
+            editor_cursor_at_screen_pos(35, 22, &rows, &lines, 30, 93),
+            Some((1, 2))
+        );
+        assert_eq!(
+            editor_cursor_at_screen_pos(36, 22, &rows, &lines, 30, 93),
+            Some((1, 3))
         );
     }
 

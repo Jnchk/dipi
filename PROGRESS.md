@@ -895,3 +895,20 @@ Manual/PTY smoke tests performed:
   status notifications for mouse clicks and Ctrl+O while keeping state/events; changed
   input footer right group to `model | <level> | context` (no `thinking:` prefix).
   Updated layout/input-footer tests and docs.
+
+- Input interactions: removed idle `Esc` draft clearing (Esc idle now no-op; streaming
+  Esc abort and modal/autocomplete Esc unchanged; idle footer no longer shows
+  `Esc abort`). Input editor mouse selection now uses clean copy metadata like thinking
+  blocks (strips `> `/continuation prefixes and frame padding, preserves real trailing
+  spaces, joins soft-wrapped visual rows without extra newline/space, preserves logical
+  newlines) and selects full editor width; `Backspace`/`Delete` deletes the entire
+  selected editor range. Added unit tests for clean editor copy/wrap metadata, wrapped
+  and CJK editor selection mapping + range deletion, footer hints; PTY smoke verified
+  wrapped copy exactness, batch delete, and Esc idle no-op. Docs synced.
+
+- Input editor mouse cursor placement: plain click (no drag) on editor text now maps
+  through rendered visual-row geometry to the clicked character boundary, including
+  wrapped rows and CJK double-width cell boundaries; clicks on prefix map to slice
+  start, padding to slice end, and outside-main clicks are ignored. Added unit test
+  for ASCII/wrapped/CJK click mapping and extended PTY smoke to verify click insertion
+  at the clicked position and prefix click at row start.
