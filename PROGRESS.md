@@ -967,9 +967,9 @@ Manual/PTY smoke tests performed:
   Added a unit test for the frame order/wrap and synced docs.
 
 - Documentation constraint backfill audit: reviewed earlier implementation commits
-  (including `ddca3fb`, `c8aaa30`, `550b78c`, `b006644`, `c2c94c1`, `0e9a017`,
-  `18e879a`, `501ba8d`, `1764828`, `a28dfb7`, `ffa57f8`, `50c436a`, `d79fe7a`,
-  `1a6d88c`, `50001a3`, `a70471d`, `3584411`, and TUI cleanup commits) and filled
+  (including `199cd3c`, `e064d1a`, `43d2e17`, `da7c13a`, `65222a5`, `c5299ab`,
+  `40dd4fb`, `65c284f`, `7c4a78e`, `3874489`, `0849a82`, `a1d6169`, `a833885`,
+  `7c46495`, `15b9f1f`, `4e0ef58`, `bb6ab4a`, and TUI cleanup commits) and filled
   missing constraints in AGENTS/README/DECISIONS: provider header/timeout/thinking
   clamp and budgets; compaction defaults, trigger/summary limits, file-op checkpoint
   carry and concurrency; ask_user option/pending/answer validation and default tools;

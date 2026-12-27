@@ -1,18 +1,18 @@
 # dipi 本轮改进汇总
 
-本轮从 `5572406 Initial commit: dipi Rust workspace` 开始，共完成 7 项功能/修复，每项独立验证并单独提交。最终发布构建已部署到 `~/.me/bin/dipi`（`0.1.0`）。
+本轮从 `65743f3 Initial commit: dipi Rust workspace` 开始，共完成 7 项功能/修复，每项独立验证并单独提交。最终发布构建已部署到 `~/.me/bin/dipi`（`0.1.0`）。
 
 ## 提交列表
 
 | Commit | 内容 |
 |---|---|
-| `ddca3fb` | Add draggable persisted TUI dividers |
-| `c8aaa30` | Fix misleading zero modified-files summary |
-| `550b78c` | Add pinned scroll and jump-to-bottom control |
-| `b006644` | Add threshold-based smart auto compaction |
-| `c2c94c1` | Add ask_user model question popups |
-| `c4cbf83` | Fold all command and MCP calls by default |
-| `0e9a017` | Fix compaction responsiveness and context header refresh |
+| `199cd3c` | Add draggable persisted TUI dividers |
+| `e064d1a` | Fix misleading zero modified-files summary |
+| `43d2e17` | Add pinned scroll and jump-to-bottom control |
+| `da7c13a` | Add threshold-based smart auto compaction |
+| `65222a5` | Add ask_user model question popups |
+| `60583fa` | Fold all command and MCP calls by default |
+| `c5299ab` | Fix compaction responsiveness and context header refresh |
 
 ## 1. 鼠标拖动左右竖线并持久化布局
 
@@ -106,7 +106,7 @@
 - **会话最大 turn 限制默认关闭**：`maxTurns` 改为可选且默认无限制，不再在 100 turn 强制结束；显式配置 `maxTurns` 时仍生效。
 - **用户提示词样式**：转录中的用户提示词改为 `>>> ` 前缀，并使用全宽浅橙色背景框（256 色 `48;5;215` 背景 + 深色粗体文字），框上下各增加一行同底色留白，使每段用户提示词清晰分隔各轮聊天。
 - **验证**：新增/更新单元测试（换行/CJK 光标映射、扩展命中区、无限右宽钳制、输入高度持久化、提示词框样式/前缀、鼠标 motion 解析、maxTurns 默认无限）；PTY smoke 实测提示词背景转义、长输入跨行、竖线/横线悬停提示与符号、横线/侧栏/右栏拖动持久化（右栏拉大到 61 列）以及 ±2 命中区拖动。
-- **提交**：`08b38d1` Remove default max turns cap；其余 TUI 改动单独提交。
+- **提交**：`6176a49` Remove default max turns cap；其余 TUI 改动单独提交。
 
 ---
 
