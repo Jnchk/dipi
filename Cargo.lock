@@ -190,11 +190,16 @@ dependencies = [
  "dipi-skills",
  "dipi-tools",
  "libc",
+ "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "unicode-width",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

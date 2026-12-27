@@ -1,15 +1,12 @@
-#[cfg(unix)]
 use dipi_cli::backend;
 use dipi_cli::cli::{CliArgs, VERSION, help_text, parse_args};
 use dipi_cli::modes;
 use dipi_cli::runtime;
-#[cfg(unix)]
 use dipi_cli::server;
-#[cfg(unix)]
 use dipi_cli::tui;
+use dipi_cli::tui_config::{load_or_create_tui_config, resolve_remote_token};
 use std::path::PathBuf;
-#[cfg(unix)]
-use std::sync::Arc;
+use std::time::Duration;
 
 fn main() {
     dipi_ai::install_crypto_provider();
@@ -28,17 +25,7 @@ async fn async_main() -> i32 {
         return 1;
     }
     if raw_args.first().map(|s| s.as_str()) == Some("serve") {
-        #[cfg(unix)]
-        {
-            return server::run_serve(&raw_args[1..]).await;
-        }
-        #[cfg(not(unix))]
-        {
-            eprintln!(
-                "Error: `dipi serve` (Unix socket daemon) is not available on Windows yet. Use `-p` / `--mode json` / `--mode rpc`, or connect a remote client to a Unix/Linux `dipi serve --http` endpoint."
-            );
-            return 1;
-        }
+        return server::run_serve(&raw_args[1..]).await;
     }
     let args = parse_args(&raw_args);
     if !args.diagnostics.is_empty() {
@@ -147,38 +134,61 @@ async fn async_main() -> i32 {
         "interactive"
     };
 
-    // Interactive TUI is a thin client of an external dipi serve daemon; it
-    // never spawns a server process or falls back to an embedded session.
+    // Interactive TUI is a thin client of an external dipi serve daemon. It
+    // connects to a configured remote host or the local endpoint and, when
+    // tui.json allows it, auto-starts a local daemon if none is listening.
     if app_mode == "interactive" {
-        #[cfg(unix)]
-        {
-            let plan = match modes::build_prompt_plan(
-                args.messages.clone(),
-                &args.file_args,
-                None,
-                &cwd,
-            ) {
+        let plan =
+            match modes::build_prompt_plan(args.messages.clone(), &args.file_args, None, &cwd) {
                 Ok(p) => p,
                 Err(e) => {
                     eprintln!("Error: {e}");
                     return 1;
                 }
             };
-            let socket = backend::default_socket_path();
-            let explicit_session = args.continue_session
-                || args.resume
-                || args.session.is_some()
-                || args.session_id.is_some()
-                || args.fork.is_some()
-                || args.no_session
-                || args.name.is_some();
-            let has_initial_prompt =
-                plan.initial_message.is_some() || !plan.additional_messages.is_empty();
-            let attached = explicit_session || has_initial_prompt;
+        let agent_dir = resolve_agent_dir(&args, &cwd);
+        let (tui_config, config_diags) = load_or_create_tui_config(&agent_dir);
+        for diag in &config_diags {
+            eprintln!("Warning: {diag}");
+        }
+        let socket = backend::default_socket_path();
+        let host = tui_config.effective_host(args.host.as_deref());
+        let (token, token_diags) = resolve_remote_token(
+            args.token.as_deref(),
+            std::env::var("DIPI_SERVE_TOKEN").ok().as_deref(),
+            tui_config.token.as_deref(),
+        );
+        for diag in &token_diags {
+            eprintln!("Warning: {diag}");
+        }
+        if let Some(host) = host.as_deref()
+            && let Err(e) = dipi_cli::ws::parse_host_url(host)
+        {
+            eprintln!("Error: {e}");
+            return 1;
+        }
+        let explicit_session = args.continue_session
+            || args.resume
+            || args.session.is_some()
+            || args.session_id.is_some()
+            || args.fork.is_some()
+            || args.no_session
+            || args.name.is_some();
+        let has_initial_prompt =
+            plan.initial_message.is_some() || !plan.additional_messages.is_empty();
+        let attached = explicit_session || has_initial_prompt;
+        let auto_local = tui_config.should_auto_start_local(host.is_some());
+        if let Some(host) = host.as_deref() {
+            if auto_local
+                && backend::try_connect_local(&socket).await.is_none()
+                && let Err(e) = backend::start_local_serve(&socket, Some(&agent_dir))
+            {
+                eprintln!("Warning: {e}");
+            }
             let init = if attached {
-                backend::connect_remote_session(&args, &cwd, &socket).await
+                backend::connect_remote_host_session(&args, &cwd, host, token.as_deref()).await
             } else {
-                backend::connect_remote_unattached(&args, &cwd, &socket).await
+                backend::connect_remote_host_unattached(&args, &cwd, host, token.as_deref()).await
             };
             let init = match init {
                 Ok(init) => init,
@@ -190,15 +200,41 @@ async fn async_main() -> i32 {
             for diag in &init.diagnostics {
                 eprintln!("Warning: {diag}");
             }
-            return tui::run_tui(init.backend, plan, attached, cwd).await;
+            return tui::run_tui(init.backend, plan, attached, cwd, agent_dir).await;
         }
-        #[cfg(not(unix))]
-        {
-            eprintln!(
-                "Error: the terminal TUI is not available on Windows yet. Use `-p` / `--mode json` / `--mode rpc`, or connect a remote client to a Unix/Linux `dipi serve --http` endpoint."
-            );
-            return 1;
+        if auto_local && backend::try_connect_local(&socket).await.is_none() {
+            if let Err(e) = backend::start_local_serve(&socket, Some(&agent_dir)) {
+                eprintln!("Error: {e}");
+                return 1;
+            }
+            if !backend::wait_for_local_serve(&socket, Duration::from_secs(10)).await {
+                eprintln!(
+                    "Error: failed to start dipi serve automatically at {} (run `dipi serve` manually or disable autoStartServe in tui.json)",
+                    socket.display()
+                );
+                return 1;
+            }
         }
+        let init = if attached {
+            backend::connect_remote_session(&args, &cwd, &socket).await
+        } else {
+            backend::connect_remote_unattached(&args, &cwd, &socket).await
+        };
+        let init = match init {
+            Ok(init) => init,
+            Err(e) => {
+                if !auto_local {
+                    eprintln!("Error: {e} (autoStartServe is disabled in tui.json)");
+                } else {
+                    eprintln!("Error: {e}");
+                }
+                return 1;
+            }
+        };
+        for diag in &init.diagnostics {
+            eprintln!("Warning: {diag}");
+        }
+        return tui::run_tui(init.backend, plan, attached, cwd, agent_dir).await;
     }
 
     let setup = match runtime::setup(&args, cwd.clone()).await {
@@ -262,7 +298,3 @@ fn resolve_agent_dir(args: &CliArgs, cwd: &std::path::Path) -> PathBuf {
         dipi_core::config::default_agent_dir()
     }
 }
-
-#[cfg(unix)]
-#[allow(dead_code)]
-fn _unused(_: Arc<()>) {}

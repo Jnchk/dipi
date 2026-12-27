@@ -1,19 +1,19 @@
 use crate::cli::CliArgs;
+pub use crate::local_ipc::LocalStream;
+use crate::local_ipc::{self, LocalListener};
 use crate::modes;
+use crate::ws;
 use dipi_ai::types::AgentMessage;
 use dipi_core::agent::{AgentSession, EventBus};
 use dipi_core::events::SessionEvent;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-#[cfg(unix)]
-use std::time::Duration;
-use tokio::io::AsyncWriteExt;
-#[cfg(unix)]
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::net::UnixStream;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
 pub type EventCallback = Arc<dyn Fn(SessionEvent) + Send + Sync>;
@@ -86,9 +86,13 @@ impl RemoteSession {
         }
     }
 
-    #[cfg(unix)]
-    fn from_stream(stream: UnixStream) -> Arc<Self> {
-        let (read_half, mut write_half) = stream.into_split();
+    /// Wrap any full-duplex byte stream (Unix socket, Windows named pipe, or
+    /// WebSocket stream adapter) speaking newline-delimited JSON frames.
+    pub fn from_stream<S>(stream: S) -> Arc<Self>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let (read_half, mut write_half) = tokio::io::split(stream);
         let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
         let session = Self::new(tx);
 
@@ -232,22 +236,94 @@ pub fn default_socket_path() -> PathBuf {
     }
 }
 
-#[cfg(unix)]
-async fn try_connect(path: &Path) -> Option<UnixStream> {
-    match tokio::time::timeout(Duration::from_millis(500), UnixStream::connect(path)).await {
-        Ok(Ok(stream)) => Some(stream),
-        _ => None,
-    }
+/// Try to connect to an already-running local serve daemon.
+pub async fn try_connect_local(socket: &Path) -> Option<LocalStream> {
+    local_ipc::try_connect_local(socket, Duration::from_millis(500)).await
 }
 
-#[cfg(unix)]
-pub async fn connect_existing(socket: &Path) -> Result<UnixStream, String> {
-    try_connect(socket).await.ok_or_else(|| {
+pub async fn connect_existing(socket: &Path) -> Result<LocalStream, String> {
+    try_connect_local(socket).await.ok_or_else(|| {
         format!(
-            "no dipi serve listening at {} (start it with `dipi serve` or `systemctl --user start dipi-serve.service`)",
+            "no dipi serve listening at {} (start it with `dipi serve`, enable autoStartServe in tui.json, or configure --host)",
             socket.display()
         )
     })
+}
+
+/// One-shot local connect for tests and short probes.
+pub async fn connect_local(socket: &Path) -> std::io::Result<LocalStream> {
+    local_ipc::connect_local(socket).await
+}
+
+/// Start a detached `dipi serve` process for the selected endpoint. The child
+/// is reaped on a background thread and is not terminated when the TUI exits.
+pub fn start_local_serve_with_exe(
+    exe: &Path,
+    socket: &Path,
+    agent_dir: Option<&Path>,
+) -> Result<(), String> {
+    let mut cmd = Command::new(exe);
+    cmd.arg("serve").arg("--socket").arg(socket);
+    if let Some(dir) = agent_dir {
+        cmd.arg("--agent-dir").arg(dir);
+    }
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            cmd.pre_exec(|| {
+                // Detach from the TUI's controlling terminal/session so closing
+                // the TUI does not SIGHUP the shared daemon.
+                libc::setsid();
+                Ok(())
+            });
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+        cmd.creation_flags(0x0000_0008 | 0x0000_0200 | 0x0800_0000);
+    }
+    let mut child: Child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to start dipi serve at {}: {e}", socket.display()))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+/// Spawn the current `dipi` executable as a detached local serve daemon.
+pub fn start_local_serve(socket: &Path, agent_dir: Option<&Path>) -> Result<(), String> {
+    let exe =
+        std::env::current_exe().map_err(|e| format!("Cannot determine current executable: {e}"))?;
+    start_local_serve_with_exe(&exe, socket, agent_dir)
+}
+
+/// Wait for a local serve endpoint to accept connections.
+pub async fn wait_for_local_serve(socket: &Path, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if local_ipc::try_connect_local(socket, Duration::from_millis(100))
+            .await
+            .is_some()
+        {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// Local endpoint bind/accept helper used by `dipi serve`.
+pub fn bind_local_listener(socket: &Path) -> std::io::Result<LocalListener> {
+    LocalListener::bind(socket)
 }
 
 pub struct RemoteInit {
@@ -296,25 +372,11 @@ async fn create_remote_session(
     })
 }
 
-#[cfg(unix)]
-pub async fn connect_remote_session(
+async fn init_remote_unattached(
+    remote: Arc<RemoteSession>,
     options: &CliArgs,
     cwd: &Path,
-    socket: &Path,
 ) -> Result<RemoteInit, String> {
-    let stream = connect_existing(socket).await?;
-    let remote = RemoteSession::from_stream(stream);
-    create_remote_session(remote, options, cwd).await
-}
-
-#[cfg(unix)]
-pub async fn connect_remote_unattached(
-    options: &CliArgs,
-    cwd: &Path,
-    socket: &Path,
-) -> Result<RemoteInit, String> {
-    let stream = connect_existing(socket).await?;
-    let remote = RemoteSession::from_stream(stream);
     let options_value =
         serde_json::to_value(options).map_err(|e| format!("serialize options: {e}"))?;
     remote
@@ -330,4 +392,52 @@ pub async fn connect_remote_unattached(
         backend: SessionBackend::Remote(remote),
         diagnostics: Vec::new(),
     })
+}
+
+pub async fn connect_remote_session(
+    options: &CliArgs,
+    cwd: &Path,
+    socket: &Path,
+) -> Result<RemoteInit, String> {
+    let stream = connect_existing(socket).await?;
+    let remote = RemoteSession::from_stream(stream);
+    create_remote_session(remote, options, cwd).await
+}
+
+pub async fn connect_remote_unattached(
+    options: &CliArgs,
+    cwd: &Path,
+    socket: &Path,
+) -> Result<RemoteInit, String> {
+    let stream = connect_existing(socket).await?;
+    let remote = RemoteSession::from_stream(stream);
+    init_remote_unattached(remote, options, cwd).await
+}
+
+async fn connect_host_remote(
+    host: &str,
+    token: Option<&str>,
+) -> Result<Arc<RemoteSession>, String> {
+    let stream = ws::connect_ws(host, token).await?;
+    Ok(RemoteSession::from_stream(stream))
+}
+
+pub async fn connect_remote_host_session(
+    options: &CliArgs,
+    cwd: &Path,
+    host: &str,
+    token: Option<&str>,
+) -> Result<RemoteInit, String> {
+    let remote = connect_host_remote(host, token).await?;
+    create_remote_session(remote, options, cwd).await
+}
+
+pub async fn connect_remote_host_unattached(
+    options: &CliArgs,
+    cwd: &Path,
+    host: &str,
+    token: Option<&str>,
+) -> Result<RemoteInit, String> {
+    let remote = connect_host_remote(host, token).await?;
+    init_remote_unattached(remote, options, cwd).await
 }

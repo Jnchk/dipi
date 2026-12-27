@@ -342,10 +342,12 @@ enum TuiMsg {
     Event(SessionEvent),
 }
 
+#[cfg(unix)]
 struct TerminalGuard {
     orig: libc::termios,
 }
 
+#[cfg(unix)]
 impl TerminalGuard {
     fn enter() -> std::io::Result<Self> {
         unsafe {
@@ -370,6 +372,7 @@ impl TerminalGuard {
     }
 }
 
+#[cfg(unix)]
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         unsafe {
@@ -382,6 +385,100 @@ impl Drop for TerminalGuard {
     }
 }
 
+#[cfg(windows)]
+struct TerminalGuard {
+    input: windows_sys::Win32::Foundation::HANDLE,
+    output: windows_sys::Win32::Foundation::HANDLE,
+    orig_input: u32,
+    orig_output: u32,
+    orig_output_cp: u32,
+}
+
+#[cfg(windows)]
+impl TerminalGuard {
+    fn enter() -> std::io::Result<Self> {
+        use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+        use windows_sys::Win32::System::Console::{
+            ENABLE_ECHO_INPUT, ENABLE_EXTENDED_FLAGS, ENABLE_LINE_INPUT, ENABLE_MOUSE_INPUT,
+            ENABLE_PROCESSED_INPUT, ENABLE_PROCESSED_OUTPUT, ENABLE_QUICK_EDIT_MODE,
+            ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING, ENABLE_WINDOW_INPUT,
+            GetConsoleMode, GetConsoleOutputCP, GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+            SetConsoleMode, SetConsoleOutputCP,
+        };
+        unsafe {
+            let input = GetStdHandle(STD_INPUT_HANDLE);
+            let output = GetStdHandle(STD_OUTPUT_HANDLE);
+            if input.is_null()
+                || input == INVALID_HANDLE_VALUE
+                || output.is_null()
+                || output == INVALID_HANDLE_VALUE
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            let mut orig_input = 0u32;
+            if GetConsoleMode(input, &mut orig_input) == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let mut orig_output = 0u32;
+            if GetConsoleMode(output, &mut orig_output) == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let new_input = (orig_input
+                & !(ENABLE_ECHO_INPUT
+                    | ENABLE_LINE_INPUT
+                    | ENABLE_PROCESSED_INPUT
+                    | ENABLE_MOUSE_INPUT
+                    | ENABLE_QUICK_EDIT_MODE
+                    | ENABLE_WINDOW_INPUT))
+                | ENABLE_EXTENDED_FLAGS
+                | ENABLE_VIRTUAL_TERMINAL_INPUT;
+            let new_output =
+                orig_output | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+            if SetConsoleMode(output, new_output) == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "Windows console does not support virtual terminal processing",
+                ));
+            }
+            if SetConsoleMode(input, new_input) == 0 {
+                let _ = SetConsoleMode(output, orig_output);
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "Windows console does not support virtual terminal input (use Windows Terminal or Windows 10+)",
+                ));
+            }
+            let orig_output_cp = GetConsoleOutputCP();
+            let _ = SetConsoleOutputCP(65001);
+            print!("\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h");
+            let _ = std::io::stdout().flush();
+            Ok(Self {
+                input,
+                output,
+                orig_input,
+                orig_output,
+                orig_output_cp,
+            })
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Console::{SetConsoleMode, SetConsoleOutputCP};
+        print!(
+            "\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[0m\x1b[?25h\x1b[?1049l"
+        );
+        let _ = std::io::stdout().flush();
+        unsafe {
+            let _ = SetConsoleMode(self.input, self.orig_input);
+            let _ = SetConsoleMode(self.output, self.orig_output);
+            let _ = SetConsoleOutputCP(self.orig_output_cp);
+        }
+    }
+}
+
+#[cfg(unix)]
 fn terminal_size() -> (usize, usize) {
     unsafe {
         let mut ws: libc::winsize = std::mem::zeroed();
@@ -396,6 +493,26 @@ fn terminal_size() -> (usize, usize) {
     }
 }
 
+#[cfg(windows)]
+fn terminal_size() -> (usize, usize) {
+    use windows_sys::Win32::System::Console::{
+        CONSOLE_SCREEN_BUFFER_INFO, GetConsoleScreenBufferInfo, GetStdHandle, STD_OUTPUT_HANDLE,
+    };
+    unsafe {
+        let handle = GetStdHandle(STD_OUTPUT_HANDLE);
+        let mut info: CONSOLE_SCREEN_BUFFER_INFO = std::mem::zeroed();
+        if GetConsoleScreenBufferInfo(handle, &mut info) != 0 {
+            let cols = info.srWindow.Right - info.srWindow.Left + 1;
+            let rows = info.srWindow.Bottom - info.srWindow.Top + 1;
+            if cols > 0 && rows > 0 {
+                return (cols as usize, rows as usize);
+            }
+        }
+        (80, 24)
+    }
+}
+
+#[cfg(unix)]
 fn read_byte_timeout(timeout_ms: i32) -> Option<u8> {
     unsafe {
         let mut fds = libc::pollfd {
@@ -419,6 +536,7 @@ fn read_byte_timeout(timeout_ms: i32) -> Option<u8> {
     }
 }
 
+#[cfg(unix)]
 fn read_byte_blocking() -> Option<u8> {
     // Read directly from the fd: mixing std::io::stdin()'s internal buffer with
     // poll()/libc::read() in the escape parser would split sequences like ESC [ A
@@ -444,6 +562,110 @@ fn read_byte_blocking() -> Option<u8> {
         }
         return None;
     }
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+struct WinInputPending {
+    bytes: std::collections::VecDeque<u8>,
+    high_surrogate: Option<u16>,
+}
+
+#[cfg(windows)]
+thread_local! {
+    static WIN_INPUT_PENDING: std::cell::RefCell<WinInputPending> =
+        std::cell::RefCell::new(WinInputPending::default());
+}
+
+#[cfg(windows)]
+fn win_wait_input(timeout_ms: Option<i32>) -> bool {
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE};
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    unsafe {
+        let handle = GetStdHandle(STD_INPUT_HANDLE);
+        match timeout_ms {
+            Some(ms) => WaitForSingleObject(handle, ms.max(0) as u32) == WAIT_OBJECT_0,
+            None => WaitForSingleObject(handle, u32::MAX) == WAIT_OBJECT_0,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn win_read_wchar(timeout_ms: Option<i32>) -> Option<u16> {
+    use windows_sys::Win32::System::Console::{GetStdHandle, ReadConsoleW, STD_INPUT_HANDLE};
+    if !win_wait_input(timeout_ms) {
+        return None;
+    }
+    unsafe {
+        let handle = GetStdHandle(STD_INPUT_HANDLE);
+        let mut ch: u16 = 0;
+        let mut read = 0u32;
+        if ReadConsoleW(
+            handle,
+            &mut ch as *mut u16 as *mut core::ffi::c_void,
+            1,
+            &mut read,
+            std::ptr::null(),
+        ) != 0
+            && read == 1
+        {
+            Some(ch)
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(windows)]
+fn win_read_byte(timeout_ms: Option<i32>) -> Option<u8> {
+    if let Some(byte) = WIN_INPUT_PENDING.with(|p| p.borrow_mut().bytes.pop_front()) {
+        return Some(byte);
+    }
+    loop {
+        let high = WIN_INPUT_PENDING.with(|p| p.borrow().high_surrogate);
+        let ch = win_read_wchar(timeout_ms)?;
+        let code_point = if let Some(high) = high {
+            WIN_INPUT_PENDING.with(|p| p.borrow_mut().high_surrogate = None);
+            if (0xDC00..=0xDFFF).contains(&ch) {
+                0x10000 + (((high as u32 - 0xD800) << 10) | (ch as u32 - 0xDC00))
+            } else {
+                if (0xD800..=0xDBFF).contains(&ch) {
+                    WIN_INPUT_PENDING.with(|p| p.borrow_mut().high_surrogate = Some(ch));
+                }
+                0xFFFD
+            }
+        } else if (0xD800..=0xDBFF).contains(&ch) {
+            WIN_INPUT_PENDING.with(|p| p.borrow_mut().high_surrogate = Some(ch));
+            continue;
+        } else {
+            ch as u32
+        };
+        let c = char::from_u32(code_point).unwrap_or('\u{FFFD}');
+        let mut buf = [0u8; 4];
+        let encoded = c.encode_utf8(&mut buf).as_bytes();
+        if encoded.is_empty() {
+            continue;
+        }
+        let rest = encoded[1..].to_vec();
+        WIN_INPUT_PENDING.with(|p| {
+            let mut state = p.borrow_mut();
+            for b in rest.into_iter().rev() {
+                state.bytes.push_front(b);
+            }
+        });
+        return Some(encoded[0]);
+    }
+}
+
+#[cfg(windows)]
+fn read_byte_timeout(timeout_ms: i32) -> Option<u8> {
+    win_read_byte(Some(timeout_ms))
+}
+
+#[cfg(windows)]
+fn read_byte_blocking() -> Option<u8> {
+    win_read_byte(None)
 }
 
 fn esc_timeout_ms() -> i32 {
@@ -1530,6 +1752,7 @@ struct QuestionAction {
 
 struct TuiApp {
     backend: SessionBackend,
+    agent_dir: PathBuf,
     entries: Vec<Entry>,
     editor: Editor,
     scroll_from_bottom: usize,
@@ -1618,12 +1841,13 @@ struct TuiApp {
 }
 
 impl TuiApp {
-    fn new(backend: SessionBackend, startup_cwd: PathBuf) -> Self {
-        let tui_state = load_tui_state();
+    fn new(backend: SessionBackend, startup_cwd: PathBuf, agent_dir: PathBuf) -> Self {
+        let tui_state = load_tui_state_in(&agent_dir);
         let layout_prefs = tui_state.layout.clone();
         let (unread_sessions, sidebar_seen_counts) = sidebar_maps_from_state(&tui_state);
         Self {
             backend,
+            agent_dir,
             entries: Vec::new(),
             editor: Editor::new(),
             scroll_from_bottom: 0,
@@ -2202,7 +2426,7 @@ impl TuiApp {
             &self.unread_sessions,
         );
         if state_changed {
-            let _ = save_tui_state(&self.tui_state);
+            let _ = save_tui_state_in(&self.agent_dir, &self.tui_state);
             changed = true;
         }
         changed
@@ -3576,11 +3800,7 @@ impl TuiApp {
         } else {
             std::env::current_dir().unwrap_or_default()
         };
-        let path = if Path::new(raw).is_absolute() {
-            PathBuf::from(raw)
-        } else {
-            cwd.join(raw)
-        };
+        let path = dipi_core::config::normalize_path(Path::new(raw), &cwd);
         match load_attachment(&path) {
             Ok(LoadedAttachment::Image(image)) => {
                 let name = image.name.clone();
@@ -3944,7 +4164,7 @@ impl TuiApp {
                     self.apply_resize_drag(handle, raw.col, raw.row, cols, rows);
                     self.hover_divider = None;
                     self.tui_state.layout = self.layout_prefs.clone();
-                    if let Err(e) = save_tui_state(&self.tui_state) {
+                    if let Err(e) = save_tui_state_in(&self.agent_dir, &self.tui_state) {
                         self.status_message = format!("Layout save failed: {e}");
                     } else {
                         let metrics = layout_metrics(cols, &self.layout_prefs);
@@ -5133,7 +5353,7 @@ fn model_display_label(provider: &str, id: &str, name: Option<&str>) -> Option<S
 fn shorten_cwd_with_home(cwd: &str, home: Option<&str>) -> String {
     let cwd = cwd.trim();
     if let Some(home) = home
-        .map(|h| h.trim_end_matches('/'))
+        .map(|h| h.trim_end_matches(['/', '\\']))
         .filter(|h| !h.is_empty())
     {
         if cwd == home {
@@ -5142,13 +5362,17 @@ fn shorten_cwd_with_home(cwd: &str, home: Option<&str>) -> String {
         if let Some(rest) = cwd.strip_prefix(&format!("{home}/")) {
             return format!("~/{rest}");
         }
+        if let Some(rest) = cwd.strip_prefix(&format!("{home}\\")) {
+            return format!("~/{}", rest.replace('\\', "/"));
+        }
     }
     cwd.to_string()
 }
 
 fn display_cwd(cwd: &str) -> String {
-    let home = std::env::var("HOME").ok();
-    shorten_cwd_with_home(cwd, home.as_deref())
+    let home_dir = dipi_core::config::home_dir();
+    let home = home_dir.to_string_lossy();
+    shorten_cwd_with_home(cwd, Some(home.as_ref()))
 }
 
 fn transcript_content_width(main_w: usize) -> usize {
@@ -5331,19 +5555,12 @@ fn layout_widths(cols: usize) -> (usize, usize) {
     layout_widths_with(cols, &TuiLayoutPrefs::default())
 }
 
-fn tui_agent_dir() -> PathBuf {
-    std::env::var_os("PI_CODING_AGENT_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(dipi_core::config::default_agent_dir)
+fn tui_state_path_in(agent_dir: &Path) -> PathBuf {
+    agent_dir.join("tui-state.json")
 }
 
-fn legacy_tui_layout_prefs_path() -> PathBuf {
-    tui_agent_dir().join("tui-layout.json")
-}
-
-fn tui_state_path() -> PathBuf {
-    tui_agent_dir().join("tui-state.json")
+fn legacy_tui_layout_prefs_path_in(agent_dir: &Path) -> PathBuf {
+    agent_dir.join("tui-layout.json")
 }
 
 fn read_layout_prefs_file(path: &Path) -> Option<TuiLayoutPrefs> {
@@ -5366,7 +5583,20 @@ fn save_tui_state_to(path: &Path, state: &TuiState) -> Result<(), String> {
     let raw = serde_json::to_string_pretty(state).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.tmp");
     std::fs::write(&tmp, raw).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("rename {}: {e}", path.display()))
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            // Windows may refuse rename-over-existing in some filesystems;
+            // fall back to replacing the file non-atomically.
+            if path.exists() {
+                let _ = std::fs::remove_file(path);
+                if std::fs::rename(&tmp, path).is_ok() {
+                    return Ok(());
+                }
+            }
+            Err(format!("rename {}: {e}", path.display()))
+        }
+    }
 }
 
 /// Load the unified TUI state file and migrate the legacy separate
@@ -5388,12 +5618,15 @@ fn load_tui_state_with_migration(state_path: &Path, legacy_layout_path: &Path) -
     state
 }
 
-fn load_tui_state() -> TuiState {
-    load_tui_state_with_migration(&tui_state_path(), &legacy_tui_layout_prefs_path())
+fn load_tui_state_in(agent_dir: &Path) -> TuiState {
+    load_tui_state_with_migration(
+        &tui_state_path_in(agent_dir),
+        &legacy_tui_layout_prefs_path_in(agent_dir),
+    )
 }
 
-fn save_tui_state(state: &TuiState) -> Result<(), String> {
-    save_tui_state_to(&tui_state_path(), state)
+fn save_tui_state_in(agent_dir: &Path, state: &TuiState) -> Result<(), String> {
+    save_tui_state_to(&tui_state_path_in(agent_dir), state)
 }
 
 fn sidebar_width_for(cols: usize) -> usize {
@@ -9379,6 +9612,7 @@ pub async fn run_tui(
     plan: PromptPlan,
     attached: bool,
     startup_cwd: PathBuf,
+    agent_dir: PathBuf,
 ) -> i32 {
     let guard = match TerminalGuard::enter() {
         Ok(g) => g,
@@ -9394,7 +9628,7 @@ pub async fn run_tui(
     backend.set_event_callback(Arc::new(move |event| {
         let _ = event_tx.send(TuiMsg::Event(event));
     }));
-    let mut app = TuiApp::new(backend.clone(), startup_cwd);
+    let mut app = TuiApp::new(backend.clone(), startup_cwd, agent_dir);
     if attached {
         app.load_history().await;
         // Populate cached status fields before first render.
@@ -9564,7 +9798,7 @@ pub async fn run_tui(
         .await;
     }
     app.tui_state.layout = app.layout_prefs.clone();
-    let _ = save_tui_state(&app.tui_state);
+    let _ = save_tui_state_in(&app.agent_dir, &app.tui_state);
     drop(guard);
     0
 }

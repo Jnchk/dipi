@@ -39,6 +39,22 @@ pub struct ModelRegistry {
     pub runtime_api_key: Option<String>,
 }
 
+fn config_shell_command(command: &str) -> std::process::Command {
+    #[cfg(windows)]
+    {
+        let shell = std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into());
+        let mut cmd = std::process::Command::new(shell);
+        cmd.arg("/C").arg(command);
+        cmd
+    }
+    #[cfg(not(windows))]
+    {
+        let mut cmd = std::process::Command::new("sh");
+        cmd.arg("-c").arg(command);
+        cmd
+    }
+}
+
 impl ModelRegistry {
     pub fn load(agent_dir: &Path, cwd: &Path, runtime_api_key: Option<String>) -> Self {
         let mut reg = Self {
@@ -380,11 +396,7 @@ impl ModelRegistry {
 
     pub fn resolve_value(&self, value: &str, cwd: &Path) -> String {
         if let Some(command) = value.strip_prefix('!') {
-            let output = std::process::Command::new("sh")
-                .arg("-c")
-                .arg(command)
-                .current_dir(cwd)
-                .output();
+            let output = config_shell_command(command).current_dir(cwd).output();
             if let Ok(out) = output
                 && out.status.success()
             {

@@ -5,6 +5,11 @@ capabilities of the Pi coding agent. Behavior, session JSONL formats, JSON/RPC
 event streams, tool schemas, skills, and MCP behavior were extracted from the
 local reference repository (`../pi`) and its docs/tests.
 
+Supported desktop platforms: **Linux, macOS, and Windows**. The interactive TUI,
+`dipi serve`, local IPC, and remote `--host` WebSocket client are available on all
+three platforms with the same layout, rendering, keybindings, folds, notifications,
+and protocol behavior.
+
 ## Build
 
 Requirements: stable Rust (edition 2024; tested with Rust 1.100) and Cargo.
@@ -29,6 +34,11 @@ cargo build --release --target x86_64-unknown-linux-musl
 # static binary: target/x86_64-unknown-linux-musl/release/dipi
 ```
 
+On Windows, build natively with `cargo build --release` (binary
+`target/release/dipi.exe`); the Windows GNU target can also be cross-compiled on
+Linux with `cargo build --release --target x86_64-pc-windows-gnu` (mingw-w64
+linker required). macOS uses the normal native `cargo build --release`.
+
 In this restricted environment the lockfile resolves against crates already cached
 locally; `--offline` is optional once `Cargo.lock` is present.
 
@@ -45,11 +55,14 @@ dipi --mode json "Inspect src/main.rs"
 # RPC JSONL server on stdin/stdout
 dipi --mode rpc --no-session
 
-# Interactive TUI (thin client; requires an existing `dipi serve` UDS daemon)
+# Interactive TUI (thin client; auto-starts a local `dipi serve` if none is listening)
 dipi
 
-# Shared Unix-socket session daemon (foreground; optional HTTP/WebSocket endpoint
-# for remote clients, no browser Web UI page)
+# Interactive TUI connected to a remote serve HTTP/WebSocket endpoint
+dipi --host 127.0.0.1:8765 --token <token>
+
+# Shared local session daemon (Unix socket on Linux/macOS, Windows named pipe;
+# optional HTTP/WebSocket endpoint for remote clients, no browser Web UI page)
 dipi serve
 
 # Optional HTTP + WebSocket endpoint (token auth; /health and /ws only)
@@ -64,6 +77,8 @@ Common options (see `dipi --help`):
   `--session-id <id>`, `--fork <path|id>`, `--session-dir`, `--no-session`,
   `-n/--name`
 - Config: `--agent-dir <dir>` (or `PI_CODING_AGENT_DIR`), `--approve/--no-approve`
+- TUI connection: `--host <host[:port]>` (or `ws://`/`wss://`/`http://`/`https://`),
+  `--token <token>` (also `DIPI_SERVE_TOKEN` or `tui.json` token)
 - Tools/resources: `-t/--tools`, `-xt/--exclude-tools`, `-nbt/--no-builtin-tools`,
   `-nt/--no-tools`, `--no-mcp`, `--skill`, `--no-skills`,
   `--prompt-template`, `--no-prompt-templates`, `-nc/--no-context-files`,
@@ -82,7 +97,9 @@ loaded unless `--no-approve` is passed.
 
 | File | Purpose |
 |---|---|
-| `settings.json` | Default model/provider/thinking level, `defaultTools`, compaction/retry settings, `sessionDir`, `steeringMode`/`followUpMode`, shell path/prefix, skills/prompts paths, `httpIdleTimeoutMs` |
+| `settings.json` | Serve/agent configuration: default model/provider/thinking level, `defaultTools`, compaction/retry settings, `sessionDir`, `steeringMode`/`followUpMode`, shell path/prefix, skills/prompts paths, `httpIdleTimeoutMs` |
+| `tui.json` | TUI client configuration: local serve auto-start switches, remote `host`, optional `token` (`$VAR`/`!command` supported) |
+| `tui-state.json` | Auto-written TUI runtime state (layout, per-session unread/seen cursors); not user configuration |
 | `models.json` | Providers (`baseUrl`, `api`, `apiKey`, `headers`, `compat`), chat model definitions, `modelOverrides` |
 | `auth.json` | Provider API keys / OAuth access tokens (simple static keys; browser login flows are out of scope) |
 | `mcp.json` | `mcpServers` stdio/Streamable HTTP server definitions |
@@ -98,6 +115,42 @@ missing, and `-name` removes one (so `grep`/`find`/`ls`/`powershell` must be ena
 explicitly). `thinkingBudgets` overrides the built-in budgets
 (`minimal` 1024, `low` 2048, `medium` 8192, `high` 16384); hidden/unsupported
 thinking levels clamp upward then downward.
+
+### TUI configuration (`tui.json`)
+
+TUI-specific launch/client settings live in `<agent_dir>/tui.json`; server and agent
+configuration stays in `settings.json`. A default file is created automatically on
+first interactive TUI launch when missing:
+
+```json
+{
+  "autoStartServe": true,
+  "autoStartServeWithHost": false,
+  "host": null,
+  "token": null
+}
+```
+
+- `autoStartServe` (default `true`): when no local `dipi serve` is listening and no
+  remote `host` is selected, the TUI spawns a detached local `dipi serve` for the
+  local endpoint (Unix socket or Windows named pipe), waits for readiness, then
+  connects. The daemon owns sessions and keeps running after the TUI exits. On
+  Linux/macOS it is detached from the terminal session (`setsid`); on Windows it is
+  started with `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW` and
+  null stdio.
+- `autoStartServeWithHost` (default `false`): when a remote `host` is selected
+  (`--host` or `tui.json`), **no local serve is started by default** (matching mature
+  agent/CLI behavior where a configured remote endpoint is authoritative). Set this
+  to `true` if you also want a local daemon started when none is listening.
+- `host` (optional): remote `dipi serve --http` endpoint. Accepts `host:port`
+  (defaults to `ws://` and port `8765`), `ws://`, `wss://`, `http://`, or `https://`
+  (http/https map to ws/wss with ports 80/443; path defaults to `/ws`). CLI `--host`
+  overrides this value.
+- `token` (optional): remote auth token; supports `$VAR` and `!command` helpers.
+  Precedence is CLI `--token` > `DIPI_SERVE_TOKEN` > `tui.json` `token`.
+- Malformed `tui.json` emits a warning and falls back to defaults. Runtime layout and
+  unread state remain in the separate auto-written `tui-state.json` (the resolved
+  `--agent-dir` is used for both files).
 
 Queue delivery modes are global settings in `<agent_dir>/settings.json`:
 ```json
@@ -347,8 +400,12 @@ payloads at 32 MiB; file RPCs cap `list_files`/`search_files` at 2000 entries
 (skipping `.git`, `node_modules`, `target`, `.pi`, `dist`, `build`, `.next`, and
 `__pycache__`) and `read_file` at 512 KiB while rejecting cwd escapes and binary files.
 
-The interactive terminal UI is implemented directly with ANSI/termios (no external
-TUI crate was available in the offline crate cache). It provides:
+The interactive terminal UI is implemented directly with ANSI escapes and raw input
+(no external TUI crate): POSIX `termios`/`poll` on Linux/macOS and Windows Console
+virtual-terminal raw mode (`ENABLE_VIRTUAL_TERMINAL_INPUT`/`PROCESSING`, `ReadConsoleW`,
+UTF-8 output code page, `GetConsoleScreenBufferInfo` sizing) on Windows. Presentation,
+layout, keybindings, mouse/paste handling, and fold behavior are identical across
+platforms. It provides:
 
 - Alternate screen, raw input, synchronized row-diff updates, terminal resize handling,
   and full terminal-state restoration on exit
@@ -639,22 +696,33 @@ TUI crate was available in the offline crate cache). It provides:
 
 ```text
   TUI terminal A ─┐
-  TUI terminal B ─┼─ Unix socket (JSONL) ─▶ dipi serve
+  TUI terminal B ─┼─ local IPC (JSONL) ───▶ dipi serve
   Remote client ──┴─ HTTP + WebSocket ────▶ (optional --http listener)
                                             sessions / events / tools / MCP
+  local IPC = Unix domain socket (Linux/macOS) or named pipe (Windows)
 ```
 
-- The TUI is a thin client shell of a shared `dipi serve` daemon. It connects to the
-  existing local Unix socket and never spawns a server or falls back to an embedded
-  session; if the daemon is unavailable it exits with a clear error.
-- Run the daemon as a `systemd --user` service:
+- The TUI is a thin client shell of a shared `dipi serve` daemon. It never falls back
+  to an embedded session. On local endpoints it connects to the existing Unix
+  socket/Windows named pipe and, when `tui.json` `autoStartServe` is enabled (default),
+  starts a detached `dipi serve` if none is listening. With `--host`/`tui.json` `host`
+  it connects to the remote HTTP/WebSocket endpoint instead unless
+  `autoStartServeWithHost` is `true`. If no daemon is available it exits with a clear
+  error.
+- Run the daemon manually (`dipi serve`), or on Linux as a `systemd --user` service:
   copy `packaging/dipi-serve.service` to `~/.config/systemd/user/`, then
   `systemctl --user daemon-reload && systemctl --user enable --now dipi-serve.service`.
   The unit runs `dipi serve --socket %t/dipi/serve.sock` and bounds glibc arena
   fragmentation (`MALLOC_ARENA_MAX=2`, trim/mmap thresholds) to keep resident memory low.
-- Default Unix socket path: `$DIPI_SOCKET` if set, else
-  `$XDG_RUNTIME_DIR/dipi/serve.sock`, else `<temp>/dipi-<uid>/serve.sock`.
-  Socket/agent runtime directories are user-private (`0700`/`0600`).
+  On Windows/macOS you can run `dipi serve` manually or via Task Scheduler/launchd;
+  the TUI auto-start covers normal local use.
+- Default local endpoint path: `$DIPI_SOCKET` if set, else (Unix)
+  `$XDG_RUNTIME_DIR/dipi/serve.sock`, else `<temp>/dipi-<uid>/serve.sock`; on Windows
+  `<temp>/dipi/serve.sock` is mapped deterministically to the named pipe
+  `\\.\pipe\dipi-serve-<hash>`. A literal Windows pipe path in `--socket`/
+  `DIPI_SOCKET` (`\\.\pipe\name`) is used directly. Unix socket/agent runtime
+  directories are user-private (`0700`/`0600`); Windows named pipes use the current
+  user's default pipe security context and the token file lives in `<temp>/dipi/`.
 - Multiple TUI clients share the same serve. Different clients normally create
   independent sessions; clients opening/attaching the same session share the live
   `AgentSession` and receive broadcast events. The serve process is the only writer of
@@ -673,9 +741,12 @@ TUI crate was available in the offline crate cache). It provides:
   `resolve_session`). `list_live_sessions` and `shutdown` control the daemon.
 - `dipi serve` flags: `--socket <path>`, `--http <addr>` (alias `--listen`),
   `--token <token>`, `--agent-dir <dir>`, `-h/--help`.
-- HTTP/WebSocket is disabled unless `--http` is given. The transport remains for
-  remote clients (including future remote TUI clients); the browser Web UI page has
-  been removed. When enabled:
+- HTTP/WebSocket is disabled unless `--http` is given. The transport serves remote
+  clients and the remote TUI (`dipi --host ... --token ...`); the browser Web UI page
+  has been removed. The remote TUI connects to `/ws` over `ws://`/`wss://` (or maps
+  `http://`/`https://`) with `Authorization: Bearer <token>`, and `wss://` verifies
+  certificates through the platform verifier; it speaks the same JSONL protocol as
+  local IPC. When enabled:
   - `GET /health` returns `{"ok":true,"service":"dipi-serve"}`;
   - `GET /ws?token=...` upgrades to a WebSocket speaking the same JSON protocol
     (masked text frames, fragmentation, ping/pong, close; auth also accepts
@@ -691,9 +762,14 @@ TUI crate was available in the offline crate cache). It provides:
   TLS-terminating reverse proxy and a strong token; bind `0.0.0.0` only when
   intentionally exposing a secured TLS front. Keep UDS socket/dir user-private
   (`0700`/`0600`).
-- **Windows status**: CLI print/JSON/RPC modes work from the Windows build; native
-  Windows TUI and `dipi serve` are deferred (Unix termios/socket first). Future remote
-  TUI clients can use the preserved `--http`/WebSocket protocol.
+- **Cross-platform status**: native Linux, macOS, and Windows are supported for CLI,
+  TUI, and `dipi serve`. Windows uses a named pipe for local IPC and Windows Console
+  virtual-terminal raw mode for the TUI (recommended: Windows Terminal on Windows 10+);
+  Linux/macOS share the POSIX termios/UDS implementation. The `bash` tool prefers Git
+  Bash (`bash.exe`) when available on Windows, otherwise `pwsh`/Windows PowerShell,
+  then `cmd.exe`; the built-in `powershell` tool is implemented on Windows; process
+  trees are terminated with `taskkill /T /F`. Config `!command` helpers run via `cmd /C`
+  on Windows.
 
 ## Architecture
 
@@ -711,8 +787,9 @@ crates/
                     concurrent initialization, model-facing content conversion
   dipi-skills/  skill discovery/frontmatter/formatting/commands and prompt templates
   dipi-cli/     argument parser, runtime assembly, print/JSON/RPC/TUI modes,
-                    shared Unix-socket serve daemon (`serve`), TUI client backend,
-                    binary `dipi`
+                    cross-platform local IPC (Unix socket / Windows named pipe),
+                    shared serve daemon (`serve`), remote WebSocket TUI client,
+                    `tui.json` config, TUI frontend, binary `dipi`
 ```
 
 The agent loop is provider-agnostic: providers emit normalized
@@ -726,6 +803,12 @@ diff, Keep/Revert; not yet implemented) is specified in
 
 ## Tests
 
+- Cross-platform coverage: local serve/TUI tests use the platform local-IPC helper
+  (Unix socket on Linux/macOS, named pipe on Windows), and a remote-host integration
+  test exercises the WebSocket client + detached auto-start helper against the real
+  binary. On this Linux environment verification includes Windows cross-compilation
+  (`cargo check --workspace --all-targets --target x86_64-pc-windows-gnu` / release
+  cross-build); macOS shares the POSIX code path.
 - `dipi-tools`: truncation, read/write/edit roundtrip, bash, grep/find/ls, and
   session `cd` working-directory tool schema.
 - `dipi-core`: Pi session fixtures (`before-compaction.jsonl`,

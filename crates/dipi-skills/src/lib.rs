@@ -374,7 +374,23 @@ fn agents_skill_dirs(cwd: &Path) -> Vec<PathBuf> {
 }
 
 fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from)
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(home));
+    }
+    #[cfg(windows)]
+    {
+        if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(profile));
+        }
+        let drive = std::env::var_os("HOMEDRIVE");
+        let path = std::env::var_os("HOMEPATH");
+        if let (Some(drive), Some(path)) = (drive, path) {
+            let mut p = PathBuf::from(drive);
+            p.push(path);
+            return Some(p);
+        }
+    }
+    None
 }
 
 #[derive(Debug, Clone, Default)]
@@ -560,7 +576,7 @@ pub fn resolve_path(path: impl AsRef<Path>, cwd: &Path) -> PathBuf {
     {
         return home;
     }
-    if let Some(rest) = s.strip_prefix("~/")
+    if let Some(rest) = s.strip_prefix("~/").or_else(|| s.strip_prefix("~\\"))
         && let Some(home) = home_dir()
     {
         return home.join(rest);
@@ -813,8 +829,10 @@ pub fn expand_prompt_template(input: &str, templates: &[PromptTemplate]) -> Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::fs::symlink;
 
+    #[allow(dead_code)]
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "dipi-skills-test-{name}-{}-{}",
@@ -851,6 +869,7 @@ mod tests {
         assert!(!validate_description("").is_empty());
     }
 
+    #[cfg(unix)]
     #[test]
     fn discovery_symlinks_collisions_and_commands() {
         let root = temp_dir("discovery");

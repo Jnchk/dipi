@@ -29,7 +29,7 @@ fn resolve_settings_paths(
             let p = PathBuf::from(raw);
             let candidate = if p.is_absolute() {
                 p
-            } else if raw.starts_with("~/") || raw == "~" {
+            } else if raw.starts_with("~/") || raw.starts_with("~\\") || raw == "~" {
                 resolve_skill_path(&p, cwd)
             } else if cwd.join(&p).exists() {
                 cwd.join(&p)

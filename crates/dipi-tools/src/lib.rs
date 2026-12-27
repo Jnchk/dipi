@@ -176,10 +176,19 @@ mod tests {
                 cwd: dir.clone(),
                 ..Default::default()
             };
+            #[cfg(windows)]
+            let ctx = ToolContext {
+                shell_path: Some("powershell.exe".into()),
+                ..ctx
+            };
             let tool = bash::BashTool;
+            #[cfg(not(windows))]
+            let cmd = "echo out; echo err >&2";
+            #[cfg(windows)]
+            let cmd = "Write-Output out; [Console]::Error.WriteLine('err')";
             let r = tool
                 .execute(
-                    json!({"command": "echo out; echo err >&2"}),
+                    json!({"command": cmd}),
                     &ctx,
                     dipi_ai::CancelToken::new(),
                     None,

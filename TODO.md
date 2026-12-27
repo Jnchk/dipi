@@ -26,17 +26,19 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 5. **Custom TUI components**: extension UI request/response records over JSONL
    (see Pi's RPC extension UI protocol) rendered by `dipi-cli::tui`.
 
-## Serve / Windows
+## Serve / cross-platform follow-ups
 
-- Native Windows TUI and `dipi serve`: add Windows terminal input layer (VT/console)
-  and local IPC via named pipes/Windows native IPC; Windows service/task-scheduler
-  lifecycle and single-instance naming.
+- Platform packaging docs/examples: Windows Task Scheduler/single-instance service and
+  macOS launchd agent for `dipi serve`; optional explicit Windows named-pipe ACL
+  hardening. Native Windows TUI/serve, named-pipe IPC, `tui.json` auto-start, and
+  remote `--host` WebSocket client are implemented.
 - Desktop GUI and browser Web UI were removed per user request; the TUI (+ CLI
   print/JSON/RPC and the `serve` daemon for shared TUI sessions) is the supported
   interface. Preserve the optional HTTP/WebSocket server transport (`--http`/`--token`,
-  `/health`, `/ws`) for future remote TUI clients; do not serve a browser Web UI page.
-- Remote TUI client over the preserved HTTP/WebSocket protocol: connection/reconnect,
-  token handling, and session attach UX.
+  `/health`, `/ws`) for remote TUI clients; do not serve a browser Web UI page.
+- Remote TUI client follow-ups over the preserved HTTP/WebSocket protocol:
+  automatic reconnect/resume, persisted host/token profiles, and richer connection-
+  status UX (connection, token handling, and session attach are implemented).
 - Built-in TLS termination for `dipi serve --http` (currently reverse proxy/SSH tunnel),
   multi-token/per-client permissions or read-only tokens, browser Origin allowlist and
   CSRF hardening for future remote clients.
@@ -60,15 +62,14 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
   image resizing via model `inputLimits.images.resize`, more OpenAI-compat
   thinking formats.
 - Tool parity: use real `rg`/`fd` when present or improve gitignore/glob
-  matching; exact fuzzy matching/line-overlay behavior in `edit`; PowerShell
-  implementation on Windows; image content in tool results across all providers.
+  matching; exact fuzzy matching/line-overlay behavior in `edit`; image content in
+  tool results across all providers.
 - Session parity: branch summarization (`/tree` navigation with LLM summary),
   full `/export` themes, `context_edit` recovery edge cases, labels/usage in
   HTML export.
 - RPC/TUI: extension UI subprotocol, richer markdown rendering in TUI (images, LaTeX,
   syntax highlighting in code blocks), command autocomplete, keyboard navigation for
-  sidebar lists. Native Windows TUI/serve deferred as noted above; Windows CLI
-  print/JSON/RPC remains available.
+  sidebar lists.
 - Attachments follow-ups: image resizing/compression for large screenshots, richer
   previews/thumbnails, and TUI clipboard image capture where the terminal supports it
   (currently TUI uses `/attach <path>`).

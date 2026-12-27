@@ -348,14 +348,39 @@ pub fn load_mcp_config(agent_dir: &Path, cwd: &Path, include_project: bool) -> L
     loaded
 }
 
+fn home_dir() -> Option<PathBuf> {
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(home));
+    }
+    #[cfg(windows)]
+    {
+        if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(profile));
+        }
+    }
+    None
+}
+
+fn config_shell_command(command: &str) -> std::process::Command {
+    #[cfg(windows)]
+    {
+        let shell = std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into());
+        let mut cmd = std::process::Command::new(shell);
+        cmd.arg("/C").arg(command);
+        cmd
+    }
+    #[cfg(not(windows))]
+    {
+        let mut cmd = std::process::Command::new("sh");
+        cmd.arg("-c").arg(command);
+        cmd
+    }
+}
+
 /// Resolve `$VAR`, `${VAR}`, `$$`, `$!`, and `!command` config values.
 pub fn resolve_config_value(value: &str, env: &BTreeMap<String, String>) -> Option<String> {
     if let Some(command) = value.strip_prefix('!') {
-        let output = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(command)
-            .output()
-            .ok()?;
+        let output = config_shell_command(command).output().ok()?;
         if !output.status.success() {
             return None;
         }
@@ -501,9 +526,12 @@ pub fn resolve_servers(
             }
             let cwd_resolved = config.cwd.as_ref().and_then(|c| {
                 let resolved = resolve_config_value(c, &env)?;
-                let raw = if let Some(rest) = resolved.strip_prefix("~/") {
-                    std::env::var_os("HOME")
-                        .map(|h| Path::new(&h).join(rest))
+                let raw = if let Some(rest) = resolved
+                    .strip_prefix("~/")
+                    .or_else(|| resolved.strip_prefix("~\\"))
+                {
+                    home_dir()
+                        .map(|h| h.join(rest))
                         .unwrap_or_else(|| PathBuf::from(&resolved))
                 } else {
                     PathBuf::from(&resolved)

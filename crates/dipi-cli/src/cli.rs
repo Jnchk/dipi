@@ -42,6 +42,10 @@ pub struct CliArgs {
     pub offline: bool,
     pub verbose: bool,
     pub export: Option<String>,
+    #[serde(skip)]
+    pub host: Option<String>,
+    #[serde(skip)]
+    pub token: Option<String>,
     pub messages: Vec<String>,
     pub file_args: Vec<String>,
     pub diagnostics: Vec<(String, String)>, // (level, message)
@@ -184,6 +188,10 @@ pub fn parse_args(args: &[String]) -> CliArgs {
             out.verbose = true;
         } else if arg == "--export" {
             out.export = take_value("--export");
+        } else if arg == "--host" {
+            out.host = take_value("--host");
+        } else if arg == "--token" {
+            out.token = take_value("--token");
         } else if arg == "--tui-mode" {
             let _ = take_value("--tui-mode");
         } else if arg == "--no-extensions"
@@ -282,8 +290,12 @@ Tools and resources:
   -na, --no-approve              Ignore trust-gated project-local configuration
 
 Other:
-  serve [options]                Start shared session daemon (Unix socket; optional
-                                 --http <addr> + --token <token> for remote clients)
+  serve [options]                Start shared session daemon (Unix socket / Windows
+                                 named pipe; optional --http <addr> + --token <token>)
+  --host <host[:port]>           Connect the TUI to a remote serve HTTP/WebSocket
+                                 endpoint (ws://, wss://, http://, https://, or host)
+  --token <token>                Auth token for remote --host connections (default:
+                                 DIPI_SERVE_TOKEN or tui.json token)
   --export <input> [output]      Export a session file to HTML and exit
   -h, --help                     Show this help
   -v, --version                  Show version

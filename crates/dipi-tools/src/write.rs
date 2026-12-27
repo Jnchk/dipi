@@ -4,16 +4,36 @@ use dipi_ai::{CancelToken, ContentBlock};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
+fn home_dir() -> Option<PathBuf> {
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(home));
+    }
+    #[cfg(windows)]
+    {
+        if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(profile));
+        }
+        let drive = std::env::var_os("HOMEDRIVE");
+        let path = std::env::var_os("HOMEPATH");
+        if let (Some(drive), Some(path)) = (drive, path) {
+            let mut p = PathBuf::from(drive);
+            p.push(path);
+            return Some(p);
+        }
+    }
+    None
+}
+
 pub fn resolve_to_cwd(path: &str, cwd: &Path) -> PathBuf {
     if path == "~"
-        && let Some(home) = std::env::var_os("HOME")
+        && let Some(home) = home_dir()
     {
-        return PathBuf::from(home);
+        return home;
     }
-    if let Some(rest) = path.strip_prefix("~/")
-        && let Some(home) = std::env::var_os("HOME")
+    if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\"))
+        && let Some(home) = home_dir()
     {
-        return PathBuf::from(home).join(rest);
+        return home.join(rest);
     }
     let p = PathBuf::from(path);
     if p.is_absolute() { p } else { cwd.join(p) }

@@ -16,9 +16,9 @@
 - OpenCode routing headers follow Pi source (`identity.ts`, `opencode-headers.ts`, `model-runtime.ts`): requests targeting provider `opencode`/`opencode-go` or any endpoint on host `opencode.ai` (including custom models.json providers) send `x-opencode-session: <sessionId>` and `x-opencode-client: pi`; identity User-Agent and OpenRouter/NVIDIA attribution headers are also emitted. Provider/model/session-affinity headers are generated in `dipi-ai::api::request_headers`, with configured/caller headers overriding them case-insensitively.
 - Thinking-level clamping matches Pi (`getSupportedThinkingLevels`/`clampThinkingLevel`): hidden levels (`thinkingLevelMap` null) are skipped and unsupported levels move to the nearest higher supported level, then lower, rather than falling back to the highest level.
 - Skills and MCP results follow Pi's XML prompt formatting and 20KB middle-truncation + temp file pattern. The current machine's symlinked `~/.dipi/skills` entries are discovered (read-only test).
-- Process split: `dipi serve` is the long-lived daemon owning AgentSession/SessionManager/MCP/config per live session; `dipi` TUI is a thin client shell only (connects to the existing Unix-domain socket; never auto-spawns a server or falls back to embedded mode) and exits with a clear error when the daemon is unavailable. `-p`, `--mode json`, `--mode rpc` remain embedded for compatibility/scripts. Local daemon deployment is a `systemd --user` unit (`packaging/dipi-serve.service`) running `dipi serve --socket %t/dipi/serve.sock` with UDS only and no `--http`/TCP listener.
+- Process split: `dipi serve` is the long-lived daemon owning AgentSession/SessionManager/MCP/config per live session; `dipi` TUI is a thin client shell only (connects to the local Unix socket/Windows named pipe or remote `--host` WebSocket endpoint; auto-start is configurable via `tui.json` as documented in the latest cross-platform entry below; never falls back to embedded mode) and exits with a clear error when the daemon is unavailable. `-p`, `--mode json`, `--mode rpc` remain embedded for compatibility/scripts. Local daemon deployment is a `systemd --user` unit (`packaging/dipi-serve.service`) running `dipi serve --socket %t/dipi/serve.sock` with UDS only and no `--http`/TCP listener.
 - Serve protocol/transport: newline-delimited JSON over UDS locally; same request/response/session-event frames over WebSocket when `--http <addr>` is explicitly enabled. `SessionEvent` derives serde for typed event transport; TUI helper commands extend the existing RPC command set. Transport is kept separate from session semantics so future WS native clients/adapters reuse it. UDS dir/socket are user-private (0700/0600); manual HTTP requires token auth (`--token`, env, or persisted `0600` token file), supports `/`, `/health`, `/ws` with token validation (query or `Authorization: Bearer`); remote TLS is delegated to SSH tunnels or reverse proxies. Origin allowlist/CSRF hardening and built-in TLS remain future work.
-- Serve sessions: hub keeps one live `Arc<AgentSession>` per session id/file and broadcasts events to all subscribed clients; session JSONL writing remains serialized inside the daemon. TUI exit detaches from remote shared sessions (does not auto-abort) while explicit Esc/Ctrl+C aborts; embedded mode still aborts on exit. Web UI is vanilla embedded HTML/JS talking typed events over WebSocket, usable from Windows browsers without Windows serve/TUI. Native Windows TUI/serve is explicitly deferred (Unix termios/UDS first).
+- Serve sessions: hub keeps one live `Arc<AgentSession>` per session id/file and broadcasts events to all subscribed clients; session JSONL writing remains serialized inside the daemon. TUI exit detaches from remote shared sessions (does not auto-abort) while explicit Esc/Ctrl+C aborts; embedded mode still aborts on exit. The browser Web UI was later removed; native Windows TUI/serve, Windows named-pipe IPC, and remote `--host` WebSocket TUI are implemented (see latest cross-platform entry).
 - TUI exit cleans terminal state via RAII guard (alternate screen off, cursor shown, raw mode restored) and cancels active generation on exit.
 - TUI architecture (`dipi-cli::tui`): raw ANSI/termios renderer with row-level diff (`frame_row_updates`), synchronized-output wrapping, cached transcript formatting, 8ms frame coalescing, and startup/resize-only clear. Input is read exclusively from the raw fd (no mixed buffered stdin) for CSI/SGR mouse/bracketed-paste correctness; all layout/cursor math uses display width via `unicode-width`.
 - TUI folding model: consecutive thinking/tool/MCP process since the last user-facing assistant text forms one phase; phases never overlap. Summaries have fixed order with tokens last; `PhaseItem` preserves chronological order for expanded details. Historical parallel calls are paired with `ToolResult` by `tool_call_id`; live `Entry::Tool` updates carry call+status+output together. Expanded output blocks are indented one level under their call (`    ↳`/`    │   ...`), wrap to terminal width without truncation, and long expanded summaries pin at the transcript top with one blank padding row while scrolled off.
@@ -55,7 +55,7 @@
   toolchain. Unix-only modules (`backend`, `server`, `tui`) are cfg-gated; MCP stdio
   cleanup uses `taskkill /T /F` on non-Unix; `home_dir` falls back to
   `USERPROFILE`/`HOMEDRIVE+HOMEPATH`. `dipi.exe` supports CLI print/JSON/RPC modes;
-  full Windows `serve`/TUI support remains deferred (named pipes/loopback IPC).
+  full Windows `serve`/TUI support was later implemented with named-pipe IPC and the Windows Console VT terminal layer (see latest cross-platform entry).
 
 - TUI tool fold rows: phase details keep per-call fold state keyed by transcript entry
   index (`tool_overrides`) with a separate `tool_fold_lines` line-index map so clicking
@@ -538,3 +538,50 @@
   defaults, and RPC command coverage. Also noted the known local test-skip rule for
   `load_pi_fixture_session`. These are implementation facts, not new scope; future
   changes must treat AGENTS/README as normative and sync them in the same commit.
+
+- Cross-platform TUI/serve (Linux, macOS, Windows) and `tui.json`:
+  - Local IPC stays a byte-stream abstraction: Unix domain socket on Linux/macOS
+    (existing paths/permissions) and a Windows named pipe derived deterministically
+    from the logical `--socket`/`DIPI_SOCKET` path (`\\.\pipe\dipi-serve-<hash>`,
+    or a literal pipe path used directly). This avoids loopback TCP port conflicts and
+    keeps the existing JSONL protocol/permissions model; `server` and TUI backend are
+    now generic over `AsyncRead + AsyncWrite`, with OS-specific types isolated in
+    `local_ipc`. Both modules compile on all platforms.
+  - Remote TUI (`--host`) reuses the existing `dipi serve --http` WebSocket endpoint
+    rather than adding a second protocol. The client performs a minimal RFC6455
+    handshake + text-framed JSONL over `ws://`/`wss://` (mapping `http://`/`https://`),
+    sends `Authorization: Bearer <token>`, validates the accept key, handles
+    fragmentation/ping/close, and uses `rustls` + `rustls-platform-verifier` (ring
+    provider, already in the dependency graph; no aws-lc/OpenSSL/tungstenite added).
+    Bare `host:port` defaults to `ws://` port 8765; path defaults to `/ws`.
+  - `tui.json` is user-editable TUI config under the resolved agent dir; `settings.json`
+    remains serve/agent config, and auto-written runtime state (layout/unread) stays in
+    `tui-state.json` so hand-edited config is not mixed with ephemeral state. A missing
+    `tui.json` is auto-created with defaults; malformed JSON warns and falls back.
+    Fields: `autoStartServe` (default true), `autoStartServeWithHost` (default false),
+    optional `host`, optional `token` (`$VAR`/`!command`; CLI/env take precedence).
+  - Auto-start policy: without a remote host, the TUI spawns a detached `dipi serve`
+    (Unix `setsid`, Windows detached/no-window flags, null stdio) when the local
+    endpoint is not listening, waits up to 10s for readiness, and connects; concurrent
+    starts rely on serve's already-running check. With `--host`/`tui.json` host, the
+    remote endpoint is authoritative and no local serve starts unless
+    `autoStartServeWithHost` is true (configurable as requested, following mature
+    agent/CLI remote-endpoint semantics).
+  - Windows TUI uses the same ANSI renderer and key/mouse semantics via Console VT raw
+    mode: save/restore console modes, enable output VT processing and input VT
+    processing, set output CP 65001, read `ReadConsoleW` UTF-16 (surrogate aware) with
+    `WaitForSingleObject` timeouts, and size from `GetConsoleScreenBufferInfo`.
+    Windows Terminal / Windows 10+ is recommended for full VT mouse/paste support;
+    POSIX `termios`/`poll` remains on Linux/macOS.
+  - Cross-platform tool/runtime helpers: Windows `BashTool` prefers Git Bash if
+    present, else PowerShell/pwsh (`-NoProfile -Command`), else `cmd.exe` (`/C`);
+    `powershell` tool is implemented on Windows (kept unavailable error on Unix);
+    Windows shell children use `CREATE_NO_WINDOW` and timeout/abort uses
+    `taskkill /PID /T /F`; config `!command` helpers use `cmd /C` on Windows; MCP stdio
+    children use `CREATE_NO_WINDOW`; `~/`, `~/`, `~\\` and `HOME`/`USERPROFILE`/
+    `HOMEDRIVE`+`HOMEPATH` are supported across core/tools/skills/MCP/TUI; TUI state
+    writes have a Windows replace fallback and honor resolved `--agent-dir`.
+  - Tests now use a platform local-IPC helper/generic split instead of raw Unix streams
+    so all targets compile; Unix symlink tests remain `cfg(unix)`; integration tests add
+    coverage for the remote WebSocket client (including wrong-token rejection) and the
+    detached auto-start path. Linux verification includes Windows cross-compile check.

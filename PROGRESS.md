@@ -980,3 +980,40 @@ Manual/PTY smoke tests performed:
   aliases and paste timeout/size; complete RPC command inventory; and local test skip
   rule for the unavailable Pi fixture. No code behavior changed. Docs synced; README
   command inventory and stale hover/queue wording corrected.
+
+- Cross-platform Linux/macOS/Windows TUI + serve and `tui.json` client config:
+  - `dipi-cli` now always compiles `tui`, `server`, and `backend`; added
+    `local_ipc` (Unix domain socket on Unix, deterministic Windows named pipe from the
+    logical socket path/literal `\\.\pipe\...`), generic over `AsyncRead+AsyncWrite`
+    for server connections and `RemoteSession::from_stream`.
+  - Added `ws` minimal WebSocket client/server helpers (shared SHA1 accept, masked
+    client frames, fragmentation/ping/close) and `--host`/`--token` TUI remote mode
+    over `dipi serve --http` `/ws` with `Authorization: Bearer`, `ws://`/`wss://`/
+    `http://`/`https://` URL parsing (bare defaults ws://:8765, path `/ws`), and
+    `rustls` + platform certificate verification (ring provider; no new crates beyond
+    existing lockfile graph).
+  - Added `<agent_dir>/tui.json` (`autoStartServe` default true,
+    `autoStartServeWithHost` default false, optional `host`/`token` with `$VAR`/
+    `!command`; auto-created defaults, malformed warnings) and moved TUI state paths
+    to the resolved `--agent-dir`. Default local TUI launch auto-starts a detached
+    `dipi serve` when none listens and waits for readiness (Unix `setsid`; Windows
+    detached/no-window); a configured remote host skips local spawn unless explicitly
+    enabled. `settings.json` remains server/agent config; `tui-state.json` remains
+    runtime state.
+  - Windows TUI terminal layer uses Console VT modes (`ENABLE_VIRTUAL_TERMINAL_INPUT`/
+    `PROCESSING`, output CP 65001, `ReadConsoleW` UTF-16+surrogates,
+    `WaitForSingleObject`, buffer-info sizing) with identical ANSI rendering and
+    mode/CP restoration. Windows `BashTool` picks Git Bash → pwsh/powershell → cmd;
+    implemented Windows `PowerShellTool`; process-tree timeout/abort via `taskkill`;
+    `CREATE_NO_WINDOW` for shell/MCP children; cross-platform home/tilde expansion
+    (`HOME`/`USERPROFILE`/`HOMEDRIVE`+`HOMEPATH`, `~\\`), config `!command` via
+    `cmd /C` on Windows, TUI cwd shortening/attach paths, and Windows atomic-rename
+    fallback.
+  - Tests: added `tui_config` unit tests, WebSocket URL/frame tests, integration test
+    for remote-host WebSocket client (wrong-token rejection + successful session) and
+    detached auto-start helper; refactored integration local connections to platform
+    helper/generic streams; adapted Windows shell commands in tests. Verified
+    `cargo fmt --check`, clippy (no warnings), Linux workspace tests, and
+    `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu`
+    (Windows release cross-build/PTY smoke noted in final report). Docs synced
+    (`README`, `AGENTS`, `DECISIONS`, `PROGRESS`, `SUMMARY`, `PARITY`, `TODO`).

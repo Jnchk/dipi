@@ -5,10 +5,15 @@ changes in this repository unless the user explicitly overrides them.
 
 ## Scope and safety
 
+- **Supported platforms (Linux, macOS, Windows)**: the terminal TUI, `dipi serve`,
+  local IPC, remote `--host` client, and embedded CLI/RPC modes must build and work on
+  Linux, macOS, and Windows with identical TUI presentation, layout, keybindings,
+  mouse/paste semantics, fold behavior, and JSON protocol. Do not regress a platform
+  when changing shared code; add cfg-specific code only at OS boundaries.
 - **TUI-only interactive scope**: the browser Web UI page/client (`web_ui.html` and
   `/` HTML response) was removed per user request; the TUI is the only interactive UI
   for now. **Retain the `dipi serve` HTTP/WebSocket server interface** (`--http`/
-  `--listen`, `--token`, `/health`, `/ws`, token auth) for future remote TUI clients
+  `--listen`, `--token`, `/health`, `/ws`, token auth) for remote TUI clients
   and remote protocol access; do not reintroduce a browser Web UI page/HTML unless
   explicitly requested.
 - Reference Pi source at `/home/jinchk/jinchk/pi-work/pi` is read-only. Never modify it.
@@ -633,12 +638,85 @@ changes in this repository unless the user explicitly overrides them.
   `.pi`, `dist`, `build`, `.next`, and `__pycache__`; `read_file` caps at 512 KiB and
   rejects paths escaping canonical cwd or binary files.
 
+## Cross-platform TUI, serve IPC, and tui.json
+
+- **Local IPC transport abstraction**: `dipi serve` and the TUI use a generic
+  newline-delimited JSON byte stream. On Linux/macOS it is a Unix domain socket (same
+  paths/permissions as before: `$DIPI_SOCKET`, `$XDG_RUNTIME_DIR/dipi/serve.sock`, else
+  `<temp>/dipi-<uid>/serve.sock`, dir `0700`/socket `0600`). On Windows it is a Windows
+  named pipe (`tokio::net::windows::named_pipe`) whose pipe name is derived
+  deterministically from the configured `--socket`/`DIPI_SOCKET` logical path
+  (`\\.\pipe\dipi-serve-<16-hex-hash>`, or a literal `\\.\pipe\...` path used
+  directly). Server/client/listener code must live behind cfg-specific types in
+  `local_ipc`; shared server/backend code stays generic over `AsyncRead + AsyncWrite`.
+  Do not use Unix sockets, `libc`, termios, or Unix permissions outside explicit
+  `cfg(unix)`/`cfg(windows)` branches.
+- **TUI configuration (`<agent_dir>/tui.json`)**: TUI launch/client behavior belongs in
+  `tui.json`, while `settings.json` remains serve/agent configuration and
+  `tui-state.json` remains auto-written runtime state (layout/unread cursors). Both
+  files resolve under the effective agent dir (honoring `--agent-dir` /
+  `PI_CODING_AGENT_DIR`). A missing `tui.json` is auto-created with
+  `autoStartServe: true`, `autoStartServeWithHost: false` (`host`/`token` optional);
+  malformed JSON warns and falls back to defaults.
+  - `autoStartServe` (default true): if no local serve is listening and no remote host
+    is selected, the TUI spawns a detached local `dipi serve` with the same local
+    endpoint + resolved agent dir, waits up to 10s for readiness, then connects. The
+    daemon must outlive the TUI (Unix `setsid`, null stdio; Windows
+    `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`, null stdio).
+    Concurrent auto-starts rely on serve's already-running detection.
+  - `autoStartServeWithHost` (default false): when `--host` or `tui.json` `host` selects
+    a remote endpoint, do **not** start a local serve unless this is true; a configured
+    remote endpoint is authoritative (matching mature agent/CLI behavior).
+  - `host`: remote endpoint; CLI `--host` overrides. Accept `host:port` (default
+    `ws://`, port 8765), `ws://`, `wss://`, `http://` (ws, port 80), `https://` (wss,
+    port 443); default path `/ws`.
+  - `token`: remote auth; precedence CLI `--token` > `DIPI_SERVE_TOKEN` > `tui.json`
+    token (`$VAR`/`!command` supported via the existing config resolver).
+- **Remote host client**: the TUI `--host` mode connects to `dipi serve --http`'s `/ws`
+  endpoint (same JSONL frames over WebSocket text frames, client frames masked,
+  ping/pong/close/fragmentation handled, `Authorization: Bearer <token>`), so no local
+  serve is required; `wss://`/`https://` use `rustls` + platform certificate verifier
+  (`rustls-platform-verifier`) with the process-global ring provider. Never fall back to
+  an embedded session; on 401 report that the token was rejected. Keep HTTP/WS opt-in
+  on the server and never reintroduce a browser Web UI page.
+- **Windows TUI terminal layer**: preserve the exact ANSI renderer and key/mouse
+  semantics. Enter raw mode by saving console modes, enabling output
+  `ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING` and input
+  `ENABLE_VIRTUAL_TERMINAL_INPUT` (with `ENABLE_EXTENDED_FLAGS`, clearing echo/line/
+  processed/mouse/quick-edit/window input), setting output CP 65001, and using
+  `ReadConsoleW` (UTF-16 → UTF-8, surrogate pairs supported) plus `WaitForSingleObject`
+  for Esc timeout/paste reads. Restore input/output modes and output CP on exit.
+  Terminal size comes from `GetConsoleScreenBufferInfo` (`srWindow`). Recommend Windows
+  Terminal / Windows 10+ for full VT mouse/paste support.
+- **Cross-platform tool/runtime helpers**: shell resolution must not hardcode Unix
+  paths outside `cfg(unix)`: on Windows `BashTool` uses configured `shell_path` (if it
+  resolves), else Git Bash `bash.exe` if on PATH, else `pwsh.exe`/`powershell.exe`
+  (`-NoProfile -Command`), else `COMSPEC`/`cmd.exe` (`/C`); PowerShell tool executes via
+  PowerShell on Windows and keeps the existing Unix unavailable error. Built-in shell
+  children use `CREATE_NO_WINDOW`; timeout/abort kills the Windows process tree with
+  `taskkill /PID <pid> /T /F` (Unix keeps process-group SIGKILL). `!command` config
+  helpers use `cmd /C` on Windows (POSIX `sh -c` elsewhere). Home lookup and `~`/`~/`/
+  `~\` expansion must work with `HOME` and Windows `USERPROFILE`/`HOMEDRIVE`+
+  `HOMEPATH` in core, tools, skills, MCP, and TUI cwd shortening; TUI state/`tui.json`
+  use the resolved agent dir. TUI state/atomic rename has a Windows replace fallback.
+- **Tests and builds across platforms**: integration tests must use the platform local
+  IPC helper (not raw `tokio::net::UnixStream`) and split streams generically so they
+  compile/run on Windows; Unix-only symlink tests stay `cfg(unix)`; shell commands in
+  tests must be platform-aware. Verify at least
+  `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu` (and
+  `cargo build --release --target x86_64-pc-windows-gnu` when possible) in addition to
+  Linux fmt/clippy/tests; macOS shares the Unix code path. Do not add new heavy TLS/WS
+  crates: reuse `rustls`, `tokio-rustls`, and `rustls-platform-verifier` already in the
+  lockfile/dependency graph with ring (no aws-lc/OpenSSL/native-tls).
+
 ## Session lifecycle, cwd, live state, and shared serve
 
 - Keep `dipi` (TUI) and `dipi serve` as **separate processes**: serve owns
   `AgentSession`, session files, config, MCP, and tool execution; TUI is a thin client
-  shell (connects to the existing Unix socket, never spawns a serve or falls back to an
-  embedded session; fails clearly when the daemon is unavailable). `-p`,
+  shell (connects to the local Unix socket/Windows named pipe or remote `--host`
+  WebSocket endpoint; never falls back to an embedded session; fails clearly when the
+  daemon is unavailable). On a local endpoint it auto-starts a detached `dipi serve`
+  when `tui.json` `autoStartServe` allows it (see the cross-platform section). `-p`,
   `--mode json/rpc` stay embedded. A local user service can run `dipi serve` via
   `systemctl --user` (see `packaging/dipi-serve.service`) with UDS only and no TCP.
 - Same user/environment TUIs share the same serve; independent sessions by default,
@@ -701,21 +779,23 @@ changes in this repository unless the user explicitly overrides them.
   model (name if distinct, else `provider/id`), thinking level, and context usage
   `ctx <percent>% <used>/<window>`, refreshed after state/session changes;
   `/context` prints detailed usage/remaining/window and `/session` includes cwd/context.
-- Transport must stay decoupled from session protocol: newline-delimited JSON over
-  Unix sockets locally; optional explicit `serve --http <addr>` enables the HTTP +
-  WebSocket transport using the same request/response/event frames for remote clients
-  and future remote TUI support. Keep `--token` / `DIPI_SERVE_TOKEN` / persisted
-  `<socket>.token` auth and `/health` + `/ws`; do not serve a browser Web UI page (`/`
-  returns 404). HTTP remains opt-in and authenticated — default is UDS only. Remote
-  access guidance: SSH tunnel or TLS reverse proxy; never expose unauthenticated tools.
+- Transport must stay decoupled from session protocol: newline-delimited JSON over a
+  Unix domain socket (Linux/macOS) or Windows named pipe locally; optional explicit
+  `serve --http <addr>` enables the HTTP + WebSocket transport using the same
+  request/response/event frames for remote clients and the remote TUI (`--host`). Keep
+  `--token` / `DIPI_SERVE_TOKEN` / persisted `<socket>.token` auth and `/health` +
+  `/ws`; do not serve a browser Web UI page (`/` returns 404). HTTP remains opt-in and
+  authenticated — default is local IPC only. Remote access guidance: SSH tunnel or TLS
+  reverse proxy; never expose unauthenticated tools.
 - Desktop GUI and browser Web UI have both been removed; supported interactive
-  interface is the TUI (plus CLI print/JSON/RPC and UDS/HTTP-WebSocket serve
-  transport). Future remote TUI clients may connect over the preserved HTTP/WebSocket
-  endpoint; Windows native TUI/serve are intentionally out of scope for now (future:
-  named pipes or loopback IPC plus a Windows terminal layer).
+  interface is the TUI (plus CLI print/JSON/RPC and local-IPC/HTTP-WebSocket serve
+  transport) on Linux, macOS, and Windows. Remote TUI clients connect over the
+  preserved HTTP/WebSocket endpoint via `--host`; Windows local IPC uses named pipes
+  and the Windows Console VT terminal layer.
 - Shared session events broadcast to all subscribers; attach returns state/messages
-  snapshot; shutdown/connection closure must be clean; user-private permissions
-  (`0700` dir / `0600` socket/token files).
+  snapshot; shutdown/connection closure must be clean; use user-private permissions on
+  Unix (`0700` dir / `0600` socket/token files), and the current user's default named
+  pipe security context on Windows.
 - Keep long-lived `dipi serve` memory bounded: unsubscribe connections on close, evict
   idle unattached live sessions (persisted JSONL reloads on demand), avoid cloning full
   entry/message projections on hot stats/header paths, stream JSONL loading, and trim
@@ -733,6 +813,10 @@ changes in this repository unless the user explicitly overrides them.
     `load_pi_fixture_session` needs an unavailable local Pi fixture; keep the test
     intact and skip it rather than deleting it)
   - `cargo build --release`
+  - when cross-platform code changes, also run
+    `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu` (and
+    `cargo build --release --target x86_64-pc-windows-gnu` when the toolchain linker
+    is available); macOS shares the Unix path and is verified by CI/native builds
 - For TUI behavior changes, add/extend unit tests and run a PTY smoke test when the
   change affects interactive rendering, input sequences, cursor placement, folding, or
   mouse events.

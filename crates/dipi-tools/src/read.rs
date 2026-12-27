@@ -7,18 +7,7 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 
 fn resolve_path(path: &str, cwd: &std::path::Path) -> PathBuf {
-    if path == "~"
-        && let Some(home) = std::env::var_os("HOME")
-    {
-        return PathBuf::from(home);
-    }
-    if let Some(rest) = path.strip_prefix("~/")
-        && let Some(home) = std::env::var_os("HOME")
-    {
-        return PathBuf::from(home).join(rest);
-    }
-    let p = PathBuf::from(path);
-    if p.is_absolute() { p } else { cwd.join(p) }
+    crate::write::resolve_to_cwd(path, cwd)
 }
 
 pub fn detect_image_mime(path: &std::path::Path, bytes: &[u8]) -> Option<String> {

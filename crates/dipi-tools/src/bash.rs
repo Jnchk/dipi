@@ -19,6 +19,107 @@ fn json_schema() -> Value {
     })
 }
 
+#[cfg(windows)]
+fn find_in_path(name: &str) -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn shell_invocation(shell: &str, command: &str) -> (String, Vec<String>) {
+    let lower = std::path::Path::new(shell)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(shell)
+        .to_ascii_lowercase();
+    if lower.contains("powershell") || lower == "pwsh" || lower == "pwsh.exe" {
+        (
+            shell.to_string(),
+            vec!["-NoProfile".into(), "-Command".into(), command.to_string()],
+        )
+    } else if lower == "cmd" || lower == "cmd.exe" {
+        (shell.to_string(), vec!["/C".into(), command.to_string()])
+    } else {
+        (shell.to_string(), vec!["-c".into(), command.to_string()])
+    }
+}
+
+fn resolve_default_shell() -> String {
+    #[cfg(not(windows))]
+    {
+        if std::path::Path::new("/bin/bash").exists() {
+            "/bin/bash".into()
+        } else {
+            "sh".into()
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Some(bash) = find_in_path("bash.exe") {
+            return bash.to_string_lossy().into_owned();
+        }
+        if let Some(pwsh) = find_in_path("pwsh.exe") {
+            return pwsh.to_string_lossy().into_owned();
+        }
+        if let Some(ps) = find_in_path("powershell.exe") {
+            return ps.to_string_lossy().into_owned();
+        }
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            let candidate = std::path::Path::new(&root)
+                .join("System32")
+                .join("WindowsPowerShell")
+                .join("v1.0")
+                .join("powershell.exe");
+            if candidate.is_file() {
+                return candidate.to_string_lossy().into_owned();
+            }
+        }
+        if let Some(comspec) = std::env::var_os("COMSPEC").filter(|v| !v.is_empty()) {
+            return comspec.to_string_lossy().into_owned();
+        }
+        "cmd.exe".into()
+    }
+}
+
+#[cfg(windows)]
+fn resolve_powershell() -> String {
+    if let Some(pwsh) = find_in_path("pwsh.exe") {
+        return pwsh.to_string_lossy().into_owned();
+    }
+    if let Some(ps) = find_in_path("powershell.exe") {
+        return ps.to_string_lossy().into_owned();
+    }
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        let candidate = std::path::Path::new(&root)
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        if candidate.is_file() {
+            return candidate.to_string_lossy().into_owned();
+        }
+    }
+    "powershell.exe".into()
+}
+
+fn resolve_configured_shell(raw: &str) -> Option<String> {
+    if std::path::Path::new(raw).exists() {
+        return Some(raw.to_string());
+    }
+    #[cfg(windows)]
+    {
+        if let Some(found) = find_in_path(raw) {
+            return Some(found.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
 pub struct BashTool;
 
 #[async_trait]
@@ -82,15 +183,9 @@ impl crate::Tool for BashTool {
         }
         let shell = ctx
             .shell_path
-            .clone()
-            .filter(|s| std::path::Path::new(s).exists())
-            .unwrap_or_else(|| {
-                if std::path::Path::new("/bin/bash").exists() {
-                    "/bin/bash".into()
-                } else {
-                    "sh".into()
-                }
-            });
+            .as_deref()
+            .and_then(resolve_configured_shell)
+            .unwrap_or_else(resolve_default_shell);
         let prefix = ctx.shell_command_prefix.as_deref().unwrap_or("");
         let resolved_command = if prefix.is_empty() {
             command.to_string()
@@ -98,9 +193,9 @@ impl crate::Tool for BashTool {
             format!("{prefix}\n{command}")
         };
 
-        let mut cmd = Command::new(&shell);
-        cmd.arg("-c")
-            .arg(&resolved_command)
+        let (shell_exec, shell_args) = shell_invocation(&shell, &resolved_command);
+        let mut cmd = Command::new(&shell_exec);
+        cmd.args(&shell_args)
             .current_dir(&cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -108,6 +203,10 @@ impl crate::Tool for BashTool {
         #[cfg(unix)]
         {
             cmd.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
         // Environment with session metadata.
         let mut env_map: std::collections::HashMap<String, String> = std::env::vars().collect();
@@ -403,6 +502,14 @@ fn kill_group(pid: Option<u32>) {
         unsafe {
             libc::kill(-(pid as i32), libc::SIGKILL);
         }
+        #[cfg(windows)]
+        {
+            let _ = std::process::Command::new("taskkill")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
         let _ = pid;
     }
 }
@@ -436,11 +543,47 @@ impl crate::Tool for PowerShellTool {
     }
     async fn execute(
         &self,
-        _args: Value,
-        _ctx: &ToolContext,
-        _cancel: CancelToken,
-        _on_update: Option<UpdateCallback>,
+        args: Value,
+        ctx: &ToolContext,
+        cancel: CancelToken,
+        on_update: Option<UpdateCallback>,
     ) -> Result<ToolResult, String> {
-        Err("The powershell tool is only available on Windows.".into())
+        #[cfg(windows)]
+        {
+            let mut shell_ctx = ctx.clone();
+            shell_ctx.shell_path = Some(resolve_powershell());
+            shell_ctx.shell_command_prefix = None;
+            BashTool.execute(args, &shell_ctx, cancel, on_update).await
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (args, ctx, cancel, on_update);
+            Err("The powershell tool is only available on Windows.".into())
+        }
+    }
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::*;
+
+    #[test]
+    fn shell_invocation_flags_follow_shell_flavor() {
+        assert_eq!(
+            shell_invocation("/bin/bash", "echo hi").1,
+            vec!["-c".to_string(), "echo hi".to_string()]
+        );
+        assert_eq!(
+            shell_invocation("powershell.exe", "Write-Output hi").1,
+            vec![
+                "-NoProfile".to_string(),
+                "-Command".to_string(),
+                "Write-Output hi".to_string()
+            ]
+        );
+        assert_eq!(
+            shell_invocation("cmd.exe", "echo hi").1,
+            vec!["/C".to_string(), "echo hi".to_string()]
+        );
     }
 }

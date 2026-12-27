@@ -123,6 +123,7 @@ fn append_log(path: &Option<PathBuf>, line: &str) {
         && meta.len() > 5 * 1024 * 1024
     {
         let backup = path.with_extension("log.1");
+        let _ = std::fs::remove_file(&backup);
         let _ = std::fs::rename(path, backup);
     }
     if let Ok(mut file) = std::fs::OpenOptions::new()
@@ -849,6 +850,10 @@ fn spawn_stdio(
     #[cfg(unix)]
     {
         cmd.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     let mut child = cmd.spawn().map_err(|e| {
         RpcFailure::Transport(format!("Failed to start MCP server \"{name}\": {e}"))

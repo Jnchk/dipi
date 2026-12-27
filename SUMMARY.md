@@ -474,3 +474,11 @@
 - 侧栏 streaming 图标改为完整转一圈：Braille 动画由 4 帧扩展为 10 帧完整循环（`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`），每帧保持 160ms，避免只转部分圈后跳回；新增帧顺序/回绕单元测试并同步文档。
 
 - 文档约束补全审计：通读历史提交差异，把已实现但文档漏写或表述不完整的约束补入 `AGENTS.md`/`README.md`/`DECISIONS.md`：Provider 超时优先级/请求头/思考等级裁剪与预算；Compaction 默认值（reserve 16384、keepRecent 20000、threshold 90）、模型覆盖优先级、触发条件、摘要请求限制、文件操作清单与并发/过期 usage 规则；`ask_user` 最多 8 个选项、单挂起问题、回答校验与默认工具集；修改路径 `.`/`..` 解析及纯文本 phase 不生成折叠摘要；工具截断/临时文件/Shell 超时与附件大小/二进制/MIME 规则；MCP 命名哈希/输出截断/日志/stdio 上限；Serve 环境变量最小值和 HTTP/WebSocket 大小上限；TUI 滚动冻结与跳转、布局断点/命中行/状态迁移、标题 40 字截断/未读重基准、快捷键/补全/斜杠别名与粘贴上限；完整 RPC 命令列表及本地知识库 fixture 测试跳过规则。同步修正 README 中过期的悬停提示与旧 `Pending:` 状态文案；本次仅文档变更。
+
+- 跨平台支持（Linux / macOS / Windows）与 `tui.json` 配置：
+  - `dipi` TUI、`dipi serve`、本地 IPC 与远程 `--host` 客户端现在三平台共用同一协议与界面实现：Unix 使用 Unix domain socket，Windows 使用与 `--socket`/`DIPI_SOCKET` 路径确定性映射的 Windows named pipe（也支持字面 `\\.\pipe\...`）。服务端连接与 TUI 后端改为基于 `AsyncRead + AsyncWrite` 的通用字节流，平台差异隔离在 `local_ipc`。
+  - 新增 `<agent_dir>/tui.json`（用户可编辑 TUI 配置，缺失时自动生成默认值）：`autoStartServe` 默认 `true`，本地无 serve 时自动以分离进程拉起 `dipi serve` 并等待就绪；`autoStartServeWithHost` 默认 `false`，配置远程 `host`（或 CLI `--host`）时默认不再拉起本地 serve，可显式开启；支持 `host` 与 `token`（`$VAR` / `!command`，优先级 CLI `--token` > `DIPI_SERVE_TOKEN` > 配置）。`settings.json` 仍为 serve/agent 配置，`tui-state.json` 仍为自动写入的布局/未读状态，且使用解析后的 `--agent-dir`。
+  - 新增远程 TUI 连接：`dipi --host <host[:port]> --token <token>`（支持 `ws://`、`wss://`、`http://`、`https://`，裸地址默认 `ws://` 端口 8765、路径 `/ws`），通过 `dipi serve --http` 的 `/ws` WebSocket（Bearer 鉴权、文本帧 JSONL、掩码客户端帧、分片/ping/close）复用同一协议；`wss/https` 使用 `rustls` + 平台证书校验（ring provider）。
+  - Windows TUI 终端层使用 Windows Console VT 原始模式（保存/恢复控制台模式，开启 VT 输入/输出，输出 CP 65001，`ReadConsoleW` UTF-16/代理对读取、`WaitForSingleObject` 超时，`GetConsoleScreenBufferInfo` 尺寸），保持原有 ANSI 渲染、布局、快捷键、鼠标/粘贴、折叠与通知细节不变；建议 Windows Terminal / Windows 10+。
+  - 跨平台工具与路径：Windows `BashTool` 依次选择 Git Bash / pwsh 或 PowerShell / cmd.exe，`powershell` 工具在 Windows 上实现；Windows 子进程使用 `CREATE_NO_WINDOW`，超时/中止使用 `taskkill /T /F`；配置 `!command` 在 Windows 使用 `cmd /C`；`HOME`/`USERPROFILE`/`HOMEDRIVE`+`HOMEPATH` 与 `~/`、`~\` 展开覆盖 core/tools/skills/MCP/TUI；TUI 状态写入兼容 Windows 重命名覆盖。
+  - 测试新增 `tui.json` 配置、WebSocket 客户端 URL/帧、远程主机连接（错误 token 拒绝与成功会话）、自动拉起 serve 集成测试；集成测试改为平台本地 IPC 辅助函数与通用流；Linux 完成 fmt/clippy/测试与 Windows 目标编译检查，文档已同步。

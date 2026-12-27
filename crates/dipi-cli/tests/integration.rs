@@ -3,8 +3,20 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
+
+type TestLocalStream = dipi_cli::backend::LocalStream;
+
+fn split_local(
+    stream: TestLocalStream,
+) -> (
+    BufReader<tokio::io::ReadHalf<TestLocalStream>>,
+    tokio::io::WriteHalf<TestLocalStream>,
+) {
+    let (read_half, write_half) = tokio::io::split(stream);
+    (BufReader::new(read_half), write_half)
+}
 
 #[derive(Debug, Clone)]
 struct MockToolCall {
@@ -494,12 +506,23 @@ impl TestEnv {
     }
 
     fn default_settings(&self) {
-        self.write_settings(json!({
+        let base = json!({
             "defaultProvider": "mock",
             "defaultModel": "mock-model",
             "compaction": {"enabled": false},
             "retry": {"enabled": true, "maxRetries": 2, "baseDelayMs": 20, "maxAgentDelayMs": 500}
-        }));
+        });
+        #[cfg(windows)]
+        let settings = {
+            let mut s = base;
+            if let Some(obj) = s.as_object_mut() {
+                obj.insert("shellPath".into(), json!("powershell.exe"));
+            }
+            s
+        };
+        #[cfg(not(windows))]
+        let settings = base;
+        self.write_settings(settings);
     }
 
     fn command(&self) -> tokio::process::Command {
@@ -894,6 +917,12 @@ fn skills_prompt_injection_and_commands_and_mcp_agent_flow() {
         std::fs::create_dir_all(&skills_dir).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(&skill_target, skills_dir.join("test-skill")).unwrap();
+        #[cfg(not(unix))]
+        {
+            let copied = skills_dir.join("test-skill");
+            std::fs::create_dir_all(&copied).unwrap();
+            std::fs::copy(skill_target.join("SKILL.md"), copied.join("SKILL.md")).unwrap();
+        }
         // Project skill
         let project_skill_dir = env.cwd.join(".pi").join("skills").join("project-skill");
         std::fs::create_dir_all(&project_skill_dir).unwrap();
@@ -1479,15 +1508,14 @@ fn serve_switches_connection_to_new_session_without_old_events() {
             .unwrap();
         let mut stream = None;
         for _ in 0..100 {
-            if let Ok(s) = tokio::net::UnixStream::connect(&socket_path).await {
+            if let Ok(s) = dipi_cli::backend::connect_local(&socket_path).await {
                 stream = Some(s);
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(30)).await;
         }
         let stream = stream.expect("serve socket did not become ready");
-        let (reader, mut writer) = stream.into_split();
-        let mut reader = BufReader::new(reader);
+        let (mut reader, mut writer) = split_local(stream);
         let create = uds_rpc(
             &mut reader,
             &mut writer,
@@ -1591,15 +1619,14 @@ fn serve_unattached_client_lists_new_and_switches_sessions() {
             .unwrap();
         let mut listener = None;
         for _ in 0..100 {
-            if let Ok(stream) = tokio::net::UnixStream::connect(&socket_path).await {
+            if let Ok(stream) = dipi_cli::backend::connect_local(&socket_path).await {
                 listener = Some(stream);
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(30)).await;
         }
         let stream = listener.expect("serve socket did not become ready");
-        let (reader, mut writer) = stream.into_split();
-        let mut reader = BufReader::new(reader);
+        let (mut reader, mut writer) = split_local(stream);
         let init_args = json!({
             "options": {"provider": "mock", "model": "mock-model"},
             "cwd": env.cwd.to_string_lossy(),
@@ -1651,9 +1678,10 @@ fn serve_unattached_client_lists_new_and_switches_sessions() {
 
         // A fresh unattached connection from another cwd can see and open the
         // existing session, and new_session uses that launch cwd.
-        let stream2 = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
-        let (reader2, mut writer2) = stream2.into_split();
-        let mut reader2 = BufReader::new(reader2);
+        let stream2 = dipi_cli::backend::connect_local(&socket_path)
+            .await
+            .unwrap();
+        let (mut reader2, mut writer2) = split_local(stream2);
         let init2 = uds_rpc(
             &mut reader2,
             &mut writer2,
@@ -1743,15 +1771,14 @@ fn serve_list_sessions_reports_streaming_state() {
             .unwrap();
         let mut stream = None;
         for _ in 0..100 {
-            if let Ok(s) = tokio::net::UnixStream::connect(&socket_path).await {
+            if let Ok(s) = dipi_cli::backend::connect_local(&socket_path).await {
                 stream = Some(s);
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(30)).await;
         }
         let stream = stream.expect("serve socket did not become ready");
-        let (reader, mut writer) = stream.into_split();
-        let mut reader = BufReader::new(reader);
+        let (mut reader, mut writer) = split_local(stream);
         let create = uds_rpc(
             &mut reader,
             &mut writer,
@@ -1883,15 +1910,14 @@ fn serve_switch_and_new_session_keep_running_session_alive() {
             .unwrap();
         let mut stream = None;
         for _ in 0..100 {
-            if let Ok(s) = tokio::net::UnixStream::connect(&socket_path).await {
+            if let Ok(s) = dipi_cli::backend::connect_local(&socket_path).await {
                 stream = Some(s);
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(30)).await;
         }
         let stream = stream.expect("serve socket did not become ready");
-        let (reader, mut writer) = stream.into_split();
-        let mut reader = BufReader::new(reader);
+        let (mut reader, mut writer) = split_local(stream);
         let create = uds_rpc(
             &mut reader,
             &mut writer,
@@ -1938,9 +1964,10 @@ fn serve_switch_and_new_session_keep_running_session_alive() {
         assert_ne!(sid_b, sid_a);
 
         // Attach a second connection to session A and confirm its stream finishes cleanly.
-        let second = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
-        let (reader2, mut writer2) = second.into_split();
-        let mut reader2 = BufReader::new(reader2);
+        let second = dipi_cli::backend::connect_local(&socket_path)
+            .await
+            .unwrap();
+        let (mut reader2, mut writer2) = split_local(second);
         let attach_a = uds_rpc(
             &mut reader2,
             &mut writer2,
@@ -2000,9 +2027,10 @@ fn serve_switch_and_new_session_keep_running_session_alive() {
         let a_again = uds_rpc(&mut reader, &mut writer, 7, json!({"type": "get_state"})).await;
         assert_eq!(a_again["data"]["sessionId"].as_str().unwrap(), sid_a);
 
-        let third = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
-        let (reader3, mut writer3) = third.into_split();
-        let mut reader3 = BufReader::new(reader3);
+        let third = dipi_cli::backend::connect_local(&socket_path)
+            .await
+            .unwrap();
+        let (mut reader3, mut writer3) = split_local(third);
         let attach_b = uds_rpc(
             &mut reader3,
             &mut writer3,
@@ -2047,7 +2075,13 @@ fn rpc_get_messages_includes_live_tool_snapshot() {
     run_async(async {
         let env = TestEnv::new("rpc_live_snapshot");
         let gate = env.root.join("release-tool-gate");
+        #[cfg(not(windows))]
         let cmd = format!("while [ ! -f '{}' ]; do sleep 0.05; done", gate.display());
+        #[cfg(windows)]
+        let cmd = format!(
+            "while (-not (Test-Path -LiteralPath '{}')) {{ Start-Sleep -Milliseconds 50 }}",
+            gate.display()
+        );
         let mock = MockLlm::start(vec![
             Scenario::tool_calls(vec![MockToolCall {
                 id: "t1".into(),
@@ -2634,15 +2668,14 @@ fn serve_prunes_idle_unattached_sessions() {
             .unwrap();
         let mut stream = None;
         for _ in 0..100 {
-            if let Ok(s) = tokio::net::UnixStream::connect(&socket_path).await {
+            if let Ok(s) = dipi_cli::backend::connect_local(&socket_path).await {
                 stream = Some(s);
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(30)).await;
         }
         let stream = stream.expect("serve socket did not become ready");
-        let (reader, mut writer) = stream.into_split();
-        let mut reader = BufReader::new(reader);
+        let (mut reader, mut writer) = split_local(stream);
         let create = uds_rpc(
             &mut reader,
             &mut writer,
@@ -3102,7 +3135,7 @@ fn serve_uds_http_websocket_and_shared_sessions() {
         // Wait until the UDS socket is connectable.
         let mut uds_stream = None;
         for _ in 0..100 {
-            if let Ok(stream) = tokio::net::UnixStream::connect(&socket_path).await {
+            if let Ok(stream) = dipi_cli::backend::connect_local(&socket_path).await {
                 uds_stream = Some(stream);
                 break;
             }
@@ -3125,8 +3158,7 @@ fn serve_uds_http_websocket_and_shared_sessions() {
         assert_eq!(ws_frame["data"]["pong"], true, "{ws_frame}");
 
         // UDS protocol: create session, prompt, list sessions, extra TUI commands.
-        let (reader, mut writer) = uds.into_split();
-        let mut reader = BufReader::new(reader);
+        let (mut reader, mut writer) = split_local(uds);
         let create = uds_rpc(
             &mut reader,
             &mut writer,
@@ -3361,9 +3393,10 @@ fn serve_uds_http_websocket_and_shared_sessions() {
         );
 
         // Second client attaches to the same live session and sees history + broadcasts.
-        let second = tokio::net::UnixStream::connect(&socket_path).await.unwrap();
-        let (reader2, mut writer2) = second.into_split();
-        let mut reader2 = BufReader::new(reader2);
+        let second = dipi_cli::backend::connect_local(&socket_path)
+            .await
+            .unwrap();
+        let (mut reader2, mut writer2) = split_local(second);
         let attach = uds_rpc(
             &mut reader2,
             &mut writer2,
@@ -3431,6 +3464,137 @@ fn serve_uds_http_websocket_and_shared_sessions() {
     });
 }
 
+#[test]
+fn tui_remote_host_websocket_client_and_auto_start_serve() {
+    run_async(async {
+        let env = TestEnv::new("remote_host_auto");
+        let mock = MockLlm::start(vec![Scenario::text("remote host reply")]).await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let socket_path = env.root.join("serve.sock");
+        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_dipi"))
+            .arg("serve")
+            .arg("--socket")
+            .arg(&socket_path)
+            .arg("--http")
+            .arg("127.0.0.1:0")
+            .arg("--token")
+            .arg("remote-token")
+            .arg("--agent-dir")
+            .arg(&env.agent_dir)
+            .current_dir(&env.cwd)
+            .env("HOME", &env.home)
+            .env_remove("PI_CODING_AGENT_DIR")
+            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let mut stdout_reader = BufReader::new(stdout);
+        let mut http_line = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            stdout_reader.read_line(&mut http_line),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let addr = http_line
+            .trim()
+            .trim_start_matches("HTTP/WebSocket: http://")
+            .trim_end_matches("/health")
+            .to_string();
+
+        let args = dipi_cli::cli::CliArgs {
+            provider: Some("mock".into()),
+            model: Some("mock-model".into()),
+            ..Default::default()
+        };
+        let bad = match dipi_cli::backend::connect_remote_host_session(
+            &args,
+            &env.cwd,
+            &addr,
+            Some("wrong-token"),
+        )
+        .await
+        {
+            Ok(_) => panic!("wrong token unexpectedly connected"),
+            Err(e) => e,
+        };
+        assert!(bad.contains("rejected the auth token"), "{bad}");
+
+        let init = dipi_cli::backend::connect_remote_host_session(
+            &args,
+            &env.cwd,
+            &addr,
+            Some("remote-token"),
+        )
+        .await
+        .unwrap();
+        let state = init
+            .backend
+            .request("get_state", Value::Null)
+            .await
+            .unwrap();
+        assert!(state["sessionId"].is_string(), "{state}");
+        let prompt = init
+            .backend
+            .request("prompt", json!({"message": "hello remote"}))
+            .await;
+        assert!(prompt.is_ok(), "{prompt:?}");
+        let mut found = false;
+        for _ in 0..100 {
+            let messages = init
+                .backend
+                .request("get_messages", Value::Null)
+                .await
+                .unwrap();
+            if messages.to_string().contains("remote host reply") {
+                found = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(
+            found,
+            "remote websocket session did not receive model reply"
+        );
+        let _ = init.backend.request("shutdown", Value::Null).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        if child.try_wait().ok().flatten().is_none() {
+            let _ = child.start_kill();
+        }
+
+        // Detached auto-start helper: spawn the real serve binary and connect locally.
+        let auto_socket = env.root.join("auto-serve.sock");
+        dipi_cli::backend::start_local_serve_with_exe(
+            std::path::Path::new(env!("CARGO_BIN_EXE_dipi")),
+            &auto_socket,
+            Some(&env.agent_dir),
+        )
+        .unwrap();
+        assert!(
+            dipi_cli::backend::wait_for_local_serve(
+                &auto_socket,
+                std::time::Duration::from_secs(10)
+            )
+            .await,
+            "auto-started serve did not become ready"
+        );
+        let stream = dipi_cli::backend::connect_local(&auto_socket)
+            .await
+            .unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let ping = uds_rpc(&mut reader, &mut writer, 1, json!({"type": "ping"})).await;
+        assert_eq!(ping["success"], true, "{ping}");
+        assert_eq!(ping["data"]["pong"], true, "{ping}");
+        let shutdown = uds_rpc(&mut reader, &mut writer, 2, json!({"type": "shutdown"})).await;
+        assert_eq!(shutdown["success"], true, "{shutdown}");
+    });
+}
+
 async fn read_json_line<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Value {
     let mut line = String::new();
     let n = tokio::time::timeout(
@@ -3444,12 +3608,11 @@ async fn read_json_line<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> V
     serde_json::from_str(line.trim()).unwrap_or(Value::Null)
 }
 
-async fn uds_rpc(
-    reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>,
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
-    id: u64,
-    mut frame: Value,
-) -> Value {
+async fn uds_rpc<R, W>(reader: &mut R, writer: &mut W, id: u64, mut frame: Value) -> Value
+where
+    R: AsyncBufRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
     if let Some(obj) = frame.as_object_mut() {
         obj.insert("id".into(), json!(id));
     }

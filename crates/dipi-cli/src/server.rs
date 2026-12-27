@@ -1,21 +1,21 @@
 use crate::backend;
 use crate::cli::CliArgs;
+use crate::local_ipc;
 use crate::modes;
 use crate::runtime;
-use base64::Engine;
+use crate::ws;
 use dipi_ai::ThinkingLevel;
 use dipi_core::agent::{AgentSession, EventBus};
 use dipi_core::events::SessionEvent;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::io::IsTerminal;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream, UnixListener, UnixStream};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
 #[derive(Debug, Clone)]
@@ -28,26 +28,30 @@ struct ServeOptions {
 }
 
 fn serve_help() -> &'static str {
-    "dipi serve - shared Unix-socket session daemon for dipi TUI and remote clients
+    "dipi serve - shared session daemon for dipi TUI and remote clients
 
 Usage:
   dipi serve [options]
 
 Options:
-  --socket <path>    Unix domain socket path (default: $DIPI_SOCKET or
-                     $XDG_RUNTIME_DIR/dipi/serve.sock)
+  --socket <path>    Local endpoint path (default: $DIPI_SOCKET or
+                     $XDG_RUNTIME_DIR/dipi/serve.sock, else temp dir). Unix uses
+                     a Unix domain socket; Windows derives a named pipe from
+                     this path.
   --http <addr>      Enable HTTP + WebSocket listener for remote clients (e.g.
                      127.0.0.1:8765); the browser Web UI is not served
   --token <token>    Auth token for HTTP/WebSocket clients (default: env
-                     DIPI_SERVE_TOKEN or persisted socket.token file)
+                     DIPI_SERVE_TOKEN or persisted <socket>.token file)
   --agent-dir <dir>  Default config directory for remote sessions
   -h, --help         Show this help
 
 Notes:
-  Local TUI clients connect to the Unix socket and never spawn or embed the server.
-  Run this daemon explicitly (for example as a systemd --user service). HTTP/WebSocket
-  is disabled unless --http is given. /health reports readiness and /ws speaks the JSON
-  protocol with token auth; no browser Web UI page is included. Bind to 127.0.0.1 and
+  Local TUI clients connect to the Unix socket (or Windows named pipe) and the
+  TUI auto-starts this daemon when tui.json autoStartServe is enabled and no
+  daemon is listening. Remote TUI clients use `dipi --host <host:port> --token
+  <token>` against the HTTP/WebSocket listener. HTTP/WebSocket is disabled unless
+  --http is given. /health reports readiness and /ws speaks the JSON protocol
+  with token auth; no browser Web UI page is included. Bind to 127.0.0.1 and
   use an SSH tunnel or TLS reverse proxy for remote access."
 }
 
@@ -107,6 +111,15 @@ fn response_error(id: Option<Value>, command: &str, error: impl Into<String>) ->
     map.insert("error".into(), json!(error.into()));
     Value::Object(map)
 }
+
+#[cfg(unix)]
+fn set_private_permissions(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+}
+
+#[cfg(not(unix))]
+fn set_private_permissions(_path: &Path, _mode: u32) {}
 
 struct EventBroadcaster {
     subscribers: Mutex<Vec<mpsc::UnboundedSender<Value>>>,
@@ -320,13 +333,7 @@ impl SessionHub {
         if trimmed.is_empty() {
             return Ok(base_cwd.to_path_buf());
         }
-        let expanded = if trimmed == "~" {
-            dipi_core::config::home_dir()
-        } else if let Some(rest) = trimmed.strip_prefix("~/") {
-            dipi_core::config::home_dir().join(rest)
-        } else {
-            PathBuf::from(trimmed)
-        };
+        let expanded = dipi_core::config::expand_tilde(Path::new(trimmed));
         let candidate = if expanded.is_absolute() {
             expanded
         } else {
@@ -1037,8 +1044,11 @@ impl ConnHandler {
     }
 }
 
-async fn run_uds_connection(stream: UnixStream, hub: Arc<SessionHub>) {
-    let (read_half, mut write_half) = stream.into_split();
+async fn run_local_connection<S>(stream: S, hub: Arc<SessionHub>)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let (read_half, mut write_half) = tokio::io::split(stream);
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
     let writer = tokio::spawn(async move {
         while let Some(frame) = out_rx.recv().await {
@@ -1083,88 +1093,8 @@ async fn run_uds_connection(stream: UnixStream, hub: Arc<SessionHub>) {
 // HTTP + WebSocket server (minimal RFC6455 text frames, no external WS crate)
 // ---------------------------------------------------------------------------
 
-fn sha1(data: &[u8]) -> [u8; 20] {
-    let mut h0: u32 = 0x67452301;
-    let mut h1: u32 = 0xEFCDAB89;
-    let mut h2: u32 = 0x98BADCFE;
-    let mut h3: u32 = 0x10325476;
-    let mut h4: u32 = 0xC3D2E1F0;
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut msg = data.to_vec();
-    msg.push(0x80);
-    while msg.len() % 64 != 56 {
-        msg.push(0);
-    }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in msg.as_chunks::<64>().0 {
-        let mut w = [0u32; 80];
-        for (i, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
-            w[i] = u32::from_be_bytes(*word);
-        }
-        for i in 16..80 {
-            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
-        }
-        let (mut a, mut b, mut c, mut d, mut e) = (h0, h1, h2, h3, h4);
-        for (i, &wi) in w.iter().enumerate() {
-            let (f, k) = match i {
-                0..=19 => ((b & c) | ((!b) & d), 0x5A827999),
-                20..=39 => (b ^ c ^ d, 0x6ED9EBA1),
-                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDC),
-                _ => (b ^ c ^ d, 0xCA62C1D6),
-            };
-            let temp = a
-                .rotate_left(5)
-                .wrapping_add(f)
-                .wrapping_add(e)
-                .wrapping_add(k)
-                .wrapping_add(wi);
-            e = d;
-            d = c;
-            c = b.rotate_left(30);
-            b = a;
-            a = temp;
-        }
-        h0 = h0.wrapping_add(a);
-        h1 = h1.wrapping_add(b);
-        h2 = h2.wrapping_add(c);
-        h3 = h3.wrapping_add(d);
-        h4 = h4.wrapping_add(e);
-    }
-    let mut out = [0u8; 20];
-    out[0..4].copy_from_slice(&h0.to_be_bytes());
-    out[4..8].copy_from_slice(&h1.to_be_bytes());
-    out[8..12].copy_from_slice(&h2.to_be_bytes());
-    out[12..16].copy_from_slice(&h3.to_be_bytes());
-    out[16..20].copy_from_slice(&h4.to_be_bytes());
-    out
-}
-
-fn ws_accept_key(key: &str) -> String {
-    let combined = format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
-    base64::engine::general_purpose::STANDARD.encode(sha1(combined.as_bytes()))
-}
-
 fn random_token() -> String {
-    let mut bytes = [0u8; 24];
-    if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
-        use std::io::Read;
-        if file.read_exact(&mut bytes).is_ok() {
-            return base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
-        }
-    }
-    let seed = format!(
-        "{}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default(),
-        std::time::Instant::now().elapsed().as_nanos()
-    );
-    for (i, b) in seed.bytes().enumerate() {
-        bytes[i % bytes.len()] ^= b;
-    }
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    uuid::Uuid::new_v4().simple().to_string()
 }
 
 fn resolve_http_token(arg: Option<String>, socket: &Path) -> Result<String, String> {
@@ -1178,7 +1108,7 @@ fn resolve_http_token(arg: Option<String>, socket: &Path) -> Result<String, Stri
     {
         return Ok(token);
     }
-    let token_path = socket.with_extension("token");
+    let token_path = local_ipc::token_path_for_socket(socket);
     if let Ok(existing) = std::fs::read_to_string(&token_path) {
         let trimmed = existing.trim();
         if !trimmed.is_empty() {
@@ -1190,7 +1120,7 @@ fn resolve_http_token(arg: Option<String>, socket: &Path) -> Result<String, Stri
         let _ = std::fs::create_dir_all(parent);
     }
     if std::fs::write(&token_path, &token).is_ok() {
-        let _ = std::fs::set_permissions(&token_path, std::fs::Permissions::from_mode(0o600));
+        set_private_permissions(&token_path, 0o600);
     }
     Ok(token)
 }
@@ -1280,58 +1210,6 @@ fn query_token(path: &str) -> Option<String> {
     None
 }
 
-fn ws_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(10 + payload.len());
-    out.push(0x80 | opcode);
-    let len = payload.len();
-    if len < 126 {
-        out.push(len as u8);
-    } else if len <= 65535 {
-        out.push(126);
-        out.extend_from_slice(&(len as u16).to_be_bytes());
-    } else {
-        out.push(127);
-        out.extend_from_slice(&(len as u64).to_be_bytes());
-    }
-    out.extend_from_slice(payload);
-    out
-}
-
-async fn read_ws_frame(stream: &mut tokio::net::tcp::OwnedReadHalf) -> Option<(bool, u8, Vec<u8>)> {
-    let mut head = [0u8; 2];
-    stream.read_exact(&mut head).await.ok()?;
-    let fin = head[0] & 0x80 != 0;
-    let opcode = head[0] & 0x0f;
-    let masked = head[1] & 0x80 != 0;
-    let mut len = (head[1] & 0x7f) as u64;
-    if len == 126 {
-        let mut ext = [0u8; 2];
-        stream.read_exact(&mut ext).await.ok()?;
-        len = u16::from_be_bytes(ext) as u64;
-    } else if len == 127 {
-        let mut ext = [0u8; 8];
-        stream.read_exact(&mut ext).await.ok()?;
-        len = u64::from_be_bytes(ext);
-    }
-    if len > 32 * 1024 * 1024 {
-        return None;
-    }
-    let mut mask = [0u8; 4];
-    if masked {
-        stream.read_exact(&mut mask).await.ok()?;
-    }
-    let mut payload = vec![0u8; len as usize];
-    if len > 0 {
-        stream.read_exact(&mut payload).await.ok()?;
-    }
-    if masked {
-        for (i, b) in payload.iter_mut().enumerate() {
-            *b ^= mask[i % 4];
-        }
-    }
-    Some((fin, opcode, payload))
-}
-
 async fn run_ws_connection(
     read_half: tokio::net::tcp::OwnedReadHalf,
     write_half: tokio::net::tcp::OwnedWriteHalf,
@@ -1347,7 +1225,7 @@ async fn run_ws_connection(
                 Ok(text) => text,
                 Err(_) => continue,
             };
-            let bytes = ws_frame(0x1, text.as_bytes());
+            let bytes = ws::ws_frame(0x1, text.as_bytes());
             let mut write = writer_write.lock().await;
             if write.write_all(&bytes).await.is_err() || write.flush().await.is_err() {
                 break;
@@ -1357,19 +1235,19 @@ async fn run_ws_connection(
     let mut handler = ConnHandler::new(hub, out_tx.clone());
     let mut fragmented = Vec::new();
     loop {
-        let Some((fin, opcode, payload)) = read_ws_frame(&mut read_half).await else {
+        let Some((fin, opcode, payload)) = ws::read_ws_frame(&mut read_half).await else {
             break;
         };
         match opcode {
             0x8 => {
                 let mut write = write_half.lock().await;
-                let _ = write.write_all(&ws_frame(0x8, &payload)).await;
+                let _ = write.write_all(&ws::ws_frame(0x8, &payload)).await;
                 let _ = write.flush().await;
                 break;
             }
             0x9 => {
                 let mut write = write_half.lock().await;
-                let _ = write.write_all(&ws_frame(0xA, &payload)).await;
+                let _ = write.write_all(&ws::ws_frame(0xA, &payload)).await;
                 let _ = write.flush().await;
             }
             0xA => {}
@@ -1459,7 +1337,7 @@ async fn handle_http_connection(mut stream: TcpStream, hub: Arc<SessionHub>, tok
                 .await;
                 return;
             };
-            let accept = ws_accept_key(&key);
+            let accept = ws::ws_accept_key(&key);
             let response = format!(
                 "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
             );
@@ -1512,7 +1390,9 @@ pub async fn run_serve(args: &[String]) -> i32 {
     }
 
     let socket = opts.socket.clone();
-    if let Some(parent) = socket.parent() {
+    if !local_ipc::is_pipe_endpoint(&socket)
+        && let Some(parent) = socket.parent()
+    {
         if let Err(e) = std::fs::create_dir_all(parent) {
             eprintln!(
                 "Error: cannot create socket directory {}: {e}",
@@ -1520,23 +1400,27 @@ pub async fn run_serve(args: &[String]) -> i32 {
             );
             return 1;
         }
-        let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        set_private_permissions(parent, 0o700);
     }
+    if local_ipc::try_connect_local(&socket, Duration::from_millis(500))
+        .await
+        .is_some()
+    {
+        eprintln!("dipi serve is already running at {}", socket.display());
+        return 0;
+    }
+    #[cfg(unix)]
     if socket.exists() {
-        if UnixStream::connect(&socket).await.is_ok() {
-            eprintln!("dipi serve is already running at {}", socket.display());
-            return 0;
-        }
         let _ = std::fs::remove_file(&socket);
     }
-    let uds_listener = match UnixListener::bind(&socket) {
+    let mut local_listener = match backend::bind_local_listener(&socket) {
         Ok(listener) => listener,
         Err(e) => {
             eprintln!("Error: cannot bind {}: {e}", socket.display());
             return 1;
         }
     };
-    let _ = std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600));
+    set_private_permissions(&socket, 0o600);
     let hub = Arc::new(SessionHub::new(opts.agent_dir.clone(), socket.clone()));
 
     let http_token = if let Some(addr) = &opts.http {
@@ -1601,11 +1485,11 @@ pub async fn run_serve(args: &[String]) -> i32 {
     });
 
     loop {
-        match uds_listener.accept().await {
-            Ok((stream, _peer)) => {
+        match local_listener.accept().await {
+            Ok(stream) => {
                 let hub = hub.clone();
                 tokio::spawn(async move {
-                    run_uds_connection(stream, hub).await;
+                    run_local_connection(stream, hub).await;
                 });
             }
             Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
@@ -1641,11 +1525,11 @@ mod tests {
 
     #[test]
     fn sha1_and_websocket_accept_match_rfc_examples() {
-        let digest = sha1(b"abc");
+        let digest = ws::sha1(b"abc");
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(hex, "a9993e364706816aba3e25717850c26c9cd0d89d");
         assert_eq!(
-            ws_accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
+            ws::ws_accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
             "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
         );
     }
