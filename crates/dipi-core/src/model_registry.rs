@@ -1,10 +1,10 @@
-use crate::config::{Settings, normalize_path};
+use crate::config::{Settings, expand_tilde_with_home, home_dir, normalize_path};
 use dipi_ai::models::provider_env_vars;
 use dipi_ai::types::{Model, ModelCost, ThinkingLevel};
 use dipi_ai::{ProviderError, builtin_models};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default)]
 pub struct AuthEntry {
@@ -37,6 +37,55 @@ pub struct ModelRegistry {
     pub auth: BTreeMap<String, AuthEntry>,
     pub diagnostics: Vec<String>,
     pub runtime_api_key: Option<String>,
+    /// Server-owned configuration root (resolved agent dir). Relative paths and
+    /// `!command` helpers resolve against this directory, never a session cwd.
+    pub config_dir: PathBuf,
+    /// Sanitized diagnostics for provider API key resolution failures.
+    pub api_key_errors: BTreeMap<String, String>,
+}
+
+fn lookup_config_env(name: &str) -> Option<String> {
+    if name == "HOME" {
+        if let Ok(value) = std::env::var("HOME")
+            && !value.is_empty()
+        {
+            return Some(value);
+        }
+        return Some(home_dir().to_string_lossy().into_owned());
+    }
+    std::env::var(name).ok()
+}
+
+/// Strip control sequences and redact likely secrets from diagnostic text.
+fn redact_diagnostic(input: &str) -> String {
+    let cleaned: String = input
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let mut out = Vec::new();
+    for raw in cleaned.split_whitespace() {
+        let trimmed = raw.trim_matches(|c| matches!(c, '"' | '\'' | ',' | ';' | '(' | ')'));
+        let has_alpha = trimmed.chars().any(|c| c.is_ascii_alphabetic());
+        let has_digit = trimmed.chars().any(|c| c.is_ascii_digit());
+        let secret_like = (trimmed.len() >= 16
+            && has_alpha
+            && has_digit
+            && !trimmed.contains('/')
+            && !trimmed.contains('\\'))
+            || trimmed.starts_with("sk-")
+            || trimmed.starts_with("Bearer ");
+        if secret_like {
+            out.push("<redacted>".to_string());
+        } else {
+            out.push(raw.to_string());
+        }
+    }
+    let joined = out.join(" ");
+    let mut truncated: String = joined.chars().take(300).collect();
+    if joined.chars().count() > 300 {
+        truncated.push_str(" …");
+    }
+    truncated
 }
 
 fn config_shell_command(command: &str) -> std::process::Command {
@@ -56,20 +105,47 @@ fn config_shell_command(command: &str) -> std::process::Command {
 }
 
 impl ModelRegistry {
-    pub fn load(agent_dir: &Path, cwd: &Path, runtime_api_key: Option<String>) -> Self {
+    /// Load models/auth using the server-owned agent/config directory.
+    ///
+    /// `$HOME`/`~` and `!command` helpers resolve from the server process
+    /// environment and this directory; a session workspace cwd never affects
+    /// credential/config resolution.
+    pub fn load(agent_dir: &Path, runtime_api_key: Option<String>) -> Self {
         let mut reg = Self {
             models: builtin_models(),
             provider_settings: BTreeMap::new(),
             auth: BTreeMap::new(),
             diagnostics: Vec::new(),
             runtime_api_key,
+            config_dir: agent_dir.to_path_buf(),
+            api_key_errors: BTreeMap::new(),
         };
         reg.load_auth(agent_dir);
         let models_path = agent_dir.join("models.json");
         if models_path.exists() {
-            reg.load_models_file(&models_path, cwd);
+            reg.load_models_file(&models_path);
         }
         reg
+    }
+
+    fn resolve_provider_api_key(&mut self, provider: &str, raw: &str) -> Option<String> {
+        match self.resolve_value_checked(raw) {
+            Ok(resolved) => {
+                let resolved = resolved.trim().to_string();
+                if !resolved.is_empty() && !resolved.starts_with('$') {
+                    Some(resolved)
+                } else {
+                    None
+                }
+            }
+            Err(error) => {
+                let diagnostic =
+                    format!("Failed to resolve API key for provider \"{provider}\": {error}");
+                self.diagnostics.push(diagnostic.clone());
+                self.api_key_errors.insert(provider.to_string(), diagnostic);
+                None
+            }
+        }
     }
 
     fn load_auth(&mut self, agent_dir: &Path) {
@@ -86,7 +162,9 @@ impl ModelRegistry {
         for (provider, entry) in obj {
             let mut auth = AuthEntry::default();
             match entry {
-                Value::String(key) => auth.api_key = Some(key.clone()),
+                Value::String(key) => {
+                    auth.api_key = self.resolve_provider_api_key(provider, key);
+                }
                 Value::Object(map) => {
                     if let Some(key) = map
                         .get("key")
@@ -94,7 +172,7 @@ impl ModelRegistry {
                         .or_else(|| map.get("api_key"))
                         .and_then(|v| v.as_str())
                     {
-                        auth.api_key = Some(key.to_string());
+                        auth.api_key = self.resolve_provider_api_key(provider, key);
                     }
                     if let Some(token) = map
                         .get("access")
@@ -117,7 +195,7 @@ impl ModelRegistry {
         }
     }
 
-    fn load_models_file(&mut self, path: &Path, cwd: &Path) {
+    fn load_models_file(&mut self, path: &Path) {
         let raw = match std::fs::read_to_string(path) {
             Ok(r) => r,
             Err(e) => {
@@ -142,10 +220,18 @@ impl ModelRegistry {
                 ));
                 continue;
             };
-            let base_url = provider_obj
-                .get("baseUrl")
-                .and_then(|v| v.as_str())
-                .map(|s| self.resolve_value(s, cwd));
+            let base_url = match provider_obj.get("baseUrl").and_then(|v| v.as_str()) {
+                Some(raw) => match self.resolve_value_checked(raw) {
+                    Ok(resolved) => Some(resolved),
+                    Err(error) => {
+                        self.diagnostics.push(format!(
+                            "models.json provider \"{provider}\": baseUrl resolution failed: {error}"
+                        ));
+                        Some(String::new())
+                    }
+                },
+                None => None,
+            };
             let api = provider_obj
                 .get("api")
                 .and_then(|v| v.as_str())
@@ -153,9 +239,23 @@ impl ModelRegistry {
             let api_key = provider_obj
                 .get("apiKey")
                 .and_then(|v| v.as_str())
-                .map(|s| self.resolve_value(s, cwd));
-            let headers =
-                parse_headers(provider_obj.get("headers"), |v| self.resolve_value(v, cwd));
+                .and_then(|s| self.resolve_provider_api_key(provider, s));
+            let mut headers = BTreeMap::new();
+            if let Some(obj) = provider_obj.get("headers").and_then(|v| v.as_object()) {
+                for (key, value) in obj {
+                    let Some(raw) = value.as_str() else {
+                        continue;
+                    };
+                    match self.resolve_value_checked(raw) {
+                        Ok(resolved) => {
+                            headers.insert(key.clone(), resolved);
+                        }
+                        Err(error) => self.diagnostics.push(format!(
+                            "models.json provider \"{provider}\": header \"{key}\" resolution failed: {error}"
+                        )),
+                    }
+                }
+            }
             let compat = provider_obj.get("compat").cloned();
             let auth_header = provider_obj
                 .get("authHeader")
@@ -247,7 +347,6 @@ impl ModelRegistry {
                         base_url.as_deref(),
                         compat.as_ref(),
                         &headers,
-                        cwd,
                     );
                     self.models.push(model);
                 }
@@ -299,7 +398,6 @@ impl ModelRegistry {
         provider_base_url: Option<&str>,
         provider_compat: Option<&Value>,
         provider_headers: &BTreeMap<String, String>,
-        cwd: &Path,
     ) {
         if let Some(v) = obj.get("name").and_then(|v| v.as_str()) {
             model.name = v.to_string();
@@ -310,7 +408,7 @@ impl ModelRegistry {
             model.api = a.to_string();
         }
         if let Some(v) = obj.get("baseUrl").and_then(|v| v.as_str()) {
-            model.base_url = self.resolve_value(v, cwd);
+            model.base_url = self.resolve_value(v);
         } else if let Some(b) = provider_base_url {
             model.base_url = b.to_string();
         }
@@ -376,7 +474,7 @@ impl ModelRegistry {
             }
         }
         let mut headers = provider_headers.clone();
-        let h = parse_headers(obj.get("headers"), |v| self.resolve_value(v, cwd));
+        let h = parse_headers(obj.get("headers"), |v| self.resolve_value(v));
         for (k, v) in h {
             headers.insert(k, v);
         }
@@ -394,16 +492,49 @@ impl ModelRegistry {
         let _ = provider;
     }
 
-    pub fn resolve_value(&self, value: &str, cwd: &Path) -> String {
+    /// Resolve a config value against the server-owned configuration context.
+    /// `!command` runs in the server agent/config directory with the server
+    /// home environment; `$HOME`/`${HOME}`/leading `~` use the server home.
+    pub fn resolve_value_checked(&self, value: &str) -> Result<String, String> {
         if let Some(command) = value.strip_prefix('!') {
-            let output = config_shell_command(command).current_dir(cwd).output();
-            if let Ok(out) = output
-                && out.status.success()
-            {
-                return String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let home = home_dir();
+            let cwd = &self.config_dir;
+            if !cwd.is_dir() {
+                return Err(format!(
+                    "command working directory does not exist: {}",
+                    cwd.display()
+                ));
             }
-            return String::new();
+            let mut cmd = config_shell_command(command);
+            cmd.current_dir(cwd);
+            cmd.env("HOME", &home);
+            #[cfg(windows)]
+            {
+                cmd.env("USERPROFILE", &home);
+            }
+            let output = cmd
+                .output()
+                .map_err(|e| format!("failed to start command: {e}"))?;
+            if !output.status.success() {
+                let status = match output.status.code() {
+                    Some(code) => format!("exit status {code}"),
+                    None => "terminated by signal".to_string(),
+                };
+                let stderr = redact_diagnostic(&String::from_utf8_lossy(&output.stderr));
+                if stderr.is_empty() {
+                    return Err(format!("command failed ({status})"));
+                }
+                return Err(format!("command failed ({status}): {stderr}"));
+            }
+            return Ok(String::from_utf8_lossy(&output.stdout).trim().to_string());
         }
+        let value = if value == "~" || value.starts_with("~/") || value.starts_with("~\\") {
+            expand_tilde_with_home(Path::new(value), &home_dir())
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            value.to_string()
+        };
         let mut out = String::new();
         let chars: Vec<char> = value.chars().collect();
         let mut i = 0;
@@ -427,7 +558,7 @@ impl ModelRegistry {
                 if let Some(rel) = chars[i + 2..].iter().position(|c| *c == '}') {
                     let end = i + 2 + rel;
                     let name: String = chars[i + 2..end].iter().collect();
-                    if let Ok(v) = std::env::var(&name) {
+                    if let Some(v) = lookup_config_env(&name) {
                         out.push_str(&v);
                     }
                     i = end + 1;
@@ -444,7 +575,7 @@ impl ModelRegistry {
                     end += 1;
                 }
                 let name: String = chars[i + 1..end].iter().collect();
-                if let Ok(v) = std::env::var(&name) {
+                if let Some(v) = lookup_config_env(&name) {
                     out.push_str(&v);
                 } else {
                     // Preserve unresolved reference like Pi's config resolver (undefined causes failure).
@@ -457,7 +588,11 @@ impl ModelRegistry {
             out.push('$');
             i += 1;
         }
-        out
+        Ok(out)
+    }
+
+    pub fn resolve_value(&self, value: &str) -> String {
+        self.resolve_value_checked(value).unwrap_or_default()
     }
 
     pub fn provider_api_key(&self, provider: &str) -> Option<String> {
@@ -465,11 +600,11 @@ impl ModelRegistry {
             return Some(key.clone());
         }
         if let Some(auth) = self.auth.get(provider) {
-            if let Some(k) = &auth.api_key {
-                let resolved = self.resolve_value(k, Path::new("."));
-                if !resolved.is_empty() && !resolved.starts_with('$') {
-                    return Some(resolved);
-                }
+            if let Some(k) = &auth.api_key
+                && !k.is_empty()
+                && !k.starts_with('$')
+            {
+                return Some(k.clone());
             }
             if let Some(t) = &auth.access_token {
                 return Some(t.clone());
@@ -477,11 +612,10 @@ impl ModelRegistry {
         }
         if let Some(ps) = self.provider_settings.get(provider)
             && let Some(k) = &ps.api_key
+            && !k.is_empty()
+            && !k.starts_with('$')
         {
-            let resolved = self.resolve_value(k, Path::new("."));
-            if !resolved.is_empty() && !resolved.starts_with('$') {
-                return Some(resolved);
-            }
+            return Some(k.clone());
         }
         for var in provider_env_vars(provider) {
             if let Ok(v) = std::env::var(var)
@@ -633,6 +767,9 @@ impl ModelRegistry {
     pub fn resolve_for_stream(&self, model: &Model) -> Result<ResolvedModel, ProviderError> {
         let api_key = self.provider_api_key(&model.provider);
         if api_key.is_none() && !self.has_auth(&model.provider) {
+            if let Some(error) = self.api_key_errors.get(&model.provider) {
+                return Err(ProviderError::new(error.clone()).with_retryable(false));
+            }
             return Err(ProviderError::new(format!(
                 "No API key found for provider \"{}\"",
                 model.provider
@@ -777,4 +914,151 @@ pub fn resolve_relative(path: &str, base: &Path) -> std::path::PathBuf {
 
 pub fn default_agent_dir() -> std::path::PathBuf {
     crate::config::default_agent_dir()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_models(agent_dir: &Path, provider: &str, api_key: &str) {
+        std::fs::write(
+            agent_dir.join("models.json"),
+            json!({
+                "providers": {
+                    provider: {
+                        "api": "openai-completions",
+                        "baseUrl": "http://127.0.0.1:1/v1",
+                        "apiKey": api_key,
+                        "models": [{ "id": "test-model" }]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn command_api_key_resolves_in_agent_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent_dir = dir.path().join("server-agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::write(agent_dir.join("credential.txt"), "server-key\n").unwrap();
+        let command = if cfg!(windows) {
+            "!type credential.txt"
+        } else {
+            "!cat credential.txt"
+        };
+        write_models(&agent_dir, "test-provider", command);
+        let registry = ModelRegistry::load(&agent_dir, None);
+        assert_eq!(
+            registry.provider_api_key("test-provider").as_deref(),
+            Some("server-key")
+        );
+        let model = registry.find("test-provider", "test-model").unwrap();
+        let resolved = registry.resolve_for_stream(&model).unwrap();
+        assert_eq!(resolved.api_key.as_deref(), Some("server-key"));
+        assert!(
+            registry.diagnostics.is_empty(),
+            "{:?}",
+            registry.diagnostics
+        );
+    }
+
+    #[test]
+    fn session_cwd_is_not_part_of_registry_load() {
+        // Compile-time signature guarantee: ModelRegistry::load takes only the
+        // server agent dir and runtime API key, never a session workspace cwd.
+        let dir = tempfile::tempdir().unwrap();
+        let agent_dir = dir.path().join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        write_models(&agent_dir, "test-provider", "plain-key");
+        let registry = ModelRegistry::load(&agent_dir, None);
+        assert_eq!(registry.config_dir, agent_dir);
+        assert_eq!(
+            registry.provider_api_key("test-provider").as_deref(),
+            Some("plain-key")
+        );
+    }
+
+    #[test]
+    fn tilde_and_home_variables_use_server_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent_dir = dir.path().join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        let registry = ModelRegistry::load(&agent_dir, None);
+        let home = home_dir();
+        let tilde = registry.resolve_value_checked("~/.dipi/cred").unwrap();
+        assert_eq!(PathBuf::from(tilde), home.join(".dipi").join("cred"));
+        let tilde_win = registry.resolve_value_checked("~\\dipi\\cred").unwrap();
+        assert!(
+            PathBuf::from(&tilde_win).starts_with(&home),
+            "expected server home prefix: {tilde_win}"
+        );
+        let var = registry.resolve_value_checked("$HOME/key").unwrap();
+        assert_eq!(PathBuf::from(var), home.join("key"));
+        let braced = registry.resolve_value_checked("${HOME}/key").unwrap();
+        assert_eq!(PathBuf::from(braced), home.join("key"));
+    }
+
+    #[test]
+    fn command_failure_diagnostic_not_disguised_as_no_api_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent_dir = dir.path().join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        write_models(&agent_dir, "test-provider", "!exit 3");
+        let registry = ModelRegistry::load(&agent_dir, None);
+        assert!(registry.provider_api_key("test-provider").is_none());
+        assert!(
+            registry
+                .diagnostics
+                .iter()
+                .any(|d| d.contains("Failed to resolve API key") && d.contains("exit status 3")),
+            "{:?}",
+            registry.diagnostics
+        );
+        let model = registry.find("test-provider", "test-model").unwrap();
+        let err = registry.resolve_for_stream(&model).unwrap_err();
+        assert!(
+            err.message.contains("Failed to resolve API key"),
+            "{}",
+            err.message
+        );
+        assert!(err.message.contains("exit status 3"), "{}", err.message);
+        assert!(!err.message.contains("No API key"), "{}", err.message);
+        assert!(!err.retryable);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn command_failure_stderr_is_redacted() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent_dir = dir.path().join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        write_models(
+            &agent_dir,
+            "test-provider",
+            "!printf 'token sk-1234567890abcdef denied' >&2; exit 2",
+        );
+        let registry = ModelRegistry::load(&agent_dir, None);
+        let err = registry.api_key_errors.get("test-provider").unwrap();
+        assert!(err.contains("exit status 2"), "{err}");
+        assert!(err.contains("<redacted>"), "{err}");
+        assert!(!err.contains("sk-1234567890abcdef"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn command_runs_with_server_home_env() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent_dir = dir.path().join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        write_models(&agent_dir, "test-provider", "!printf '%s' \"$HOME\"");
+        let registry = ModelRegistry::load(&agent_dir, None);
+        let expected = home_dir().to_string_lossy().into_owned();
+        assert_eq!(
+            registry.provider_api_key("test-provider").as_deref(),
+            Some(expected.as_str())
+        );
+    }
 }

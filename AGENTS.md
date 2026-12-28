@@ -533,6 +533,18 @@ changes in this repository unless the user explicitly overrides them.
 
 ## Providers, compaction, tools, attachments, and transport limits
 
+- **Server-owned config/credential resolution**: `ModelRegistry::load(agent_dir, api_key)`
+  resolves API keys and config values only from the server agent dir (resolved
+  `--agent-dir`/`PI_CODING_AGENT_DIR`, default server home `~/.dipi` on Linux
+  `/home/xxx/.dipi`, Windows `C:\Users\xxx\.dipi`) and the server process
+  environment/home. `$HOME`/`${HOME}`/leading `~` use the server home; `!command`
+  runs with `current_dir = agent_dir` and `HOME` set to the server home, and
+  `provider_api_key` never re-resolves against the process cwd. Session workspace
+  cwd never affects credential/config resolution (remote TUI local-path workspace
+  cwd remains an independent deferred issue). Failed `!command` resolution keeps a
+  sanitized diagnostic (exit status + control-stripped/redacted stderr) in registry
+  diagnostics and surfaces in `resolve_for_stream` errors instead of the misleading
+  `No API key found`.
 - **Provider request timeouts**: provider requests use `retry.provider.timeoutMs` when
   set, otherwise `httpIdleTimeoutMs`; the default is 300000ms and the literal string
   `"disabled"` disables the timeout. The same timeout bounds initial HTTP sends and

@@ -213,8 +213,15 @@ even short one-line commands such as `echo hi` stay folded until explicitly expa
 API keys resolve in order: `--api-key` > `auth.json` > `models.json` `apiKey` >
 provider environment variables (e.g. `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
 `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, etc.). Config values support `$VAR`,
-`${VAR}`, `$$`/`$!` escaping, and `!command` shell resolution. The `!command`
-form lets `models.json` reference a secret stored outside plaintext config, e.g. a
+`${VAR}`, `$$`/`$!` escaping, leading `~`, and `!command` shell resolution.
+Model/auth config resolution always uses the **server-owned** context: the
+resolved agent/config directory (default `~/.dipi`, `--agent-dir`, or
+`PI_CODING_AGENT_DIR`) and the server process environment/home. `$HOME`/`~`
+expand against the server home and `!command` starts in the agent directory, so a
+session workspace cwd (including a remote client path) never affects credential
+resolution. `!command` failures keep a sanitized diagnostic (exit status and
+redacted stderr) instead of silently turning into `No API key found`.
+The `!command` form lets `models.json` reference a secret stored outside plaintext config, e.g. a
 `systemd-creds --user` encrypted credential:
 
 ```json

@@ -424,6 +424,15 @@
 
 ---
 
+## 修复（API key / 配置路径解析使用 server 上下文）
+
+- `ModelRegistry::load` 改为只接收 server agent dir 与 CLI API key，不再传入/使用 session workspace cwd；`models.json`/`auth.json` 中的 `apiKey`/`baseUrl`/headers 在加载时用统一的 server 配置上下文解析一次。
+- `$HOME`/`${HOME}`/前导 `~` 使用 server 进程环境与 server home（含 `USERPROFILE`/`HOMEDRIVE`+`HOMEPATH` 回退）；`!command` 以 agent dir 为工作目录并注入 server `HOME`，不再受 session cwd 或远程客户端路径影响。
+- `!command` 失败不再静默返回空字符串：保留退出状态与脱敏（控制字符/疑似长密钥替换为 `<redacted>`）的 stderr 诊断，`resolve_for_stream` 返回明确的 “Failed to resolve API key ...” 错误而不是误导性的 `No API key found`；命令失败错误不可重试。
+- 新增单元测试覆盖 agent dir 内命令解析、load 不含 session cwd、`~`/`$HOME` server home 展开、命令失败诊断与脱敏、server `HOME` 环境；同步 README/AGENTS/DECISIONS/TODO/PROGRESS。远程 TUI workspace cwd 本地路径问题仍按约定暂缓（独立问题 B）。
+
+---
+
 ## 功能（全局队列模式配置）
 
 - `settings.json` 新增全局配置 `steeringMode` / `followUpMode`，可选值 `"one-at-a-time"`（默认，每轮 drain 一条）或 `"all"`（一次 drain 当前队列全部条目并按顺序一起注入）；非法值会给出启动诊断并回退默认。

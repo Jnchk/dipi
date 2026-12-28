@@ -1,71 +1,87 @@
 # Progress
 
+## Status snapshot (2026-12-28)
+
+Legend: `[completed]` = implemented and/or verified; `[deferred]`/`[pending]` items live in `TODO_20261228.md` and `docs/TODO_20261228/`.
+
+- [completed] Server-owned API key/config resolution: `ModelRegistry` no longer accepts a session cwd; `!command` runs in the server agent dir with server home env, `$HOME`/`~` expand from the server home, failed commands keep sanitized diagnostics that surface instead of `No API key`, and file/auth config resolves once at load. Unit tests cover command cwd resolution, session-cwd independence, server-home `~`/`$HOME`, failure diagnostics/redaction, and server `HOME` env.
+- [completed] Cross-platform Linux/macOS/Windows TUI + `dipi serve` + local IPC (UDS / Windows named pipe), `tui.json` configuration/auto-start, and remote `--host` WebSocket TUI client.
+- [completed] Application-level custom prompt capability verified (global `~/.dipi/APPEND_SYSTEM.md`, `AGENTS.md`, `SYSTEM.md` behavior documented in `docs/TODO_20261228/app-level-custom-prompt-requirements.md`; no code change required).
+- [completed] Windows remote serve setup documentation (`windows-remote-serve-setup.md`, nb HTTP/WebSocket + token configuration).
+- [completed] Documentation backfill, existing cross-platform tests/builds, and previous TUI/server features recorded in the sections below.
+- [completed] API key/config path resolution fix (server-owned config context; `remote-windows-cwd-bug.md` problem A).
+- [pending] `dipi-client` + `presentation` shared-layer extraction (non-GUI work only).
+- [pending] `/attach` parsing/error fix and the 16 user-feedback items in `TODO_20261228.md`.
+- [deferred] GUI implementation (including A/H1 spikes and packaging), `cell-diff`, remote TUI local-workspace cwd behavior, and C++ rewrite.
+
 ## Completed
 
-- Reference behavior read and documented in `PARITY.md`, `DECISIONS.md`, `TODO.md`,
+All items in this section and in the later **Completed change log** are **completed**.
+
+- [completed] Reference behavior read and documented in `PARITY.md`, `DECISIONS.md`, `TODO.md`,
   and project-wide working agreements in `AGENTS.md`.
-- Full Rust workspace (`dipi-ai`, `dipi-core`, `dipi-tools`, `dipi-mcp`,
+- [completed] Full Rust workspace (`dipi-ai`, `dipi-core`, `dipi-tools`, `dipi-mcp`,
   `dipi-skills`, `dipi-cli`) producing binary `dipi`.
-- Providers: OpenAI-compatible, Anthropic, Google, OpenAI Responses basic streaming SSE
+- [completed] Providers: OpenAI-compatible, Anthropic, Google, OpenAI Responses basic streaming SSE
   with tool-call delta assembly, thinking/reasoning, images, usage/cost, cancellation,
   timeout and retries. Mock HTTP LLM integration tests cover all.
-- Provider headers: centralized Pi-style identity/User-Agent, OpenRouter/NVIDIA
+- [completed] Provider headers: centralized Pi-style identity/User-Agent, OpenRouter/NVIDIA
   attribution and OpenCode/OpenCode Go routing headers (`x-opencode-session`,
   `x-opencode-client: pi`) across all provider APIs including compaction requests and
   custom `models.json` providers targeting `opencode.ai`; configured headers override
   defaults case-insensitively. Thinking-level clamping matches Pi's upward-then-downward
   nearest-supported search.
-- Core: config/settings/models/auth resolution, session JSONL v3 + v1/v2 migration,
+- [completed] Core: config/settings/models/auth resolution, session JSONL v3 + v1/v2 migration,
   Pi session fixtures, tree/projection/context edits, fork/clone/continue/export,
   system prompt/context files/skills injection, compaction (short sessions use
   retain-none), agent loop (multi-turn tools, parallel execution via `join_all`,
   retries, abort, steering/follow-up queues).
-- Tools: read/write/edit/bash/grep/find/ls (+powershell stub) with truncation and temp
+- [completed] Tools: read/write/edit/bash/grep/find/ls (+powershell stub) with truncation and temp
   file behavior.
-- Skills: discovery incl. symlinks and `.agents`, frontmatter validation, collisions,
+- [completed] Skills: discovery incl. symlinks and `.agents`, frontmatter validation, collisions,
   XML prompt injection, `/skill:name`, prompt templates + argument substitution.
-- MCP: stdio + Streamable HTTP, initialize/tools/resources/prompts, header/env/command
+- [completed] MCP: stdio + Streamable HTTP, initialize/tools/resources/prompts, header/env/command
   expansion, timeout, crash isolation, naming, 20KB truncation; mock stdio/HTTP tests.
-- CLI: help/version/list-models/export, print mode, JSONL event mode, RPC mode with all
+- [completed] CLI: help/version/list-models/export, print mode, JSONL event mode, RPC mode with all
   core documented commands, `@file`/stdin/images, temp agent/session dirs.
-- Shared daemon split: `dipi` TUI is a client of `dipi serve` by default;
+- [completed] Shared daemon split: `dipi` TUI is a client of `dipi serve` by default;
   auto-spawns a detached UDS server with isolated socket directory, falls back to
   embedded mode on failure. Serve hub owns sessions and broadcasts events to multiple
   clients, supports live shared-session attach, snapshots, `list_live_sessions`,
   `shutdown`, and TUI helper RPC commands. Player session JSONL is written only by serve.
-- Remote Web UI: manual `dipi serve --http <addr> --token ...` enables HTTP + Web
+- [completed] Remote Web UI: manual `dipi serve --http <addr> --token ...` enables HTTP + Web
   UI + RFC6455 WebSocket using the same JSON protocol; token auth (`--token`, env,
   persisted 0600 token file), `/`, `/health`, `/ws`; built-in single-page Web UI
   supports streaming transcript, Markdown, thinking/tool cards, prompt/stop, model and
   thinking selectors, sessions/new/compact/reload, cwd input, reconnect/attach, and token
   login. Works from Windows browsers against Linux serve; native Windows TUI/serve
   intentionally deferred. TUI detaches without aborting shared remote sessions.
-- Shared left sidebar: Web UI shows sessions list on top and workspace file list below
+- [completed] Shared left sidebar: Web UI shows sessions list on top and workspace file list below
   (server `list_files`/`read_file` RPC commands constrained to the session cwd);
   TUI now shows **Sessions only** with a clickable `+ New session` row (also `Ctrl+N`
   or `/new`) — the TUI Files section and file viewer were removed. Web UI file viewer
   uses Close button/Esc; file list refreshes as tools run.
-- Web UI parity with TUI fold blocks: consecutive thinking/tool/MCP process phases
+- [completed] Web UI parity with TUI fold blocks: consecutive thinking/tool/MCP process phases
   collapse into fixed-order summaries (`✎ … · ⌘ … · ◎ … · ⚙ … · ◌ … · ∑ …`), expand
   on click for chronological thinking/tool/result details with assistant text below,
   and an Expand/Collapse details header toggle. Web layout puts the prompt input at
   the same width as the transcript column with model and thinking selectors below it.
-- `list_files` / `read_file` RPC commands (embedded, UDS, HTTP WebSocket) browse direct
+- [completed] `list_files` / `read_file` RPC commands (embedded, UDS, HTTP WebSocket) browse direct
   entries of workspace directories (`path`, `parent`, `dirs`, `files`; skipping
   VCS/build/dependency dirs, capped) and safely read text files under the session cwd
   (512KB truncation, binary/outside-path rejection).
-- Web UI session sidebar now supports inline rename (✎) and delete (×, with active-session
+- [completed] Web UI session sidebar now supports inline rename (✎) and delete (×, with active-session
   rollover to a new session) plus `rename_session` / `delete_session` RPC commands with
   session-storage path validation and live-hub cleanup. Files sidebar supports directory
   navigation (`../` + directory entries) in Web UI; TUI keeps `/delete` and `/rename`
   aliases and session sidebar actions (`Ctrl+N` / click `+ New session` / `/new`). Model dropdown shows model names only (full provider/id kept in tooltip/value) with dynamic width sizing.
-- Attachments in both UIs: Web UI supports clipboard image paste, drag/drop, file picker,
+- [completed] Attachments in both UIs: Web UI supports clipboard image paste, drag/drop, file picker,
   removable attachment chips, image blocks sent via `prompt.images`, and text files inlined
   as `<file name="...">` context (10MB image cap, 512KB text truncation, binary rejection).
   TUI supports `/attach <path>` (alias `/file`), `/detach [n]`, and an attachment count
   indicator in the header; attached images/text files are sent with the next prompt using
   the same rules. Attachment state clears on send, new/switch session, and `/clear`.
-- `/` and `@` autocomplete in both TUI and Web UI: typing `/` at line start opens a fuzzy
+- [completed] `/` and `@` autocomplete in both TUI and Web UI: typing `/` at line start opens a fuzzy
   command menu (built-ins + prompt templates/skills from `get_commands`); Up/Down select,
   Tab completes with trailing space, Enter runs the selected slash command. Typing `@`
   opens fuzzy workspace file/folder search (backed by new `search_files` RPC and cached
@@ -76,7 +92,7 @@
   templates/skills fall through to backend prompt expansion. TUI popup renders above the
   editor, supports mouse click selection, and standalone Esc now actually cancels/blocks
   cleanly (ESC-timeout parse fix).
-- Tests all green; clippy clean; fmt check; release build succeeds.
+- [completed] Tests all green; clippy clean; fmt check; release build succeeds.
 
 ## Features / UX
 
@@ -335,9 +351,11 @@ Manual/PTY smoke tests performed:
 - No unresolved environment blockers. Extension system, OAuth flows, codemode/
   `tool_search`, full rg/fd parity, image resizing, and richer TUI markdown (images,
   LaTeX, code syntax highlighting) remain out of scope or future work (`TODO.md` /
-  `DECISIONS.md`).
+  `DECISIONS.md`). Current deferred items are tracked in `TODO_20261228.md`.
 
-- TUI resizable vertical dividers: both vertical `│` lines (left sidebar separator and
+## Completed change log
+
+- [completed] TUI resizable vertical dividers: both vertical `│` lines (left sidebar separator and
   right main-content border) are now mouse-draggable to resize the sidebar and the
   right reserve (SGR mouse press/drag/release, prioritized over text selection when
   pressing on a divider). Widths clamp to sidebar 8–60 cols and right reserve 1–32
@@ -348,7 +366,7 @@ Manual/PTY smoke tests performed:
   mouse selection bounds all use the resized layout. Unit tests cover default layout,
   divider hit-testing, clamping, selection bounds, and prefs save/load roundtrip.
 
-- Fixed misleading `✎ 0 files modified` summaries: phases with only assistant text
+- [completed] Fixed misleading `✎ 0 files modified` summaries: phases with only assistant text
   (no thinking/tool/command/MCP process) no longer emit an empty fold summary in TUI or
   Web UI even when they carry token usage; modified-file counts therefore appear only
   on the real process phase where successful `write`/`edit` calls ran. Path counting
@@ -357,7 +375,7 @@ Manual/PTY smoke tests performed:
   `dipi serve` (shows `✎ 1 file modified`, including resumed history; no spurious
   `0 files modified` block after the final assistant text).
 
-- TUI scroll follow / jump-to-bottom: scrolling up with PgUp, mouse wheel, or a
+- [completed] TUI scroll follow / jump-to-bottom: scrolling up with PgUp, mouse wheel, or a
   drag-less scroll interaction now pins the viewport to its absolute transcript line
   (`follow_bottom=false`), so new streamed output grows below without shifting the
   visible rows; scrolling back to the bottom resumes follow. Added `Ctrl+G` /
@@ -368,7 +386,7 @@ Manual/PTY smoke tests performed:
   verified PageUp pins the view and shows the footer button, and Ctrl+G returns to the
   bottom/clears the button.
 
-- Smart automatic context compaction: added `compaction.thresholdPercent` (default
+- [completed] Smart automatic context compaction: added `compaction.thresholdPercent` (default
   90%, per-model override supported) and `should_auto_compact`, triggering before the
   next model request when projected context reaches the configured percentage or the
   existing reserve safety margin, whichever comes first. Automatic compaction keeps
@@ -381,7 +399,7 @@ Manual/PTY smoke tests performed:
   final reply requests, compaction checkpoint injected into context, and manual
   `/compact` still issuing its own summary request.
 
-- Model-initiated question/choice popups: added the built-in `ask_user` tool (included
+- [completed] Model-initiated question/choice popups: added the built-in `ask_user` tool (included
   in default tools, with question + optional options schema and guidance) and
   `AgentSession` interaction loop (`QuestionAsked`/`QuestionAnswered` events,
   `LiveState.question`, `answer_question` RPC, abort/cancel handling). The TUI renders a
@@ -393,7 +411,7 @@ Manual/PTY smoke tests performed:
   ask_user → question_asked → live snapshot → answer_question → model receives answer,
   and PTY smoke against mock LLM selecting both an option and a typed custom answer.
 
-- All command/MCP calls and outputs fold by default regardless of length: TUI phase
+- [completed] All command/MCP calls and outputs fold by default regardless of length: TUI phase
   expansion now verified with a short one-line `echo hi` command to show the
   per-call `▸ ✓ bash(...) · 1 line output` summary and keep short output hidden until
   clicked/Ctrl+O-expanded (no length threshold). Web UI gained the matching per-call
@@ -404,7 +422,7 @@ Manual/PTY smoke tests performed:
   serve integration test asserts the Web UI contains `tool-fold`; PTY smoke verified
   the live short command remains folded when the phase is expanded.
 
-- Compaction responsiveness + context header fix:
+- [completed] Compaction responsiveness + context header fix:
   - `run_compaction_internal` no longer holds the session mutex across the
     summarization HTTP call: it prepares under lock, runs `generate_summary` without
     the lock, then reacquires to verify the session id and `finalize_compaction`. This
@@ -439,7 +457,7 @@ Manual/PTY smoke tests performed:
     answer command (concurrent server loop) and compaction latency test handles
     `agent_settled` arriving in the command's collected events.
 
-- TUI mouse/input/prompt UX refinements:
+- [completed] TUI mouse/input/prompt UX refinements:
   - Enabled SGR any-motion tracking (`1003`) and hover detection for dividers. Hovering
     a draggable vertical divider shows `↔` on that cell (plus `↔ Drag to resize width`
     in the header), and hovering the horizontal input separator shows `↕` at the pointer
@@ -464,7 +482,7 @@ Manual/PTY smoke tests performed:
     and glyphs, horizontal/sidebar/right-border drag persistence (right width 61 > 32),
     and drag using the expanded ±2 hit zone.
 
-- Serve memory usage investigation and fixes:
+- [completed] Serve memory usage investigation and fixes:
   - Found no unbounded event/subscriber leak, but real growth sources: (1) `SessionHub.entries`
     retained every idle/unattached session ever opened (each carrying its session JSONL
     entries, resources, model registry, and MCP manager); (2) frequent
@@ -494,7 +512,7 @@ Manual/PTY smoke tests performed:
     stats calls and dropped from 24 MB to 13 MB after pruning the detached session
     (baseline no-session serve 7 MB). Production service was not restarted.
 
-- Unified TUI indentation hierarchy: all top-level markers now align at column 0 with
+- [completed] Unified TUI indentation hierarchy: all top-level markers now align at column 0 with
   content text at column 4 matching the `>>> ` prompt text column: assistant `●` (via
   markdown base), thinking `◌`, phase summary arrows `▸/▾`, activity/error/info markers
   (display-width-aware for wide emoji), and tool fold summaries (`▸ ✓ name` arrow 0,
@@ -503,7 +521,7 @@ Manual/PTY smoke tests performed:
   column 8 (`      │ output`), visually deeper than the command call, with `      └ `
   overflow prefix. Updated unit tests and PTY layout smoke.
 
-- Nested command/MCP fold indentation refinement: nested command/MCP fold rows are now
+- [completed] Nested command/MCP fold indentation refinement: nested command/MCP fold rows are now
   indented by one full step so `    ▸   ✓ name(...)` aligns the nested fold arrow at
   column 4 with the outer phase summary `✎` icon and uses the same arrow→icon offset
   (status icon column 8, tool name column 10). Expanded call/result lines use
@@ -512,7 +530,7 @@ Manual/PTY smoke tests performed:
   (`            │ output`), preserving the slightly-deeper-than-command relationship.
   Unit tests and PTY layout smoke updated and passing.
 
-- TUI fold marker/click-zone refinement: outer phase fold arrows `▸/▾` and thinking `◌`
+- [completed] TUI fold marker/click-zone refinement: outer phase fold arrows `▸/▾` and thinking `◌`
   now sit at column 2 with one space before the unchanged column-4 content, moving them
   closer to text and outside the left-divider hit zone. Vertical divider hit zones are
   now asymmetric: the left divider is hittable on the border + two sidebar columns, the
@@ -520,7 +538,7 @@ Manual/PTY smoke tests performed:
   to either border never start a divider drag. Verified by updated unit tests and PTY
   click smoke (clicking the phase arrow toggles details without writing layout prefs).
 
-- Per-thinking-block folds inside expanded phases: each thinking block now has its own
+- [completed] Per-thinking-block folds inside expanded phases: each thinking block now has its own
   nested fold summary matching command/MCP hierarchy (`    ▸   ◌ Thinking…` while
   streaming, `    ▸   ◌ Thinking` when complete) and is collapsed by default even when
   the overall process fold or `Ctrl+O` expands details. Stable per-block keys preserve
@@ -533,7 +551,7 @@ Manual/PTY smoke tests performed:
   streaming verified live `Thinking…` folded, completion transition to `Thinking`, and
   click-to-expand showing the thought body.
 
-- TUI process details layout/copy refinement: outer fold arrows and thinking summaries
+- [completed] TUI process details layout/copy refinement: outer fold arrows and thinking summaries
   use the process-detail columns (fold arrow 2, icon 4, name/label 6); thinking summary
   is `  ▸ ◌ Thinking…`/`  ▸ ◌ Thinking`. Expanded thinking and tool/command/MCP output
   bodies are now plain 8-space-indented text with no `│` UI bar. Expanded command/MCP
@@ -546,7 +564,7 @@ Manual/PTY smoke tests performed:
   OSC52 copy producing exactly `THINK_LINE_1\nTHINK_LINE_2` and
   `OUT_LINE_1\nOUT_LINE_2` without UI prefixes.
 
-- Fixed child vs outer fold indentation: README/AGENTS docs were stale/inconsistent
+- [completed] Fixed child vs outer fold indentation: README/AGENTS docs were stale/inconsistent
   (README had duplicate old indentation bullets and old `│` output description); cleaned
   both. Outer phase fold keeps arrow col 2 / `✎` col 4 / text col 6; child thinking and
   command/MCP fold rows now indent one step deeper (`    ▸ ◌ Thinking`,
@@ -554,12 +572,12 @@ Manual/PTY smoke tests performed:
   use icon col 6 + name col 8 (`      ⌘ bash(...)`, `      ↳ bash result:`); bodies are
   plain col-10 text with no bars. Tests updated and PTY layout/copy smoke re-run.
 
-- Documentation/rule sync rule recorded in both `../AGENTS.md` (pi-work canonical rules)
+- [completed] Documentation/rule sync rule recorded in both `../AGENTS.md` (pi-work canonical rules)
   and `AGENTS.md`: every change must update affected docs (`README.md`, `PROGRESS.md`,
   `SUMMARY.md`, `DECISIONS.md`, `AGENTS.md`) in the same commit, remove stale/duplicate
   sections, and verify examples match implemented behavior.
 
-- Command/MCP generation/running/done states unified: streaming synthetic tool calls
+- [completed] Command/MCP generation/running/done states unified: streaming synthetic tool calls
   for bash/powershell/MCP are now folded by default as
   `    ▸ ⌘ bash({partial args}) [generating]` instead of rendering an unfolded synthetic
   call; they share a stable hash fold key with the subsequent running/done `Entry::Tool`
@@ -570,7 +588,7 @@ Manual/PTY smoke tests performed:
   test covering generating folded-by-default, stable key across generating→running→done,
   expanded headers and collapsed preview; PTY layout/copy smoke re-run.
 
-- TUI session sidebar improvements: sessions now use two-row item slots with a blank
+- [completed] TUI session sidebar improvements: sessions now use two-row item slots with a blank
   row between items and a blank separator after `+ New session`; each row shows
   `●`/`○` current marker, appends `[streaming]` from live session state, and appends a
   `•` unread marker. TUI polls `list_live_sessions` every 800ms; `list_sessions`
@@ -580,19 +598,19 @@ Manual/PTY smoke tests performed:
   count growth or streaming completion, and switching clears unread. Unit tests cover
   row formatting/width/aliases, unread transitions, and server integration verifies
   `list_sessions` streaming true→false around a slow mock stream.
-- Restored the phase activity footer `◌ Thinking…` while an expanded live thinking
+- [completed] Restored the phase activity footer `◌ Thinking…` while an expanded live thinking
   child row also shows `Thinking…` (removed the duplicate suppression). Added/updated
   unit tests asserting both indicators are present.
-- `Ctrl+O` now toggles only currently visible fold blocks (outer + visible child
+- [completed] `Ctrl+O` now toggles only currently visible fold blocks (outer + visible child
   thinking/command/MCP folds) via per-block overrides, leaving off-screen folds and
   their state untouched. Extracted `toggle_visible_fold_overrides` and added unit test
   covering visible scoping, mixed states, and untouched off-screen overrides.
-- Expanded fold sticky-title logic now pins only while the fold's summary/details
+- [completed] Expanded fold sticky-title logic now pins only while the fold's summary/details
   content still intersects the viewport (`content_end` excludes later phase assistant
   text); once the content bottom scrolls above the viewport the old title unpins.
   Updated unit test verifies pin before the end and no pin at `content_end`.
 
-- Fixed prompt input being shared across sessions: each session now stores its own
+- [completed] Fixed prompt input being shared across sessions: each session now stores its own
   `SessionInputDraft` (editor lines/cursor + pending images/text files). Switching via
   sidebar, `/resume`, Ctrl+N, or `/new` saves the departing session draft before the
   session changes and restores the target draft afterward; new sessions start with an
@@ -600,25 +618,25 @@ Manual/PTY smoke tests performed:
   discarding global prompt history. Added unit test for editor state restore and PTY
   smoke verifying A/B drafts stay isolated across new-session and sidebar switches.
 
-- Child-fold sticky headers: expanded child thinking/command/MCP fold headers now pin
+- [completed] Child-fold sticky headers: expanded child thinking/command/MCP fold headers now pin
   below a pinned outer phase summary (with blank padding, clickable hit rows) while
   their own summary/body still intersects the viewport, and unpin once their content
   bottom scrolls above it (`ChildFoldInfo` records kind/key/summary/content ranges).
   Added layout tests for pinned child command + thinking headers and existing outer
   bounds; PTY smoke verifies stacked sticky rendering.
-- Tool/command/thinking status visuals: unified historical `ToolResult` command/MCP
+- [completed] Tool/command/thinking status visuals: unified historical `ToolResult` command/MCP
   icons with live status icons (`✓` green done, `✗` light red error, `⊘` light orange
   cancelled); error expanded call text/result/output use light red, done call text uses
   green, cancelled status/thinking label (`Thinking [cancelled]`) and expanded command
   text/body use light orange. The TUI detects aborted/cancelled tool results
   (`Operation aborted` / `Command aborted` / `cancelled`) and normalizes live status to
   `cancelled`; `/help` and status labels updated.
-- Ellipsis spacing: all TUI-generated ellipses now have one space before `…` when
+- [completed] Ellipsis spacing: all TUI-generated ellipses now have one space before `…` when
   preceded by text (activity labels like `Thinking …`, truncated previews from
   `truncate_chars`, status messages, Web UI labels/truncateText); leading ellipsis
   strings (`… N more lines`) unchanged. Updated unit tests for truncation/status labels.
 
-- Removed the browser Web UI per user request: deleted `crates/dipi-cli/src/web_ui.html`
+- [completed] Removed the browser Web UI per user request: deleted `crates/dipi-cli/src/web_ui.html`
   and its `/`/`/index.html` HTML response; kept the server-side HTTP/WebSocket
   interface intact (`serve --http`/`--listen`, `--token`/`DIPI_SERVE_TOKEN`/socket
   token file, `web/http` request parsing, `/health`, RFC6455 `/ws`, token auth) for
@@ -629,14 +647,14 @@ Manual/PTY smoke tests performed:
   now state Web UI page removal with HTTP/WebSocket transport retained and TUI-only
   interactive scope.
 
-- TUI session sidebar spacing/click targets: added a blank row above `+ New session`
+- [completed] TUI session sidebar spacing/click targets: added a blank row above `+ New session`
   (matching the blank separator between sessions), placing `+ New session` on sidebar
   line 2 and sessions starting at line 4. Made each session's whole two-row slot
   clickable (title row + following blank separator row) via
   `sidebar_session_hit_rows`, doubling the vertical selection target without overlap.
   Added helper/constants unit assertions and PTY verification.
 
-- Thinking first-line dot: expanded thinking rows now render with
+- [completed] Thinking first-line dot: expanded thinking rows now render with
   `NESTED_THINKING_PREFIX = "      · "` only on the first rendered line, aligned with
   the child fold icon column (`◌`, column 6); thinking text aligns with the
   `Thinking`/`bash` label column (column 8). Continuation/wrapped rows use
@@ -646,12 +664,12 @@ Manual/PTY smoke tests performed:
   strips the dot/indent while preserving content indentation. Added first-line-only dot
   and wrapped-continuation assertions plus PTY copy smoke; updated docs.
 
-- Session sidebar streaming/unread refinement: replaced `[streaming]` text with the
+- [completed] Session sidebar streaming/unread refinement: replaced `[streaming]` text with the
   shared animated header spinner (`⠋/⠙/⠹/⠸`); main loop ticks the spinner when any
   listed session is streaming. Unread `•` now appears only when a non-current session
   ends streaming (turn completion) or grows while idle; mid-stream message-count growth
   and thinking→tool→waiting transitions no longer mark unread prematurely.
-- Fixed duplicate activity status after session switch: `load_history` only restores a
+- [completed] Fixed duplicate activity status after session switch: `load_history` only restores a
   persisted `StopReason::ToolUse` assistant as streaming when unfinished tool calls
   remain, and the trailing `Waiting for model …` placeholder is suppressed while the
   latest assistant is already streaming. This prevents `Calling command …` +
@@ -659,14 +677,14 @@ Manual/PTY smoke tests performed:
   for unfinished-tool detection, completed-turn waiting-only status, and overlapping
   streaming-tool status; docs updated.
 
-- Session sidebar hover feedback: mouse motion over either clickable row of a session
+- [completed] Session sidebar hover feedback: mouse motion over either clickable row of a session
   slot (title row or following blank separator row) now highlights that session row
   with a subtle gray background (`48;5;238`), combined with reverse for current and bold
   for unread. Hover state is tracked separately from divider hover so the resize-zone
   columns do not falsely highlight sessions, and moving away restores the normal style.
   Added style helper/tests and PTY raw-frame hover verification.
 
-- Activity status scanner parity with opencode: activity status labels (`Waiting for
+- [completed] Activity status scanner parity with opencode: activity status labels (`Waiting for
   model`, `Thinking`, `Generating response`, `Calling/Executing command/MCP/edit/tool`)
   now drop trailing ` …` and render an 8-cell Knight Rider indicator (`■` active /
   `⬝` inactive, no spaces) dynamically via `RenderedLine::activity_indicator` and
@@ -678,13 +696,13 @@ Manual/PTY smoke tests performed:
   scanner/ANSI unit tests and PTY smoke verifying 8 cells, changing patterns/colors and
   no activity ellipsis; docs updated.
 
-- Activity status indentation: shifted footer/activity icon from column 0 to column 2
+- [completed] Activity status indentation: shifted footer/activity icon from column 0 to column 2
   and the status label from column 4 to column 6 via `activity_status_marker()`,
   preserving the 3-cell gap after a 1-column icon (and 2 cells after a 2-column icon)
   while giving clear separation from the left sidebar border. Updated waiting/thinking
   alignment tests, scanner test and docs.
 
-- Sidebar status icon alignment: streaming spinner (`⠋/⠙/⠹/⠸`) and unread `•` are now
+- [completed] Sidebar status icon alignment: streaming spinner (`⠋/⠙/⠹/⠸`) and unread `•` are now
   right-aligned inside the sidebar session row instead of appended after the session
   title. `sidebar_session_text` reserves 2 trailing columns before the divider
   (adaptive 1/0 for narrow widths), keeps at least `SIDEBAR_FLAG_GAP=1` space between
@@ -693,13 +711,13 @@ Manual/PTY smoke tests performed:
   Updated sidebar marker unit tests (full-width, short/long titles, streaming-only,
   unread-only, narrow width) and docs.
 
-- Activity status marker spacing correction: `activity_status_marker()` now renders two
+- [completed] Activity status marker spacing correction: `activity_status_marker()` now renders two
   leading spaces + icon + exactly one standard space (`  ◌ Thinking`, `  ⏳ Waiting for
   model`) instead of padding labels to column 6. This keeps the icon inset from the
   sidebar border while eliminating the oversized 3-space gap to the label; updated
   column assertions, PTY display check and docs.
 
-- Client-local persisted unread state: added `TuiState` / `TuiSessionState`
+- [completed] Client-local persisted unread state: added `TuiState` / `TuiSessionState`
   stored at `<agent_dir>/tui-state.json` (version 1, `sessions` keyed by
   `id:`/`path:` with `seenMessages` + `unread`), atomic temp-file/rename persistence,
   startup seeding via `sidebar_maps_from_state`, and sync through
@@ -710,7 +728,7 @@ Manual/PTY smoke tests performed:
   no serve/session-metadata changes. Added state file roundtrip/default and restart
   restoration unit tests; docs updated.
 
-- `/delete` current session workflow: added `DeleteConfirmModal` with safe default
+- [completed] `/delete` current session workflow: added `DeleteConfirmModal` with safe default
   `Cancel`, arrows/Tab/mouse selection, Enter activation, Esc/Ctrl+C/n cancel, y direct
   confirm, plus modal row/hit rendering and `pending_delete_session` main-loop handling.
   `/delete` with no argument now opens this confirmation; `/delete <n|id|path>` remains
@@ -722,7 +740,7 @@ Manual/PTY smoke tests performed:
   covers cancel, confirm deletion + auto-switch to recent B, state/file pruning, explicit
   no-other-session new-session path, and y shortcut; docs updated.
 
-- Header/sidebar streaming visuals: removed the header's `<spinner> streaming/idle`
+- [completed] Header/sidebar streaming visuals: removed the header's `<spinner> streaming/idle`
   segment entirely (header now starts `dipi <version> | ...`; sidebar session rows are
   the canonical streaming status display). Kept the sidebar Braille spinner glyphs
   (`⠋/⠙/⠹/⠸`) and 80ms rotation unchanged, but colored only the spinner via
@@ -730,7 +748,7 @@ Manual/PTY smoke tests performed:
   (`ACTIVITY_TRAIL_STYLES[0]`, `38;5;226`), preserving row style/padding/width.
   Added unit test for spinner color override/plain width/IDLE no-color and docs sync.
 
-- Steer/queue input support: added `PromptDelivery` (`Normal`/`Steer`/`Queue`) and
+- [completed] Steer/queue input support: added `PromptDelivery` (`Normal`/`Steer`/`Queue`) and
   `prompt_request_payload`; `Enter` while streaming sends
   `streamingBehavior: "steer"` (guides after current assistant/tool turn), `Alt+Enter`
   queues with `streamingBehavior: "followUp"` (wire-compatible pi name), and idle both
@@ -741,14 +759,14 @@ Manual/PTY smoke tests performed:
   smoke verifies Enter steer, Alt+Enter queue, pending status, steer-before-queue
   delivery order, and idle Alt+Enter submit; docs updated.
 
-- Sidebar current-row spinner color fix: reverse-video current session rows turned
+- [completed] Sidebar current-row spinner color fix: reverse-video current session rows turned
   `38;5;226` into a yellow background with dark dots because SGR reverse swaps
   foreground/background. `sidebar_spinner_style()` now uses the footer trail amber
   `48;5;172` for `REVERSE` / `SIDEBAR_CURRENT_HOVER_STYLE` rows (so after reverse it
   renders amber dots on the row background), while non-reversed rows keep
   `38;5;226`. Added current/hovered-current assertions; docs updated.
 
-- Thinking-copy paragraph integrity: `RenderedLine` now tracks `copy_join_previous`;
+- [completed] Thinking-copy paragraph integrity: `RenderedLine` now tracks `copy_join_previous`;
   `render_thinking_lines` marks only terminal soft-wrap continuation rows within the
   same source line, and `extract_selected_text_with_metadata` joins those rows without
   newlines while preserving source newlines/blank paragraph breaks. Added per-row
@@ -758,7 +776,7 @@ Manual/PTY smoke tests performed:
   extraction; PTY smoke selects a wrapped two-paragraph thinking block and verifies
   OSC 52 copies exact original text; docs updated.
 
-- Static rustls release build: replaced reqwest `native-tls` (system/vendored
+- [completed] Static rustls release build: replaced reqwest `native-tls` (system/vendored
   OpenSSL) with `rustls-no-provider` + `rustls 0.23` (`ring`, `std`, `tls12`,
   `logging`), following the sibling `mcp-gateway` setup. `dipi-ai` exposes
   `install_crypto_provider()` (once via `Once`) and calls it before streaming,
@@ -769,7 +787,7 @@ Manual/PTY smoke tests performed:
   `~/.me/bin/dipi` and running as `systemctl --user dipi-serve.service` on the
   default UDS `/run/user/1000/dipi/serve.sock`.
 
-- Summary zero-count omission: `ProcessStats::summary_text` now includes only
+- [completed] Summary zero-count omission: `ProcessStats::summary_text` now includes only
   nonzero categories in fixed order (files modified, commands, MCP requests, other
   tools, thinking blocks) plus `∑ tokens` always last. Phases with only thinking/text
   after an earlier write/edit phase no longer emit a misleading `✎ 0 files modified`
@@ -777,7 +795,7 @@ Manual/PTY smoke tests performed:
   placeholder until its result arrives. Updated affected streaming/restored summaries
   and added a multi-phase write+thinking regression test; docs synced.
 
-- Default agent directory and encrypted model keys: changed dipi's default agent
+- [completed] Default agent directory and encrypted model keys: changed dipi's default agent
   dir from `~/.pi/agent` to `~/.dipi` in `config::default_agent_dir()` and all
   CLI/TUI/skills callers and docs. Configured machine `~/.dipi` with
   `opencode-go/deepseek-v4.1-flash` only in `models.json`/`settings.json` and
@@ -785,7 +803,7 @@ Manual/PTY smoke tests performed:
   `~/.dipi/opencode-go.cred` (no plaintext key on disk); removed legacy `~/.pi`
   plaintext config created earlier. Docs synced.
 
-- Session cwd/resume/name fixes: session discovery (`list_sessions_in_dir`,
+- [completed] Session cwd/resume/name fixes: session discovery (`list_sessions_in_dir`,
   `list_all_session_files`, `find_most_recent_session`, `resolve_session_path`,
   modes `list_sessions`, runtime lookup) now scans `<agent_dir>/sessions`
   recursively across all launch cwds; `/sessions` lists all sessions newest-first.
@@ -798,7 +816,7 @@ Manual/PTY smoke tests performed:
   8 chars of the UUIDv7 id, which stayed identical across sessions created in the
   same ~65s window. Added core + TUI unit tests; docs synced; release deployed.
 
-- Unattached interactive startup (scheme 2, no homepage): plain `dipi` TUI no longer
+- [completed] Unattached interactive startup (scheme 2, no homepage): plain `dipi` TUI no longer
   creates or auto-resumes a session. Added `init_client {options,cwd}` handshake storing
   launch options/cwd on the serve connection while `entry=None`, plus pre-attach
   `list_sessions` (recursive across cwd dirs + live merge), `new_session` (defaults to
@@ -811,11 +829,11 @@ Manual/PTY smoke tests performed:
   typing ignored/does not create files, `Ctrl+N` creates a session in launch cwd, and
   `Ctrl+R` attaches an existing session without creating files. Docs synced.
 
-- Sidebar top padding: added one blank row above the `Sessions` heading and shifted
+- [completed] Sidebar top padding: added one blank row above the `Sessions` heading and shifted
   the `+ New session` line and session list/hit rows down by one row accordingly;
   updated layout tests and docs.
 
-- Transcript scrollbar: reserved a 1-column gutter at the right edge of the main
+- [completed] Transcript scrollbar: reserved a 1-column gutter at the right edge of the main
   content area (transcript wraps at `main_w - 1`; editor/input/autocomplete widths
   unchanged) and render a vertical scrollbar whenever rendered transcript lines exceed
   the viewport. Dim `│` track plus proportional `█` thumb (minimum 1 row, bottom-aligned
@@ -830,7 +848,7 @@ Manual/PTY smoke tests performed:
   rendered track/thumb at 120x40, hover active color, and dragging the thumb from the
   bottom to the top changes the visible transcript. Docs synced.
 
-- Input-box footer with metadata and activity status: added a fixed footer row area
+- [completed] Input-box footer with metadata and activity status: added a fixed footer row area
   below the editor (above the retained key-hints footer) using the bordered main-content
   width. Left group is `cwd | status`; right group is `model | thinking: <level> |
   context`, with flexible middle gap on a single line and a two-line fallback on narrow
@@ -864,7 +882,7 @@ Manual/PTY smoke tests performed:
   and added unit/PTY smoke tests (stacking, timeout reorder, hover removal, header
   branding, no attachments). Docs synced.
 
-- Global queue delivery mode settings: added `steeringMode` and `followUpMode` to
+- [completed] Global queue delivery mode settings: added `steeringMode` and `followUpMode` to
   `Settings` (`settings.json`, camelCase) with `"one-at-a-time"` default and `"all"`
   support, validation diagnostics for invalid values (falling back to default), and
   `Settings::steering_mode()`/`follow_up_mode()` helpers. `AgentSession::new` now
@@ -874,7 +892,7 @@ Manual/PTY smoke tests performed:
   diagnostic) and an RPC integration test checking `get_state` reflects configured
   modes. Docs synced.
 
-- Pending steer/queue prompt strips with cancel: TUI renders pending steer/queue
+- [completed] Pending steer/queue prompt strips with cancel: TUI renders pending steer/queue
   messages from QueueUpdate as compact full-width orange strips above the input
   separator (transcript viewport and scroll/divider/editor layout reserve their wrapped
   rows; newest append at bottom, max 5). Each strip has `steer `/`queue ` tag and a
@@ -887,7 +905,7 @@ Manual/PTY smoke tests performed:
   integration coverage for single-item cancellation; PTY smoke verified steer+queue
   strips, upward shift, and cancel button removal. Docs synced.
 
-- UI polish batch (one commit): reduced horizontal input-separator hit zone to the
+- [completed] UI polish batch (one commit): reduced horizontal input-separator hit zone to the
   exact separator row so copy selection on the first editor line and bottom pending
   prompt cancel button work; slowed sidebar streaming Braille spinner to 160ms per
   glyph (SIDEBAR_SPINNER_TICK_FRAMES=4 at 40ms); set INPUT_FOOTER_BOTTOM_GAP=0 so the
@@ -896,7 +914,7 @@ Manual/PTY smoke tests performed:
   input footer right group to `model | <level> | context` (no `thinking:` prefix).
   Updated layout/input-footer tests and docs.
 
-- Input interactions: removed idle `Esc` draft clearing (Esc idle now no-op; streaming
+- [completed] Input interactions: removed idle `Esc` draft clearing (Esc idle now no-op; streaming
   Esc abort and modal/autocomplete Esc unchanged; idle footer no longer shows
   `Esc abort`). Input editor mouse selection now uses clean copy metadata like thinking
   blocks (strips `> `/continuation prefixes and frame padding, preserves real trailing
@@ -906,19 +924,19 @@ Manual/PTY smoke tests performed:
   and CJK editor selection mapping + range deletion, footer hints; PTY smoke verified
   wrapped copy exactness, batch delete, and Esc idle no-op. Docs synced.
 
-- Input editor mouse cursor placement: plain click (no drag) on editor text now maps
+- [completed] Input editor mouse cursor placement: plain click (no drag) on editor text now maps
   through rendered visual-row geometry to the clicked character boundary, including
   wrapped rows and CJK double-width cell boundaries; clicks on prefix map to slice
   start, padding to slice end, and outside-main clicks are ignored. Added unit test
   for ASCII/wrapped/CJK click mapping and extended PTY smoke to verify click insertion
   at the clicked position and prefix click at row start.
 
-- Input footer spacing: raised the input footer slightly by restoring
+- [completed] Input footer spacing: raised the input footer slightly by restoring
   `INPUT_FOOTER_BOTTOM_GAP = 1` (one blank row between input footer and key-hints
   footer, reserved in input-block height); hardcoded, no new config. Docs synced and
   layout/input-footer tests rerun.
 
-- Unified TUI state persistence: moved `TuiLayoutPrefs` into `TuiState.layout` in
+- [completed] Unified TUI state persistence: moved `TuiLayoutPrefs` into `TuiState.layout` in
   `<agent_dir>/tui-state.json` (same file as session unread/seen state); removed the
   separate write path for `tui-layout.json`, added automatic migration that merges a
   valid legacy `tui-layout.json` into existing state, saves atomically, and removes
@@ -926,7 +944,7 @@ Manual/PTY smoke tests performed:
   write unified state. Updated/added unit tests for layout roundtrip, unified JSON,
   backward-compatible missing `layout`, and legacy migration/removal.
 
-- Request fault tolerance: fixed reqwest transport/send errors (`Request failed: error
+- [completed] Request fault tolerance: fixed reqwest transport/send errors (`Request failed: error
   sending request for url (...)`) and stream/body read errors being treated as
   non-retryable and terminating the turn; they now carry explicit retryable flags and
   source-chain details, retry with configured exponential backoff + Retry-After, and
@@ -937,14 +955,14 @@ Manual/PTY smoke tests performed:
   unit tests for retry classification and integration regression test dropping the
   connection before headers then recovering on retry. Docs synced.
 
-- Planning: added `docs/design_workspace_checkpoints.md` — requirements and design for
+- [completed] Planning: added `docs/design_workspace_checkpoints.md` — requirements and design for
   phase-2 workspace checkpoints (workspace baseline snapshots, change scanning
   including bash side effects, unified diff, per-file/all Keep/Revert, persistent
   per-session content-addressed store, RPC commands, TUI `/changes` and diff/confirm
   modals, conflict detection, limits/ignore rules, tests, and acceptance criteria).
   Feature itself is not implemented yet; no runtime behavior changed.
 
-- TUI file-edit fold blocks: `write` and `edit` tool calls/results now render as
+- [completed] TUI file-edit fold blocks: `write` and `edit` tool calls/results now render as
   dedicated per-call collapsible child folds inside expanded phase details instead of
   remaining inline. Active/generating/running headers are `Write file <path> [writing]`
   and `Edit file <path> [editing]`; completed rows use `[done (duration)]` / historical
@@ -954,19 +972,19 @@ Manual/PTY smoke tests performed:
   Added unit tests for generating/running/done/error/cancelled/historical file-edit
   folds and updated the phase-detail test for collapsed-by-default file-edit blocks.
 
-- TUI hover hint removal: removed the Notification Center `Drag to ...` hover/drag
+- [completed] TUI hover hint removal: removed the Notification Center `Drag to ...` hover/drag
   hints for draggable dividers and transcript scrollbar (`↕ Drag to resize input`,
   `↔ Drag to resize width`, `↕ Drag to scroll`), dropped the now-unused Hover
   notification key and Hint notification level/style, and updated notification tests.
   Mouse hover/drag events, hit zones, drag resizing/scrollbar behavior, hover divider
   glyph arrows, and scrollbar highlight are unchanged. Docs synced.
 
-- Sidebar streaming spinner full rotation: expanded the Braille animation from 4
+- [completed] Sidebar streaming spinner full rotation: expanded the Braille animation from 4
   glyphs (`⠋⠙⠹⠸`) to the complete 10-glyph revolution
   (`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`) while keeping 160ms per glyph, so each revolution is a full circle.
   Added a unit test for the frame order/wrap and synced docs.
 
-- Documentation constraint backfill audit: reviewed earlier implementation commits
+- [completed] Documentation constraint backfill audit: reviewed earlier implementation commits
   (including `199cd3c`, `e064d1a`, `43d2e17`, `da7c13a`, `65222a5`, `c5299ab`,
   `40dd4fb`, `65c284f`, `7c4a78e`, `3874489`, `0849a82`, `a1d6169`, `a833885`,
   `7c46495`, `15b9f1f`, `4e0ef58`, `bb6ab4a`, and TUI cleanup commits) and filled
@@ -981,7 +999,7 @@ Manual/PTY smoke tests performed:
   rule for the unavailable Pi fixture. No code behavior changed. Docs synced; README
   command inventory and stale hover/queue wording corrected.
 
-- Cross-platform Linux/macOS/Windows TUI + serve and `tui.json` client config:
+- [completed] Cross-platform Linux/macOS/Windows TUI + serve and `tui.json` client config:
   - `dipi-cli` now always compiles `tui`, `server`, and `backend`; added
     `local_ipc` (Unix domain socket on Unix, deterministic Windows named pipe from the
     logical socket path/literal `\\.\pipe\...`), generic over `AsyncRead+AsyncWrite`

@@ -33,6 +33,16 @@
 - Attachments use provider-neutral prompt inputs: Web UI reads pasted/dropped/picked files in-browser; images (png/jpeg/gif/webp/bmp, max 10MB) become base64 `prompt.images` blocks while text files are truncated at 512KB and inlined as `<file name="...">` context (binary files rejected). TUI offers explicit `/attach <path>` / `/detach [n]` with the same image/text handling and sends remaining attachments with the next prompt. State clears after send, session switches, and `/clear`. No server-side upload endpoint is added; attachments travel through the existing authenticated prompt protocol.
 - Prompt `/`/`@` completion: backend exposes `search_files` (workspace directories/files, capped and skipping build/VCS/dependency dirs) and `get_commands`; clients filter locally with case-insensitive fuzzy scoring. Typing `/` at line start shows slash commands (built-ins + templates/skills), Up/Down moves selection, Tab inserts `/name `, Enter confirms (TUI and Web UI execute the slash command directly). `@` opens fuzzy file/dir completion and inserts plain relative paths without `@` (matching Pi docs), keeping completion active when entering a directory; plain path tokens containing `/` or starting with `.` complete by prefix. TUI renders a popup above the editor and accepts clicks; Web UI renders a composer menu and supports slash commands client-side (`/help`, `/clear`, `/new`, `/sessions`, `/compact`, `/name`, `/session`, `/model`, `/thinking`, `/attach`, `/detach`, `/files`, `/reload`); unknown slash commands/templates pass through to backend prompt expansion. Standalone ESC with no following byte is now mapped to Esc instead of being dropped.
 
+- Server-owned config resolution: model/credential config is a property of the
+  server process, not of a session workspace. `ModelRegistry::load(agent_dir,
+  runtime_api_key)` stores the resolved agent dir as its config base; `$HOME`/`~`
+  use the server process home/env and `!command` executes with `current_dir =
+  agent_dir` and server `HOME`. Values are resolved once at load (no second
+  resolution against process cwd). `!command` failures record sanitized
+  diagnostics keyed by provider so streaming surfaces the real failure rather than
+  `No API key found`. The remote TUI workspace-cwd local-path bug is deliberately
+  left out of scope per user decision.
+
 ## Known deviations / ceilings
 
 - `grep`/`find` are native Rust implementations (walkdir + regex + glob approximation) rather than spawning `rg`/`fd`; `.gitignore` handling supports common patterns but not the full gitignore spec.

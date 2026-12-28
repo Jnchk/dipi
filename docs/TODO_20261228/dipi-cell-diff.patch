@@ -1,0 +1,688 @@
+diff --git a/crates/dipi-cli/src/cell_diff.rs b/crates/dipi-cli/src/cell_diff.rs
+new file mode 100644
+index 0000000..5a58ac4
+--- /dev/null
++++ b/crates/dipi-cli/src/cell_diff.rs
+@@ -0,0 +1,575 @@
++//! Cell-level diffing for the TUI frame output.
++//!
++//! The TUI builds each frame as a list of rows where a row is an ANSI-styled
++//! string (`\x1b[...m` SGR sequences interleaved with text). Rendering used to
++//! diff whole rows: any changed row was re-emitted in full. This module parses
++//! the changed rows into display cells (one cell per terminal column, with
++//! wide characters spanning two columns) and emits only the cells that
++//! actually changed, borrowing the grid/diff shape used by ratatui without
++//! pulling in a dependency.
++//!
++//! The row strings stay the source of truth: `prev_rows` remains the list of
++//! previous row strings (used by copy/selection and tests), and the parsed grid
++//! is derived state kept alongside it. Unchanged rows are skipped with a plain
++//! string comparison, so the parser only runs for rows that changed.
++
++use unicode_width::UnicodeWidthChar;
++
++const ATTR_BOLD: u8 = 1;
++const ATTR_DIM: u8 = 2;
++const ATTR_ITALIC: u8 = 4;
++const ATTR_UNDERLINE: u8 = 8;
++const ATTR_REVERSE: u8 = 16;
++const ATTR_STRIKE: u8 = 32;
++
++/// An SGR color. `Basic` stores the raw SGR code as written in the frame
++/// string (`30..=37`/`90..=97` for foreground, `40..=47`/`100..=107` for
++/// background); `Indexed` stores the `38;5;n` / `48;5;n` palette index.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum Color {
++    Basic(u8),
++    Indexed(u8),
++}
++
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++struct Style {
++    fg: Option<Color>,
++    bg: Option<Color>,
++    attrs: u8,
++}
++
++impl Style {
++    /// Write the SGR sequence that selects this style from any prior state.
++    /// Always starts with a reset so a caller never needs to diff attributes.
++    fn write_sgr(&self, out: &mut String) {
++        out.push_str("\x1b[0");
++        if self.attrs & ATTR_BOLD != 0 {
++            out.push_str(";1");
++        }
++        if self.attrs & ATTR_DIM != 0 {
++            out.push_str(";2");
++        }
++        if self.attrs & ATTR_ITALIC != 0 {
++            out.push_str(";3");
++        }
++        if self.attrs & ATTR_UNDERLINE != 0 {
++            out.push_str(";4");
++        }
++        if self.attrs & ATTR_REVERSE != 0 {
++            out.push_str(";7");
++        }
++        if self.attrs & ATTR_STRIKE != 0 {
++            out.push_str(";9");
++        }
++        if let Some(fg) = self.fg {
++            match fg {
++                Color::Basic(code) => {
++                    out.push(';');
++                    out.push_str(&code.to_string());
++                }
++                Color::Indexed(n) => {
++                    out.push_str(";38;5;");
++                    out.push_str(&n.to_string());
++                }
++            }
++        }
++        if let Some(bg) = self.bg {
++            match bg {
++                Color::Basic(code) => {
++                    out.push(';');
++                    out.push_str(&code.to_string());
++                }
++                Color::Indexed(n) => {
++                    out.push_str(";48;5;");
++                    out.push_str(&n.to_string());
++                }
++            }
++        }
++        out.push('m');
++    }
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++enum Symbol {
++    Char(char),
++    /// Base character plus trailing zero-width characters (combining marks,
++    /// variation selectors, ZWJ fragments) kept together so a repaint never
++    /// splits a clustering sequence.
++    Text(Box<str>),
++    /// Right half of a double-width character. Never written to the terminal;
++    /// it exists so columns line up with what the terminal displays.
++    Continuation,
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++struct Cell {
++    symbol: Symbol,
++    style: Style,
++    width: u8,
++}
++
++fn blank_cell() -> Cell {
++    Cell {
++        symbol: Symbol::Char(' '),
++        style: Style::default(),
++        width: 1,
++    }
++}
++
++fn continuation_cell() -> Cell {
++    Cell {
++        symbol: Symbol::Continuation,
++        style: Style::default(),
++        width: 0,
++    }
++}
++
++fn blank_row(cols: usize) -> Vec<Cell> {
++    vec![blank_cell(); cols]
++}
++
++fn char_width(c: char) -> usize {
++    if c == '\t' {
++        4
++    } else {
++        UnicodeWidthChar::width(c).unwrap_or(0)
++    }
++}
++
++/// Parse one styled row into exactly `cols` display cells, padding the tail
++/// with default-styled spaces. Mirrors the width rules used by the TUI's own
++/// text helpers (`char_display_width`): tabs count as 4 columns, wide
++/// characters take two columns, zero-width characters ride on the previous
++/// cell.
++fn parse_row(row: &str, cols: usize) -> Vec<Cell> {
++    let mut cells: Vec<Cell> = Vec::with_capacity(cols);
++    let mut style = Style::default();
++    let mut chars = row.chars().peekable();
++    while let Some(c) = chars.next() {
++        if c == '\x1b' {
++            match chars.peek().copied() {
++                Some('[') => {
++                    chars.next();
++                    let mut params = String::new();
++                    for n in chars.by_ref() {
++                        if ('@'..='~').contains(&n) {
++                            if n == 'm' {
++                                apply_sgr(&params, &mut style);
++                            }
++                            break;
++                        }
++                        params.push(n);
++                    }
++                }
++                Some(']') => {
++                    // OSC: skip until BEL or ST.
++                    chars.next();
++                    let mut esc = false;
++                    for n in chars.by_ref() {
++                        if n == '\x07' || (esc && n == '\\') {
++                            break;
++                        }
++                        esc = n == '\x1b';
++                    }
++                }
++                _ => {}
++            }
++            continue;
++        }
++        if c == '\r' {
++            continue;
++        }
++        let w = char_width(c);
++        if w == 0 {
++            append_zero_width(&mut cells, c, style);
++            continue;
++        }
++        if c == '\t' {
++            for _ in 0..4 {
++                if cells.len() >= cols {
++                    break;
++                }
++                cells.push(Cell {
++                    symbol: Symbol::Char(' '),
++                    style,
++                    width: 1,
++                });
++            }
++            continue;
++        }
++        if cells.len() + w > cols {
++            break;
++        }
++        if w >= 2 {
++            cells.push(Cell {
++                symbol: Symbol::Char(c),
++                style,
++                width: 2,
++            });
++            cells.push(continuation_cell());
++        } else {
++            cells.push(Cell {
++                symbol: Symbol::Char(c),
++                style,
++                width: 1,
++            });
++        }
++    }
++    while cells.len() < cols {
++        cells.push(blank_cell());
++    }
++    cells.truncate(cols);
++    cells
++}
++
++fn append_zero_width(cells: &mut [Cell], c: char, style: Style) {
++    for cell in cells.iter_mut().rev() {
++        match &mut cell.symbol {
++            Symbol::Continuation => continue,
++            Symbol::Char(ch) => {
++                let mut text = String::with_capacity(2 * c.len_utf8());
++                text.push(*ch);
++                text.push(c);
++                cell.symbol = Symbol::Text(text.into_boxed_str());
++                return;
++            }
++            Symbol::Text(text) => {
++                let mut next = text.to_string();
++                next.push(c);
++                *text = next.into_boxed_str();
++                return;
++            }
++        }
++    }
++    if let Some(cell) = cells.first_mut() {
++        // A zero-width character with no base: keep it so it is not dropped,
++        // but do not let it swallow a column on its own.
++        cell.symbol = Symbol::Text(c.to_string().into_boxed_str());
++        cell.style = style;
++    }
++}
++
++fn apply_sgr(params: &str, style: &mut Style) {
++    let parts: Vec<&str> = if params.is_empty() {
++        vec!["0"]
++    } else {
++        params.split(';').collect()
++    };
++    let mut i = 0;
++    while i < parts.len() {
++        let n: u32 = parts[i].parse().unwrap_or(0);
++        match n {
++            0 => *style = Style::default(),
++            1 => style.attrs |= ATTR_BOLD,
++            2 => style.attrs |= ATTR_DIM,
++            3 => style.attrs |= ATTR_ITALIC,
++            4 => style.attrs |= ATTR_UNDERLINE,
++            7 => style.attrs |= ATTR_REVERSE,
++            9 => style.attrs |= ATTR_STRIKE,
++            22 => style.attrs &= !(ATTR_BOLD | ATTR_DIM),
++            23 => style.attrs &= !ATTR_ITALIC,
++            24 => style.attrs &= !ATTR_UNDERLINE,
++            27 => style.attrs &= !ATTR_REVERSE,
++            29 => style.attrs &= !ATTR_STRIKE,
++            30..=37 | 90..=97 => style.fg = Some(Color::Basic(n as u8)),
++            39 => style.fg = None,
++            40..=47 | 100..=107 => style.bg = Some(Color::Basic(n as u8)),
++            49 => style.bg = None,
++            38 | 48 => {
++                if i + 2 < parts.len() && parts[i + 1] == "5" {
++                    let index = parts[i + 2].parse::<u8>().unwrap_or(0);
++                    if n == 38 {
++                        style.fg = Some(Color::Indexed(index));
++                    } else {
++                        style.bg = Some(Color::Indexed(index));
++                    }
++                    i += 2;
++                } else if i + 4 < parts.len() && parts[i + 1] == "2" {
++                    // Truecolor is never produced by the TUI; skip it rather
++                    // than mis-parsing the channel values as attributes.
++                    i += 4;
++                }
++            }
++            _ => {}
++        }
++        i += 1;
++    }
++}
++
++/// Tracks the previously rendered cell grid and emits minimal updates.
++pub(crate) struct FrameDiff {
++    cols: usize,
++    rows: Vec<Vec<Cell>>,
++    pen: Style,
++}
++
++impl FrameDiff {
++    pub(crate) fn new() -> Self {
++        Self {
++            cols: 0,
++            rows: Vec::new(),
++            pen: Style::default(),
++        }
++    }
++
++    /// Forget everything previously drawn (terminal was cleared or resized).
++    pub(crate) fn reset(&mut self, cols: usize, rows: usize) {
++        self.cols = cols;
++        self.rows = vec![blank_row(cols); rows];
++        self.pen = Style::default();
++    }
++
++    /// Diff `frame` against the previous frame and return the terminal escape
++    /// sequence that brings the screen up to date. `prev_rows` is updated in
++    /// place with the new row strings (the caller keeps using them for copy
++    /// selection).
++    pub(crate) fn update(
++        &mut self,
++        prev_rows: &mut Vec<String>,
++        frame: &[String],
++        cols: usize,
++    ) -> String {
++        let rows = frame.len();
++        if self.cols != cols || self.rows.len() != rows || prev_rows.len() != rows {
++            self.reset(cols, rows);
++            prev_rows.clear();
++            prev_rows.resize(rows, String::new());
++        }
++        let mut out = String::new();
++        for (idx, line) in frame.iter().enumerate() {
++            if prev_rows[idx] == *line {
++                continue;
++            }
++            let next = parse_row(line, cols);
++            diff_row(&self.rows[idx], &next, idx + 1, &mut out, &mut self.pen);
++            self.rows[idx] = next;
++            prev_rows[idx] = line.clone();
++        }
++        if self.pen != Style::default() {
++            out.push_str("\x1b[0m");
++            self.pen = Style::default();
++        }
++        out
++    }
++}
++
++fn diff_row(prev: &[Cell], next: &[Cell], row: usize, out: &mut String, pen: &mut Style) {
++    let cols = next.len();
++    let mut dirty = vec![false; cols];
++    let mut any = false;
++    for c in 0..cols {
++        if prev.get(c) != Some(&next[c]) {
++            dirty[c] = true;
++            any = true;
++        }
++    }
++    if !any {
++        return;
++    }
++    // Grow dirty runs so a full double-width character is always repainted as
++    // a unit: never touch just the base cell or just its continuation.
++    let mut widened = dirty.clone();
++    for c in 0..cols {
++        if !dirty[c] {
++            continue;
++        }
++        if matches!(prev.get(c).map(|cell| &cell.symbol), Some(Symbol::Continuation))
++            || matches!(next[c].symbol, Symbol::Continuation)
++        {
++            if c > 0 {
++                widened[c - 1] = true;
++            }
++        }
++        if prev.get(c).is_some_and(|cell| cell.width == 2) || next[c].width == 2 {
++            if c + 1 < cols {
++                widened[c + 1] = true;
++            }
++        }
++    }
++    let mut c = 0;
++    while c < cols {
++        if !widened[c] {
++            c += 1;
++            continue;
++        }
++        let start = c;
++        while c < cols && widened[c] {
++            c += 1;
++        }
++        emit_run(next, start, c, row, out, pen);
++    }
++}
++
++fn emit_run(next: &[Cell], start: usize, end: usize, row: usize, out: &mut String, pen: &mut Style) {
++    let blank = blank_cell();
++    // Trim default blanks from the tail of the run. When everything to the end
++    // of the row is blank, erase with EL instead of writing a run of spaces.
++    let mut write_end = end;
++    let mut el = false;
++    let mut tail = end;
++    while tail > start && next[tail - 1] == blank {
++        tail -= 1;
++    }
++    if next[tail..].iter().all(|cell| *cell == blank) && next.len() - tail > 3 {
++        write_end = tail;
++        el = true;
++    }
++    out.push_str(&format!("\x1b[{};{}H", row, start + 1));
++    for cell in &next[start..write_end] {
++        if matches!(cell.symbol, Symbol::Continuation) {
++            continue;
++        }
++        if cell.style != *pen {
++            cell.style.write_sgr(out);
++            *pen = cell.style;
++        }
++        match &cell.symbol {
++            Symbol::Char(ch) => out.push(*ch),
++            Symbol::Text(text) => out.push_str(text),
++            Symbol::Continuation => {}
++        }
++    }
++    if el {
++        // EL fills with the current background color, so reset the pen first.
++        if *pen != Style::default() {
++            out.push_str("\x1b[0m");
++            *pen = Style::default();
++        }
++        out.push_str("\x1b[K");
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn run(prev: &mut Vec<String>, frame: &[String], cols: usize) -> String {
++        let mut diff = FrameDiff::new();
++        diff.update(prev, frame, cols)
++    }
++
++    #[test]
++    fn unchanged_frame_emits_nothing() {
++        let mut prev = Vec::new();
++        let frame = vec!["hello".to_string(), "world".to_string()];
++        let first = run(&mut prev, &frame, 8);
++        assert!(first.contains("\x1b[1;1Hhello"));
++        assert!(first.contains("\x1b[2;1Hworld"));
++        // Same FrameDiff instance must remember the grid; calling update again
++        // with the same frame produces no output.
++        let mut prev = Vec::new();
++        let mut diff = FrameDiff::new();
++        let first = diff.update(&mut prev, &frame, 8);
++        assert!(!first.is_empty());
++        assert!(diff.update(&mut prev, &frame, 8).is_empty());
++        assert_eq!(prev, frame);
++    }
++
++    #[test]
++    fn single_changed_cell_emits_only_that_cell() {
++        let mut diff = FrameDiff::new();
++        let mut prev = Vec::new();
++        let frame1 = vec!["header".to_string(), "footer".to_string()];
++        diff.update(&mut prev, &frame1, 10);
++        let frame2 = vec!["header".to_string(), "fooler".to_string()];
++        let updates = diff.update(&mut prev, &frame2, 10);
++        assert!(updates.contains("\x1b[2;4H"), "{updates:?}");
++        assert!(updates.contains('l'), "{updates:?}");
++        assert!(!updates.contains("header"), "{updates:?}");
++        assert!(!updates.contains("foo"), "{updates:?}");
++        assert_eq!(prev, frame2);
++    }
++
++    #[test]
++    fn style_change_repaints_run_with_sgr() {
++        let mut diff = FrameDiff::new();
++        let mut prev = Vec::new();
++        let frame1 = vec!["plain".to_string()];
++        diff.update(&mut prev, &frame1, 8);
++        let frame2 = vec!["\x1b[31mplain\x1b[0m".to_string()];
++        let updates = diff.update(&mut prev, &frame2, 8);
++        assert!(updates.contains("\x1b[1;1H"), "{updates:?}");
++        assert!(updates.contains("\x1b[0;31mplain"), "{updates:?}");
++        // Pen is restored to default at the end of the update.
++        assert!(updates.ends_with("\x1b[0m"), "{updates:?}");
++    }
++
++    #[test]
++    fn reset_pen_does_not_leak_into_unchanged_cells() {
++        let mut diff = FrameDiff::new();
++        let mut prev = Vec::new();
++        let frame1 = vec!["\x1b[1;38;5;203mred\x1b[0m ok".to_string()];
++        diff.update(&mut prev, &frame1, 12);
++        let frame2 = vec!["\x1b[1;38;5;203mred\x1b[0m no".to_string()];
++        let updates = diff.update(&mut prev, &frame2, 12);
++        assert!(updates.contains("\x1b[1;5H"), "{updates:?}");
++        assert!(!updates.contains("red"), "{updates:?}");
++        assert!(updates.contains("no"), "{updates:?}");
++    }
++
++    #[test]
++    fn wide_character_repaints_both_columns() {
++        let mut diff = FrameDiff::new();
++        let mut prev = Vec::new();
++        let frame1 = vec!["a中b".to_string()];
++        diff.update(&mut prev, &frame1, 8);
++        // Change only the style of the wide character; both columns must be
++        // part of the run and the symbol itself must be written in one piece.
++        let frame2 = vec!["a\x1b[1m中\x1b[0mb".to_string()];
++        let updates = diff.update(&mut prev, &frame2, 8);
++        assert!(updates.contains("\x1b[1;2H"), "{updates:?}");
++        assert!(updates.contains('中'), "{updates:?}");
++        assert!(updates.contains("\x1b[0;1m中"), "{updates:?}");
++    }
++
++    #[test]
++    fn replacing_wide_character_with_narrow_text() {
++        let mut diff = FrameDiff::new();
++        let mut prev = Vec::new();
++        let frame1 = vec!["中文".to_string()];
++        diff.update(&mut prev, &frame1, 8);
++        let frame2 = vec!["abcd".to_string()];
++        let updates = diff.update(&mut prev, &frame2, 8);
++        assert!(updates.contains("\x1b[1;1Habcd"), "{updates:?}");
++    }
++
++    #[test]
++    fn shorter_row_clears_tail_with_el() {
++        let mut diff = FrameDiff::new();
++        let mut prev = Vec::new();
++        let frame1 = vec!["0123456789".to_string()];
++        diff.update(&mut prev, &frame1, 12);
++        let frame2 = vec!["ab".to_string()];
++        let updates = diff.update(&mut prev, &frame2, 12);
++        assert!(updates.contains("\x1b[1;1Hab"), "{updates:?}");
++        assert!(updates.contains("\x1b[K"), "{updates:?}");
++        assert!(!updates.contains("3456789"), "{updates:?}");
++    }
++
++    #[test]
++    fn resize_emits_full_row_and_forgets_grid() {
++        let mut diff = FrameDiff::new();
++        let mut prev = Vec::new();
++        let frame = vec!["hello".to_string()];
++        diff.update(&mut prev, &frame, 8);
++        // Caller resets after resize; both rows must be emitted again.
++        diff.reset(8, 2);
++        prev = vec![String::new(); 2];
++        let frame2 = vec!["hello".to_string(), "x".to_string()];
++        let updates = diff.update(&mut prev, &frame2, 8);
++        assert!(updates.contains("\x1b[1;1Hhello"), "{updates:?}");
++        assert!(updates.contains("\x1b[2;1Hx"), "{updates:?}");
++    }
++
++    #[test]
++    fn styled_padding_is_repainted_after_style_shrink() {
++        let mut diff = FrameDiff::new();
++        let mut prev = Vec::new();
++        let frame1 = vec!["\x1b[48;5;236m    \x1b[0m".to_string()];
++        diff.update(&mut prev, &frame1, 6);
++        let frame2 = vec!["\x1b[48;5;236m  \x1b[0m".to_string()];
++        let updates = diff.update(&mut prev, &frame2, 6);
++        // Columns 2..6 change from styled spaces to default blanks.
++        assert!(updates.contains("\x1b[1;3H"), "{updates:?}");
++    }
++}
+diff --git a/crates/dipi-cli/src/lib.rs b/crates/dipi-cli/src/lib.rs
+index b0fa287..547685d 100644
+--- a/crates/dipi-cli/src/lib.rs
++++ b/crates/dipi-cli/src/lib.rs
+@@ -1,6 +1,7 @@
+ //! Shared implementation for the `dipi` CLI.
+ 
+ pub mod backend;
++pub mod cell_diff;
+ pub mod cli;
+ pub mod local_ipc;
+ pub mod modes;
+diff --git a/crates/dipi-cli/src/tui.rs b/crates/dipi-cli/src/tui.rs
+index 1c53533..91aea63 100644
+--- a/crates/dipi-cli/src/tui.rs
++++ b/crates/dipi-cli/src/tui.rs
+@@ -1820,6 +1820,7 @@ struct TuiApp {
+     pending_prompts: Vec<PendingPrompt>,
+     pending_cancel_hit_rows: HashMap<usize, (usize, usize, usize)>,
+     prev_frame: Vec<String>,
++    frame_diff: crate::cell_diff::FrameDiff,
+     prev_cursor: Option<(usize, usize)>,
+     last_size: (usize, usize),
+     layout_prefs: TuiLayoutPrefs,
+@@ -1915,6 +1916,7 @@ impl TuiApp {
+             pending_prompts: Vec::new(),
+             pending_cancel_hit_rows: HashMap::new(),
+             prev_frame: Vec::new(),
++            frame_diff: crate::cell_diff::FrameDiff::new(),
+             prev_cursor: None,
+             last_size: (0, 0),
+             layout_prefs,
+@@ -5290,6 +5292,7 @@ impl TuiApp {
+         let resized = self.last_size != size || self.prev_frame.len() != rows;
+         if resized {
+             self.prev_frame = vec![String::new(); rows];
++            self.frame_diff.reset(cols, rows);
+             self.last_size = size;
+             self.prev_cursor = None;
+         }
+@@ -5301,7 +5304,7 @@ impl TuiApp {
+             // One clear on startup or terminal resize only.
+             updates.push_str("\x1b[2J");
+         }
+-        updates.push_str(&frame_row_updates(&mut self.prev_frame, &frame));
++        updates.push_str(&self.frame_diff.update(&mut self.prev_frame, &frame, cols));
+         let cursor_pos = (cursor_row_1, cursor_col_1);
+         let cursor_moved = self.prev_cursor != Some(cursor_pos);
+         let cursor_cmd = format!("\x1b[{};{}H\x1b[?25h", cursor_row_1, cursor_col_1);
+@@ -5679,21 +5682,6 @@ fn fixed_style(style: &str, text: &str, width: usize) -> String {
+     format!("{style}{}{RESET}", pad_display(text, width))
+ }
+ 
+-/// Produce row-level terminal updates for the changed rows of a frame.
+-/// Only moves the cursor to changed rows; never clears the whole screen.
+-fn frame_row_updates(prev_frame: &mut [String], frame: &[String]) -> String {
+-    let mut updates = String::new();
+-    for (idx, line) in frame.iter().enumerate() {
+-        if prev_frame.get(idx) != Some(line) {
+-            updates.push_str(&format!("\x1b[{};1H{}\x1b[0m\x1b[K", idx + 1, line));
+-            if let Some(slot) = prev_frame.get_mut(idx) {
+-                *slot = line.clone();
+-            }
+-        }
+-    }
+-    updates
+-}
+-
+ fn build_question_modal_rows(
+     modal: &QuestionModal,
+     main_w: usize,
+@@ -9867,27 +9855,29 @@ mod tests {
+     #[test]
+     fn row_diff_avoids_full_redraw() {
+         let mut prev = vec![String::new(); 4];
++        let mut diff = crate::cell_diff::FrameDiff::new();
+         let frame1 = vec![
+             "header".to_string(),
+             "line".to_string(),
+             String::new(),
+             "footer".to_string(),
+         ];
+-        let u1 = frame_row_updates(&mut prev, &frame1);
++        let u1 = diff.update(&mut prev, &frame1, 40);
+         assert!(u1.contains("\x1b[1;1Hheader"));
+         assert!(u1.contains("\x1b[2;1Hline"));
+         assert!(u1.contains("\x1b[4;1Hfooter"));
+         assert!(!u1.contains("\x1b[2J"));
+         assert_eq!(prev, frame1);
+         // Identical frame produces no terminal writes.
+-        assert!(frame_row_updates(&mut prev, &frame1).is_empty());
+-        // Editing only the footer row updates only that row.
++        assert!(diff.update(&mut prev, &frame1, 40).is_empty());
++        // Editing only the footer row updates only the changed cell.
+         let mut frame2 = frame1.clone();
+         frame2[3] = "footer2".to_string();
+-        let u2 = frame_row_updates(&mut prev, &frame2);
+-        assert!(u2.contains("\x1b[4;1Hfooter2"));
++        let u2 = diff.update(&mut prev, &frame2, 40);
++        assert!(u2.contains("\x1b[4;7H2"), "{u2:?}");
+         assert!(!u2.contains("\x1b[1;1Hheader"));
+-        assert_eq!(frame_row_updates(&mut prev, &frame2), "");
++        assert!(!u2.contains("footer"));
++        assert_eq!(diff.update(&mut prev, &frame2, 40), "");
+     }
+ 
+     #[test]

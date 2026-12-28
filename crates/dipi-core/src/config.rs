@@ -38,7 +38,12 @@ impl AppPaths {
 }
 
 pub fn default_agent_dir() -> PathBuf {
-    home_dir().join(".dipi")
+    default_agent_dir_for_home(&home_dir())
+}
+
+/// Default server agent/config directory for a given server home directory.
+pub fn default_agent_dir_for_home(home: &Path) -> PathBuf {
+    home.join(".dipi")
 }
 
 pub fn home_dir() -> PathBuf {
@@ -73,12 +78,17 @@ pub fn home_dir() -> PathBuf {
 }
 
 pub fn expand_tilde(path: &Path) -> PathBuf {
+    expand_tilde_with_home(path, &home_dir())
+}
+
+/// Expand leading `~`, `~/`, or `~\` against an explicit home directory.
+pub fn expand_tilde_with_home(path: &Path, home: &Path) -> PathBuf {
     let s = path.to_string_lossy();
     if s == "~" {
-        return home_dir();
+        return home.to_path_buf();
     }
     if let Some(rest) = s.strip_prefix("~/").or_else(|| s.strip_prefix("~\\")) {
-        return home_dir().join(rest);
+        return home.join(rest);
     }
     path.to_path_buf()
 }
@@ -470,6 +480,38 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(settings.max_turns(), Some(5));
+    }
+
+    #[test]
+    fn default_agent_dir_uses_server_home_layout() {
+        assert_eq!(
+            default_agent_dir_for_home(Path::new("/home/xxx")),
+            PathBuf::from("/home/xxx/.dipi")
+        );
+        let windows = default_agent_dir_for_home(Path::new(r"C:\Users\xxx"));
+        assert!(windows.to_string_lossy().ends_with(".dipi"));
+        assert!(windows.to_string_lossy().starts_with(r"C:\Users\xxx"));
+    }
+
+    #[test]
+    fn tilde_expands_against_explicit_home() {
+        let home = Path::new("/srv/server-home");
+        assert_eq!(
+            expand_tilde_with_home(Path::new("~"), home),
+            PathBuf::from("/srv/server-home")
+        );
+        assert_eq!(
+            expand_tilde_with_home(Path::new("~/.dipi/key.cred"), home),
+            PathBuf::from("/srv/server-home/.dipi/key.cred")
+        );
+        assert_eq!(
+            expand_tilde_with_home(Path::new("~\\dipi\\token"), home),
+            PathBuf::from("/srv/server-home/dipi\\token")
+        );
+        assert_eq!(
+            expand_tilde_with_home(Path::new("/abs/path"), home),
+            PathBuf::from("/abs/path")
+        );
     }
 
     #[test]
