@@ -4074,6 +4074,140 @@ fn state_reports_only_injected_skills_and_mcp() {
     });
 }
 
+#[test]
+fn live_attach_snapshot_includes_partial_assistant_and_queues() {
+    run_async(async {
+        let env = TestEnv::new("live_snapshot_queues");
+        let mock = MockLlm::start(vec![
+            Scenario::SlowText {
+                first: "partial reply".into(),
+                delay_ms: 2000,
+                rest: " done".into(),
+            },
+            Scenario::text("steer reply"),
+            Scenario::text("follow reply"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let mut rpc = RpcClient::start(&env, &["--no-session"]).await;
+        let _ = rpc
+            .send_without_wait("p1", json!({"type": "prompt", "message": "start"}))
+            .await;
+        // Wait until some assistant text has streamed.
+        let mut saw_delta = false;
+        for _ in 0..100 {
+            let msg = rpc.recv().await;
+            if msg["type"] == "message_update" {
+                saw_delta = true;
+                break;
+            }
+        }
+        assert!(saw_delta, "no streaming delta before queueing");
+        let (steer, _) = rpc
+            .command("s1", json!({"type": "steer", "message": "queued steer"}))
+            .await;
+        assert_eq!(steer["success"], true, "{steer}");
+        let (follow, _) = rpc
+            .command(
+                "f1",
+                json!({"type": "follow_up", "message": "queued follow"}),
+            )
+            .await;
+        assert_eq!(follow["success"], true, "{follow}");
+        let (messages, _) = rpc.command("gm", json!({"type": "get_messages"})).await;
+        assert_eq!(messages["success"], true, "{messages}");
+        let live = &messages["data"]["liveState"];
+        assert_eq!(
+            live["steering"],
+            json!(["queued steer"]),
+            "missing steering queue in live snapshot: {messages}"
+        );
+        assert_eq!(
+            live["follow_up"],
+            json!(["queued follow"]),
+            "missing follow-up queue in live snapshot: {messages}"
+        );
+        assert!(
+            live["assistant"].to_string().contains("partial reply"),
+            "missing partial assistant in live snapshot: {messages}"
+        );
+        let (aborted, _) = rpc.command("ab", json!({"type": "abort"})).await;
+        assert_eq!(aborted["success"], true, "{aborted}");
+        let code = rpc.close().await;
+        assert_eq!(code, 0);
+    });
+}
+
+#[test]
+fn abort_continues_queued_steer_and_follow_up_messages() {
+    run_async(async {
+        let env = TestEnv::new("abort_continues_queue");
+        let mock = MockLlm::start(vec![
+            Scenario::SlowText {
+                first: "partial".into(),
+                delay_ms: 2000,
+                rest: " never".into(),
+            },
+            Scenario::text("steer continuation reply"),
+            Scenario::text("follow continuation reply"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let mut rpc = RpcClient::start(&env, &["--no-session"]).await;
+        let _ = rpc
+            .send_without_wait("p1", json!({"type": "prompt", "message": "first"}))
+            .await;
+        let mut saw_delta = false;
+        for _ in 0..100 {
+            let msg = rpc.recv().await;
+            if msg["type"] == "message_update" {
+                saw_delta = true;
+                break;
+            }
+        }
+        assert!(saw_delta, "no streaming delta");
+        let (steer, _) = rpc
+            .command("s1", json!({"type": "steer", "message": "queued steer"}))
+            .await;
+        assert_eq!(steer["success"], true, "{steer}");
+        let (follow, _) = rpc
+            .command(
+                "f1",
+                json!({"type": "follow_up", "message": "queued follow"}),
+            )
+            .await;
+        assert_eq!(follow["success"], true, "{follow}");
+        let (aborted, events) = rpc.command("ab", json!({"type": "abort"})).await;
+        assert_eq!(aborted["success"], true, "{aborted}");
+        // The queued messages should have been processed after abort; the abort
+        // response waits for the session to settle.
+        let (messages, _) = rpc.command("gm", json!({"type": "get_messages"})).await;
+        let text = messages["data"]["messages"].to_string();
+        assert!(text.contains("steer continuation reply"), "{messages}");
+        assert!(text.contains("follow continuation reply"), "{messages}");
+        assert_eq!(
+            messages["data"]["liveState"]["steering"],
+            json!([]),
+            "{messages}"
+        );
+        assert_eq!(
+            messages["data"]["liveState"]["follow_up"],
+            json!([]),
+            "{messages}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| e["type"] == "agent_settled" && e["aborted"] == true),
+            "abort should still report aborted settled state: {events:?}"
+        );
+        let code = rpc.close().await;
+        assert_eq!(code, 0);
+    });
+}
+
 async fn read_json_line<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Value {
     let mut line = String::new();
     let n = tokio::time::timeout(

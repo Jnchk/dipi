@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -27,6 +27,9 @@ pub struct RemoteSession {
     pending: PendingMap,
     next_id: AtomicU64,
     callback: Arc<RwLock<Option<EventCallback>>>,
+    last_event_seq: Arc<Mutex<HashMap<String, u64>>>,
+    closed: Arc<AtomicBool>,
+    close_callback: Arc<RwLock<Option<Arc<dyn Fn(String) + Send + Sync>>>>,
 }
 
 impl RemoteSession {
@@ -36,13 +39,29 @@ impl RemoteSession {
             pending: Arc::new(Mutex::new(HashMap::new())),
             next_id: AtomicU64::new(1),
             callback: Arc::new(RwLock::new(None)),
+            last_event_seq: Arc::new(Mutex::new(HashMap::new())),
+            closed: Arc::new(AtomicBool::new(false)),
+            close_callback: Arc::new(RwLock::new(None)),
         })
+    }
+
+    fn notify_closed(
+        closed: &Arc<AtomicBool>,
+        close_callback: &Arc<RwLock<Option<Arc<dyn Fn(String) + Send + Sync>>>>,
+    ) {
+        if closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if let Some(callback) = close_callback.read().unwrap().clone() {
+            callback("dipi serve connection closed".into());
+        }
     }
 
     fn dispatch_frame(
         frame: Value,
         pending: &PendingMap,
         callback: &Arc<RwLock<Option<EventCallback>>>,
+        last_event_seq: &Arc<Mutex<HashMap<String, u64>>>,
     ) {
         match frame.get("type").and_then(|v| v.as_str()) {
             Some("response") => {
@@ -78,6 +97,15 @@ impl RemoteSession {
                     .get("sessionId")
                     .and_then(|v| v.as_str())
                     .map(str::to_string);
+                if let Some(seq) = frame.get("seq").and_then(|v| v.as_u64()) {
+                    let key = session_id.clone().unwrap_or_default();
+                    let mut last = last_event_seq.lock().unwrap();
+                    let seen = last.entry(key).or_insert(0);
+                    if seq <= *seen {
+                        return;
+                    }
+                    *seen = seq;
+                }
                 let callback = callback.read().unwrap().clone();
                 if let Some(callback) = callback {
                     callback(session_id, event);
@@ -105,6 +133,8 @@ impl RemoteSession {
         let session = Self::new(tx);
 
         let pending_writer = session.pending.clone();
+        let closed_writer = session.closed.clone();
+        let close_cb_writer = session.close_callback.clone();
         tokio::spawn(async move {
             while let Some(frame) = rx.recv().await {
                 let line = match serde_json::to_string(&frame) {
@@ -119,10 +149,14 @@ impl RemoteSession {
                 }
             }
             Self::fail_pending(&pending_writer, "dipi serve connection closed");
+            Self::notify_closed(&closed_writer, &close_cb_writer);
         });
 
         let pending_reader = session.pending.clone();
         let callback_reader = session.callback.clone();
+        let last_seq_reader = session.last_event_seq.clone();
+        let closed_reader = session.closed.clone();
+        let close_cb_reader = session.close_callback.clone();
         tokio::spawn(async move {
             let mut reader = BufReader::new(read_half);
             let mut line = String::new();
@@ -139,15 +173,28 @@ impl RemoteSession {
                 let Ok(frame) = serde_json::from_str::<Value>(trimmed) else {
                     continue;
                 };
-                Self::dispatch_frame(frame, &pending_reader, &callback_reader);
+                Self::dispatch_frame(frame, &pending_reader, &callback_reader, &last_seq_reader);
             }
             Self::fail_pending(&pending_reader, "dipi serve connection closed");
+            Self::notify_closed(&closed_reader, &close_cb_reader);
         });
         session
     }
 
     pub fn set_event_callback(&self, callback: EventCallback) {
         *self.callback.write().unwrap() = Some(callback);
+    }
+
+    pub fn set_close_callback(&self, callback: Arc<dyn Fn(String) + Send + Sync>) {
+        if self.closed.load(Ordering::SeqCst) {
+            callback("dipi serve connection closed".into());
+            return;
+        }
+        *self.close_callback.write().unwrap() = Some(callback);
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
     }
 
     pub async fn request(&self, command: &str, args: Value) -> Result<Value, String> {
@@ -190,6 +237,19 @@ impl SessionBackend {
                 })));
             }
             SessionBackend::Remote(remote) => remote.set_event_callback(callback),
+        }
+    }
+
+    pub fn set_close_callback(&self, callback: Arc<dyn Fn(String) + Send + Sync>) {
+        if let SessionBackend::Remote(remote) = self {
+            remote.set_close_callback(callback);
+        }
+    }
+
+    pub fn is_closed(&self) -> bool {
+        match self {
+            SessionBackend::Embedded(_) => false,
+            SessionBackend::Remote(remote) => remote.is_closed(),
         }
     }
 
@@ -474,6 +534,11 @@ mod tests {
             session.set_event_callback(Arc::new(move |_sid, event| {
                 events_cb.lock().unwrap().push(event);
             }));
+            let closed_messages: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+            let closed_cb = closed_messages.clone();
+            session.set_close_callback(Arc::new(move |message| {
+                closed_cb.lock().unwrap().push(message);
+            }));
             let server_task = tokio::spawn(async move {
                 let (read_half, mut write_half) = tokio::io::split(server);
                 let mut reader = BufReader::new(read_half);
@@ -492,10 +557,18 @@ mod tests {
                         Some("ok") => {
                             let event = json!({
                                 "type": "event",
+                                "seq": 1,
                                 "sessionId": "session-42",
                                 "event": {"CwdChanged": {"cwd": "/server/cwd"}}
                             });
                             let event_line = serde_json::to_string(&event).unwrap() + "\n";
+                            let duplicate = json!({
+                                "type": "event",
+                                "seq": 1,
+                                "sessionId": "session-42",
+                                "event": {"CwdChanged": {"cwd": "/duplicate"}}
+                            });
+                            let duplicate_line = serde_json::to_string(&duplicate).unwrap() + "\n";
                             let response = json!({
                                 "type": "response",
                                 "id": id,
@@ -504,6 +577,7 @@ mod tests {
                             });
                             let response_line = serde_json::to_string(&response).unwrap() + "\n";
                             let _ = write_half.write_all(event_line.as_bytes()).await;
+                            let _ = write_half.write_all(duplicate_line.as_bytes()).await;
                             let _ = write_half.write_all(response_line.as_bytes()).await;
                             let _ = write_half.flush().await;
                         }
@@ -552,6 +626,17 @@ mod tests {
             let err = session.request("drop", json!({})).await.unwrap_err();
             assert_eq!(err, "dipi serve connection closed");
             let _ = server_task.await;
+            for _ in 0..50 {
+                if session.is_closed() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(session.is_closed());
+            assert_eq!(
+                closed_messages.lock().unwrap().as_slice(),
+                ["dipi serve connection closed"]
+            );
             let err = session.request("ok", json!({})).await.unwrap_err();
             assert_eq!(err, "dipi serve connection closed");
         });

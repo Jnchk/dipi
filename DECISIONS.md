@@ -144,7 +144,7 @@
 
 - `grep`/`find` are native Rust implementations (walkdir + regex + glob approximation) rather than spawning `rg`/`fd`; `.gitignore` handling supports common patterns but not the full gitignore spec.
 - `read` images are not auto-resized/re-encoded; raw base64 + MIME are sent.
-- `abort` stops the current run; unlike Pi's nuanced behavior, queued steering/follow-up messages are not automatically continued after abort.
+- `abort` stops the current assistant turn/tool, then continues queued steering and follow-up prompts (steering first) in the same run with a fresh cancel token, matching Pi; the final settled event reports aborted if any abort occurred.
 - Built-in model catalog is a curated offline subset, not Pi's full generated catalog or network catalog refresh.
 - TUI markdown covers headings, emphasis/strikethrough, inline code, links, lists, blockquotes, horizontal rules, fenced code blocks, and aligned pipe tables, but does not render images, LaTeX, or syntax highlighting inside code blocks.
 

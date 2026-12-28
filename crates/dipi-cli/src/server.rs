@@ -123,6 +123,7 @@ fn set_private_permissions(_path: &Path, _mode: u32) {}
 
 struct EventBroadcaster {
     session_id: String,
+    next_seq: std::sync::atomic::AtomicU64,
     subscribers: Mutex<Vec<mpsc::UnboundedSender<Value>>>,
     last_active: Mutex<Instant>,
 }
@@ -137,6 +138,7 @@ impl EventBroadcaster {
     fn new(session_id: String) -> Self {
         Self {
             session_id,
+            next_seq: std::sync::atomic::AtomicU64::new(1),
             subscribers: Mutex::new(Vec::new()),
             last_active: Mutex::new(Instant::now()),
         }
@@ -187,7 +189,10 @@ impl EventBroadcaster {
             SessionEvent::AgentSettled { .. } | SessionEvent::CompactionEnd { .. }
         );
         let event_value = serde_json::to_value(&event).unwrap_or(Value::Null);
-        let mut frame = json!({"type": "event", "event": event_value});
+        let seq = self
+            .next_seq
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let mut frame = json!({"type": "event", "seq": seq, "event": event_value});
         if !self.session_id.is_empty()
             && let Some(obj) = frame.as_object_mut()
         {

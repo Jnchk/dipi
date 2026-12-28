@@ -142,6 +142,11 @@ pub struct LiveState {
     /// recovered after switching sessions or restarting serve.
     #[serde(default)]
     pub compaction: Option<CompactionStatus>,
+    /// Pending queued prompts included in live attach snapshots.
+    #[serde(default)]
+    pub steering: Vec<String>,
+    #[serde(default)]
+    pub follow_up: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -453,6 +458,21 @@ impl AgentSession {
         {
             live.assistant = None;
         }
+        drop(session);
+        live.steering = self
+            .steering
+            .lock()
+            .await
+            .iter()
+            .map(|p| p.text.clone())
+            .collect();
+        live.follow_up = self
+            .follow_up
+            .lock()
+            .await
+            .iter()
+            .map(|p| p.text.clone())
+            .collect();
         (messages, live)
     }
 
@@ -941,6 +961,14 @@ impl AgentSession {
         tools
     }
 
+    async fn drain_continuation_queue(&self) -> Vec<QueuedPrompt> {
+        let steering = self.drain_queue(true).await;
+        if !steering.is_empty() {
+            return steering;
+        }
+        self.drain_queue(false).await
+    }
+
     async fn drain_queue(&self, steering: bool) -> Vec<QueuedPrompt> {
         let mode = if steering {
             self.steering_mode.lock().unwrap().clone()
@@ -969,11 +997,12 @@ impl AgentSession {
     }
 
     async fn run_loop_with_prompt(&self, initial_prompt: Option<QueuedPrompt>) -> PromptRunResult {
-        let cancel = dipi_ai::CancelToken::new();
+        let mut cancel = dipi_ai::CancelToken::new();
         *self.abort_slot.lock().unwrap() = Some(cancel.clone());
         let mut result = PromptRunResult::default();
         let mut new_messages: Vec<AgentMessage> = Vec::new();
         let run_aborted = Arc::new(AtomicBool::new(false));
+        let mut any_aborted = false;
         self.emit(SessionEvent::AgentStart);
         self.emit(SessionEvent::TurnStart);
 
@@ -1013,8 +1042,21 @@ impl AgentSession {
         let mut keep_running = true;
         while keep_running {
             if cancel.is_cancelled() {
+                any_aborted = true;
                 run_aborted.store(true, Ordering::SeqCst);
-                break;
+                let continuation = self.drain_continuation_queue().await;
+                if continuation.is_empty() {
+                    break;
+                }
+                cancel = dipi_ai::CancelToken::new();
+                *self.abort_slot.lock().unwrap() = Some(cancel.clone());
+                run_aborted.store(false, Ordering::SeqCst);
+                result.error = None;
+                self.emit(SessionEvent::TurnStart);
+                for prompt in continuation {
+                    let _ = self.append_and_emit_user(&prompt, &mut new_messages).await;
+                }
+                continue;
             }
             turn_count = turn_count.saturating_add(1);
             if let Some(max_turns) = max_turns
@@ -1077,6 +1119,7 @@ impl AgentSession {
                 let aborted =
                     assistant_message.stop_reason == StopReason::Aborted || cancel.is_cancelled();
                 if aborted {
+                    any_aborted = true;
                     run_aborted.store(true, Ordering::SeqCst);
                 }
                 result.error = assistant_message.error_message.clone();
@@ -1090,6 +1133,22 @@ impl AgentSession {
                         attempt,
                         final_error: result.error.clone(),
                     });
+                }
+                if aborted {
+                    let continuation = self.drain_continuation_queue().await;
+                    if !continuation.is_empty() {
+                        // Pi-compatible abort semantics: queued steering/follow-up
+                        // prompts continue after aborting the current turn.
+                        cancel = dipi_ai::CancelToken::new();
+                        *self.abort_slot.lock().unwrap() = Some(cancel.clone());
+                        run_aborted.store(false, Ordering::SeqCst);
+                        result.error = None;
+                        self.emit(SessionEvent::TurnStart);
+                        for prompt in continuation {
+                            let _ = self.append_and_emit_user(&prompt, &mut new_messages).await;
+                        }
+                        continue;
+                    }
                 }
                 break;
             }
@@ -1183,7 +1242,7 @@ impl AgentSession {
             keep_running = false;
         }
 
-        let aborted = run_aborted.load(Ordering::SeqCst);
+        let aborted = any_aborted || run_aborted.load(Ordering::SeqCst);
         self.emit(SessionEvent::AgentEnd {
             messages: new_messages.clone(),
             will_retry: false,

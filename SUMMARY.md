@@ -424,6 +424,14 @@
 
 ---
 
+## 可靠性与一致性（流式 attach 快照、事件序号、断线提示、abort/queue）
+
+- 事件帧新增每会话递增 `seq`；客户端按 `(sessionId, seq)` 过滤重复/乱序事件，继续隔离旧会话事件；重连/attach 通过完整 snapshot（messages + liveState，含部分 assistant、活动工具、待回答问题、压缩状态与 `steering`/`follow_up` 队列）恢复，无法增量重放时以全量重载为降级。
+- `RemoteSession` 检测连接 EOF/写失败后只触发一次 close 回调、以 `dipi serve connection closed` 失败所有 pending 请求；TUI 显示 `Connection lost` 错误通知并停止周期轮询，不再静默循环。
+- abort 停止当前 assistant/tool 轮次后继续处理已排队的 steer（优先）与 follow-up 队列（Pi 对齐），续跑使用新的 cancel token；最终 settled 仍保留 `aborted` 标记；新增 backend 去重/关闭回调测试与 integration snapshot/abort 队列测试。
+
+---
+
 ## 安全修复（日志与错误脱敏）
 
 - 新增共享 `dipi_ai::redact::redact_sensitive`：对 `Authorization`/`X-API-Key` 头、`Bearer` token、`token=`/`api_key=` 查询参数、敏感 JSON 字段（`apiKey`/`token`/`access_token`/`password`/`client_secret`/`data` 等）、data URI `;base64,` 载荷及长度 ≥32 的不透明 token/base64 串统一替换为 `<redacted>`，保留普通文本可读。

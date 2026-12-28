@@ -285,6 +285,12 @@ changes in this repository unless the user explicitly overrides them.
   full wrapped content for selection/copy; collapsed prompts only contain visible rows.
 - **No default max-turn cap**: `maxTurns` is optional; by default conversations run
   naturally until the model finishes or the user aborts/stops.
+- **Abort/queue semantics**: aborting the current assistant turn/tool stops that turn
+  (assistant persisted with aborted stop reason), then queued steering prompts are
+  drained first and followed by queued follow-up prompts, continuing the same run so
+  queued messages are never stranded; each continuation gets a fresh cancel token so
+  a later abort still works, and the final `AgentSettled { aborted }` remains true
+  if any abort occurred. With no queued messages abort settles immediately.
 - **Readable contrast on dark terminals**: do not use dark ANSI magenta/purple + DIM for
   thinking; use a readable light color (currently 256-color `183`). Avoid overly dim
   low-contrast text for important content.
@@ -854,9 +860,16 @@ changes in this repository unless the user explicitly overrides them.
   JSONL header immediately. Session lists/resume searches still scan all cwd folders
   recursively under `<agent_dir>/sessions`.
 - **Session-scoped events and compaction recovery**: remote event frames carry the
-  server `sessionId`; clients drop events whose session id does not match the
-  currently attached session (compatibility: frames without `sessionId` apply to
-  the embedded/local backend). Compaction progress/results are tracked in
+  server `sessionId` and a per-session monotonically increasing `seq`; clients drop
+  events whose session id does not match the currently attached session and ignore
+  duplicate/out-of-order `seq` values (compatibility: frames without `sessionId`
+  apply to the embedded/local backend). Remote connections detect EOF/transport
+  close once, fail pending requests with `dipi serve connection closed`, and emit a
+  `ConnectionClosed` message so the TUI shows an error notification and stops
+  polling instead of looping silently; attach/reconnect performs a full snapshot
+  reload (`get_messages` messages + `liveState` including partial assistant, active
+  tools, question, compaction status, and `steering`/`follow_up` queues), which is
+  the fallback when incremental replay is unavailable. Compaction progress/results are tracked in
   `LiveState.compaction` (`CompactionStatus` with a unique id, reason, status
   `running`/`done`/`cancelled`/`error`, tokens before/after, error message),
   exposed by `get_state` and `get_messages.liveState`, and persisted as a

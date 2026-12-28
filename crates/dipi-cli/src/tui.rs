@@ -378,6 +378,7 @@ enum TuiMsg {
         session_id: Option<String>,
         event: SessionEvent,
     },
+    ConnectionClosed(String),
 }
 
 #[cfg(unix)]
@@ -1913,6 +1914,7 @@ struct TuiApp {
     right_panel_scroll: usize,
     right_panel_hit_rows: HashMap<usize, (RightPanelGroup, usize, usize)>,
     hover_right_panel_row: Option<usize>,
+    connection_lost: bool,
 }
 
 impl TuiApp {
@@ -2021,6 +2023,7 @@ impl TuiApp {
             right_panel_scroll: 0,
             right_panel_hit_rows: HashMap::new(),
             hover_right_panel_row: None,
+            connection_lost: false,
         }
     }
 
@@ -2464,6 +2467,17 @@ impl TuiApp {
 
     fn accepts_session_event(&self, session_id: Option<&str>) -> bool {
         session_event_matches(&self.current_session_id, session_id)
+    }
+
+    fn handle_connection_closed(&mut self, message: String) {
+        if self.connection_lost {
+            return;
+        }
+        self.connection_lost = true;
+        self.streaming = false;
+        self.notify_action(format!("Connection lost: {message}"), "error");
+        self.dirty = true;
+        self.sidebar_dirty = true;
     }
 
     fn hit_bottom_button(&self, x: usize, y: usize) -> bool {
@@ -2933,6 +2947,7 @@ impl TuiApp {
         if let Some(status) = live.compaction.clone() {
             self.apply_compaction_status(&status);
         }
+        self.pending_prompts = merge_pending_prompts(&[], &live.steering, &live.follow_up);
         let completed_tools: BTreeSet<String> = messages
             .iter()
             .filter_map(|message| match message {
@@ -10073,6 +10088,7 @@ fn discard_queued_session_events(rx: &mut mpsc::UnboundedReceiver<TuiMsg>, app: 
     enum Queued {
         Key(Key),
         Event(SessionEvent),
+        Closed(String),
     }
     let mut queued = Vec::new();
     while let Ok(msg) = rx.try_recv() {
@@ -10083,12 +10099,14 @@ fn discard_queued_session_events(rx: &mut mpsc::UnboundedReceiver<TuiMsg>, app: 
                 }
             }
             TuiMsg::Key(key) => queued.push(Queued::Key(key)),
+            TuiMsg::ConnectionClosed(message) => queued.push(Queued::Closed(message)),
         }
     }
     for item in queued {
         match item {
             Queued::Event(event) => app.handle_event(event),
             Queued::Key(key) => app.handle_key(key),
+            Queued::Closed(message) => app.handle_connection_closed(message),
         }
     }
 }
@@ -10113,6 +10131,10 @@ pub async fn run_tui(
     let event_tx = tx.clone();
     backend.set_event_callback(Arc::new(move |session_id, event| {
         let _ = event_tx.send(TuiMsg::Event { session_id, event });
+    }));
+    let close_tx = tx.clone();
+    backend.set_close_callback(Arc::new(move |message| {
+        let _ = close_tx.send(TuiMsg::ConnectionClosed(message));
     }));
     let mut app = TuiApp::new(backend.clone(), startup_cwd, agent_dir);
     if attached {
@@ -10156,6 +10178,9 @@ pub async fn run_tui(
                         app.handle_event(event);
                     }
                 }
+                Ok(TuiMsg::ConnectionClosed(message)) => {
+                    app.handle_connection_closed(message);
+                }
                 Err(mpsc::error::TryRecvError::Empty) => break,
                 Err(mpsc::error::TryRecvError::Disconnected) => {
                     disconnected = true;
@@ -10166,11 +10191,11 @@ pub async fn run_tui(
         if app.should_quit {
             break;
         }
-        if app.compaction_status_dirty && app.has_session() {
+        if app.compaction_status_dirty && app.has_session() && !app.connection_lost {
             app.compaction_status_dirty = false;
             app.refresh_compaction_status().await;
         }
-        if app.context_dirty && app.has_session() {
+        if app.context_dirty && app.has_session() && !app.connection_lost {
             app.context_dirty = false;
             app.refresh_context_usage().await;
         }
@@ -10213,11 +10238,11 @@ pub async fn run_tui(
             app.restore_current_session_draft();
         }
         let now = std::time::Instant::now();
-        if now >= next_sidebar_live {
+        if !app.connection_lost && now >= next_sidebar_live {
             next_sidebar_live = now + std::time::Duration::from_millis(800);
             app.refresh_sidebar_live().await;
         }
-        if app.sidebar_dirty {
+        if app.sidebar_dirty && !app.connection_lost {
             app.refresh_sidebar().await;
         }
         let animate_spinner = app.streaming || app.any_sidebar_streaming();
@@ -10278,6 +10303,9 @@ pub async fn run_tui(
                 if app.accepts_session_event(session_id.as_deref()) {
                     app.handle_event(event);
                 }
+            }
+            Ok(Some(TuiMsg::ConnectionClosed(message))) => {
+                app.handle_connection_closed(message);
             }
             Ok(None) => break,
             Err(_) => {
@@ -13463,6 +13491,16 @@ mod tests {
         app.notify_keyed(NotificationKey::Retry, "Retrying", "warning");
         assert_eq!(app.notifications[0].key, NotificationKey::Retry);
         assert_eq!(app.notifications[0].level, NotificationLevel::Warning);
+        app.handle_connection_closed("dipi serve connection closed".into());
+        assert!(app.connection_lost);
+        assert!(
+            app.notifications.iter().any(|n| n
+                .text
+                .contains("Connection lost: dipi serve connection closed")
+                && n.level == NotificationLevel::Error),
+            "{:?}",
+            app.notifications
+        );
         // Historical Entry::Info still renders in the transcript for compatibility.
         let mut lines = Vec::new();
         render_entry(

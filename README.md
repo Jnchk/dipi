@@ -406,6 +406,17 @@ stdin EOF triggers orderly shutdown.
 
 ### TUI
 
+Session event frames carry `sessionId` and a monotonic per-session `seq`; clients
+filter stale-session events and ignore duplicate/out-of-order sequences. Stream
+attach/reconnect uses a full snapshot (`get_messages` messages + `liveState` with
+partial assistant, active tools, pending question, compaction status, and pending
+`steering`/`follow_up` queues); if incremental replay is unavailable this full reload
+is the fallback. On connection loss pending requests fail with `dipi serve connection
+closed`, the TUI shows a `Connection lost` error notification and stops polling rather
+than looping. Aborting a run stops the current assistant turn/tool, then continues
+queued steering (first) and follow-up prompts with fresh cancel tokens; the final
+settled event still reports `aborted: true` if any abort occurred.
+
 Compaction completion is session-scoped: event frames include `sessionId`, the
 latest compaction status (`status`, `reason`, `tokensBefore`, `tokensAfter`,
 `errorMessage`) is exposed via `get_state` and `get_messages.liveState.compaction`,
