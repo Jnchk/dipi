@@ -580,7 +580,13 @@ platforms. It provides:
   errors (red `38;5;203`, 6s). Same-key updates move to the top and refresh the
   timer. Layout changed/saved messages, action feedback, and the copied notice appear
   here; hovering/dragging dividers or the scrollbar emits no hint notification (the
-  drag events and visual divider glyph/scrollbar highlight still work).
+  drag events and visual divider glyph/scrollbar highlight still work). Action
+  feedback (delete/reload/rename/cwd/attach/workspace-name/model/thinking/compact/
+  retry/session errors and similar) uses dedicated notification keys
+  (`Action`/`Compaction`/`Retry`) with success 3s, info/warning 4s, error 6s and does
+  not add transcript entries; long list/help/context/session/attachment outputs
+  (`/help`, `/sessions`, `/models`, `/skills`, `/mcp`, `/context`, `/session`) stay
+  in the chat transcript, and historical `Entry::Info` rows still render.
 - Active status blocks end with an opencode-style 8-cell Knight Rider scanner
   (`🤔 Thinking ■⬝⬝⬝⬝⬝⬝⬝`; `💤 Idle` has no scanner): active cells are `■`, inactive
   cells are `⬝`, with no spaces between cells. Frames advance every 40ms, moving 8

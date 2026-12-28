@@ -95,7 +95,7 @@ Status: **待处理**（仅记录需求，未修改代码）。
 
 ## 13. 将所有动作类 `Info` 信息改为 Notification Center 通知，不再写入聊天窗口
 
-- [ ] `P1` 类似 `/delete`、`/reload` 等动作产生的 informational entries 改为 Notification Center 通知，不进入 transcript。
+- [x] `P1` 类似 `/delete`、`/reload` 等动作产生的 informational entries 改为 Notification Center 通知，不进入 transcript。
   - 现状：`self.info(...)` 向 `entries` push `Entry::Info { level, ... }`；大量命令与事件（删除/重载/命名/模型/thinking/compaction/retry/session 列表等）都写进聊天记录。
   - 已确认范围：审计所有 `self.info` / `Entry::Info` 来源，将**动作反馈**（成功/提示/警告/错误，如 delete/reload/rename/model switch/compact/retry 等）统一走 `NotificationKey`/`push_notification`（保留成功/信息/警告/错误级别和对应 TTL）；聊天窗口不因这些动作新增 Info 行；长列表/帮助类输出（`/help`、`/sessions`、`/models`、`/skills`、`/mcp`、`/context` 等）保留在聊天窗口或专用展示，不塞进通知 pill。
   - 保留已有 `Entry::Info` 兼容读取历史会话；事件（compaction/retry 等）和错误重试提示也要归类；补充测试。

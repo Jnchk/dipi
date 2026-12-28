@@ -85,6 +85,7 @@ const NOTIFICATION_MARGIN_RIGHT: usize = 2;
 const NOTIFICATION_GAP_ROWS: usize = 1;
 const NOTIFICATION_MAX_PILL_WIDTH: usize = 44;
 const COPIED_NOTIFICATION_TTL: std::time::Duration = std::time::Duration::from_secs(3);
+const SUCCESS_NOTIFICATION_TTL: std::time::Duration = std::time::Duration::from_secs(3);
 const INFO_NOTIFICATION_TTL: std::time::Duration = std::time::Duration::from_secs(4);
 const ERROR_NOTIFICATION_TTL: std::time::Duration = std::time::Duration::from_secs(6);
 const AUTOCOMPLETE_MAX_ROWS: usize = 12;
@@ -248,6 +249,9 @@ struct ScrollbarDrag {
 enum NotificationKey {
     Copied,
     Status,
+    Action,
+    Compaction,
+    Retry,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2238,7 +2242,11 @@ impl TuiApp {
 
     fn apply_compaction_status(&mut self, status: &CompactionStatus) {
         if status.status == "running" {
-            self.info(format!("Compaction started ({}) …", status.reason), "info");
+            self.notify_keyed(
+                NotificationKey::Compaction,
+                format!("Compaction started ({}) …", status.reason),
+                "info",
+            );
             return;
         }
         if self.shown_compaction_ids.contains(&status.id) {
@@ -2246,7 +2254,8 @@ impl TuiApp {
         }
         self.shown_compaction_ids.insert(status.id.clone());
         match status.status.as_str() {
-            "done" => self.info(
+            "done" => self.notify_keyed(
+                NotificationKey::Compaction,
                 format!(
                     "Compaction complete: {} tokens before, ~{} after",
                     status.tokens_before.unwrap_or(0),
@@ -2254,8 +2263,11 @@ impl TuiApp {
                 ),
                 "success",
             ),
-            "cancelled" => self.info("Compaction cancelled", "info"),
-            _ => self.info(
+            "cancelled" => {
+                self.notify_keyed(NotificationKey::Compaction, "Compaction cancelled", "info")
+            }
+            _ => self.notify_keyed(
+                NotificationKey::Compaction,
                 status
                     .error_message
                     .clone()
@@ -2551,9 +2563,10 @@ impl TuiApp {
             }
             Err(e) => {
                 let message = format!("New session failed: {e}");
-                self.status_message = message.clone();
                 if self.has_session() {
-                    self.info(message, "error");
+                    self.notify_action(message, "error");
+                } else {
+                    self.status_message = message;
                 }
                 self.dirty = true;
             }
@@ -2575,9 +2588,10 @@ impl TuiApp {
             }
             Err(e) => {
                 let message = format!("Resume failed: {e}");
-                self.status_message = message.clone();
                 if self.has_session() {
-                    self.info(message, "error");
+                    self.notify_action(message, "error");
+                } else {
+                    self.status_message = message;
                 }
                 self.dirty = true;
             }
@@ -2609,6 +2623,15 @@ impl TuiApp {
         self.dirty = true;
     }
 
+    fn notify_keyed(&mut self, key: NotificationKey, text: impl Into<String>, level: &'static str) {
+        let (level, ttl) = notification_level_for_info(level);
+        self.push_notification(key, text, level, Some(ttl));
+    }
+
+    fn notify_action(&mut self, text: impl Into<String>, level: &'static str) {
+        self.notify_keyed(NotificationKey::Action, text, level);
+    }
+
     async fn load_history(&mut self) {
         self.entries.clear();
         self.pending_prompts.clear();
@@ -2634,7 +2657,7 @@ impl TuiApp {
                 (messages, live)
             }
             Err(e) => {
-                self.info(format!("Failed to load messages: {e}"), "error");
+                self.notify_action(format!("Failed to load messages: {e}"), "error");
                 (Vec::new(), dipi_core::agent::LiveState::default())
             }
         };
@@ -2802,7 +2825,7 @@ impl TuiApp {
                 self.streaming = false;
                 self.sidebar_dirty = true;
                 if aborted {
-                    self.info("Generation aborted", "info");
+                    self.notify_action("Generation aborted", "info");
                 }
             }
             SessionEvent::TurnStart => {
@@ -2966,7 +2989,8 @@ impl TuiApp {
                 delay_ms,
                 error_message,
             } => {
-                self.info(
+                self.notify_keyed(
+                    NotificationKey::Retry,
                     format!("Retrying {attempt}/{max_attempts} in {delay_ms}ms: {error_message}"),
                     "info",
                 );
@@ -2977,9 +3001,14 @@ impl TuiApp {
                 final_error,
             } => {
                 if success {
-                    self.info(format!("Retry succeeded on attempt {attempt}"), "success");
+                    self.notify_keyed(
+                        NotificationKey::Retry,
+                        format!("Retry succeeded on attempt {attempt}"),
+                        "success",
+                    );
                 } else {
-                    self.info(
+                    self.notify_keyed(
+                        NotificationKey::Retry,
                         format!(
                             "Retry failed after attempt {attempt}: {}",
                             final_error.unwrap_or_default()
@@ -3125,7 +3154,7 @@ impl TuiApp {
                                 .map(str::to_string)
                         })
                         .unwrap_or_else(|| self.workspace_cwd.clone());
-                    self.info(format!("cwd {}", display_cwd(&cwd)), "info");
+                    self.notify_action(format!("cwd {}", display_cwd(&cwd)), "info");
                 } else {
                     match self.request("set_cwd", json!({"cwd": arg})).await {
                         Ok(data) => {
@@ -3133,12 +3162,14 @@ impl TuiApp {
                                 self.workspace_cwd = cwd.to_string();
                             }
                             self.sidebar_dirty = true;
-                            self.info(
+                            self.notify_action(
                                 format!("Working directory: {}", display_cwd(&self.workspace_cwd)),
                                 "success",
                             );
                         }
-                        Err(e) => self.info(format!("Change directory failed: {e}"), "error"),
+                        Err(e) => {
+                            self.notify_action(format!("Change directory failed: {e}"), "error")
+                        }
                     }
                 }
             }
@@ -3186,7 +3217,7 @@ impl TuiApp {
                         self.info(msg, "info");
                     }
                 }
-                Err(e) => self.info(format!("List sessions failed: {e}"), "error"),
+                Err(e) => self.notify_action(format!("List sessions failed: {e}"), "error"),
             },
             "/resume" => {
                 let target: Option<std::path::PathBuf> = if arg.is_empty() {
@@ -3218,9 +3249,9 @@ impl TuiApp {
                             self.save_current_session_draft();
                             self.load_history().await;
                         }
-                        Err(e) => self.info(format!("Resume failed: {e}"), "error"),
+                        Err(e) => self.notify_action(format!("Resume failed: {e}"), "error"),
                     },
-                    None => self.info(
+                    None => self.notify_action(
                         "No matching session. Run /sessions to list sessions.",
                         "error",
                     ),
@@ -3261,14 +3292,14 @@ impl TuiApp {
             "/detach" => {
                 let total = self.attachment_count();
                 if total == 0 {
-                    self.info("No attachments", "info");
+                    self.notify_action("No attachments", "info");
                 } else if arg.is_empty() {
                     self.pending_images.clear();
                     self.pending_text_files.clear();
                     self.status_message = "Cleared attachments".into();
                 } else if let Ok(n) = arg.parse::<usize>() {
                     if n == 0 || n > total {
-                        self.info(format!("Invalid attachment number: {n}"), "error");
+                        self.notify_action(format!("Invalid attachment number: {n}"), "error");
                     } else if n <= self.pending_images.len() {
                         let removed = self.pending_images.remove(n - 1);
                         self.status_message = format!("Removed attachment {}", removed.name);
@@ -3279,7 +3310,7 @@ impl TuiApp {
                         self.status_message = format!("Removed attachment {}", removed.name);
                     }
                 } else {
-                    self.info("Usage: /detach [n]", "error");
+                    self.notify_action("Usage: /detach [n]", "error");
                 }
             }
             "/delete" => {
@@ -3321,12 +3352,17 @@ impl TuiApp {
                             .await
                         {
                             Ok(_) => {
-                                self.info(format!("Deleted session {}", path.display()), "success");
+                                self.notify_action(
+                                    format!("Deleted session {}", path.display()),
+                                    "success",
+                                );
                                 self.sidebar_dirty = true;
                             }
-                            Err(e) => self.info(format!("Delete session failed: {e}"), "error"),
+                            Err(e) => {
+                                self.notify_action(format!("Delete session failed: {e}"), "error")
+                            }
                         },
-                        None => self.info(format!("No session matching: {arg}"), "error"),
+                        None => self.notify_action(format!("No session matching: {arg}"), "error"),
                     }
                 }
             }
@@ -3349,7 +3385,7 @@ impl TuiApp {
                     }
                     self.info(msg, "info");
                 }
-                Err(e) => self.info(format!("List models failed: {e}"), "error"),
+                Err(e) => self.notify_action(format!("List models failed: {e}"), "error"),
             },
             "/model" => {
                 if arg.is_empty() {
@@ -3361,10 +3397,10 @@ impl TuiApp {
                                 .and_then(|v| v.as_str())
                                 .or_else(|| data.get("model").and_then(|v| v.as_str()))
                                 .unwrap_or("?");
-                            self.info(format!("Switched model: {model}"), "success");
+                            self.notify_action(format!("Switched model: {model}"), "success");
                         }
-                        Ok(_) => self.info("Only one model is available", "info"),
-                        Err(e) => self.info(format!("Cycle model failed: {e}"), "error"),
+                        Ok(_) => self.notify_action("Only one model is available", "info"),
+                        Err(e) => self.notify_action(format!("Cycle model failed: {e}"), "error"),
                     }
                 } else {
                     let models = match self.request("get_available_models", Value::Null).await {
@@ -3374,7 +3410,7 @@ impl TuiApp {
                             .cloned()
                             .unwrap_or_default(),
                         Err(e) => {
-                            self.info(format!("List models failed: {e}"), "error");
+                            self.notify_action(format!("List models failed: {e}"), "error");
                             Vec::new()
                         }
                     };
@@ -3407,12 +3443,14 @@ impl TuiApp {
                                         .unwrap_or(provider);
                                     let id =
                                         data.get("id").and_then(|v| v.as_str()).unwrap_or(model_id);
-                                    self.info(format!("Model set to {p}/{id}"), "success");
+                                    self.notify_action(format!("Model set to {p}/{id}"), "success");
                                 }
-                                Err(e) => self.info(format!("Set model failed: {e}"), "error"),
+                                Err(e) => {
+                                    self.notify_action(format!("Set model failed: {e}"), "error")
+                                }
                             }
                         }
-                        None => self.info(format!("Model not found: {arg}"), "error"),
+                        None => self.notify_action(format!("Model not found: {arg}"), "error"),
                     }
                 }
             }
@@ -3421,10 +3459,13 @@ impl TuiApp {
                     match self.request("cycle_thinking_level", Value::Null).await {
                         Ok(data) if !data.is_null() => {
                             let level = data.get("level").and_then(|v| v.as_str()).unwrap_or("off");
-                            self.info(format!("Thinking level: {level}"), "success");
+                            self.notify_action(format!("Thinking level: {level}"), "success");
                         }
-                        Ok(_) => self.info("This model does not support thinking levels", "info"),
-                        Err(e) => self.info(format!("Cycle thinking failed: {e}"), "error"),
+                        Ok(_) => self
+                            .notify_action("This model does not support thinking levels", "info"),
+                        Err(e) => {
+                            self.notify_action(format!("Cycle thinking failed: {e}"), "error")
+                        }
                     }
                 } else {
                     match dipi_ai::ThinkingLevel::parse(arg) {
@@ -3435,11 +3476,15 @@ impl TuiApp {
                             Ok(data) => {
                                 let clamped =
                                     data.get("level").and_then(|v| v.as_str()).unwrap_or(arg);
-                                self.info(format!("Thinking level: {clamped}"), "success");
+                                self.notify_action(format!("Thinking level: {clamped}"), "success");
                             }
-                            Err(e) => self.info(format!("Set thinking failed: {e}"), "error"),
+                            Err(e) => {
+                                self.notify_action(format!("Set thinking failed: {e}"), "error")
+                            }
                         },
-                        None => self.info(format!("Invalid thinking level: {arg}"), "error"),
+                        None => {
+                            self.notify_action(format!("Invalid thinking level: {arg}"), "error")
+                        }
                     }
                 }
             }
@@ -3452,7 +3497,7 @@ impl TuiApp {
                         self.info("Context usage unavailable", "info");
                     }
                 }
-                Err(e) => self.info(format!("Context stats failed: {e}"), "error"),
+                Err(e) => self.notify_action(format!("Context stats failed: {e}"), "error"),
             },
             "/compact" => {
                 // Run compaction in the background: its progress/completion arrives
@@ -3479,14 +3524,14 @@ impl TuiApp {
                                     .and_then(|v| v.as_str())
                                     .map(|s| s.to_string())
                             });
-                    self.info(
+                    self.notify_action(
                         format!("Session name: {}", name.unwrap_or_else(|| "(none)".into())),
                         "info",
                     );
                 } else {
                     match self.request("set_session_name", json!({"name": arg})).await {
-                        Ok(_) => self.info(format!("Session named: {arg}"), "success"),
-                        Err(e) => self.info(e, "error"),
+                        Ok(_) => self.notify_action(format!("Session named: {arg}"), "success"),
+                        Err(e) => self.notify_action(e, "error"),
                     }
                 }
             }
@@ -3502,7 +3547,7 @@ impl TuiApp {
                                     .and_then(|v| v.as_str())
                                     .map(|s| s.to_string())
                             });
-                    self.info(
+                    self.notify_action(
                         format!(
                             "Workspace name: {}",
                             name.unwrap_or_else(|| "(none)".into())
@@ -3520,16 +3565,21 @@ impl TuiApp {
                         Ok(data) => {
                             self.sidebar_dirty = true;
                             if clear {
-                                self.info("Workspace name cleared", "success");
+                                self.notify_action("Workspace name cleared", "success");
                             } else {
                                 let name = data
                                     .get("workspaceName")
                                     .and_then(|v| v.as_str())
                                     .unwrap_or(arg);
-                                self.info(format!("Workspace name set: {name}"), "success");
+                                self.notify_action(
+                                    format!("Workspace name set: {name}"),
+                                    "success",
+                                );
                             }
                         }
-                        Err(e) => self.info(format!("Workspace name failed: {e}"), "error"),
+                        Err(e) => {
+                            self.notify_action(format!("Workspace name failed: {e}"), "error")
+                        }
                     }
                 }
             }
@@ -3602,7 +3652,7 @@ impl TuiApp {
                         self.info(msg, "info");
                     }
                 }
-                Err(e) => self.info(format!("List skills failed: {e}"), "error"),
+                Err(e) => self.notify_action(format!("List skills failed: {e}"), "error"),
             },
             "/mcp" => match self.request("get_mcp", Value::Null).await {
                 Ok(data) => {
@@ -3644,11 +3694,11 @@ impl TuiApp {
                         self.info(msg, "info");
                     }
                 }
-                Err(e) => self.info(format!("List MCP failed: {e}"), "error"),
+                Err(e) => self.notify_action(format!("List MCP failed: {e}"), "error"),
             },
             "/reload" => match self.request("reload_resources", Value::Null).await {
-                Ok(_) => self.info("Reloaded configuration and resources", "success"),
-                Err(e) => self.info(format!("Reload failed: {e}"), "error"),
+                Ok(_) => self.notify_action("Reloaded configuration and resources", "success"),
+                Err(e) => self.notify_action(format!("Reload failed: {e}"), "error"),
             },
             _ => {
                 let delivery = prompt_delivery_for(self.streaming, false);
@@ -3769,7 +3819,7 @@ impl TuiApp {
 
     fn attach_file(&mut self, raw: &str) {
         let Some(target) = parse_attach_path(raw) else {
-            self.info("Attach failed: empty path", "error");
+            self.notify_action("Attach failed: empty path", "error");
             self.dirty = true;
             return;
         };
@@ -3796,7 +3846,7 @@ impl TuiApp {
                 };
             }
             Err(e) => {
-                self.info(format!("Attach failed: {e}"), "error");
+                self.notify_action(format!("Attach failed: {e}"), "error");
             }
         }
         self.dirty = true;
@@ -4283,11 +4333,11 @@ impl TuiApp {
 
     fn open_delete_current_confirmation(&mut self) {
         if self.current_session_file.is_empty() {
-            self.info("Current session has no session file to delete", "error");
+            self.notify_action("Current session has no session file to delete", "error");
             return;
         }
         if self.question_modal.is_some() {
-            self.info("Answer or cancel the pending question first", "error");
+            self.notify_action("Answer or cancel the pending question first", "error");
             return;
         }
         let path = PathBuf::from(&self.current_session_file);
@@ -4382,7 +4432,7 @@ impl TuiApp {
                     self.load_history().await;
                 }
                 Err(e) => {
-                    self.info(
+                    self.notify_action(
                         format!("Delete cancelled: could not switch session: {e}"),
                         "error",
                     );
@@ -4396,7 +4446,7 @@ impl TuiApp {
                     self.load_history().await;
                 }
                 Err(e) => {
-                    self.info(
+                    self.notify_action(
                         format!("Delete cancelled: could not start a new session: {e}"),
                         "error",
                     );
@@ -4413,10 +4463,10 @@ impl TuiApp {
             .await
         {
             Ok(_) => {
-                self.info(format!("Deleted session {}", path.display()), "success");
+                self.notify_action(format!("Deleted session {}", path.display()), "success");
             }
             Err(e) => {
-                self.info(format!("Delete session failed: {e}"), "error");
+                self.notify_action(format!("Delete session failed: {e}"), "error");
             }
         }
     }
@@ -4505,8 +4555,7 @@ impl TuiApp {
             }
             Err(e) => {
                 self.pending_question_answer = None;
-                self.status_message = format!("Answer failed: {e}");
-                self.info(format!("Answer failed: {e}"), "error");
+                self.notify_action(format!("Answer failed: {e}"), "error");
             }
         }
         self.dirty = true;
@@ -6773,6 +6822,15 @@ fn highlight_ansi_range(line: &str, start_col: usize, end_col: usize) -> String 
 
 fn render_header_line(header: &str, width: usize) -> String {
     styled_line(REVERSE, header, width)
+}
+
+fn notification_level_for_info(level: &str) -> (NotificationLevel, std::time::Duration) {
+    match level {
+        "success" => (NotificationLevel::Success, SUCCESS_NOTIFICATION_TTL),
+        "error" => (NotificationLevel::Error, ERROR_NOTIFICATION_TTL),
+        "warning" => (NotificationLevel::Warning, INFO_NOTIFICATION_TTL),
+        _ => (NotificationLevel::Info, INFO_NOTIFICATION_TTL),
+    }
 }
 
 fn classify_status_notification(text: &str) -> (NotificationLevel, std::time::Duration) {
@@ -12685,6 +12743,57 @@ mod tests {
     }
 
     #[test]
+    fn action_feedback_uses_notification_center_not_transcript_info() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        app.notify_action("Session named: work", "success");
+        assert!(
+            app.entries.is_empty(),
+            "action feedback must not enter transcript"
+        );
+        assert_eq!(app.notifications.len(), 1);
+        assert_eq!(app.notifications[0].key, NotificationKey::Action);
+        assert_eq!(app.notifications[0].text, "Session named: work");
+        assert_eq!(app.notifications[0].level, NotificationLevel::Success);
+        app.notify_keyed(NotificationKey::Compaction, "Compaction complete", "info");
+        assert!(app.entries.is_empty());
+        assert_eq!(app.notifications[0].key, NotificationKey::Compaction);
+        assert_eq!(app.notifications[0].level, NotificationLevel::Info);
+        app.notify_keyed(NotificationKey::Retry, "Retrying", "warning");
+        assert_eq!(app.notifications[0].key, NotificationKey::Retry);
+        assert_eq!(app.notifications[0].level, NotificationLevel::Warning);
+        // Historical Entry::Info still renders in the transcript for compatibility.
+        let mut lines = Vec::new();
+        render_entry(
+            &Entry::Info {
+                text: "historical info".into(),
+                level: "info",
+            },
+            60,
+            true,
+            &mut lines,
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.plain_text().contains("historical info"))
+        );
+    }
+
+    #[test]
     fn copied_notice_is_english_and_overlay_renders_right_aligned() {
         assert_eq!(COPIED_NOTICE, "Copied selected content");
         let now = std::time::Instant::now();
@@ -12926,6 +13035,20 @@ mod tests {
         let (level, ttl) = classify_status_notification("Layout save failed: denied");
         assert_eq!(level, NotificationLevel::Error);
         assert_eq!(ttl, ERROR_NOTIFICATION_TTL);
+        for (source, level, ttl) in [
+            (
+                "success",
+                NotificationLevel::Success,
+                SUCCESS_NOTIFICATION_TTL,
+            ),
+            ("info", NotificationLevel::Info, INFO_NOTIFICATION_TTL),
+            ("warning", NotificationLevel::Warning, INFO_NOTIFICATION_TTL),
+            ("error", NotificationLevel::Error, ERROR_NOTIFICATION_TTL),
+        ] {
+            let (got_level, got_ttl) = notification_level_for_info(source);
+            assert_eq!(got_level, level, "{source}");
+            assert_eq!(got_ttl, ttl, "{source}");
+        }
 
         assert_eq!(
             NotificationLevel::Success.style(),

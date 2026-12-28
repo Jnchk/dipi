@@ -43,6 +43,10 @@
   `No API key found`. The remote TUI workspace-cwd local-path bug is deliberately
   left out of scope per user decision.
 
+- Action feedback notifications: action/event feedback uses Notification Center
+  keys (`Action`, `Compaction`, `Retry`) with success 3s, info/warning 4s, error 6s
+  TTLs instead of pushing transcript `Entry::Info`; long command outputs and
+  historical `Entry::Info` remain transcript rows for compatibility.
 - Editor `@path` highlight: computed from logical line char ranges (whitespace-
   bounded tokens beginning with `@`) and applied during visual-row ANSI rendering
   only (`38;5;215`), leaving raw editor chars/wrap geometry/copy untouched and

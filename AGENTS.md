@@ -68,6 +68,14 @@ changes in this repository unless the user explicitly overrides them.
     copied notice (`Copied selected content`) all render here. Hover/drag divider and
     scrollbar events remain active for dragging and visual feedback, but emit no
     `Drag to ...` notification hints.
+  - Action feedback (delete/reload/rename/cwd/attach/workspace-name/model/thinking/
+    compact/retry/session switch errors and similar success/info/warning/error
+    messages) goes through Notification Center keys (`Action`, `Compaction`,
+    `Retry`) preserving levels/TTLs (success 3s, info/warning 4s, error 6s) and must
+    not add `Entry::Info` transcript rows. Long list/help/context/session detail
+    outputs (`/help`, `/sessions`, `/models`, `/skills`, `/mcp`, `/context`,
+    `/session`, attachment lists) remain transcript `Entry::Info` rows; historical
+    `Entry::Info` entries still render for compatibility.
 - **Input footer fields and responsive layout**: the input footer sits directly below
   the editor, followed by one permanent blank gap row before the key-hints footer
   (that gap row is part of the input-block height and counts toward the transcript

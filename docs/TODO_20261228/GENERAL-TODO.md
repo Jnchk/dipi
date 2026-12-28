@@ -163,7 +163,7 @@
 - [x] 10. Markdown 表格单元格自动换行，不再截断为 `...`。
 - [x] 11. 输入框中 `@` 引用文件以橙色/粉色高亮显示。
 - [x] 12. 聊天窗口支持 OSC 8 超链接（含安全与复制语义）。
-- [ ] 13. delete/reload 等动作类 `Info` 信息改为 Notification Center 通知。
+- [x] 13. delete/reload 等动作类 `Info` 信息改为 Notification Center 通知。
 - [x] 14. `/compact` 期间切换 session 后原 session 仍能收到并显示压缩完成状态。
 - [ ] 15. right sidebar 显示启用的 skill/MCP，顶部显示本会话已激活项并可折叠。
 - [x] 16. 聊天窗口中过长用户提示词默认折叠最多 6 行，可展开显示全部。

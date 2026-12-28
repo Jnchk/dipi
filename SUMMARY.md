@@ -424,6 +424,14 @@
 
 ---
 
+## 改进（#13 动作类 `Info` 改为 Notification Center 通知）
+
+- 审计所有 `self.info` 调用：动作/事件反馈（delete、reload、rename、cwd、attach 错误、workspace-name、model/thinking、compact、retry、加载/回答/会话切换错误等）统一改为 Notification Center 通知（`Action`/`Compaction`/`Retry` key；成功 3s、信息/警告 4s、错误 6s），不再向聊天窗口追加 `Entry::Info`。
+- `/help`、`/sessions`、`/models`、`/skills`、`/mcp`、`/context`、`/session`、附件列表及历史内容消息保留在聊天窗口；历史 `Entry::Info` 渲染保持兼容。
+- 新增通知级别/TTL 映射测试与 TuiApp 级测试确认动作反馈仅进入 notifications、不污染 transcript。
+
+---
+
 ## 功能（#11 输入框 `@path` 文件引用高亮）
 
 - 输入框编辑器行渲染时识别 `@path` token（行首或空白后的 `@`，到下一空白为止；支持中文、`/` 路径分段、未完成 token、多个 token、跨软换行续行；`user@host` 不高亮），使用浅橙色 `38;5;215` 显示。
