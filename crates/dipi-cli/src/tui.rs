@@ -14401,6 +14401,123 @@ mod tests {
     }
 
     #[test]
+    fn cross_fold_selection_copy_handles_thinking_commands_mcp_wrap_and_cjk() {
+        let thinking =
+            "这是一段很长的中文思考内容，用来验证跨软换行复制时能够正确拼接而不插入多余换行。";
+        let entries = vec![
+            Entry::User {
+                text: "用户请求".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![
+                    ContentBlock::thinking(thinking),
+                    ContentBlock::tool_call(
+                        "c1",
+                        "bash",
+                        serde_json::json!({"command": "echo hi"}),
+                    ),
+                    ContentBlock::tool_call(
+                        "c2",
+                        "mcp__srv__call",
+                        serde_json::json!({"q": "中文"}),
+                    ),
+                ],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 10,
+            },
+            Entry::Tool {
+                id: "c1".into(),
+                name: "bash".into(),
+                args: serde_json::json!({"command": "echo hi"}),
+                status: "done".into(),
+                output: "hello output".into(),
+                duration_ms: Some(1),
+            },
+            Entry::Tool {
+                id: "c2".into(),
+                name: "mcp__srv__call".into(),
+                args: serde_json::json!({"q": "中文"}),
+                status: "done".into(),
+                output: "中文结果".into(),
+                duration_ms: Some(1),
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::text("最终回答 final reply")],
+                stop_reason: StopReason::Stop,
+                error_message: None,
+                streaming: false,
+                tokens: 5,
+            },
+        ];
+        let width = 48;
+        let built = build_transcript_expanded_tools(&entries, width, true, &HashMap::new(), false);
+        let frame: Vec<String> = built
+            .lines
+            .iter()
+            .map(|line| line.to_ansi_with_frame(width, 0))
+            .collect();
+        let mut prefix_ends = vec![0usize; frame.len()];
+        let mut content_ends = vec![0usize; frame.len()];
+        let mut join_previous = vec![false; frame.len()];
+        for (i, line) in built.lines.iter().enumerate() {
+            if line.copy_prefix_width > 0 {
+                let content_start = 1 + line.copy_prefix_width;
+                prefix_ends[i] = content_start;
+                let content_width = line.text_width().saturating_sub(line.copy_prefix_width);
+                if content_width > 0 {
+                    content_ends[i] = content_start + content_width - 1;
+                }
+            }
+            join_previous[i] = line.copy_join_previous;
+        }
+        let selection = TextSelection {
+            anchor: ScreenPos { row: 1, col: 1 },
+            focus: ScreenPos {
+                row: frame.len(),
+                col: width,
+            },
+            finished: true,
+            min_col: 1,
+            max_col: width,
+        };
+        let copied = extract_selected_text_with_metadata(
+            &frame,
+            &selection,
+            &prefix_ends,
+            &content_ends,
+            &join_previous,
+        );
+        assert!(
+            copied.contains(thinking),
+            "soft-wrapped thinking should be rejoined without newlines: {copied:?}"
+        );
+        assert!(copied.contains("echo hi"), "{copied:?}");
+        assert!(copied.contains("hello output"), "{copied:?}");
+        assert!(copied.contains("mcp__srv__call"), "{copied:?}");
+        assert!(copied.contains("中文结果"), "{copied:?}");
+        assert!(copied.contains("最终回答 final reply"), "{copied:?}");
+        assert!(
+            copied.lines().any(|line| line == thinking),
+            "thinking content prefix should be stripped and wraps rejoined: {copied:?}"
+        );
+        assert!(
+            copied.lines().any(|line| line == "hello output"),
+            "command output prefix should be stripped: {copied:?}"
+        );
+        assert!(
+            copied.lines().any(|line| line == "中文结果"),
+            "MCP output prefix should be stripped: {copied:?}"
+        );
+        assert!(
+            copied.contains("\n"),
+            "distinct blocks keep line breaks: {copied:?}"
+        );
+    }
+
+    #[test]
     fn copy_commands_copy_message_prompt_code_tool_and_selection() {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
