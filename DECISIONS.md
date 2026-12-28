@@ -159,6 +159,10 @@
   display title/name/workspace label/cwd/path/id; `/sessions [query]` and
   `/resume <query>` reuse the same matcher, with `/resume` fetching the session list
   on demand before falling back to server-side id resolution.
+- Attachment send validation lives in shared `dipi-client::presentation::attachments`
+  constants (`MAX_IMAGE_BYTES`, `MAX_PROMPT_FRAME_BYTES`, `base64_encoded_len`) and
+  runs in `submit_editor` before taking the editor text plus again in `spawn_prompt`;
+  rejection preserves input/attachments.
 - Pending attachments share the reserved rows above the input separator with pending
   prompts (up to 3 wrapped preview rows, dark band), counted in
   `pending_prompt_rows_now` so transcript/editor/divider geometry stays consistent;

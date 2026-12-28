@@ -6,6 +6,13 @@ use std::path::Path;
 
 pub const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
 pub const MAX_TEXT_BYTES: usize = 512 * 1024;
+/// Conservative maximum serialized prompt frame size (WebSocket payload limit
+/// is 32 MiB; reserve a small margin for JSON framing/request metadata).
+pub const MAX_PROMPT_FRAME_BYTES: usize = 32 * 1024 * 1024 - 64 * 1024;
+
+pub fn base64_encoded_len(raw_len: u64) -> usize {
+    ((raw_len.saturating_add(2) / 3).saturating_mul(4)) as usize
+}
 
 #[derive(Debug, Clone)]
 pub struct PendingImage {

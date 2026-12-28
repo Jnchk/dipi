@@ -4883,10 +4883,65 @@ impl TuiApp {
         }
     }
 
+    fn prompt_payload_estimated_bytes(&self, message: &str) -> usize {
+        use dipi_client::presentation::attachments::{MAX_IMAGE_BYTES, base64_encoded_len};
+        let mut total = message.len().saturating_add(2048);
+        for file in &self.pending_text_files {
+            total = total
+                .saturating_add(file.name.len())
+                .saturating_add(file.content.len())
+                .saturating_add(64);
+        }
+        for image in &self.pending_images {
+            let encoded_len = image
+                .data
+                .len()
+                .max(base64_encoded_len(image.size.min(MAX_IMAGE_BYTES)));
+            total = total
+                .saturating_add(image.name.len())
+                .saturating_add(image.mime_type.len())
+                .saturating_add(encoded_len)
+                .saturating_add(128);
+        }
+        total
+    }
+
+    fn validate_prompt_payload_size(&self, text: &str) -> Result<(), String> {
+        use dipi_client::presentation::attachments::{
+            MAX_IMAGE_BYTES, MAX_PROMPT_FRAME_BYTES, base64_encoded_len,
+        };
+        let max_b64 = base64_encoded_len(MAX_IMAGE_BYTES);
+        for image in &self.pending_images {
+            if image.size > MAX_IMAGE_BYTES || image.data.len() > max_b64 {
+                return Err(format!(
+                    "Image {} is too large ({} raw / {} base64; max 10 MB raw, {} base64); compress or remove it before sending",
+                    image.name,
+                    format_file_size(image.size),
+                    format_file_size(image.data.len() as u64),
+                    format_file_size(max_b64 as u64)
+                ));
+            }
+        }
+        let estimated = self.prompt_payload_estimated_bytes(text);
+        if estimated > MAX_PROMPT_FRAME_BYTES {
+            return Err(format!(
+                "Prompt too large after base64 encoding (~{} > {}); compress or remove attachments",
+                format_file_size(estimated as u64),
+                format_file_size(MAX_PROMPT_FRAME_BYTES as u64)
+            ));
+        }
+        Ok(())
+    }
+
     fn spawn_prompt(&mut self, text: String, delivery: PromptDelivery) {
         let has_text = !text.trim().is_empty();
         let has_attachments = self.attachment_count() > 0;
         if !has_text && !has_attachments {
+            return;
+        }
+        if let Err(message) = self.validate_prompt_payload_size(&text) {
+            self.notify_action(message, "error");
+            self.dirty = true;
             return;
         }
         let mut message = String::new();
@@ -4929,6 +4984,14 @@ impl TuiApp {
             && self.pending_prompts.len() >= MAX_PENDING_PROMPTS
         {
             self.status_message = "Cannot queue: pending limit reached (max 5)".into();
+            self.dirty = true;
+            return;
+        }
+        if has_content
+            && !is_slash
+            && let Err(message) = self.validate_prompt_payload_size(&current)
+        {
+            self.notify_action(message, "error");
             self.dirty = true;
             return;
         }
@@ -15144,6 +15207,77 @@ mod tests {
         assert!(ed.selection_range().is_none());
         assert!(ed.undo());
         assert_eq!(ed.text(), "abcdef");
+    }
+
+    #[test]
+    fn prompt_attachment_size_validation_rejects_oversized_payloads_and_keeps_input() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        app.current_session_id = "s".into();
+        app.editor.set_text("keep this prompt");
+        app.pending_images.push(PendingImage {
+            name: "huge.png".into(),
+            mime_type: "image/png".into(),
+            data: String::new(),
+            size: dipi_client::presentation::attachments::MAX_IMAGE_BYTES + 1,
+        });
+        app.submit_editor(false);
+        assert_eq!(app.editor.text(), "keep this prompt");
+        assert_eq!(app.pending_images.len(), 1);
+        assert!(!app.streaming);
+        let text = app.notifications[0].text.clone();
+        assert!(text.contains("too large"), "{text}");
+        assert!(text.contains("compress or remove"), "{text}");
+
+        // Multiple valid images whose base64 payload exceeds the 32 MiB frame limit.
+        app.pending_images.clear();
+        let max_raw = dipi_client::presentation::attachments::MAX_IMAGE_BYTES;
+        for idx in 0..3 {
+            app.pending_images.push(PendingImage {
+                name: format!("img{idx}.png"),
+                mime_type: "image/png".into(),
+                data: String::new(),
+                size: max_raw,
+            });
+        }
+        app.submit_editor(false);
+        assert_eq!(app.editor.text(), "keep this prompt");
+        assert_eq!(app.pending_images.len(), 3);
+        assert!(!app.streaming);
+        let text = app.notifications[0].text.clone();
+        assert!(
+            text.contains("Prompt too large after base64 encoding"),
+            "{text}"
+        );
+        assert!(text.contains("compress or remove attachments"), "{text}");
+        let estimated = app.prompt_payload_estimated_bytes("keep this prompt");
+        assert!(
+            estimated > dipi_client::presentation::attachments::MAX_PROMPT_FRAME_BYTES,
+            "{estimated}"
+        );
+
+        // A small payload validates successfully.
+        app.pending_images.clear();
+        app.pending_images.push(PendingImage {
+            name: "ok.png".into(),
+            mime_type: "image/png".into(),
+            data: "QUJD".into(),
+            size: 3,
+        });
+        assert!(app.validate_prompt_payload_size("hello").is_ok());
     }
 
     #[test]
