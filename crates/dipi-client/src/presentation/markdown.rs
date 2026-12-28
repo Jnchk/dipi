@@ -1,5 +1,7 @@
 //! Pure markdown parsing helpers (tables, links) shared by frontends.
 
+use crate::presentation::session_text::{char_display_width, display_width};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableAlign {
     Left,
@@ -46,12 +48,27 @@ pub fn table_aligns(separators: &[String], cols: usize) -> Vec<TableAlign> {
 }
 
 pub fn table_column_widths(natural: &[usize], max_width: usize, overhead: usize) -> Vec<usize> {
-    let mut widths: Vec<usize> = natural.iter().map(|w| (*w).clamp(1, max_width)).collect();
+    let mins = vec![1usize; natural.len()];
+    table_column_widths_with_min(natural, max_width, overhead, &mins)
+}
+
+pub fn table_column_widths_with_min(
+    natural: &[usize],
+    max_width: usize,
+    overhead: usize,
+    min_widths: &[usize],
+) -> Vec<usize> {
+    let min_for = |i: usize| min_widths.get(i).copied().unwrap_or(1).max(1);
+    let mut widths: Vec<usize> = natural
+        .iter()
+        .enumerate()
+        .map(|(i, w)| (*w).clamp(min_for(i), max_width.max(1)))
+        .collect();
     while widths.iter().sum::<usize>() + overhead > max_width {
         let Some((widest, _)) = widths
             .iter()
             .enumerate()
-            .filter(|(_, w)| **w > 1)
+            .filter(|(i, w)| **w > min_for(*i))
             .max_by_key(|(_, w)| **w)
         else {
             break;
@@ -59,6 +76,64 @@ pub fn table_column_widths(natural: &[usize], max_width: usize, overhead: usize)
         widths[widest] -= 1;
     }
     widths
+}
+
+/// Wrap a table cell's plain text to a display width (CJK/wide characters and
+/// combining marks aware). Word boundaries are preferred for space-separated
+/// text; long words and CJK runs break by display width. Never truncates.
+pub fn wrap_table_cell(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut out = Vec::new();
+    for paragraph in text.split('\n') {
+        if paragraph.trim().is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        let mut current = String::new();
+        let mut used = 0usize;
+        for word in paragraph.split_whitespace() {
+            let word_w = display_width(word);
+            if !current.is_empty() && used + 1 + word_w > width {
+                out.push(std::mem::take(&mut current));
+                used = 0;
+            }
+            if current.is_empty() && word_w <= width {
+                current.push_str(word);
+                used = word_w;
+                continue;
+            }
+            if !current.is_empty() && used + 1 + word_w <= width {
+                current.push(' ');
+                current.push_str(word);
+                used += 1 + word_w;
+                continue;
+            }
+            if !current.is_empty() {
+                out.push(std::mem::take(&mut current));
+                used = 0;
+            }
+            for ch in word.chars() {
+                let cw = char_display_width(ch);
+                if !current.is_empty() && used + cw > width {
+                    out.push(std::mem::take(&mut current));
+                    used = 0;
+                }
+                current.push(ch);
+                used += cw;
+            }
+            if used > width {
+                out.push(std::mem::take(&mut current));
+                used = 0;
+            }
+        }
+        if !current.is_empty() {
+            out.push(current);
+        }
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
 }
 
 #[cfg(test)]
@@ -76,5 +151,22 @@ mod tests {
             vec![TableAlign::Left, TableAlign::Center, TableAlign::Right]
         );
         assert_eq!(table_column_widths(&[10, 20], 20, 7), vec![7, 6]);
+        assert_eq!(
+            table_column_widths_with_min(&[10, 20], 20, 7, &[2, 2]),
+            vec![7, 6]
+        );
+    }
+
+    #[test]
+    fn wraps_table_cells_without_truncation() {
+        let lines = wrap_table_cell("a very long cell value that wraps", 12);
+        assert_eq!(lines.join(" "), "a very long cell value that wraps");
+        assert!(lines.iter().all(|line| display_width(line) <= 12));
+        let cjk = wrap_table_cell("中文表格单元格需要自动换行", 8);
+        assert_eq!(cjk.join(""), "中文表格单元格需要自动换行");
+        assert!(cjk.iter().all(|line| display_width(line) <= 8));
+        let long_word = wrap_table_cell("abcdefghijklmnop", 5);
+        assert_eq!(long_word, vec!["abcde", "fghij", "klmno", "p"]);
+        assert!(wrap_table_cell("", 5)[0].is_empty());
     }
 }

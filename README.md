@@ -696,7 +696,10 @@ platforms. It provides:
   using `unicode-width` display cells
 - Markdown rendering: headings, bold/italic/strikethrough, inline code, links, lists,
   blockquotes, horizontal rules, fenced code blocks (verbatim), and pipe tables as
-  aligned box-drawing tables that shrink to terminal width
+  aligned box-drawing tables that shrink to terminal width and wrap cell content
+  across multiple aligned row lines (display-width/CJK aware, preserving alignment
+  and never truncating cells with `…`; extremely narrow tables fall back to wrapped
+  plain rows)
 - While the agent is streaming, `Enter` sends a **steer** message
   (`streamingBehavior: "steer"`; delivered after the current assistant turn and its
   tool calls, before the next model call), while `Ctrl+Enter` sends a **queue** message

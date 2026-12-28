@@ -337,7 +337,13 @@ changes in this repository unless the user explicitly overrides them.
   blocks (verbatim content), links, lists, blockquotes, horizontal rules, and pipe
   tables as aligned box-drawing tables with display-width-aware columns, alignment
   (`:---`, `---:`, `:---:`), auto-shrink to terminal width, and narrow-width fallback.
-  Inline/block markup must not leak raw markers like `**`, backticks, or `|---|`.
+  Table cells wrap by display width (word-aware for spaces, char-level for CJK/long
+  words, combining-mark safe) into multiple aligned row lines; never truncate cell
+  content with `…`. Preserve per-line left/center/right alignment, column borders,
+  and equal display width for every table row line; columns containing wide
+  characters keep a minimum width of 2, and only genuinely too-narrow tables fall
+  back to wrapped plain `a | b` rows. Inline/block markup must not leak raw markers
+  like `**`, backticks, or `|---|`.
 - **Model questions (`ask_user`)**: provide a built-in `ask_user` tool (included in
   the default toolset) so the model can ask for confirmation or missing information.
   `question` is required and trimmed non-empty; optional `options` accepts at most the

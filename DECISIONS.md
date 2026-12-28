@@ -43,6 +43,11 @@
   `No API key found`. The remote TUI workspace-cwd local-path bug is deliberately
   left out of scope per user decision.
 
+- Markdown table cells: columns shrink to terminal width and wrap cell content
+  (`wrap_table_cell`) into aligned multi-line rows instead of truncating with `…`.
+  Wrapping is display-width aware (CJK/combining), word-aware where spaces exist,
+  and columns with wide chars enforce minimum width 2 so borders stay aligned;
+  extremely narrow tables keep the wrapped plain-row fallback.
 - Long user prompt folding: user entries over 6 wrapped content rows render
   collapsed (5 rows + `    ▸ … N more lines` hint, preserving hidden image-count
   status in the hint) and expand on click per entry index via `prompt_overrides`

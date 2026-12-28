@@ -9,7 +9,8 @@ use dipi_client::presentation::command_list::{
     AutocompleteItem, AutocompleteKind, builtin_commands, filter_command_items, filter_file_items,
 };
 use dipi_client::presentation::markdown::{
-    TableAlign, is_table_separator, split_table_row, table_aligns, table_column_widths,
+    TableAlign, is_table_separator, split_table_row, table_aligns, table_column_widths_with_min,
+    wrap_table_cell,
 };
 use dipi_client::presentation::session_text::{
     char_display_width, display_cwd, display_width, format_file_size, format_tokens,
@@ -7234,16 +7235,15 @@ fn markdown_cell_plain(cell: &str) -> String {
         .collect()
 }
 
-fn fit_table_cell(text: &str, width: usize, align: TableAlign) -> String {
-    let clipped = truncate_chars(text, width);
-    let pad = width.saturating_sub(display_width(&clipped));
+fn pad_table_cell(text: &str, width: usize, align: TableAlign) -> String {
+    let pad = width.saturating_sub(display_width(text));
     match align {
-        TableAlign::Left => format!("{clipped}{}", " ".repeat(pad)),
-        TableAlign::Right => format!("{}{clipped}", " ".repeat(pad)),
+        TableAlign::Left => format!("{text}{}", " ".repeat(pad)),
+        TableAlign::Right => format!("{}{text}", " ".repeat(pad)),
         TableAlign::Center => {
             let left = pad / 2;
             let right = pad - left;
-            format!("{}{}{}", " ".repeat(left), clipped, " ".repeat(right))
+            format!("{}{}{}", " ".repeat(left), text, " ".repeat(right))
         }
     }
 }
@@ -7289,7 +7289,17 @@ fn render_markdown_table(
 
     let max_width = width.saturating_sub(2).max(10);
     let overhead = 3 * cols + 1;
-    if max_width <= overhead + cols {
+    let min_widths: Vec<usize> = (0..cols)
+        .map(|i| {
+            let has_wide = rows.iter().any(|row| {
+                row.get(i)
+                    .is_some_and(|cell| cell.chars().any(|ch| char_display_width(ch) > 1))
+            });
+            if has_wide { 2 } else { 1 }
+        })
+        .collect();
+    let min_total: usize = min_widths.iter().sum();
+    if max_width <= overhead + min_total {
         // Extremely narrow terminal: fall back to wrapped plain rows instead of clipping columns.
         for row in &rows {
             let line = format!("  {}", row.join(" | "));
@@ -7300,36 +7310,51 @@ fn render_markdown_table(
         return idx;
     }
 
-    let widths: Vec<usize> = table_column_widths(&natural, max_width, overhead);
+    let widths: Vec<usize> =
+        table_column_widths_with_min(&natural, max_width, overhead, &min_widths);
+    let wrapped_rows: Vec<Vec<Vec<String>>> = rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .enumerate()
+                .map(|(i, cell)| wrap_table_cell(cell, widths[i]))
+                .collect()
+        })
+        .collect();
 
     let border = |left: &str, mid: &str, right: &str| -> String {
         let segments: Vec<String> = widths.iter().map(|w| "─".repeat(w + 2)).collect();
         format!("  {left}{}{right}", segments.join(mid))
     };
-    let format_row = |cells: &[String], style_row: bool| -> RenderedLine {
-        let mut line = String::from("  │");
-        for (i, cell) in cells.iter().enumerate() {
-            let fitted = fit_table_cell(cell, widths[i], aligns[i]);
-            line.push(' ');
-            line.push_str(&fitted);
-            line.push_str(" │");
-        }
+    let format_row = |cells: &[Vec<String>], style_row: bool| -> Vec<RenderedLine> {
         let style = if style_row {
             format!("{base_style}{BOLD}")
         } else {
             base_style.to_string()
         };
-        RenderedLine::plain(line, style)
+        let height = cells.iter().map(Vec::len).max().unwrap_or(1).max(1);
+        let mut row_lines = Vec::with_capacity(height);
+        for line_idx in 0..height {
+            let mut line = String::from("  │");
+            for (i, cell_lines) in cells.iter().enumerate() {
+                let text = cell_lines.get(line_idx).map(String::as_str).unwrap_or("");
+                let fitted = pad_table_cell(text, widths[i], aligns[i]);
+                line.push(' ');
+                line.push_str(&fitted);
+                line.push_str(" │");
+            }
+            row_lines.push(RenderedLine::plain(line, style.clone()));
+        }
+        row_lines
     };
 
     out.push(RenderedLine::plain(border("┌", "┬", "┐"), GRAY));
-    out.push(format_row(&rows[0], true));
+    out.extend(format_row(&wrapped_rows[0], true));
     out.push(RenderedLine::plain(border("├", "┼", "┤"), GRAY));
-    for row in rows.iter().skip(1) {
-        out.push(format_row(row, false));
+    for row in wrapped_rows.iter().skip(1) {
+        out.extend(format_row(row, false));
     }
     out.push(RenderedLine::plain(border("└", "┴", "┘"), GRAY));
-    let _ = TableAlign::Left;
     idx
 }
 
@@ -10691,6 +10716,53 @@ mod tests {
             .unwrap()
             .plain_text();
         assert!(body_row.contains("1 │"));
+    }
+
+    #[test]
+    fn markdown_table_cells_wrap_instead_of_truncating() {
+        let long_word = "longcellcontentthatwrapswithouttruncationvalue";
+        let md = format!(
+            "| Name | Notes |\n|---|---|\n| alpha | {long_word} |\n| 中文 | 中文表格单元格内容需要自动换行显示 |"
+        );
+        let lines = render_markdown_lines(&md, 46, GREEN);
+        let texts: Vec<String> = lines.iter().map(|line| line.plain_text()).collect();
+        let all = texts.join("\n");
+        assert!(!all.contains('…'), "table must not truncate cells: {all}");
+        assert!(all.contains("longcell"), "{all}");
+        assert!(all.contains("runcationvalue"), "{all}");
+        assert!(all.contains("中文表格"), "{all}");
+        assert!(all.contains("自动换行显"), "{all}");
+        assert!(all.contains("示"), "{all}");
+        let table_rows: Vec<&String> = texts.iter().filter(|line| line.contains('│')).collect();
+        assert!(
+            table_rows.len() >= 5,
+            "long cells should add wrapped row lines: {all}"
+        );
+        let width0 = display_width(table_rows[0]);
+        assert!(width0 <= 46, "table overflow: width {width0}: {all}");
+        assert!(
+            table_rows.iter().all(|line| display_width(line) == width0),
+            "wrapped table rows must stay aligned: {all}"
+        );
+
+        let narrow = "| A | B | C |\n|---|---|---|\n| one | two | three |";
+        let narrow_lines = render_markdown_lines(narrow, 15, GREEN);
+        let narrow_text: String = narrow_lines
+            .iter()
+            .map(|line| line.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            narrow_text.contains("A | B | C") && narrow_text.contains("one | two |"),
+            "narrow fallback should keep plain rows: {narrow_text}"
+        );
+        assert!(narrow_text.contains("hree"), "{narrow_text}");
+        assert!(!narrow_text.contains('│'), "{narrow_text}");
+        assert!(
+            narrow_lines
+                .iter()
+                .all(|line| display_width(&line.plain_text()) <= 15)
+        );
     }
 
     #[test]
