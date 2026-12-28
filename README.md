@@ -773,7 +773,9 @@ platforms. It provides:
   provider/id/id/name substring; `/detach` numbers images then text (1-based); `/models`
   lists at most 40 with a remaining count. `Ctrl+R` pre-fills `/name ` for renaming,
   `Ctrl+P` cycles the model, `Shift+Tab` cycles thinking, `Ctrl+N` creates a new
-  session, `Ctrl+O` toggles visible folds, `Ctrl+G`/`Ctrl+End` jumps to bottom, and
+  session, `Ctrl+O` toggles visible folds, `Ctrl+G`/`Ctrl+End` jumps to bottom,
+  `Ctrl+B` focuses the sidebar (Up/Down select, Enter opens the highlighted session,
+  Esc returns focus to the editor without aborting or clearing input), and
   `Ctrl+Q` quits/detaches; `PI_TUI_ESC_TIMEOUT` sets the positive Esc disambiguation
   timeout (default 60ms), and bracketed paste accepts up to 10 MiB.
   `/delete` with no argument asks for confirmation (`Cancel` is selected by default;

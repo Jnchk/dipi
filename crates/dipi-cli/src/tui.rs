@@ -68,7 +68,7 @@ const ACTIVITY_INACTIVE_STYLES: [&str; ACTIVITY_TRAIL_STEPS] = [
     "\x1b[38;5;239m",
     "\x1b[38;5;240m",
 ];
-const FOOTER_HINTS: &str = "Enter send · Shift+Enter newline · Ctrl+N new session · PgUp/PgDn scroll · Ctrl+O details · Esc abort · Ctrl+C cancel/quit · /help";
+const FOOTER_HINTS: &str = "Enter send · Shift+Enter newline · Ctrl+B sidebar · Ctrl+N new session · PgUp/PgDn scroll · Ctrl+O details · Esc abort · Ctrl+C cancel/quit · /help";
 const REVERSE: &str = "\x1b[7m";
 const SIDEBAR_HOVER_STYLE: &str = "\x1b[48;5;238m";
 const SIDEBAR_CURRENT_HOVER_STYLE: &str = "\x1b[7;48;5;238m";
@@ -363,6 +363,7 @@ enum Key {
     Tab,
     Esc,
     CtrlC,
+    CtrlB,
     CtrlN,
     CtrlG,
     CtrlO,
@@ -746,6 +747,7 @@ fn spawn_input_thread(tx: mpsc::UnboundedSender<TuiMsg>) {
                 parse_escape()
             } else {
                 match first {
+                    0x02 => Some(Key::CtrlB),
                     0x03 => Some(Key::CtrlC),
                     0x0d => Some(Key::Enter),
                     0x0a => Some(Key::Newline),
@@ -1902,6 +1904,8 @@ struct TuiApp {
     pending_delete_session: Option<PathBuf>,
     hover_divider: Option<HoverDivider>,
     hover_sidebar_row: Option<usize>,
+    sidebar_focused: bool,
+    sidebar_keyboard_index: usize,
     last_copy_prefix_ends: Vec<usize>,
     last_copy_content_ends: Vec<usize>,
     last_copy_join_previous: Vec<bool>,
@@ -2012,6 +2016,8 @@ impl TuiApp {
             pending_delete_session: None,
             hover_divider: None,
             hover_sidebar_row: None,
+            sidebar_focused: false,
+            sidebar_keyboard_index: 0,
             last_copy_prefix_ends: Vec::new(),
             last_copy_content_ends: Vec::new(),
             last_copy_join_previous: Vec::new(),
@@ -2682,6 +2688,12 @@ impl TuiApp {
     fn apply_sidebar_sessions(&mut self, parsed: Vec<SessionChoice>) {
         let mut changed = parsed != self.sidebar_sessions;
         self.sidebar_sessions = parsed;
+        if self.sidebar_sessions.is_empty() {
+            self.sidebar_keyboard_index = 0;
+            self.sidebar_focused = false;
+        } else if self.sidebar_keyboard_index >= self.sidebar_sessions.len() {
+            self.sidebar_keyboard_index = self.sidebar_sessions.len() - 1;
+        }
         let snapshot = self.sidebar_sessions.clone();
         if self.observe_sidebar_unread(&snapshot) {
             changed = true;
@@ -4301,6 +4313,78 @@ impl TuiApp {
             self.handle_question_key(key);
             return;
         }
+        if matches!(key, Key::CtrlB) {
+            let (cols, _) = terminal_size();
+            let (sidebar_w, _) = self.layout_widths(cols.max(20));
+            if sidebar_w == 0 {
+                self.notify_action("Sidebar is hidden at this width", "warning");
+            } else {
+                self.sidebar_focused = !self.sidebar_focused;
+                if self.sidebar_focused {
+                    self.clear_autocomplete();
+                    self.selection = None;
+                    if let Some(idx) = self
+                        .sidebar_sessions
+                        .iter()
+                        .position(|session| self.is_current_session(session))
+                    {
+                        self.sidebar_keyboard_index = idx;
+                    } else {
+                        self.sidebar_keyboard_index = self
+                            .sidebar_keyboard_index
+                            .min(self.sidebar_sessions.len().saturating_sub(1));
+                    }
+                    self.status_message =
+                        "Sidebar focused: Up/Down select, Enter open, Esc back".into();
+                }
+            }
+            self.dirty = true;
+            return;
+        }
+        if self.sidebar_focused {
+            match key {
+                Key::Up => {
+                    self.sidebar_keyboard_index = self.sidebar_keyboard_index.saturating_sub(1);
+                    self.dirty = true;
+                    return;
+                }
+                Key::Down => {
+                    if self.sidebar_keyboard_index + 1 < self.sidebar_sessions.len() {
+                        self.sidebar_keyboard_index += 1;
+                    }
+                    self.dirty = true;
+                    return;
+                }
+                Key::Enter => {
+                    if let Some(session) = self
+                        .sidebar_sessions
+                        .get(self.sidebar_keyboard_index)
+                        .cloned()
+                    {
+                        self.pending_action = Some(SidebarAction::SwitchSession(session.path));
+                    }
+                    self.sidebar_focused = false;
+                    self.dirty = true;
+                    return;
+                }
+                Key::Esc => {
+                    self.sidebar_focused = false;
+                    self.dirty = true;
+                    return;
+                }
+                Key::MouseDown { .. }
+                | Key::MouseDrag { .. }
+                | Key::MouseUp { .. }
+                | Key::MouseMove { .. }
+                | Key::WheelUp { .. }
+                | Key::WheelDown { .. }
+                | Key::CtrlQ
+                | Key::CtrlC
+                | Key::CtrlN
+                | Key::CtrlR => {}
+                _ => return,
+            }
+        }
         if !self.has_session() {
             match &key {
                 Key::MouseDown { .. }
@@ -4395,6 +4479,7 @@ impl TuiApp {
                     self.status_message = "Cancelling generation …".into();
                 }
             }
+            Key::CtrlB => {}
             Key::CtrlN => {
                 self.pending_action = Some(SidebarAction::NewSession);
             }
@@ -5171,6 +5256,13 @@ impl TuiApp {
                     .div_ceil(SIDEBAR_SESSION_ITEM_HEIGHT)
                     .min(session_count)
             };
+            if self.sidebar_focused && session_count > 0 && shown_sessions > 0 {
+                if self.sidebar_keyboard_index < self.session_scroll {
+                    self.session_scroll = self.sidebar_keyboard_index;
+                } else if self.sidebar_keyboard_index >= self.session_scroll + shown_sessions {
+                    self.session_scroll = self.sidebar_keyboard_index + 1 - shown_sessions;
+                }
+            }
             let max_session_scroll = session_count.saturating_sub(shown_sessions);
             if self.session_scroll > max_session_scroll {
                 self.session_scroll = max_session_scroll;
@@ -5192,9 +5284,12 @@ impl TuiApp {
                     let is_current = self.is_current_session(session);
                     let unread = self.unread_sessions.contains(&session_choice_key(session));
                     let hit_rows = sidebar_session_hit_rows(line_idx, body_h);
-                    let hovered = self
+                    let pointer_hovered = self
                         .hover_sidebar_row
                         .is_some_and(|row| hit_rows.contains(&row));
+                    let keyboard_selected = self.sidebar_focused
+                        && self.session_scroll + slot == self.sidebar_keyboard_index;
+                    let hovered = pointer_hovered || keyboard_selected;
                     let spinner =
                         streaming_spinner(self.animation_frame / SIDEBAR_SPINNER_TICK_FRAMES);
                     let (text, style) = sidebar_session_text(
@@ -13574,6 +13669,72 @@ mod tests {
         app.render(&mut out2);
         assert_eq!(app.bottom_button_hit, None);
         assert!(!out2.contains('↓'), "{out2:?}");
+    }
+
+    #[test]
+    fn sidebar_keyboard_navigation_focuses_selects_opens_and_returns() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        app.sidebar_sessions = vec![
+            SessionChoice {
+                path: PathBuf::from("/tmp/a.jsonl"),
+                id: "a".into(),
+                cwd: "/tmp".into(),
+                name: Some("Alpha".into()),
+                workspace_name: None,
+                message_count: 0,
+                first_message: String::new(),
+                created: String::new(),
+                streaming: false,
+            },
+            SessionChoice {
+                path: PathBuf::from("/tmp/b.jsonl"),
+                id: "b".into(),
+                cwd: "/tmp".into(),
+                name: Some("Beta".into()),
+                workspace_name: None,
+                message_count: 0,
+                first_message: String::new(),
+                created: String::new(),
+                streaming: false,
+            },
+        ];
+        // Unattached TUI: keyboard sidebar navigation must not require a session.
+        assert!(!app.has_session());
+        app.handle_key(Key::CtrlB);
+        assert!(app.sidebar_focused);
+        assert_eq!(app.sidebar_keyboard_index, 0);
+        app.handle_key(Key::Up);
+        assert_eq!(app.sidebar_keyboard_index, 0);
+        app.handle_key(Key::Down);
+        assert_eq!(app.sidebar_keyboard_index, 1);
+        app.handle_key(Key::Down);
+        assert_eq!(app.sidebar_keyboard_index, 1);
+        app.handle_key(Key::Enter);
+        assert!(!app.sidebar_focused);
+        match app.pending_action.take() {
+            Some(SidebarAction::SwitchSession(path)) => {
+                assert_eq!(path, PathBuf::from("/tmp/b.jsonl"));
+            }
+            other => panic!("expected switch action, got {other:?}"),
+        }
+        app.handle_key(Key::CtrlB);
+        assert!(app.sidebar_focused);
+        app.handle_key(Key::Esc);
+        assert!(!app.sidebar_focused);
     }
 
     #[test]
