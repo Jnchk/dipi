@@ -1950,6 +1950,51 @@ impl AgentSession {
         );
         map.insert("messageCount".into(), json!(session.message_count()));
         drop(session);
+        // Capabilities actually injected into this session's system prompt /
+        // tool list (not the full enabled config): skills appear in the prompt
+        // only when model invocation is enabled and a file-reading tool is
+        // selected; MCP servers appear when they are connected and have active
+        // tools in the current selection.
+        let selection = self.selection.read().await.clone();
+        let skills_injected = selection
+            .all_declared
+            .iter()
+            .any(|name| name == "read" || name == "bash");
+        let active_skills: Vec<Value> = if skills_injected {
+            let resources = self.resources.lock().await;
+            resources
+                .resources
+                .skills
+                .iter()
+                .filter(|skill| !skill.disable_model_invocation)
+                .map(|skill| {
+                    json!({
+                        "name": skill.name,
+                        "description": skill.description,
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut mcp_counts: BTreeMap<String, usize> = BTreeMap::new();
+        for tool in &self.mcp.tools {
+            if selection.mcp_active.contains(&tool.exposed_name)
+                && self
+                    .mcp
+                    .statuses
+                    .get(&tool.server)
+                    .is_some_and(|status| status.connected)
+            {
+                *mcp_counts.entry(tool.server.clone()).or_default() += 1;
+            }
+        }
+        let active_mcp: Vec<Value> = mcp_counts
+            .into_iter()
+            .map(|(name, tool_count)| json!({"name": name, "toolCount": tool_count}))
+            .collect();
+        map.insert("activeSkills".into(), json!(active_skills));
+        map.insert("activeMcp".into(), json!(active_mcp));
         let live_compaction = self.live.lock().ok().and_then(|l| l.compaction.clone());
         map.insert(
             "compaction".into(),

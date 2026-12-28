@@ -3988,6 +3988,92 @@ fn workspace_name_rpc_state_list_and_persistence() {
     });
 }
 
+#[test]
+fn state_reports_only_injected_skills_and_mcp() {
+    run_async(async {
+        let env = TestEnv::new("active_capabilities");
+        for (name, disable) in [("active-skill", "false"), ("disabled-skill", "true")] {
+            let dir = env.agent_dir.join("skills").join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("SKILL.md"),
+                format!(
+                    "---\nname: {name}\ndescription: Test skill\ndisable-model-invocation: {disable}\n---\nBody\n"
+                ),
+            )
+            .unwrap();
+        }
+        let mcp = start_mock_mcp_http().await;
+        std::fs::write(
+            env.agent_dir.join("mcp.json"),
+            json!({
+                "mcpServers": {
+                    "remote": {
+                        "url": mcp.url,
+                        "headers": {"Authorization": "Bearer secret-token"},
+                        "exposure": "direct",
+                        "timeout": 5
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        env.write_models("http://127.0.0.1:1", "openai-completions");
+        env.default_settings();
+        let mut rpc = RpcClient::start(&env, &["--no-session"]).await;
+        let (state, _) = rpc.command("state", json!({"type": "get_state"})).await;
+        assert_eq!(state["success"], true, "{state}");
+        let active_skills = state["data"]["activeSkills"].as_array().unwrap();
+        assert!(
+            active_skills
+                .iter()
+                .any(|skill| skill["name"] == "active-skill"),
+            "{state}"
+        );
+        assert!(
+            !active_skills
+                .iter()
+                .any(|skill| skill["name"] == "disabled-skill"),
+            "disabled skill must not be reported active: {state}"
+        );
+        let active_mcp = state["data"]["activeMcp"].as_array().unwrap();
+        assert!(
+            active_mcp.iter().any(|server| {
+                server["name"] == "remote" && server["toolCount"].as_u64().unwrap_or(0) >= 1
+            }),
+            "{state}"
+        );
+        // get_skills still reports all loaded skills (including disabled ones).
+        let (skills, _) = rpc.command("skills", json!({"type": "get_skills"})).await;
+        assert!(
+            skills["data"]["skills"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|skill| skill["name"] == "disabled-skill"),
+            "{skills}"
+        );
+        let code = rpc.close().await;
+        assert_eq!(code, 0);
+
+        // Disabling all tools removes both injected skills and active MCP tools.
+        let mut rpc = RpcClient::start(&env, &["--no-session", "--no-tools"]).await;
+        let (state, _) = rpc.command("state", json!({"type": "get_state"})).await;
+        assert_eq!(state["success"], true, "{state}");
+        assert!(
+            state["data"]["activeSkills"].as_array().unwrap().is_empty(),
+            "{state}"
+        );
+        assert!(
+            state["data"]["activeMcp"].as_array().unwrap().is_empty(),
+            "{state}"
+        );
+        let code = rpc.close().await;
+        assert_eq!(code, 0);
+    });
+}
+
 async fn read_json_line<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Value {
     let mut line = String::new();
     let n = tokio::time::timeout(

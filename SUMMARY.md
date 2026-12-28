@@ -424,6 +424,14 @@
 
 ---
 
+## 功能（#15 右侧栏显示当前会话已加载并注入的 skill/MCP）
+
+- `get_state` 新增 `activeSkills`（已加载且实际注入 system prompt 的 skill：未禁用模型调用且当前工具选择包含 `read`/`bash`）与 `activeMcp`（已连接且当前会话工具选择中有激活工具的 MCP server 及激活工具数）；不返回全部启用/失败配置。
+- 右侧栏顶部渲染可折叠分组 `▾/▸ Skills (N)` 与 `▾/▸ MCP (N)`，条目 `• name` / `• server (N tools)`，空组显示 `(none)`；窄栏名称带 `…` 截断，分组标题可点击折叠/展开且悬停高亮（命中列避开右侧分隔线拖动热区），鼠标滚轮在右侧栏内滚动条目列表；加载/切换会话/reload 时通过 `refresh_cached_state` 刷新。
+- 新增分组/渲染/截断/滚动/命中单测与 RPC 集成测试（验证启用 skill 纳入、禁用 skill 排除、MCP 激活 server 纳入、`--no-tools` 时均为空）。
+
+---
+
 ## 改进（#9 聊天窗口右下角向下跳转箭头）
 
 - 移除底部 footer 左侧的 `↓ Bottom (Ctrl+G)` 文本按钮，改为在聊天转写区右下角右边框单元格显示可点击 `↓`（仅在非 follow-bottom 且无模态框/自动补全覆盖时显示）。

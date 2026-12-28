@@ -438,8 +438,17 @@ platforms. It provides:
   narrow terminals to keep at least 64 columns for chat when possible); all remaining
   available width goes to the main content column, whose right edge has a vertical
   `│` border like the sidebar separator. Transcript, editor, autocomplete overlay, and
-  separator fit inside that bordered content column, leaving the right side blank for
-  future panels. The default right reserve is no longer a hard cap: dragging can grow
+  separator fit inside that bordered content column. The right sidebar shows the
+  **active capabilities** for the current session: only skills actually injected into
+  its system prompt (not `disable-model-invocation`, and only when `read`/`bash` is in
+  the session tool selection) and connected MCP servers that have active tools in the
+  session tool selection — never the full enabled global config. Top-anchored
+  collapsible `▾/▸ Skills (N)` and `▾/▸ MCP (N)` groups (with `(none)` when empty)
+  show `• name` entries (`• server (N tools)` for MCP); clicking/hovering a group
+  header toggles/highlights it, names truncate with `…` on narrow panels, and mouse
+  wheel over the right panel scrolls its item list. Data comes from
+  `get_state.activeSkills`/`activeMcp` and refreshes after load/session switch/reload.
+  The default right reserve is no longer a hard cap: dragging can grow
   it larger while preserving the main content floor. Both vertical `│` dividers and
   the horizontal line above the prompt input box are mouse-draggable (vertical line hit
   zones apply only on body rows and expand 2 cells into the non-main side only —

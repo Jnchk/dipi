@@ -43,6 +43,12 @@
   `No API key found`. The remote TUI workspace-cwd local-path bug is deliberately
   left out of scope per user decision.
 
+- Right sidebar active capabilities: `get_state` exposes `activeSkills` (loaded
+  skills injected into the system prompt: model invocation enabled and `read`/`bash`
+  selected) and `activeMcp` (connected servers with at least one tool in the active
+  session selection); the TUI renders them in the right sidebar as collapsible
+  top-anchored groups with column-exact safe hit zones and right-panel wheel
+  scrolling, deliberately excluding disabled/failed/unselected global config.
 - Jump-to-bottom arrow: replaced the footer text button with a clickable `↓` glyph
   in the bottom-right transcript border cell (outside transcript content, scrollbar
   gutter, and fold rows); its `(row, col)` hit is stored in `bottom_button_hit` and

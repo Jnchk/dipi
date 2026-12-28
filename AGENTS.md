@@ -205,17 +205,29 @@ changes in this repository unless the user explicitly overrides them.
   top (`scroll_pin_top`) so newly arriving transcript content grows below without
   moving the visible lines; scrolling down to or past the maximum top restores
   follow-bottom mode. `Ctrl+G` or `Ctrl+End` (CSI `1;5F` or `1;5~`) and clicking the
-  `↓ Bottom (Ctrl+G)` button (only rendered while not following, on the bottom footer
-  row) jump to bottom and resume following. Submitting a prompt, creating/switching
-  sessions, `/clear`, and scrollbar drag-to-bottom also restore follow-bottom mode.
-- **Main content width and right reserve**: the right-side future-content region
-  defaults to **32 columns including its vertical border** (no longer a hard cap — users
-  may drag it wider while the main content floor is preserved); all remaining available
-  width goes to the main content column (no fixed 100-column main cap). On narrow
-  terminals the reserve shrinks/disappears to keep at least ~64 columns for main content
-  when possible. Body rows render a gray right `│` border immediately after the main
-  content column, matching the sidebar separator style on the left; columns beyond it
-  remain blank for future content. Transcript rendering reserves the rightmost 1 column
+  `↓` arrow at the bottom-right corner of the transcript border (the rightmost main
+  border cell at the last transcript row, rendered only while not following and
+  suppressed under modals/autocomplete) jump to bottom and resume following. The
+  corner cell is outside transcript content, the scrollbar gutter, and fold hit
+  rows, and clicking it takes precedence over the right-divider drag at that single
+  cell. Submitting a prompt, creating/switching sessions, `/clear`, and scrollbar
+  drag-to-bottom also restore follow-bottom mode.
+- **Main content width and right reserve**: the right sidebar region defaults to
+  **32 columns including its vertical border** (no longer a hard cap — users may drag
+  it wider while the main content floor is preserved); all remaining available width
+  goes to the main content column (no fixed 100-column main cap). On narrow terminals
+  the reserve shrinks/disappears to keep at least ~64 columns for main content when
+  possible. Body rows render a gray right `│` border immediately after the main
+  content column, matching the sidebar separator style on the left; the columns beyond
+  it hold the right sidebar: current-session **active** capabilities only (data from
+  `get_state.activeSkills`/`activeMcp`), i.e. skills injected into the system prompt
+  (`!disable_model_invocation` and `read`/`bash` selected) and connected MCP servers
+  with active tools in `selection.mcp_active` — never all enabled config items. Top
+  groups `Skills (N)` / `MCP (N)` use `▾`/`▸` and are clickable (column-exact hit
+  outside the right divider's 2-column hit zone) to collapse/expand, hover highlights
+  the header, names truncate with `…` for narrow widths, empty groups show `(none)`,
+  and mouse wheel over the right panel scrolls its rows; reload/session changes
+  refresh it. Transcript rendering reserves the rightmost 1 column
   of the main content area as a scrollbar gutter inside that border (transcript wrapping
   uses the remaining width), while editor lines, input separator, autocomplete overlay,
   and cursor clamping use the bordered content width; the input footer uses the

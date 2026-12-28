@@ -1285,6 +1285,153 @@ fn render_sidebar_heading(width: usize, hovered: bool) -> (String, Option<(usize
     (line, Some((button_start, button_end)))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RightPanelRow {
+    text: String,
+    group: Option<RightPanelGroup>,
+    dim: bool,
+}
+
+fn build_right_panel_rows(
+    skills: &[ActiveSkillInfo],
+    mcp: &[ActiveMcpInfo],
+    skills_collapsed: bool,
+    mcp_collapsed: bool,
+) -> Vec<RightPanelRow> {
+    let mut rows = Vec::new();
+    rows.push(RightPanelRow {
+        text: format!(
+            "{} Skills ({})",
+            if skills_collapsed { "▸" } else { "▾" },
+            skills.len()
+        ),
+        group: Some(RightPanelGroup::Skills),
+        dim: false,
+    });
+    if !skills_collapsed {
+        if skills.is_empty() {
+            rows.push(RightPanelRow {
+                text: "  (none)".into(),
+                group: None,
+                dim: true,
+            });
+        } else {
+            for skill in skills {
+                rows.push(RightPanelRow {
+                    text: format!("  • {}", skill.name),
+                    group: None,
+                    dim: false,
+                });
+            }
+        }
+    }
+    rows.push(RightPanelRow {
+        text: String::new(),
+        group: None,
+        dim: false,
+    });
+    rows.push(RightPanelRow {
+        text: format!(
+            "{} MCP ({})",
+            if mcp_collapsed { "▸" } else { "▾" },
+            mcp.len()
+        ),
+        group: Some(RightPanelGroup::Mcp),
+        dim: false,
+    });
+    if !mcp_collapsed {
+        if mcp.is_empty() {
+            rows.push(RightPanelRow {
+                text: "  (none)".into(),
+                group: None,
+                dim: true,
+            });
+        } else {
+            for server in mcp {
+                let tool_word = if server.tool_count == 1 {
+                    "tool"
+                } else {
+                    "tools"
+                };
+                rows.push(RightPanelRow {
+                    text: format!("  • {} ({} {})", server.name, server.tool_count, tool_word),
+                    group: None,
+                    dim: false,
+                });
+            }
+        }
+    }
+    rows
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_right_panel_lines(
+    skills: &[ActiveSkillInfo],
+    mcp: &[ActiveMcpInfo],
+    skills_collapsed: bool,
+    mcp_collapsed: bool,
+    scroll: &mut usize,
+    hover_row: Option<usize>,
+    panel_w: usize,
+    body_h: usize,
+    panel_start_col: usize,
+    top_row: usize,
+) -> (Vec<String>, HashMap<usize, (RightPanelGroup, usize, usize)>) {
+    let mut lines = vec![" ".repeat(panel_w); body_h];
+    let mut hits = HashMap::new();
+    if panel_w == 0 || body_h == 0 {
+        return (lines, hits);
+    }
+    let rows_data = build_right_panel_rows(skills, mcp, skills_collapsed, mcp_collapsed);
+    let max_scroll = rows_data.len().saturating_sub(body_h);
+    if *scroll > max_scroll {
+        *scroll = max_scroll;
+    }
+    let left_pad = if panel_w >= 3 { 2 } else { 0 };
+    let right_pad = if panel_w >= left_pad + 3 { 1 } else { 0 };
+    let inner_w = panel_w.saturating_sub(left_pad + right_pad);
+    if inner_w == 0 {
+        return (lines, hits);
+    }
+    for bi in 0..body_h {
+        let y = top_row + bi;
+        let logical_idx = *scroll + bi;
+        let Some(row) = rows_data.get(logical_idx) else {
+            continue;
+        };
+        let trimmed = truncate_chars(&row.text, inner_w);
+        let padded = pad_display(&trimmed, inner_w);
+        if let Some(group) = row.group {
+            let start_col = panel_start_col + left_pad;
+            let end_col = panel_start_col + panel_w - right_pad - 1;
+            hits.insert(y, (group, start_col, end_col));
+        }
+        let style = if row.group.is_some() {
+            if hover_row == Some(y) {
+                format!("{SIDEBAR_HOVER_STYLE}{BOLD}{CYAN}")
+            } else {
+                format!("{BOLD}{CYAN}")
+            }
+        } else if row.dim {
+            DIM.to_string()
+        } else {
+            String::new()
+        };
+        let styled = if style.is_empty() {
+            padded
+        } else {
+            format!("{style}{padded}{RESET}")
+        };
+        lines[bi] = format!(
+            "{}{}{}",
+            " ".repeat(left_pad),
+            styled,
+            " ".repeat(right_pad)
+        );
+    }
+    (lines, hits)
+}
+
 fn sidebar_session_style(is_current: bool, unread: bool, hovered: bool) -> &'static str {
     if hovered {
         if is_current {
@@ -1638,6 +1785,28 @@ struct QuestionAction {
     cancelled: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+struct ActiveSkillInfo {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    description: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+struct ActiveMcpInfo {
+    #[serde(default)]
+    name: String,
+    #[serde(default, alias = "toolCount")]
+    tool_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RightPanelGroup {
+    Skills,
+    Mcp,
+}
+
 struct TuiApp {
     backend: SessionBackend,
     agent_dir: PathBuf,
@@ -1734,6 +1903,13 @@ struct TuiApp {
     editor_row_geometries: Vec<EditorRowGeometry>,
     shown_compaction_ids: HashSet<String>,
     compaction_status_dirty: bool,
+    active_skills: Vec<ActiveSkillInfo>,
+    active_mcp: Vec<ActiveMcpInfo>,
+    right_panel_skills_collapsed: bool,
+    right_panel_mcp_collapsed: bool,
+    right_panel_scroll: usize,
+    right_panel_hit_rows: HashMap<usize, (RightPanelGroup, usize, usize)>,
+    hover_right_panel_row: Option<usize>,
 }
 
 impl TuiApp {
@@ -1835,6 +2011,13 @@ impl TuiApp {
             editor_row_geometries: Vec::new(),
             shown_compaction_ids: HashSet::new(),
             compaction_status_dirty: false,
+            active_skills: Vec::new(),
+            active_mcp: Vec::new(),
+            right_panel_skills_collapsed: false,
+            right_panel_mcp_collapsed: false,
+            right_panel_scroll: 0,
+            right_panel_hit_rows: HashMap::new(),
+            hover_right_panel_row: None,
         }
     }
 
@@ -1989,15 +2172,26 @@ impl TuiApp {
         } else {
             self.scrollbar_hit_at(x, y, cols, rows).is_some()
         };
+        let new_right_panel_hover = if self.question_modal.is_some()
+            || self.delete_confirm_modal.is_some()
+            || self.resize_drag.is_some()
+            || new_hover.is_some()
+        {
+            None
+        } else {
+            self.right_panel_hit_at(x, y).map(|_| y)
+        };
         if new_hover != self.hover_divider
             || new_sidebar_row != self.hover_sidebar_row
             || new_hover_new_session != self.hover_new_session
             || new_scrollbar_hover != self.hover_scrollbar
+            || new_right_panel_hover != self.hover_right_panel_row
         {
             self.hover_divider = new_hover;
             self.hover_sidebar_row = new_sidebar_row;
             self.hover_new_session = new_hover_new_session;
             self.hover_scrollbar = new_scrollbar_hover;
+            self.hover_right_panel_row = new_right_panel_hover;
             self.dirty = true;
         }
     }
@@ -2246,6 +2440,22 @@ impl TuiApp {
             Some(n) => n,
             None => dipi_core::session::default_session_title(created),
         };
+        let active_skills: Vec<ActiveSkillInfo> = state
+            .get("activeSkills")
+            .cloned()
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default();
+        let active_mcp: Vec<ActiveMcpInfo> = state
+            .get("activeMcp")
+            .cloned()
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default();
+        if active_skills != self.active_skills || active_mcp != self.active_mcp {
+            self.active_skills = active_skills;
+            self.active_mcp = active_mcp;
+            self.right_panel_scroll = 0;
+            self.dirty = true;
+        }
         self.refresh_context_usage().await;
     }
 
@@ -2258,6 +2468,42 @@ impl TuiApp {
             && self.delete_confirm_modal.is_none()
             && !self.follow_bottom
             && self.bottom_button_hit == Some((y, x))
+    }
+
+    fn right_panel_hit_at(&self, x: usize, y: usize) -> Option<RightPanelGroup> {
+        self.right_panel_hit_rows
+            .get(&y)
+            .and_then(|(group, start, end)| (x >= *start && x <= *end).then_some(*group))
+    }
+
+    fn toggle_right_panel_group(&mut self, group: RightPanelGroup) {
+        match group {
+            RightPanelGroup::Skills => {
+                self.right_panel_skills_collapsed = !self.right_panel_skills_collapsed;
+            }
+            RightPanelGroup::Mcp => {
+                self.right_panel_mcp_collapsed = !self.right_panel_mcp_collapsed;
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn scroll_right_panel(&mut self, delta: isize) {
+        let body_h = terminal_size().1.saturating_sub(2);
+        let total = build_right_panel_rows(
+            &self.active_skills,
+            &self.active_mcp,
+            self.right_panel_skills_collapsed,
+            self.right_panel_mcp_collapsed,
+        )
+        .len();
+        let max_scroll = total.saturating_sub(body_h);
+        let current = self.right_panel_scroll as isize;
+        let next = (current + delta).clamp(0, max_scroll as isize) as usize;
+        if next != self.right_panel_scroll {
+            self.right_panel_scroll = next;
+            self.dirty = true;
+        }
     }
 
     fn apply_compaction_status(&mut self, status: &CompactionStatus) {
@@ -4168,6 +4414,17 @@ impl TuiApp {
                 if self.start_scrollbar_drag(raw.col, raw.row, cols, rows) {
                     return;
                 }
+                let (sidebar_w, main_w) = self.layout_widths(cols);
+                let main_x = if sidebar_w > 0 { sidebar_w + 1 } else { 0 };
+                let right_border_col = main_x + main_w + 1;
+                if raw.col > right_border_col {
+                    if let Some(group) = self.right_panel_hit_at(raw.col, raw.row) {
+                        self.toggle_right_panel_group(group);
+                    }
+                    self.selection = None;
+                    self.dirty = true;
+                    return;
+                }
                 let (min_col, max_col) = self.selection_bounds_for_point(raw.col, raw.row, cols);
                 let anchor = ScreenPos {
                     row: raw.row,
@@ -4313,8 +4570,13 @@ impl TuiApp {
             }
             Key::WheelUp { x, y } => {
                 let cols = terminal_size().0.max(20);
-                let (sidebar_w, _) = self.layout_widths(cols);
-                if sidebar_w > 0 && x <= sidebar_w + 1 {
+                let (sidebar_w, main_w) = self.layout_widths(cols);
+                let main_x = if sidebar_w > 0 { sidebar_w + 1 } else { 0 };
+                let right_border_col = main_x + main_w + 1;
+                if x > right_border_col {
+                    let _ = y;
+                    self.scroll_right_panel(-3);
+                } else if sidebar_w > 0 && x <= sidebar_w + 1 {
                     let _ = y;
                     self.session_scroll = self.session_scroll.saturating_sub(3);
                 } else {
@@ -4323,8 +4585,13 @@ impl TuiApp {
             }
             Key::WheelDown { x, y } => {
                 let cols = terminal_size().0.max(20);
-                let (sidebar_w, _) = self.layout_widths(cols);
-                if sidebar_w > 0 && x <= sidebar_w + 1 {
+                let (sidebar_w, main_w) = self.layout_widths(cols);
+                let main_x = if sidebar_w > 0 { sidebar_w + 1 } else { 0 };
+                let right_border_col = main_x + main_w + 1;
+                if x > right_border_col {
+                    let _ = y;
+                    self.scroll_right_panel(3);
+                } else if sidebar_w > 0 && x <= sidebar_w + 1 {
                     let _ = y;
                     self.session_scroll = self.session_scroll.saturating_add(3);
                 } else {
@@ -4643,6 +4910,10 @@ impl TuiApp {
                     modal.input_mode = true;
                 }
             }
+            return;
+        }
+        if let Some(group) = self.right_panel_hit_at(x, y) {
+            self.toggle_right_panel_group(group);
             return;
         }
         if let Some((start, end, index)) = self.pending_cancel_hit_rows.get(&y).copied()
@@ -5358,6 +5629,35 @@ impl TuiApp {
                     question_hit_rows.insert(row + 1, idx);
                 }
             }
+        }
+        // Right sidebar: active (loaded and injected) skills/MCP for the
+        // current session, grouped and collapsible at the top of the panel.
+        let metrics = layout_metrics(cols, &self.layout_prefs);
+        let panel_w = metrics.right_w.saturating_sub(1);
+        if panel_w > 0 && body_h > 0 {
+            let right_border_col = main_x + main_w + 1;
+            let panel_start_col = right_border_col + 1;
+            let (panel_lines, hits) = render_right_panel_lines(
+                &self.active_skills,
+                &self.active_mcp,
+                self.right_panel_skills_collapsed,
+                self.right_panel_mcp_collapsed,
+                &mut self.right_panel_scroll,
+                self.hover_right_panel_row,
+                panel_w,
+                body_h,
+                panel_start_col,
+                2,
+            );
+            self.right_panel_hit_rows = hits;
+            for (bi, line) in panel_lines.into_iter().enumerate() {
+                let frame_idx = bi + 1;
+                if frame_idx < rows.saturating_sub(1) && frame_idx < frame.len() {
+                    frame[frame_idx].push_str(&line);
+                }
+            }
+        } else {
+            self.right_panel_hit_rows.clear();
         }
         draw_notification_overlay(&mut frame, &self.notifications, cols, rows);
         let cursor_row_1 = cursor_row.min(rows.saturating_sub(1)) + 1;
@@ -12769,6 +13069,226 @@ mod tests {
         assert!(highlighted.contains("\x1b[1m"), "{highlighted}");
         let unselected = highlight_ansi_range(line, 100, 110);
         assert_eq!(unselected, line);
+    }
+
+    #[test]
+    fn right_panel_rows_group_collapse_and_scroll() {
+        let skills = vec![
+            ActiveSkillInfo {
+                name: "alpha".into(),
+                description: "first".into(),
+            },
+            ActiveSkillInfo {
+                name: "中文技能".into(),
+                description: "second".into(),
+            },
+        ];
+        let mcp = vec![ActiveMcpInfo {
+            name: "server".into(),
+            tool_count: 2,
+        }];
+        let expanded = build_right_panel_rows(&skills, &mcp, false, false);
+        let texts: Vec<&str> = expanded.iter().map(|row| row.text.as_str()).collect();
+        assert_eq!(texts[0], "▾ Skills (2)");
+        assert!(texts.contains(&"  • alpha"));
+        assert!(texts.contains(&"  • 中文技能"));
+        assert!(texts.contains(&"▾ MCP (1)"));
+        assert!(texts.contains(&"  • server (2 tools)"));
+        let collapsed = build_right_panel_rows(&skills, &mcp, true, true);
+        let texts: Vec<&str> = collapsed.iter().map(|row| row.text.as_str()).collect();
+        assert_eq!(texts, vec!["▸ Skills (2)", "", "▸ MCP (1)"]);
+        let empty = build_right_panel_rows(&[], &[], false, false);
+        let texts: Vec<&str> = empty.iter().map(|row| row.text.as_str()).collect();
+        assert!(texts.contains(&"  (none)"));
+    }
+
+    #[test]
+    fn right_panel_lines_truncate_scroll_and_keep_hit_columns() {
+        let skills = vec![
+            ActiveSkillInfo {
+                name: "active-skill".into(),
+                description: "desc".into(),
+            },
+            ActiveSkillInfo {
+                name: "中文技能".into(),
+                description: "desc".into(),
+            },
+        ];
+        let mcp = vec![ActiveMcpInfo {
+            name: "mcp-server".into(),
+            tool_count: 3,
+        }];
+        let mut scroll = 0;
+        let (lines, hits) = render_right_panel_lines(
+            &skills,
+            &mcp,
+            false,
+            false,
+            &mut scroll,
+            None,
+            31,
+            12,
+            71,
+            2,
+        );
+        assert_eq!(lines.len(), 12);
+        for line in &lines {
+            assert_eq!(display_width(&strip_ansi_sequences(line)), 31);
+        }
+        let text = lines
+            .iter()
+            .map(|line| strip_ansi_sequences(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("▾ Skills (2)"), "{text}");
+        assert!(text.contains("• active-skill"), "{text}");
+        assert!(text.contains("• 中文技能"), "{text}");
+        assert!(text.contains("▾ MCP (1)"), "{text}");
+        assert!(text.contains("• mcp-server (3 tools)"), "{text}");
+        let (_, (group, start, end)) = hits
+            .iter()
+            .find(|(_, (group, _, _))| *group == RightPanelGroup::Skills)
+            .unwrap();
+        assert_eq!(*group, RightPanelGroup::Skills);
+        assert!(*start > 71 && *end > *start);
+
+        let (narrow, _) =
+            render_right_panel_lines(&skills, &mcp, false, false, &mut scroll, None, 10, 8, 71, 2);
+        for line in &narrow {
+            assert_eq!(display_width(&strip_ansi_sequences(line)), 10);
+        }
+        let narrow_text = narrow
+            .iter()
+            .map(|line| strip_ansi_sequences(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(narrow_text.contains('…'), "{narrow_text}");
+
+        let many: Vec<ActiveSkillInfo> = (1..=30)
+            .map(|i| ActiveSkillInfo {
+                name: format!("s{i}"),
+                description: String::new(),
+            })
+            .collect();
+        let mut scroll = 0;
+        let (_, _) =
+            render_right_panel_lines(&many, &[], false, false, &mut scroll, None, 20, 5, 71, 2);
+        assert_eq!(scroll, 0);
+        scroll = 10;
+        let (scrolled, _) =
+            render_right_panel_lines(&many, &[], false, false, &mut scroll, None, 20, 5, 71, 2);
+        let scrolled_text = scrolled
+            .iter()
+            .map(|line| strip_ansi_sequences(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            scrolled_text.contains("s10") || scrolled_text.contains("s9"),
+            "{scrolled_text}"
+        );
+        assert!(!scrolled_text.contains("Skills (30)"), "{scrolled_text}");
+    }
+
+    #[test]
+    fn right_panel_renders_toggles_hovers_and_scrolls() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        app.current_session_id = "s1".into();
+        // Fit a right panel on the default 80-col test terminal while keeping
+        // the main content floor: narrow sidebar 8, right reserve 7 (panel 6).
+        app.layout_prefs.sidebar_width = Some(8);
+        app.layout_prefs.right_width = Some(7);
+        app.active_skills = vec![ActiveSkillInfo {
+            name: "active-skill".into(),
+            description: "desc".into(),
+        }];
+        app.active_mcp = vec![ActiveMcpInfo {
+            name: "mcp-server".into(),
+            tool_count: 3,
+        }];
+        let mut out = String::new();
+        app.render(&mut out);
+        let (cols, rows) = terminal_size();
+        let cols = cols.max(20);
+        let rows = rows.max(1);
+        for row in app.prev_frame.iter().skip(1).take(rows.saturating_sub(2)) {
+            assert_eq!(
+                display_width(&strip_ansi_sequences(row)),
+                cols,
+                "row width mismatch: {:?}",
+                strip_ansi_sequences(row)
+            );
+        }
+        let skills_hit = app
+            .right_panel_hit_rows
+            .iter()
+            .find(|(_, (group, _, _))| *group == RightPanelGroup::Skills)
+            .map(|(row, (_, start, end))| (*row, *start, *end))
+            .expect("skills header hit");
+        let (hit_y, hit_start, _hit_end) = skills_hit;
+        app.update_hover(hit_start, hit_y);
+        assert_eq!(app.hover_right_panel_row, Some(hit_y));
+        let mut out = String::new();
+        app.render(&mut out);
+        assert!(
+            app.prev_frame
+                .get(hit_y.saturating_sub(1))
+                .is_some_and(|line| line.contains("48;5;238")),
+            "{:?}",
+            app.prev_frame.get(hit_y.saturating_sub(1))
+        );
+        app.handle_key(Key::MouseDown {
+            x: hit_start,
+            y: hit_y,
+        });
+        assert!(app.right_panel_skills_collapsed);
+        let mut out = String::new();
+        app.render(&mut out);
+        let collapsed = app
+            .prev_frame
+            .iter()
+            .map(|line| strip_ansi_sequences(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(collapsed.contains('▸'), "{collapsed}");
+        app.toggle_right_panel_group(RightPanelGroup::Skills);
+        app.active_skills = (1..=40)
+            .map(|i| ActiveSkillInfo {
+                name: format!("skill-{i}"),
+                description: String::new(),
+            })
+            .collect();
+        app.right_panel_scroll = 0;
+        app.dirty = true;
+        let mut out = String::new();
+        app.render(&mut out);
+        let before = app.right_panel_scroll;
+        app.handle_key(Key::WheelDown { x: cols, y: 3 });
+        assert!(app.right_panel_scroll > before);
+        app.handle_key(Key::WheelUp { x: cols, y: 3 });
+        assert_eq!(app.right_panel_scroll, before);
+        let (sidebar_w, main_w) = app.layout_widths(cols);
+        let main_x = if sidebar_w > 0 { sidebar_w + 1 } else { 0 };
+        let right_border = main_x + main_w + 1;
+        for (_, (_, start, _)) in &app.right_panel_hit_rows {
+            assert!(
+                *start > right_border + 2,
+                "hit start {start} vs border {right_border}"
+            );
+        }
     }
 
     #[test]
