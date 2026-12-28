@@ -68,7 +68,7 @@ const ACTIVITY_INACTIVE_STYLES: [&str; ACTIVITY_TRAIL_STEPS] = [
     "\x1b[38;5;239m",
     "\x1b[38;5;240m",
 ];
-const FOOTER_HINTS: &str = "Enter send · Shift+Enter newline · Ctrl+B sidebar · Ctrl+U unread/streaming · Ctrl+F find · Ctrl+N new session · PgUp/PgDn scroll · Ctrl+O details · Esc abort · Ctrl+C cancel/quit · /help";
+const FOOTER_HINTS: &str = "Enter send · Shift+Enter newline · Ctrl+B sidebar · Ctrl+U unread/streaming · Ctrl+F find · Ctrl+T select · Ctrl+N new session · PgUp/PgDn scroll · Ctrl+O details · Esc abort · Ctrl+C cancel/quit · /help";
 const REVERSE: &str = "\x1b[7m";
 const SIDEBAR_HOVER_STYLE: &str = "\x1b[48;5;238m";
 const SIDEBAR_CURRENT_HOVER_STYLE: &str = "\x1b[7;48;5;238m";
@@ -367,6 +367,7 @@ enum Key {
     CtrlC,
     CtrlB,
     CtrlF,
+    CtrlT,
     CtrlN,
     CtrlU,
     CtrlG,
@@ -764,6 +765,7 @@ fn spawn_input_thread(tx: mpsc::UnboundedSender<TuiMsg>) {
                     0x10 => Some(Key::CtrlP),
                     0x11 => Some(Key::CtrlQ),
                     0x12 => Some(Key::CtrlR),
+                    0x14 => Some(Key::CtrlT),
                     0x15 => Some(Key::CtrlU),
                     b if b < 0x20 => None,
                     b => Some(Key::Char(read_utf8_char(b))),
@@ -1957,6 +1959,8 @@ struct TuiApp {
     search_current: Option<usize>,
     search_dirty: bool,
     pending_scroll_to_line: Option<usize>,
+    keyboard_selecting: bool,
+    transcript_screen_rows: (usize, usize),
 }
 
 impl TuiApp {
@@ -2077,6 +2081,8 @@ impl TuiApp {
             search_current: None,
             search_dirty: false,
             pending_scroll_to_line: None,
+            keyboard_selecting: false,
+            transcript_screen_rows: (2, 2),
         }
     }
 
@@ -3515,7 +3521,7 @@ impl TuiApp {
         match command {
             "/help" => {
                 self.info(
-                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /workspace-name [name|-] /attach <path> /detach [n] /session /skills /mcp /copy /reload /reconnect /quit\nHints: Enter send/steer · Ctrl+Enter queue · Shift+Enter/Ctrl+J newline · Ctrl+B sidebar · Ctrl+U next unread/streaming · Ctrl+F find · Ctrl+N new session · Ctrl+R rename session · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
+                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /workspace-name [name|-] /attach <path> /detach [n] /session /skills /mcp /copy /reload /reconnect /quit\nHints: Enter send/steer · Ctrl+Enter queue · Shift+Enter/Ctrl+J newline · Ctrl+B sidebar · Ctrl+U next unread/streaming · Ctrl+F find · Ctrl+T select · Ctrl+N new session · Ctrl+R rename session · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
                     "info",
                 );
             }
@@ -4588,6 +4594,14 @@ impl TuiApp {
             self.handle_question_key(key);
             return;
         }
+        if self.keyboard_selecting {
+            self.handle_keyboard_selection_key(key);
+            return;
+        }
+        if matches!(key, Key::CtrlT) {
+            self.begin_keyboard_transcript_selection();
+            return;
+        }
         if matches!(key, Key::CtrlB) {
             let (cols, _) = terminal_size();
             let (sidebar_w, _) = self.layout_widths(cols.max(20));
@@ -4823,7 +4837,7 @@ impl TuiApp {
                     self.status_message = "Cancelling generation …".into();
                 }
             }
-            Key::CtrlB => {}
+            Key::CtrlB | Key::CtrlT => {}
             Key::CtrlF => {
                 self.clear_autocomplete();
                 self.rename_target = None;
@@ -5625,6 +5639,124 @@ impl TuiApp {
         self.search_dirty = false;
     }
 
+    fn begin_keyboard_transcript_selection(&mut self) {
+        if !self.has_session() {
+            self.notify_action("No session transcript to select", "warning");
+            return;
+        }
+        let (cols, _) = terminal_size();
+        let cols = cols.max(20);
+        let (sidebar_w, _main_w) = self.layout_widths(cols);
+        let main_x = if sidebar_w > 0 { sidebar_w + 1 } else { 0 };
+        let (min_col, max_col) = selection_pane_bounds_with(main_x + 2, cols, &self.layout_prefs);
+        let (start_row, end_row) = self.transcript_screen_rows;
+        let start_row = start_row.min(end_row.max(start_row));
+        let start = ScreenPos {
+            row: start_row,
+            col: min_col,
+        };
+        self.selection = Some(TextSelection {
+            anchor: start,
+            focus: start,
+            finished: false,
+            min_col,
+            max_col,
+        });
+        self.keyboard_selecting = true;
+        self.clear_autocomplete();
+        self.notify_action(
+            "Keyboard selection: arrows move, Enter copies, Esc cancels",
+            "info",
+        );
+        self.dirty = true;
+    }
+
+    fn handle_keyboard_selection_key(&mut self, key: Key) {
+        let (_, rows) = terminal_size();
+        let rows = rows.max(1);
+        let (start_row, end_row) = self.transcript_screen_rows;
+        let start_row = start_row.min(end_row).min(rows);
+        let end_row = end_row.max(start_row).min(rows);
+        let mut finish = false;
+        let mut cancel = false;
+        match key {
+            Key::Up => {
+                if let Some(selection) = self.selection.as_mut() {
+                    selection.focus.row = selection.focus.row.saturating_sub(1).max(start_row);
+                    selection.finished = false;
+                }
+            }
+            Key::Down => {
+                if let Some(selection) = self.selection.as_mut() {
+                    selection.focus.row = (selection.focus.row + 1).min(end_row);
+                    selection.finished = false;
+                }
+            }
+            Key::Left => {
+                if let Some(selection) = self.selection.as_mut() {
+                    selection.focus.col =
+                        selection.focus.col.saturating_sub(1).max(selection.min_col);
+                    selection.finished = false;
+                }
+            }
+            Key::Right => {
+                if let Some(selection) = self.selection.as_mut() {
+                    selection.focus.col = (selection.focus.col + 1).min(selection.max_col);
+                    selection.finished = false;
+                }
+            }
+            Key::PageUp => {
+                if let Some(selection) = self.selection.as_mut() {
+                    selection.focus.row = selection.focus.row.saturating_sub(10).max(start_row);
+                    selection.finished = false;
+                }
+            }
+            Key::PageDown => {
+                if let Some(selection) = self.selection.as_mut() {
+                    selection.focus.row = (selection.focus.row + 10).min(end_row);
+                    selection.finished = false;
+                }
+            }
+            Key::Home => {
+                if let Some(selection) = self.selection.as_mut() {
+                    selection.focus.col = selection.min_col;
+                    selection.finished = false;
+                }
+            }
+            Key::End => {
+                if let Some(selection) = self.selection.as_mut() {
+                    selection.focus.col = selection.max_col;
+                    selection.finished = false;
+                }
+            }
+            Key::Enter => finish = true,
+            Key::Esc | Key::CtrlC | Key::CtrlT => cancel = true,
+            _ => {}
+        }
+        if finish {
+            let text = self.selection_as_text();
+            self.keyboard_selecting = false;
+            match text {
+                Some(text) if !text.is_empty() => {
+                    if let Some(selection) = self.selection.as_mut() {
+                        selection.finished = true;
+                    }
+                    self.copy_text_with_notice(text, COPIED_NOTICE.into());
+                }
+                _ => {
+                    self.selection = None;
+                    self.notify_action("No selected content to copy", "warning");
+                }
+            }
+        } else if cancel {
+            self.keyboard_selecting = false;
+            self.selection = None;
+            self.dirty = true;
+        } else {
+            self.dirty = true;
+        }
+    }
+
     fn copy_text_with_notice(&mut self, text: String, notice: String) {
         if text.is_empty() {
             self.notify_action("Nothing to copy", "warning");
@@ -5797,6 +5929,10 @@ impl TuiApp {
         );
         let transcript_h =
             transcript_height_for(rows, editor_rows, input_footer_rows, pending_rows);
+        let max_screen_row = rows.saturating_sub(1).max(1);
+        let selection_start_row = 2.min(max_screen_row);
+        let selection_end_row = (1 + transcript_h).clamp(selection_start_row, max_screen_row);
+        self.transcript_screen_rows = (selection_start_row, selection_end_row);
         let mut scrollbar_cells: Vec<Option<(char, &'static str)>> = vec![None; transcript_h];
         let pointer_hover = self.hover_divider;
         // The autocomplete menu overlays the bottom of the transcript instead of
@@ -14398,6 +14534,75 @@ mod tests {
         app.render(&mut out2);
         assert_eq!(app.bottom_button_hit, None);
         assert!(!out2.contains('↓'), "{out2:?}");
+    }
+
+    #[test]
+    fn keyboard_selection_extends_copies_and_cancels() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        app.current_session_id = "s".into();
+        let (cols, _) = terminal_size();
+        let cols = cols.max(20);
+        let (sidebar_w, _) = app.layout_widths(cols);
+        let main_x = if sidebar_w > 0 { sidebar_w + 1 } else { 0 };
+        let (min_col, max_col) = selection_pane_bounds_with(main_x + 2, cols, &app.layout_prefs);
+        let make_line = |text: &str| {
+            let used = min_col - 1 + display_width(text);
+            format!(
+                "{}{text}{}",
+                " ".repeat(min_col - 1),
+                " ".repeat(cols.saturating_sub(used))
+            )
+        };
+        app.transcript_screen_rows = (2, 3);
+        app.prev_frame = vec![
+            " ".repeat(cols),
+            make_line("第一行 abc"),
+            make_line("第二行 xyz"),
+            " ".repeat(cols),
+            " ".repeat(cols),
+        ];
+        app.last_copy_prefix_ends = vec![0; 5];
+        app.last_copy_content_ends = vec![0; 5];
+        app.last_copy_join_previous = vec![false; 5];
+
+        app.handle_key(Key::CtrlT);
+        assert!(app.keyboard_selecting);
+        app.handle_key(Key::Down);
+        app.handle_key(Key::End);
+        let selection = app.selection.as_ref().expect("selection");
+        assert_eq!(selection.anchor.row, 2);
+        assert_eq!(selection.focus.row, 3);
+        assert_eq!(selection.focus.col, max_col);
+        app.handle_key(Key::Enter);
+        assert!(!app.keyboard_selecting);
+        assert_eq!(
+            app.pending_clipboard_escape.take(),
+            Some(osc52_clipboard_sequence("第一行 abc\n第二行 xyz"))
+        );
+        assert_eq!(app.notifications[0].text, COPIED_NOTICE);
+
+        // Esc cancels a keyboard selection without copying.
+        app.handle_key(Key::CtrlT);
+        app.handle_key(Key::Right);
+        app.handle_key(Key::Esc);
+        assert!(!app.keyboard_selecting);
+        assert!(app.selection.is_none());
+        assert!(app.pending_clipboard_escape.is_none());
+        let _ = min_col;
     }
 
     #[test]

@@ -159,6 +159,11 @@
   display title/name/workspace label/cwd/path/id; `/sessions [query]` and
   `/resume <query>` reuse the same matcher, with `/resume` fetching the session list
   on demand before falling back to server-side id resolution.
+- Keyboard transcript selection is a modal `Ctrl+T` mode (start at first visible
+  transcript row/main-pane columns, arrows/PageUp/PageDown/Home/End extend the same
+  `TextSelection` used by mouse drag, Enter finishes-and-copies with the same
+  extraction/OSC 52/notice path, Esc/Ctrl+C/Ctrl+T cancels), avoiding extra sticky
+  modifiers on ordinary editor keys.
 - Keyboard copy uses `/copy [selection|message|prompt|code|tool] [n]` rather than
   new modifier chords; it emits OSC 52 and a Copied notification. Selection copies use
   the existing metadata extraction, assistant/user content comes from entries, tool
