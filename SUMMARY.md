@@ -424,6 +424,14 @@
 
 ---
 
+## 改进（#2 侧栏 `+ New session` 行改为 `Sessions` 标题右侧 `+` 按钮）
+
+- 移除独立的 `+ New session` 行；`Sessions` 标题行左侧显示标题、右侧显示可点击 `+` 按钮（窄侧栏自适应为紧凑 `+`），会话列表上移（标题下保留一个空白行），空列表/滚动/窄栏布局稳定。
+- 点击命中区限定在按钮实际显示列（与 hover 背景高亮完全一致，且避开左右分隔线两列拖动热区）；`Ctrl+N` 与 `/new` 行为不变。
+- 更新侧栏常量/单元测试（标题渲染宽度、命中列、hover 样式、窄栏不溢出）。
+
+---
+
 ## 改进（#1 `read` 工具调用/结果按调用自动折叠）
 
 - `read` 与 `write`/`edit` 共用 per-call 子折叠：流式/运行显示 `    ▸ ✎ Read file <path> [reading]`，完成显示 `[done (duration)]` / 历史 `[done]` / `[error]` / `[cancelled]` 及对应状态图标与颜色；稳定 fold key 跨 generating → running → done 保持展开状态。

@@ -20,7 +20,7 @@ Status: **待处理**（仅记录需求，未修改代码）。
 
 ## 2. 将 `+ New session` 行改为 `Sessions` 标题右侧的加号按钮
 
-- [ ] `P1` 侧栏标题改为 `Sessions` 右侧放一个可点击的 `+` 按钮，移除独立的 `+ New session` 行。
+- [x] `P1` 侧栏标题改为 `Sessions` 右侧放一个可点击的 `+` 按钮，移除独立的 `+ New session` 行。
   - 现状：`sidebar_lines[SIDEBAR_NEW_SESSION_LINE]` 单独渲染一行 ` + New session`，`new_session_hit_row` 单独记录点击行；`SIDEBAR_SESSIONS_TOP` 因此靠后。
   - 期望：标题行本身同时显示 `Sessions` 和右对齐 `+` 按钮；点击 `+` 的精确命中区触发当前的新建会话行为；`Ctrl+N` 保持不变；会话列表上移，释放原先那一行空间；窄侧栏/空列表/滚动时布局稳定；hover 视觉与点击命中一致。
   - 更新常量/命中测试/测试与 TUI 文案。

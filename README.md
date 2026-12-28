@@ -462,11 +462,13 @@ platforms. It provides:
   normal layout/sidebar/header/editor/footer unchanged, but the center of the
   transcript area shows a title plus `Ctrl+N` (new session), `Ctrl+R` (resume latest)
   and a sidebar-click hint. The editor rejects input while unattached; only sidebar
-  session clicks, `+ New session`, `Ctrl+N`, `Ctrl+R`, `Ctrl+Q`/`Ctrl+C`, layout
-  dragging/scrolling and mouse selection are active until a session attaches.
-- Session sidebar list: the `Sessions` heading has one blank row above it;
-  `+ New session` has one blank row above and below it (matching the blank row
-  between sessions). Each session occupies a two-row slot and its entire
+  session clicks, the heading `+` button, `Ctrl+N`, `Ctrl+R`, `Ctrl+Q`/`Ctrl+C`,
+  layout dragging/scrolling and mouse selection are active until a session attaches.
+- Session sidebar list: the `Sessions` heading has one blank row above it, with a
+  right-aligned clickable `+` new-session button on the same heading line (precise
+  button-column hit area and matching hover highlight, kept clear of the divider
+  drag zone); the standalone `+ New session` row was removed and one blank row
+  remains between the heading and the first session. Each session occupies a two-row slot and its entire
   slot (title row plus the blank separator row below it) is clickable, making the
   selection target taller/easier to hit. Hovering anywhere in a clickable session slot
   highlights that session row with a subtle gray background (while preserving the

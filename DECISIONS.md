@@ -43,6 +43,11 @@
   `No API key found`. The remote TUI workspace-cwd local-path bug is deliberately
   left out of scope per user decision.
 
+- Sidebar new-session action: removed the separate `+ New session` row and moved a
+  right-aligned `+` button onto the `Sessions` heading row, freeing rows for the
+  session list. Hit testing is column-exact for the button (avoiding the divider
+  resize hit zone) and hover styling matches the same cell range; narrow sidebars
+  keep the button within bounds.
 - `read` shares the per-call file-tool fold presentation with `write`/`edit`
   (`is_file_tool`), using `Read file <path> [reading]` active headers while keeping
   read in the other-tool phase count rather than modified files.

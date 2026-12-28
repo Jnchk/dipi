@@ -89,8 +89,7 @@ const AUTOCOMPLETE_MAX_ROWS: usize = 12;
 const SIDEBAR_SESSION_ITEM_HEIGHT: usize = 2;
 const STREAMING_SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const SIDEBAR_SPINNER_TICK_FRAMES: usize = 4; // 4 * 40ms = 160ms per glyph
-const SIDEBAR_SESSIONS_TOP: usize = 5;
-const SIDEBAR_NEW_SESSION_LINE: usize = 3;
+const SIDEBAR_SESSIONS_TOP: usize = 3;
 const MAIN_CONTENT_MIN_WIDTH: usize = 64;
 const RIGHT_SPACE_DEFAULT_WIDTH: usize = 32;
 const SIDEBAR_MIN_WIDTH: usize = 8;
@@ -1234,6 +1233,38 @@ fn streaming_spinner(frame: usize) -> &'static str {
     STREAMING_SPINNER_FRAMES[frame % STREAMING_SPINNER_FRAMES.len()]
 }
 
+/// Sidebar heading with the `Sessions` label on the left and a right-aligned
+/// clickable `+` new-session button. Returns the styled row and the button's
+/// inclusive 1-based column range within the sidebar.
+fn render_sidebar_heading(width: usize, hovered: bool) -> (String, Option<(usize, usize)>) {
+    if width == 0 {
+        return (String::new(), None);
+    }
+    let right_pad = if width >= 5 {
+        2
+    } else if width > 2 {
+        1
+    } else {
+        0
+    };
+    let button = if width >= 12 { " + " } else { "+" };
+    let button_w = display_width(button);
+    let left_w = width.saturating_sub(right_pad + button_w);
+    let left = pad_display(" Sessions", left_w);
+    let button_start = left_w + 1;
+    let button_end = (left_w + button_w).min(width);
+    let button_style = if hovered {
+        format!("{SIDEBAR_HOVER_STYLE}{CYAN}")
+    } else {
+        CYAN.to_string()
+    };
+    let line = format!(
+        "{BOLD}{left}{RESET}{button_style}{button}{RESET}{}",
+        " ".repeat(right_pad)
+    );
+    (line, Some((button_start, button_end)))
+}
+
 fn sidebar_session_style(is_current: bool, unread: bool, hovered: bool) -> &'static str {
     if hovered {
         if is_current {
@@ -1612,7 +1643,9 @@ struct TuiApp {
     workspace_cwd: String,
     session_scroll: usize,
     sidebar_dirty: bool,
-    new_session_hit_row: Option<usize>,
+    /// (terminal row, inclusive start col, inclusive end col) of the `+` button.
+    new_session_hit: Option<(usize, usize, usize)>,
+    hover_new_session: bool,
     pending_action: Option<SidebarAction>,
     pending_images: Vec<PendingImage>,
     pending_text_files: Vec<PendingTextFile>,
@@ -1709,7 +1742,8 @@ impl TuiApp {
             workspace_cwd: startup_cwd.to_string_lossy().into_owned(),
             session_scroll: 0,
             sidebar_dirty: true,
-            new_session_hit_row: None,
+            new_session_hit: None,
+            hover_new_session: false,
             pending_action: None,
             pending_images: Vec::new(),
             pending_text_files: Vec::new(),
@@ -1895,6 +1929,17 @@ impl TuiApp {
             (sidebar_w > 0 && x <= sidebar_w + 1 && self.session_hit_rows.contains_key(&y))
                 .then_some(y)
         };
+        let new_hover_new_session = if self.question_modal.is_some()
+            || self.delete_confirm_modal.is_some()
+            || self.resize_drag.is_some()
+            || new_hover.is_some()
+            || new_sidebar_row.is_some()
+        {
+            false
+        } else {
+            self.new_session_hit
+                .is_some_and(|(row, start, end)| y == row && x >= start && x <= end)
+        };
         let new_scrollbar_hover = if self.scrollbar_drag.is_some() {
             true
         } else if self.question_modal.is_some()
@@ -1909,10 +1954,12 @@ impl TuiApp {
         };
         if new_hover != self.hover_divider
             || new_sidebar_row != self.hover_sidebar_row
+            || new_hover_new_session != self.hover_new_session
             || new_scrollbar_hover != self.hover_scrollbar
         {
             self.hover_divider = new_hover;
             self.hover_sidebar_row = new_sidebar_row;
+            self.hover_new_session = new_hover_new_session;
             self.hover_scrollbar = new_scrollbar_hover;
             self.dirty = true;
         }
@@ -4482,7 +4529,11 @@ impl TuiApp {
         let cols = terminal_size().0.max(20);
         let (sidebar_w, _) = self.layout_widths(cols);
         if sidebar_w > 0 && x <= sidebar_w + 1 {
-            if self.new_session_hit_row == Some(y) {
+            if let Some((row, start, end)) = self.new_session_hit
+                && y == row
+                && x >= start
+                && x <= end
+            {
                 self.pending_action = Some(SidebarAction::NewSession);
                 return;
             }
@@ -4640,27 +4691,17 @@ impl TuiApp {
         // Build the left sidebar (sessions only).
         let mut sidebar_lines: Vec<String> = vec![" ".repeat(sidebar_w); body_h];
         let mut session_hit_rows: HashMap<usize, PathBuf> = HashMap::new();
-        let mut new_session_hit_row: Option<usize> = None;
+        let mut new_session_hit: Option<(usize, usize, usize)> = None;
         if sidebar_w > 0 && body_h > 0 {
-            // Leave one blank row above the Sessions heading.
-            if body_h > 1 {
-                sidebar_lines[1] = fixed_style(BOLD, " Sessions", sidebar_w);
-            }
-            // Leave one blank row above + New session (matching the blank row
-            // between session items) in normal-height sidebars.
-            let sessions_top = if body_h > SIDEBAR_NEW_SESSION_LINE {
-                sidebar_lines[SIDEBAR_NEW_SESSION_LINE] =
-                    fixed_style(CYAN, " + New session", sidebar_w);
-                new_session_hit_row = Some(SIDEBAR_NEW_SESSION_LINE + 2);
-                SIDEBAR_SESSIONS_TOP
-            } else if body_h > 2 {
-                sidebar_lines[2] = fixed_style(CYAN, " + New session", sidebar_w);
-                new_session_hit_row = Some(4);
-                3usize
-            } else if body_h > 1 {
-                sidebar_lines[1] = fixed_style(CYAN, " + New session", sidebar_w);
-                new_session_hit_row = Some(3);
-                2usize
+            // Leave one blank row above the Sessions heading; the new-session
+            // action lives on the right side of that heading row.
+            let sessions_top = if body_h > 1 {
+                let (heading, hit) = render_sidebar_heading(sidebar_w, self.hover_new_session);
+                sidebar_lines[1] = heading;
+                if let Some((start, end)) = hit {
+                    new_session_hit = Some((3, start, end));
+                }
+                if body_h > 2 { SIDEBAR_SESSIONS_TOP } else { 2 }
             } else {
                 1usize
             };
@@ -5182,7 +5223,7 @@ impl TuiApp {
         self.tool_fold_hit_rows = tool_fold_hit_rows;
         self.thinking_fold_hit_rows = thinking_fold_hit_rows;
         self.session_hit_rows = session_hit_rows;
-        self.new_session_hit_row = new_session_hit_row;
+        self.new_session_hit = new_session_hit;
         self.autocomplete_hit_rows = autocomplete_hit_rows;
         self.last_copy_prefix_ends = copy_prefix_ends;
         self.last_copy_content_ends = copy_content_ends;
@@ -13619,13 +13660,30 @@ mod tests {
         .unwrap();
         assert!(parsed.streaming);
         assert_eq!(SIDEBAR_SESSION_ITEM_HEIGHT, 2);
-        assert_eq!(SIDEBAR_NEW_SESSION_LINE, 3);
-        assert_eq!(SIDEBAR_SESSIONS_TOP, 5);
+        assert_eq!(SIDEBAR_SESSIONS_TOP, 3);
         // A session title row plus its following blank separator row are both
         // clickable (terminal rows are 1-based + header offset 2).
-        assert_eq!(sidebar_session_hit_rows(5, 20), vec![7, 8]);
+        assert_eq!(sidebar_session_hit_rows(3, 20), vec![5, 6]);
         // The bottom edge clips the separator row if it falls outside the body.
-        assert_eq!(sidebar_session_hit_rows(5, 6), vec![7]);
+        assert_eq!(sidebar_session_hit_rows(3, 4), vec![5]);
+        // Heading has Sessions on the left and a precise right-aligned + button
+        // kept clear of the draggable divider hit zone (last two columns).
+        let (heading, hit) = render_sidebar_heading(28, false);
+        assert_eq!(display_width(&strip_ansi_sequences(&heading)), 28);
+        assert!(strip_ansi_sequences(&heading).starts_with(" Sessions"));
+        assert!(strip_ansi_sequences(&heading).contains('+'));
+        let (start, end) = hit.unwrap();
+        assert!(start > 1 && end <= 26, "hit cols {start}..{end}");
+        assert!(strip_ansi_sequences(&heading)[start - 1..end].contains('+'));
+        let (hovered_heading, _) = render_sidebar_heading(28, true);
+        assert!(hovered_heading.contains("48;5;238"));
+        let (narrow, narrow_hit) = render_sidebar_heading(8, false);
+        assert_eq!(display_width(&strip_ansi_sequences(&narrow)), 8);
+        let (narrow_start, narrow_end) = narrow_hit.unwrap();
+        assert!(
+            narrow_end <= 6,
+            "narrow hit cols {narrow_start}..{narrow_end}"
+        );
     }
 
     #[test]

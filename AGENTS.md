@@ -366,8 +366,11 @@ changes in this repository unless the user explicitly overrides them.
   map before/after the character, and clicks outside the bordered main content are
   ignored.
 - **Session sidebar list**: the left sidebar lists sessions with one blank row between
-  items, one blank row above the `Sessions` heading, and one blank row above and below
-  `+ New session` (same spacing as between sessions). Each session occupies a two-row slot whose **entire slot is clickable**
+  items and one blank row above the `Sessions` heading. The new-session action is a
+  right-aligned `+` button on the `Sessions` heading line itself (no standalone
+  `+ New session` row); its clickable region is the precise rendered button columns
+  (kept clear of the two-column divider drag zone) with matching hover background,
+  and one blank row remains between the heading and the first session. Each session occupies a two-row slot whose **entire slot is clickable**
   (title row + its blank separator row) to enlarge the selection target. Hovering over
   any clickable row of a session slot highlights that session row with a subtle
   background (`48;5;238`, combined with reverse/bold for current/unread) so the
@@ -765,7 +768,7 @@ changes in this repository unless the user explicitly overrides them.
   latest, sidebar click to open) in the transcript area; the editor is non-inputtable
   (only sidebar session selection/+New, `Ctrl+N`, `Ctrl+R`, quit, mouse resize/
   selection/scroll work). Selecting an existing session preserves its persisted cwd;
-  creating a new one uses the launch cwd. Explicit `/new`, `Ctrl+N`, `+ New session`,
+  creating a new one uses the launch cwd. Explicit `/new`, `Ctrl+N`, the sidebar `+` button,
   and RPC `new_session` create fresh sessions, and new/empty sessions persist their
   JSONL header immediately. Session lists/resume searches still scan all cwd folders
   recursively under `<agent_dir>/sessions`.

@@ -152,7 +152,7 @@
 详细需求、现状核对与验收要点见 `USER-FEEDBACK-TODO.md`。摘要：
 
 - [x] 1. `read` 工具调用/结果按 per-call 自动折叠（对齐 `write`/`edit`）。
-- [ ] 2. `+ New session` 改为 `Sessions` 标题右侧的 `+` 按钮，移除独立行。
+- [x] 2. `+ New session` 改为 `Sessions` 标题右侧的 `+` 按钮，移除独立行。
 - [x] 3. 流式队列快捷键由 `Alt+Enter` 改为 `Ctrl+Enter`（Windows Terminal 兼容）。
 - [ ] 4. 设计并加入 `pd` 字母组合的 dipi 图标。
 - [x] 5. 优化 `/attach` 路径解析与文件不存在等失败报错（含 Windows 路径/引号/空格）。
