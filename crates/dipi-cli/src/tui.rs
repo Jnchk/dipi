@@ -68,7 +68,7 @@ const ACTIVITY_INACTIVE_STYLES: [&str; ACTIVITY_TRAIL_STEPS] = [
     "\x1b[38;5;239m",
     "\x1b[38;5;240m",
 ];
-const FOOTER_HINTS: &str = "Enter send · Shift+Enter newline · Ctrl+B sidebar · Ctrl+N new session · PgUp/PgDn scroll · Ctrl+O details · Esc abort · Ctrl+C cancel/quit · /help";
+const FOOTER_HINTS: &str = "Enter send · Shift+Enter newline · Ctrl+B sidebar · Ctrl+U unread/streaming · Ctrl+N new session · PgUp/PgDn scroll · Ctrl+O details · Esc abort · Ctrl+C cancel/quit · /help";
 const REVERSE: &str = "\x1b[7m";
 const SIDEBAR_HOVER_STYLE: &str = "\x1b[48;5;238m";
 const SIDEBAR_CURRENT_HOVER_STYLE: &str = "\x1b[7;48;5;238m";
@@ -365,6 +365,7 @@ enum Key {
     CtrlC,
     CtrlB,
     CtrlN,
+    CtrlU,
     CtrlG,
     CtrlO,
     CtrlP,
@@ -759,6 +760,7 @@ fn spawn_input_thread(tx: mpsc::UnboundedSender<TuiMsg>) {
                     0x10 => Some(Key::CtrlP),
                     0x11 => Some(Key::CtrlQ),
                     0x12 => Some(Key::CtrlR),
+                    0x15 => Some(Key::CtrlU),
                     b if b < 0x20 => None,
                     b => Some(Key::Char(read_utf8_char(b))),
                 }
@@ -2939,6 +2941,29 @@ impl TuiApp {
         }
     }
 
+    fn next_attention_session_path(&self) -> Option<PathBuf> {
+        let len = self.sidebar_sessions.len();
+        if len == 0 {
+            return None;
+        }
+        let current_pos = self
+            .sidebar_sessions
+            .iter()
+            .position(|session| self.is_current_session(session));
+        let start = current_pos.map(|idx| (idx + 1) % len).unwrap_or(0);
+        for offset in 0..len {
+            let session = &self.sidebar_sessions[(start + offset) % len];
+            if self.is_current_session(session) {
+                continue;
+            }
+            let unread = self.unread_sessions.contains(&session_choice_key(session));
+            if unread || session.streaming {
+                return Some(session.path.clone());
+            }
+        }
+        None
+    }
+
     async fn run_sidebar_action(&mut self, action: SidebarAction) {
         match action {
             SidebarAction::SwitchSession(path) => self.open_session_path(&path).await,
@@ -3463,7 +3488,7 @@ impl TuiApp {
         match command {
             "/help" => {
                 self.info(
-                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /workspace-name [name|-] /attach <path> /detach [n] /session /skills /mcp /reload /reconnect /quit\nHints: Enter send/steer · Ctrl+Enter queue · Shift+Enter/Ctrl+J newline · Ctrl+N new session · Ctrl+R rename session · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
+                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /workspace-name [name|-] /attach <path> /detach [n] /session /skills /mcp /reload /reconnect /quit\nHints: Enter send/steer · Ctrl+Enter queue · Shift+Enter/Ctrl+J newline · Ctrl+B sidebar · Ctrl+U next unread/streaming · Ctrl+N new session · Ctrl+R rename session · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
                     "info",
                 );
             }
@@ -4595,6 +4620,13 @@ impl TuiApp {
             Key::CtrlB => {}
             Key::CtrlN => {
                 self.pending_action = Some(SidebarAction::NewSession);
+            }
+            Key::CtrlU => {
+                if let Some(path) = self.next_attention_session_path() {
+                    self.pending_action = Some(SidebarAction::SwitchSession(path));
+                } else {
+                    self.notify_action("No unread or streaming sessions", "info");
+                }
             }
             Key::CtrlP => {
                 self.pending_slash = Some("/model".into());
@@ -13811,6 +13843,74 @@ mod tests {
         app.render(&mut out2);
         assert_eq!(app.bottom_button_hit, None);
         assert!(!out2.contains('↓'), "{out2:?}");
+    }
+
+    #[test]
+    fn next_attention_shortcut_cycles_unread_and_streaming_sessions() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        let make = |id: &str, path: &str, streaming: bool| SessionChoice {
+            path: PathBuf::from(path),
+            id: id.into(),
+            cwd: "/tmp".into(),
+            name: Some(id.into()),
+            workspace_name: None,
+            message_count: 1,
+            first_message: String::new(),
+            created: String::new(),
+            streaming,
+        };
+        app.current_session_id = "a".into();
+        app.current_session_file = "/tmp/a.jsonl".into();
+        app.sidebar_sessions = vec![
+            make("a", "/tmp/a.jsonl", true),
+            make("b", "/tmp/b.jsonl", false),
+            make("c", "/tmp/c.jsonl", true),
+            make("d", "/tmp/d.jsonl", false),
+        ];
+        app.unread_sessions.insert("id:b".into());
+        app.handle_key(Key::CtrlU);
+        match app.pending_action.take() {
+            Some(SidebarAction::SwitchSession(path)) => {
+                assert_eq!(path, PathBuf::from("/tmp/b.jsonl"));
+            }
+            other => panic!("expected unread b, got {other:?}"),
+        }
+        // From b, next is streaming c (skipping current a at wrap).
+        app.current_session_id = "b".into();
+        app.current_session_file = "/tmp/b.jsonl".into();
+        app.handle_key(Key::CtrlU);
+        match app.pending_action.take() {
+            Some(SidebarAction::SwitchSession(path)) => {
+                assert_eq!(path, PathBuf::from("/tmp/c.jsonl"));
+            }
+            other => panic!("expected streaming c, got {other:?}"),
+        }
+        // Only the current streaming session remains: no target.
+        app.current_session_id = "c".into();
+        app.current_session_file = "/tmp/c.jsonl".into();
+        app.unread_sessions.clear();
+        app.sidebar_sessions[0].streaming = false;
+        app.handle_key(Key::CtrlU);
+        assert!(app.pending_action.is_none());
+        assert!(
+            app.notifications
+                .iter()
+                .any(|n| n.text.contains("No unread or streaming sessions"))
+        );
     }
 
     #[test]

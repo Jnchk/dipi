@@ -159,6 +159,9 @@
   display title/name/workspace label/cwd/path/id; `/sessions [query]` and
   `/resume <query>` reuse the same matcher, with `/resume` fetching the session list
   on demand before falling back to server-side id resolution.
+- `Ctrl+U` jumps to the next session marked unread or streaming, scanning
+  newest-first order cyclically after the current session and skipping the current
+  session itself; when none exists an info notification is shown.
 - `/reconnect` re-runs the initial backend connect (local IPC or remote `--host` with
   the same token/config), attaches the current session, clears stale transcript/live
   state, and reloads the full `get_messages` + `liveState` snapshot; connection-loss
