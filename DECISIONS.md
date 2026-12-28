@@ -159,6 +159,12 @@
   display title/name/workspace label/cwd/path/id; `/sessions [query]` and
   `/resume <query>` reuse the same matcher, with `/resume` fetching the session list
   on demand before falling back to server-side id resolution.
+- Transcript search is local to the rendered transcript cache: `/find [--case]
+  <query>` computes non-overlapping display-column matches over each rendered line
+  (CJK-width aware, case folding per char), highlights the current match in bold
+  yellow and other matches in cyan while preserving OSC 8 links/copy metadata,
+  scrolls the match to mid-viewport, and `/find-next`/`/find-prev` cycle; `/find`
+  clears and session load/`/clear` reset search state.
 - Sidebar-focused operations use `Ctrl+N` (new), `Ctrl+R` (rename the highlighted
   session via the `/name ` prompt backed by `rename_session` with `sessionPath`), and
   `Delete` (delete confirmation modal); confirming a non-current deletion removes only

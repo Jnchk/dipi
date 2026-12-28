@@ -68,12 +68,14 @@ const ACTIVITY_INACTIVE_STYLES: [&str; ACTIVITY_TRAIL_STEPS] = [
     "\x1b[38;5;239m",
     "\x1b[38;5;240m",
 ];
-const FOOTER_HINTS: &str = "Enter send · Shift+Enter newline · Ctrl+B sidebar · Ctrl+U unread/streaming · Ctrl+N new session · PgUp/PgDn scroll · Ctrl+O details · Esc abort · Ctrl+C cancel/quit · /help";
+const FOOTER_HINTS: &str = "Enter send · Shift+Enter newline · Ctrl+B sidebar · Ctrl+U unread/streaming · Ctrl+F find · Ctrl+N new session · PgUp/PgDn scroll · Ctrl+O details · Esc abort · Ctrl+C cancel/quit · /help";
 const REVERSE: &str = "\x1b[7m";
 const SIDEBAR_HOVER_STYLE: &str = "\x1b[48;5;238m";
 const SIDEBAR_CURRENT_HOVER_STYLE: &str = "\x1b[7;48;5;238m";
 const SIDEBAR_UNREAD_HOVER_STYLE: &str = "\x1b[1;48;5;238m";
 const SELECT_STYLE: &str = "\x1b[1;97;44m"; // bright white on blue
+const SEARCH_MATCH_STYLE: &str = "\x1b[30;46m";
+const SEARCH_CURRENT_STYLE: &str = "\x1b[1;30;43m";
 const COPIED_NOTICE: &str = "Copied selected content";
 const NOTIFICATION_BG: &str = "\x1b[48;5;236m";
 const NOTIFICATION_SUCCESS_STYLE: &str = "\x1b[38;5;114m";
@@ -364,6 +366,7 @@ enum Key {
     Esc,
     CtrlC,
     CtrlB,
+    CtrlF,
     CtrlN,
     CtrlU,
     CtrlG,
@@ -750,6 +753,7 @@ fn spawn_input_thread(tx: mpsc::UnboundedSender<TuiMsg>) {
                 match first {
                     0x02 => Some(Key::CtrlB),
                     0x03 => Some(Key::CtrlC),
+                    0x06 => Some(Key::CtrlF),
                     0x0d => Some(Key::Enter),
                     0x0a => Some(Key::Newline),
                     0x0e => Some(Key::CtrlN),
@@ -1947,6 +1951,12 @@ struct TuiApp {
     connection_lost: bool,
     pending_reconnect: bool,
     rename_target: Option<PathBuf>,
+    search_query: String,
+    search_case_sensitive: bool,
+    search_matches: Vec<SearchMatch>,
+    search_current: Option<usize>,
+    search_dirty: bool,
+    pending_scroll_to_line: Option<usize>,
 }
 
 impl TuiApp {
@@ -2061,6 +2071,12 @@ impl TuiApp {
             connection_lost: false,
             pending_reconnect: false,
             rename_target: None,
+            search_query: String::new(),
+            search_case_sensitive: false,
+            search_matches: Vec::new(),
+            search_current: None,
+            search_dirty: false,
+            pending_scroll_to_line: None,
         }
     }
 
@@ -3013,6 +3029,7 @@ impl TuiApp {
         self.selection = None;
         self.current_assistant = None;
         self.streaming = false;
+        self.clear_search();
         self.jump_to_bottom();
         let (messages, live) = match self.request("get_messages", Value::Null).await {
             Ok(data) => {
@@ -3498,7 +3515,7 @@ impl TuiApp {
         match command {
             "/help" => {
                 self.info(
-                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /workspace-name [name|-] /attach <path> /detach [n] /session /skills /mcp /reload /reconnect /quit\nHints: Enter send/steer · Ctrl+Enter queue · Shift+Enter/Ctrl+J newline · Ctrl+B sidebar · Ctrl+U next unread/streaming · Ctrl+N new session · Ctrl+R rename session · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
+                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /workspace-name [name|-] /attach <path> /detach [n] /session /skills /mcp /reload /reconnect /quit\nHints: Enter send/steer · Ctrl+Enter queue · Shift+Enter/Ctrl+J newline · Ctrl+B sidebar · Ctrl+U next unread/streaming · Ctrl+F find · Ctrl+N new session · Ctrl+R rename session · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
                     "info",
                 );
             }
@@ -3513,6 +3530,7 @@ impl TuiApp {
                 self.selection = None;
                 self.pending_images.clear();
                 self.pending_text_files.clear();
+                self.clear_search();
             }
             "/new" => {
                 let dir = if arg.is_empty() { None } else { Some(arg) };
@@ -3547,6 +3565,55 @@ impl TuiApp {
                         Err(e) => {
                             self.notify_action(format!("Change directory failed: {e}"), "error")
                         }
+                    }
+                }
+            }
+            "/find" => {
+                if arg.is_empty() {
+                    self.clear_search();
+                    self.transcript_dirty = true;
+                    self.notify_action("Search cleared", "info");
+                } else {
+                    let (case_sensitive, query) = if let Some(rest) = arg
+                        .strip_prefix("--case")
+                        .or_else(|| arg.strip_prefix("-c"))
+                    {
+                        (true, rest.trim())
+                    } else if let Some(rest) = arg
+                        .strip_prefix("--ignore-case")
+                        .or_else(|| arg.strip_prefix("-i"))
+                    {
+                        (false, rest.trim())
+                    } else {
+                        (false, arg)
+                    };
+                    if query.is_empty() {
+                        self.notify_action("Usage: /find [--case] <query>", "warning");
+                    } else {
+                        self.set_search(query.to_string(), case_sensitive);
+                        self.show_search_status();
+                    }
+                }
+            }
+            "/find-next" | "/find-prev" => {
+                if self.search_query.is_empty() {
+                    self.notify_action("No active search; use /find <query>", "warning");
+                } else {
+                    self.update_search_matches();
+                    let len = self.search_matches.len();
+                    if len == 0 {
+                        self.notify_action(format!("No matches for {}", self.search_query), "info");
+                    } else {
+                        let current = self.search_current.unwrap_or(0);
+                        let next = if command == "/find-next" {
+                            (current + 1) % len
+                        } else {
+                            (current + len - 1) % len
+                        };
+                        self.search_current = Some(next);
+                        self.pending_scroll_to_line = Some(self.search_matches[next].line);
+                        self.dirty = true;
+                        self.show_search_status();
                     }
                 }
             }
@@ -4685,6 +4752,12 @@ impl TuiApp {
                 }
             }
             Key::CtrlB => {}
+            Key::CtrlF => {
+                self.clear_autocomplete();
+                self.rename_target = None;
+                self.editor.set_text("/find ");
+                self.status_message = "Enter a search query and press Enter".into();
+            }
             Key::CtrlN => {
                 self.sidebar_focused = false;
                 self.sidebar_filter.clear();
@@ -5418,15 +5491,11 @@ impl TuiApp {
         }
     }
 
-    fn render(&mut self, out: &mut String) {
-        self.sync_notifications();
-        let (cols, rows) = terminal_size();
+    fn ensure_transcript_cache(&mut self) {
+        let (cols, _) = terminal_size();
         let cols = cols.max(20);
-        let rows = rows.max(1);
-        let width = cols;
-        let (sidebar_w, main_w) = self.layout_widths(cols);
+        let (_, main_w) = self.layout_widths(cols);
         let transcript_w = transcript_content_width(main_w);
-        let main_x = if sidebar_w > 0 { sidebar_w + 1 } else { 0 };
         if self.transcript_dirty
             || self.cached_width != transcript_w
             || self.cached_expanded != self.details_expanded
@@ -5452,7 +5521,100 @@ impl TuiApp {
             self.cached_expanded = self.details_expanded;
             self.cached_activity_status = built.activity_status;
             self.transcript_dirty = false;
+            self.search_dirty = true;
         }
+    }
+
+    fn update_search_matches(&mut self) {
+        if self.search_query.is_empty() {
+            self.search_matches.clear();
+            self.search_current = None;
+            self.search_dirty = false;
+            return;
+        }
+        if !self.search_dirty {
+            return;
+        }
+        self.ensure_transcript_cache();
+        self.search_matches = compute_search_matches(
+            &self.cached_rendered,
+            &self.search_query,
+            self.search_case_sensitive,
+        );
+        if self.search_matches.is_empty() {
+            self.search_current = None;
+        } else {
+            let current = self
+                .search_current
+                .unwrap_or(0)
+                .min(self.search_matches.len() - 1);
+            self.search_current = Some(current);
+        }
+        self.search_dirty = false;
+    }
+
+    fn clear_search(&mut self) {
+        self.search_query.clear();
+        self.search_case_sensitive = false;
+        self.search_matches.clear();
+        self.search_current = None;
+        self.search_dirty = false;
+        self.pending_scroll_to_line = None;
+    }
+
+    fn show_search_status(&mut self) {
+        if self.search_matches.is_empty() {
+            self.notify_action(format!("No matches for {}", self.search_query), "info");
+        } else {
+            let current = self.search_current.unwrap_or(0) + 1;
+            let total = self.search_matches.len();
+            let suffix = if self.search_case_sensitive {
+                " (case-sensitive)"
+            } else {
+                ""
+            };
+            self.notify_action(
+                format!("Match {current}/{total} for {}{suffix}", self.search_query),
+                "info",
+            );
+        }
+    }
+
+    fn set_search(&mut self, query: String, case_sensitive: bool) {
+        self.search_query = query;
+        self.search_case_sensitive = case_sensitive;
+        self.search_current = None;
+        self.search_dirty = true;
+        self.search_matches.clear();
+        self.update_search_matches();
+        if let Some(first) = self.search_matches.first() {
+            self.pending_scroll_to_line = Some(first.line);
+        }
+        self.transcript_dirty = true;
+        self.dirty = true;
+    }
+
+    fn search_ranges_for_line(&self, line_idx: usize) -> Vec<(usize, usize, bool)> {
+        let mut ranges = Vec::new();
+        for (idx, m) in self.search_matches.iter().enumerate() {
+            if m.line == line_idx {
+                ranges.push((m.start_col, m.end_col, Some(idx) == self.search_current));
+            }
+        }
+        ranges
+    }
+
+    fn render(&mut self, out: &mut String) {
+        self.sync_notifications();
+        let (cols, rows) = terminal_size();
+        let cols = cols.max(20);
+        let rows = rows.max(1);
+        let width = cols;
+        let (sidebar_w, main_w) = self.layout_widths(cols);
+        let transcript_w = transcript_content_width(main_w);
+        let main_x = if sidebar_w > 0 { sidebar_w + 1 } else { 0 };
+        self.ensure_transcript_cache();
+        self.update_search_matches();
         let header_h = 1usize;
         let input_footer_content = self.input_footer_content();
         let input_footer_text_rows = input_footer_required_rows(main_w, &input_footer_content);
@@ -5692,6 +5854,11 @@ impl TuiApp {
         } else {
             let len = self.cached_rendered.len();
             let max_scroll = len.saturating_sub(transcript_h);
+            if let Some(line_idx) = self.pending_scroll_to_line.take() {
+                let target = line_idx.saturating_sub(transcript_h / 2).min(max_scroll);
+                self.follow_bottom = false;
+                self.scroll_pin_top = Some(target);
+            }
             let scroll_from_bottom = if self.follow_bottom {
                 self.scroll_pin_top = None;
                 0
@@ -5767,12 +5934,18 @@ impl TuiApp {
                 {
                     let row = content_row_start + i;
                     if row < header_h + transcript_h && row < rows.saturating_sub(1) {
-                        put_transcript(
-                            &mut frame,
-                            row,
-                            line.to_ansi_with_frame(transcript_w, self.animation_frame),
-                            scrollbar_cell(row),
-                        );
+                        let ranges = if self.search_matches.is_empty() {
+                            Vec::new()
+                        } else {
+                            self.search_ranges_for_line(view_start + i)
+                        };
+                        let rendered_line = if ranges.is_empty() {
+                            line.to_ansi_with_frame(transcript_w, self.animation_frame)
+                        } else {
+                            line.with_search_highlights(&ranges)
+                                .to_ansi_with_frame(transcript_w, self.animation_frame)
+                        };
+                        put_transcript(&mut frame, row, rendered_line, scrollbar_cell(row));
                         if line.copy_prefix_width > 0 {
                             let content_start = (main_x + 1) + line.copy_prefix_width;
                             copy_prefix_ends[row] = content_start;
@@ -7855,6 +8028,13 @@ struct LinkSpan {
     uri: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SearchMatch {
+    line: usize,
+    start_col: usize,
+    end_col: usize,
+}
+
 #[derive(Clone, Debug)]
 struct RenderedLine {
     segments: Vec<(String, String)>,
@@ -7925,9 +8105,51 @@ impl RenderedLine {
         self.segments
             .insert(0, (text.to_string(), style.to_string()));
     }
-    #[cfg(test)]
     fn plain_text(&self) -> String {
         self.segments.iter().map(|(t, _)| t.as_str()).collect()
+    }
+
+    fn with_search_highlights(&self, ranges: &[(usize, usize, bool)]) -> Self {
+        if ranges.is_empty() {
+            return Self {
+                segments: self.segments.clone(),
+                links: self.links.clone(),
+                copy_prefix_width: self.copy_prefix_width,
+                copy_join_previous: self.copy_join_previous,
+                activity_indicator: self.activity_indicator,
+            };
+        }
+        let mut segments: Vec<(String, String)> = Vec::new();
+        let mut col = 0usize;
+        for (raw_text, style) in &self.segments {
+            let text = sanitize_rendered_segment(raw_text);
+            for c in text.chars() {
+                let w = char_display_width(c);
+                let current = ranges
+                    .iter()
+                    .find(|(start, end, _)| col >= *start && col < *end);
+                let next_style = match current {
+                    Some((_, _, true)) => SEARCH_CURRENT_STYLE.to_string(),
+                    Some((_, _, false)) => SEARCH_MATCH_STYLE.to_string(),
+                    None => style.clone(),
+                };
+                if let Some(last) = segments.last_mut()
+                    && last.1 == next_style
+                {
+                    last.0.push(c);
+                } else {
+                    segments.push((c.to_string(), next_style));
+                }
+                col += w;
+            }
+        }
+        Self {
+            segments,
+            links: self.links.clone(),
+            copy_prefix_width: self.copy_prefix_width,
+            copy_join_previous: self.copy_join_previous,
+            activity_indicator: self.activity_indicator,
+        }
     }
 
     fn is_blank(&self) -> bool {
@@ -8020,6 +8242,71 @@ fn osc8_enabled_from(setting: Option<&str>) -> bool {
 fn osc8_enabled() -> bool {
     let setting = std::env::var("DIPI_OSC8").ok();
     osc8_enabled_from(setting.as_deref())
+}
+
+fn compute_search_matches(
+    lines: &[RenderedLine],
+    query: &str,
+    case_sensitive: bool,
+) -> Vec<SearchMatch> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let query_chars: Vec<char> = if case_sensitive {
+        query.chars().collect()
+    } else {
+        query.chars().flat_map(|c| c.to_lowercase()).collect()
+    };
+    if query_chars.is_empty() {
+        return Vec::new();
+    }
+    let mut matches = Vec::new();
+    for (line_idx, line) in lines.iter().enumerate() {
+        let text = line.plain_text();
+        let orig: Vec<char> = text.chars().collect();
+        if orig.is_empty() {
+            continue;
+        }
+        let mut lowered: Vec<char> = Vec::new();
+        let mut lowered_to_orig: Vec<usize> = Vec::new();
+        for (orig_idx, c) in orig.iter().enumerate() {
+            if case_sensitive {
+                lowered.push(*c);
+                lowered_to_orig.push(orig_idx);
+            } else {
+                for lc in c.to_lowercase() {
+                    lowered.push(lc);
+                    lowered_to_orig.push(orig_idx);
+                }
+            }
+        }
+        let mut start = 0usize;
+        while start + query_chars.len() <= lowered.len() {
+            if lowered[start..start + query_chars.len()] == query_chars[..] {
+                let orig_start = lowered_to_orig[start];
+                let orig_end = lowered_to_orig[start + query_chars.len() - 1] + 1;
+                let start_col: usize = orig[..orig_start]
+                    .iter()
+                    .map(|c| char_display_width(*c))
+                    .sum();
+                let end_col: usize = orig[..orig_end]
+                    .iter()
+                    .map(|c| char_display_width(*c))
+                    .sum();
+                if end_col > start_col {
+                    matches.push(SearchMatch {
+                        line: line_idx,
+                        start_col,
+                        end_col,
+                    });
+                }
+                start += query_chars.len().max(1);
+            } else {
+                start += 1;
+            }
+        }
+    }
+    matches
 }
 
 fn sanitize_rendered_segment(text: &str) -> std::borrow::Cow<'_, str> {
@@ -13943,6 +14230,100 @@ mod tests {
         app.render(&mut out2);
         assert_eq!(app.bottom_button_hit, None);
         assert!(!out2.contains('↓'), "{out2:?}");
+    }
+
+    #[test]
+    fn transcript_search_computes_cjk_columns_for_display_widths() {
+        let lines = vec![RenderedLine::plain("中文中文", "")];
+        let matches = compute_search_matches(&lines, "中文", false);
+        assert_eq!(
+            matches,
+            vec![
+                SearchMatch {
+                    line: 0,
+                    start_col: 0,
+                    end_col: 4
+                },
+                SearchMatch {
+                    line: 0,
+                    start_col: 4,
+                    end_col: 8
+                }
+            ]
+        );
+        assert!(compute_search_matches(&lines, "ABC", true).is_empty());
+    }
+
+    #[test]
+    fn transcript_search_highlights_navigates_and_supports_case_option() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        app.current_session_id = "s".into();
+        app.current_session_file = "/tmp/s.jsonl".into();
+        app.entries = vec![Entry::Assistant {
+            blocks: vec![ContentBlock::text("Hello world\nhello again")],
+            stop_reason: StopReason::Stop,
+            error_message: None,
+            streaming: false,
+            tokens: 0,
+        }];
+        app.transcript_dirty = true;
+
+        // Ctrl+F prefills the search prompt.
+        app.handle_key(Key::CtrlF);
+        assert_eq!(app.editor.text(), "/find ");
+
+        rt.block_on(app.handle_slash_command("/find hello"));
+        assert_eq!(app.search_matches.len(), 2);
+        assert_eq!(app.search_current, Some(0));
+        assert!(
+            app.notifications
+                .iter()
+                .any(|n| n.text.contains("Match 1/2 for hello")),
+            "{:?}",
+            app.notifications
+        );
+        let mut out = String::new();
+        app.render(&mut out);
+        assert!(
+            out.contains(SEARCH_CURRENT_STYLE),
+            "expected current highlight"
+        );
+        assert!(out.contains(SEARCH_MATCH_STYLE), "expected other highlight");
+
+        rt.block_on(app.handle_slash_command("/find-next"));
+        assert_eq!(app.search_current, Some(1));
+        rt.block_on(app.handle_slash_command("/find-prev"));
+        assert_eq!(app.search_current, Some(0));
+
+        rt.block_on(app.handle_slash_command("/find --case hello"));
+        assert_eq!(app.search_matches.len(), 1);
+        rt.block_on(app.handle_slash_command("/find --case HELLO"));
+        assert_eq!(app.search_matches.len(), 0);
+        assert!(
+            app.notifications
+                .iter()
+                .any(|n| n.text.contains("No matches for HELLO")),
+            "{:?}",
+            app.notifications
+        );
+
+        rt.block_on(app.handle_slash_command("/find"));
+        assert!(app.search_query.is_empty());
+        assert!(app.search_matches.is_empty());
     }
 
     #[test]
