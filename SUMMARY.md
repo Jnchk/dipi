@@ -432,6 +432,12 @@
 
 ---
 
+## 测试（长会话性能基准）
+
+- 新增性能基准单测：1k/5k entries 首帧构建+渲染、暖缓存 30 次滚动、1k entries 10 次流式追加重建渲染、100 组 thinking/bash 折叠展开/收起、Linux `/proc/self/statm` RSS 增量；带宽松回归阈值并打印 `PERF` 指标（本机 debug：首帧 1k≈43ms、5k≈206ms/17.5k 行、滚动≈0.32ms、流式≈39ms、折叠展开≈2.9ms、RSS +10.9MiB）。
+
+---
+
 ## 测试（渲染 golden 快照）
 
 - 在 `crates/dipi-cli/tests/golden/` 新增固定宽度纯文本 golden 快照：markdown/表格/链接/代码块与中文宽度（36 列）、折叠摘要与展开的 thinking/bash/MCP 中文内容（40 列）、宽/窄输入底栏状态行（80/34 列，含中文 cwd 与扫描器）；测试同时断言不超宽，支持 `UPDATE_GOLDEN=1` 有意更新。

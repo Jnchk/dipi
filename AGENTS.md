@@ -995,6 +995,9 @@ changes in this repository unless the user explicitly overrides them.
     `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu` (and
     `cargo build --release --target x86_64-pc-windows-gnu` when the toolchain linker
     is available); macOS shares the Unix path and is verified by CI/native builds
+- Performance benchmark test `performance_benchmarks_long_sessions_first_frame_scroll_stream_folds_and_memory`
+  asserts generous budgets for 1k/5k first-frame render, warm-cache scroll, streaming
+  append, fold expand, and RSS delta and prints `PERF ...` metrics.
 - Render golden fixtures are committed under `crates/dipi-cli/tests/golden/` and
   asserted by the `render_golden_snapshots_*` unit test (markdown/table/CJK/folds/
   status footer); regenerate intentionally with `UPDATE_GOLDEN=1` and review diffs.

@@ -168,6 +168,10 @@
   `pending_prompt_rows_now` so transcript/editor/divider geometry stays consistent;
   same-name re-attachment replaces in place and attachment actions use the Action
   notification key.
+- Performance benchmarks are ordinary unit tests with generous debug-time budgets
+  and printed `PERF` metrics (1k/5k entries first frame, 30 warm scroll frames,
+  10 streaming rebuilds, 100-fold expansion, Linux `/proc/self/statm` RSS delta),
+  avoiding extra benchmark dependencies.
 - Render golden tests live inside the `tui` unit-test module and compare plain-text
   rendered lines (plus width invariants) against committed
   `crates/dipi-cli/tests/golden/*.txt` fixtures; `UPDATE_GOLDEN=1` rewrites fixtures for

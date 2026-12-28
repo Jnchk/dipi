@@ -935,6 +935,10 @@ after restart), and clean Ctrl+Q exit. It runs as part of
 `cargo test --workspace -- --skip load_pi_fixture_session` on Unix
 (`pty_smoke_tui_startup_stream_scroll_fold_search_copy_resize_reconnect`) and can be
 invoked manually with `--bin`, `--agent-dir`, `--home`, `--cwd`, and `--socket`.
+Performance benchmark test `performance_benchmarks_long_sessions_first_frame_scroll_stream_folds_and_memory`
+covers 1k/5k-entry first-frame render, warm-cache scrolling, streaming-style append,
+fold expand/collapse, and RSS growth; run `cargo test -p dipi-cli --lib performance_benchmarks -- --nocapture`
+to print the `PERF ...` metrics.
 Rendered golden fixtures live in `crates/dipi-cli/tests/golden/` (markdown tables with
 CJK, collapsed/expanded folds, and wide/narrow input-footer status lines);
 `UPDATE_GOLDEN=1 cargo test -p dipi-cli --lib render_golden_snapshots` regenerates them
