@@ -432,6 +432,12 @@
 
 ---
 
+## 测试（渲染 golden 快照）
+
+- 在 `crates/dipi-cli/tests/golden/` 新增固定宽度纯文本 golden 快照：markdown/表格/链接/代码块与中文宽度（36 列）、折叠摘要与展开的 thinking/bash/MCP 中文内容（40 列）、宽/窄输入底栏状态行（80/34 列，含中文 cwd 与扫描器）；测试同时断言不超宽，支持 `UPDATE_GOLDEN=1` 有意更新。
+
+---
+
 ## 测试（PTY 冒烟套件）
 
 - 新增 `scripts/pty_smoke.py` 与 Unix 集成测试：在伪终端中驱动真实 `dipi serve` + `dipi` TUI，覆盖启动/未 attach 提示、Ctrl+N 新会话、流式回复与工具调用、Ctrl+O 折叠展开、PgUp/PgDn/Ctrl+G 滚动、`/find` 搜索与清除、`/copy message` OSC 52 输出、resize 重绘、杀掉 serve 后 `Connection lost` 常驻提示与重启后 `/reconnect` 恢复、Ctrl+Q 干净退出；本地运行通过。

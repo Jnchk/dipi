@@ -995,6 +995,9 @@ changes in this repository unless the user explicitly overrides them.
     `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu` (and
     `cargo build --release --target x86_64-pc-windows-gnu` when the toolchain linker
     is available); macOS shares the Unix path and is verified by CI/native builds
+- Render golden fixtures are committed under `crates/dipi-cli/tests/golden/` and
+  asserted by the `render_golden_snapshots_*` unit test (markdown/table/CJK/folds/
+  status footer); regenerate intentionally with `UPDATE_GOLDEN=1` and review diffs.
 - For TUI behavior changes, add/extend unit tests and run the PTY smoke test
   (`scripts/pty_smoke.py`, invoked by the Unix integration test
   `pty_smoke_tui_startup_stream_scroll_fold_search_copy_resize_reconnect`) when the

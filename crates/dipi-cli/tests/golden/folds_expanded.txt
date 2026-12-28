@@ -1,0 +1,22 @@
+                                        
+>>> 请检查项目                          
+                                        
+
+  ▾ ⌘ 1 command · ◎ 1 MCP request · ◌ 1 
+thinking block · ∑ 17 tokens
+
+    ▾ ◌ Thinking
+      · 先思考
+        第二行中文思路
+
+    ▾ ✓ bash [done (2ms)]
+      ⌘ bash({"command":"echo 你好"})
+      ↳ bash result:
+          你好世界 输出
+
+    ▾ ✓ mcp__srv__ping [done (3ms)]
+      ◎ mcp__srv__ping({"q":"中文"})
+      ↳ mcp__srv__ping result:
+          MCP 中文结果
+
+●   完成 ✓

@@ -168,6 +168,10 @@
   `pending_prompt_rows_now` so transcript/editor/divider geometry stays consistent;
   same-name re-attachment replaces in place and attachment actions use the Action
   notification key.
+- Render golden tests live inside the `tui` unit-test module and compare plain-text
+  rendered lines (plus width invariants) against committed
+  `crates/dipi-cli/tests/golden/*.txt` fixtures; `UPDATE_GOLDEN=1` rewrites fixtures for
+  intentional rendering changes.
 - PTY smoke uses a standalone stdlib Python driver (`scripts/pty_smoke.py`) that
   starts real `dipi serve` + PTY-hosted `dipi` processes with a mock LLM, scripted
   keystrokes, winch resize, serve kill/restart, and output/OSC52 assertions; invoked

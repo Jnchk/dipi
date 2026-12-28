@@ -1,0 +1,6 @@
+wide(80):
+ ~/项目/dipi-tui | ⏳ Waiting for model ■⬝⬝⬝⬝⬝⬝⬝                                
+                                DeepSeek V4.1 Flash | high | ctx 42% 54.2k/128k 
+narrow(34):
+ …dipi-tui | ⏳ Waiting for model 
+ De … | high | ctx 42% 54.2k/128k 

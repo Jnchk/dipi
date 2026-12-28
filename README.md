@@ -935,6 +935,10 @@ after restart), and clean Ctrl+Q exit. It runs as part of
 `cargo test --workspace -- --skip load_pi_fixture_session` on Unix
 (`pty_smoke_tui_startup_stream_scroll_fold_search_copy_resize_reconnect`) and can be
 invoked manually with `--bin`, `--agent-dir`, `--home`, `--cwd`, and `--socket`.
+Rendered golden fixtures live in `crates/dipi-cli/tests/golden/` (markdown tables with
+CJK, collapsed/expanded folds, and wide/narrow input-footer status lines);
+`UPDATE_GOLDEN=1 cargo test -p dipi-cli --lib render_golden_snapshots` regenerates them
+after an intentional rendering change.
 
 ## Terminal capability detection and degradation
 
