@@ -94,14 +94,14 @@ fn redact_json_fields(input: &str) -> String {
         for c in &chars[after_key..j] {
             out.push(*c);
         }
-        if chars.get(j) == Some(&'"') {
-            if let Some((_value, after_value)) = parse_quoted(&chars, j) {
-                out.push('"');
-                out.push_str(REDACTED);
-                out.push('"');
-                i = after_value;
-                continue;
-            }
+        if chars.get(j) == Some(&'"')
+            && let Some((_value, after_value)) = parse_quoted(&chars, j)
+        {
+            out.push('"');
+            out.push_str(REDACTED);
+            out.push('"');
+            i = after_value;
+            continue;
         }
         // Unquoted value until delimiter.
         let mut k = j;
@@ -123,17 +123,11 @@ fn redact_json_fields(input: &str) -> String {
 }
 
 fn starts_with_ignore_case(chars: &[char], at: usize, needle: &str) -> bool {
-    let mut idx = at;
-    for want in needle.chars() {
-        let Some(got) = chars.get(idx) else {
-            return false;
-        };
-        if got.to_ascii_lowercase() != want.to_ascii_lowercase() {
-            return false;
-        }
-        idx += 1;
-    }
-    true
+    needle.chars().enumerate().all(|(offset, want)| {
+        chars
+            .get(at + offset)
+            .is_some_and(|got| got.eq_ignore_ascii_case(&want))
+    })
 }
 
 fn redact_line_secrets(line: &str) -> String {

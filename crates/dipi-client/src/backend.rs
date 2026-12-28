@@ -21,6 +21,8 @@ use tokio::sync::{mpsc, oneshot};
 /// pass `None`.
 pub type EventCallback = Arc<dyn Fn(Option<String>, SessionEvent) + Send + Sync>;
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
+type CloseCallback = Arc<dyn Fn(String) + Send + Sync>;
+type SharedCloseCallback = Arc<RwLock<Option<CloseCallback>>>;
 
 pub struct RemoteSession {
     pub tx: mpsc::UnboundedSender<Value>,
@@ -29,7 +31,7 @@ pub struct RemoteSession {
     callback: Arc<RwLock<Option<EventCallback>>>,
     last_event_seq: Arc<Mutex<HashMap<String, u64>>>,
     closed: Arc<AtomicBool>,
-    close_callback: Arc<RwLock<Option<Arc<dyn Fn(String) + Send + Sync>>>>,
+    close_callback: SharedCloseCallback,
 }
 
 impl RemoteSession {
@@ -45,10 +47,7 @@ impl RemoteSession {
         })
     }
 
-    fn notify_closed(
-        closed: &Arc<AtomicBool>,
-        close_callback: &Arc<RwLock<Option<Arc<dyn Fn(String) + Send + Sync>>>>,
-    ) {
+    fn notify_closed(closed: &Arc<AtomicBool>, close_callback: &SharedCloseCallback) {
         if closed.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -185,7 +184,7 @@ impl RemoteSession {
         *self.callback.write().unwrap() = Some(callback);
     }
 
-    pub fn set_close_callback(&self, callback: Arc<dyn Fn(String) + Send + Sync>) {
+    pub fn set_close_callback(&self, callback: CloseCallback) {
         if self.closed.load(Ordering::SeqCst) {
             callback("dipi serve connection closed".into());
             return;
@@ -240,7 +239,7 @@ impl SessionBackend {
         }
     }
 
-    pub fn set_close_callback(&self, callback: Arc<dyn Fn(String) + Send + Sync>) {
+    pub fn set_close_callback(&self, callback: CloseCallback) {
         if let SessionBackend::Remote(remote) = self {
             remote.set_close_callback(callback);
         }

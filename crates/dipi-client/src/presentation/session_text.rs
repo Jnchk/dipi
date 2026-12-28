@@ -95,30 +95,6 @@ pub fn truncate_chars(text: &str, width: usize) -> String {
     out
 }
 
-#[cfg(test)]
-mod control_tests {
-    use super::*;
-
-    #[test]
-    fn control_chars_are_sanitized_for_display_and_decoded_on_copy() {
-        let raw = "hi\x1b[2J\x1b]0;evil\x07\x1b]52;c;abc\x07\u{9b}2J\x7f";
-        let safe = sanitize_control_chars(raw);
-        assert!(!safe.contains('\x1b'));
-        assert!(!safe.contains('\x07'));
-        assert!(!safe.contains('\u{9b}'));
-        assert!(safe.contains("␛[2J"));
-        assert!(safe.contains("␛]0;evil␇"));
-        assert!(safe.contains('�'));
-        assert!(safe.contains('␡'));
-        assert!(decode_control_chars(&safe).starts_with("hi\x1b[2J"));
-        assert!(decode_control_chars(&safe).contains('\x07'));
-        let lines = wrap_text("a\x1b[1Ab", 10);
-        assert_eq!(lines, vec!["a␛[1Ab"]);
-        assert_eq!(wrap_text("a\tb", 12), vec!["a    b"]);
-        assert_eq!(truncate_chars("ab\x1bcd", 10), "ab␛cd");
-    }
-}
-
 pub fn wrap_text(text: &str, width: usize) -> Vec<String> {
     let width = width.max(8);
     let sanitized = sanitize_control_chars(text);
@@ -250,4 +226,28 @@ pub fn normalize_modified_path(raw: &str) -> Option<String> {
     } else {
         joined
     })
+}
+
+#[cfg(test)]
+mod control_tests {
+    use super::*;
+
+    #[test]
+    fn control_chars_are_sanitized_for_display_and_decoded_on_copy() {
+        let raw = "hi\x1b[2J\x1b]0;evil\x07\x1b]52;c;abc\x07\u{9b}2J\x7f";
+        let safe = sanitize_control_chars(raw);
+        assert!(!safe.contains('\x1b'));
+        assert!(!safe.contains('\x07'));
+        assert!(!safe.contains('\u{9b}'));
+        assert!(safe.contains("␛[2J"));
+        assert!(safe.contains("␛]0;evil␇"));
+        assert!(safe.contains('�'));
+        assert!(safe.contains('␡'));
+        assert!(decode_control_chars(&safe).starts_with("hi\x1b[2J"));
+        assert!(decode_control_chars(&safe).contains('\x07'));
+        let lines = wrap_text("a\x1b[1Ab", 10);
+        assert_eq!(lines, vec!["a␛[1Ab"]);
+        assert_eq!(wrap_text("a\tb", 12), vec!["a    b"]);
+        assert_eq!(truncate_chars("ab\x1bcd", 10), "ab␛cd");
+    }
 }

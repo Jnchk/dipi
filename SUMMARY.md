@@ -432,6 +432,12 @@
 
 ---
 
+## 质量（Clippy 清理与测试隔离）
+
+- 清理全工作区 clippy 警告（脱敏扫描器、后端回调类型别名、右侧栏命中表/循环/事件装箱、测试辅助）；集成测试 `TestEnv` 清除继承的真实 provider API key 环境变量，确保 mock 模型断言不受宿主环境影响；同步更新 CSI 解析测试以覆盖新增 Shift+方向键。全量 fmt/clippy/test 通过。
+
+---
+
 ## 体验（外部剪贴板命令回退与 P2 范围评估）
 
 - OSC 52 不可用/禁用时若设置 `DIPI_CLIPBOARD_COMMAND`（如 `wl-copy`、`xclip -selection clipboard`、`xsel --clipboard --input`、`clip.exe`），复制文本通过 `sh -c`/`cmd /C` 的 stdin 传入该命令；失败或均不可用显示脱敏 `Copy failed: ...` 提示。

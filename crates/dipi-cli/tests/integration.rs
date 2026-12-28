@@ -531,8 +531,40 @@ impl TestEnv {
             .env("HOME", &self.home)
             .env_remove("PI_CODING_AGENT_DIR")
             .env_remove("PI_CODING_AGENT_SESSION_DIR")
-            .env("NO_COLOR", "1")
-            .arg("--agent-dir")
+            .env("NO_COLOR", "1");
+        // Keep tests hermetic: never inherit real provider credentials.
+        for var in [
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_OAUTH_TOKEN",
+            "ANTHROPIC_AUTH_TOKEN",
+            "OPENAI_API_KEY",
+            "GEMINI_API_KEY",
+            "GOOGLE_CLOUD_API_KEY",
+            "DEEPSEEK_API_KEY",
+            "OPENROUTER_API_KEY",
+            "GROQ_API_KEY",
+            "CEREBRAS_API_KEY",
+            "XAI_API_KEY",
+            "MISTRAL_API_KEY",
+            "ZAI_API_KEY",
+            "ZAI_CODING_CN_API_KEY",
+            "OPENCODE_API_KEY",
+            "NVIDIA_API_KEY",
+            "META_API_KEY",
+            "FIREWORKS_API_KEY",
+            "TOGETHER_API_KEY",
+            "MOONSHOT_API_KEY",
+            "MINIMAX_API_KEY",
+            "COPILOT_GITHUB_TOKEN",
+            "HF_TOKEN",
+            "BASETEN_API_KEY",
+            "KIMI_API_KEY",
+            "AI_GATEWAY_API_KEY",
+            "AZURE_OPENAI_API_KEY",
+        ] {
+            cmd.env_remove(var);
+        }
+        cmd.arg("--agent-dir")
             .arg(&self.agent_dir)
             .arg("--provider")
             .arg("mock")

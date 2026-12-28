@@ -1751,6 +1751,9 @@ fn build_right_panel_rows(
 }
 
 #[allow(clippy::too_many_arguments)]
+type RightPanelHitMap = HashMap<usize, (RightPanelGroup, usize, usize)>;
+
+#[allow(clippy::too_many_arguments)]
 fn render_right_panel_lines(
     skills: &[ActiveSkillInfo],
     mcp: &[ActiveMcpInfo],
@@ -1762,9 +1765,9 @@ fn render_right_panel_lines(
     body_h: usize,
     panel_start_col: usize,
     top_row: usize,
-) -> (Vec<String>, HashMap<usize, (RightPanelGroup, usize, usize)>) {
+) -> (Vec<String>, RightPanelHitMap) {
     let mut lines = vec![" ".repeat(panel_w); body_h];
-    let mut hits = HashMap::new();
+    let mut hits: RightPanelHitMap = HashMap::new();
     if panel_w == 0 || body_h == 0 {
         return (lines, hits);
     }
@@ -1779,7 +1782,7 @@ fn render_right_panel_lines(
     if inner_w == 0 {
         return (lines, hits);
     }
-    for bi in 0..body_h {
+    for (bi, line) in lines.iter_mut().enumerate().take(body_h) {
         let y = top_row + bi;
         let logical_idx = *scroll + bi;
         let Some(row) = rows_data.get(logical_idx) else {
@@ -1808,7 +1811,7 @@ fn render_right_panel_lines(
         } else {
             format!("{style}{padded}{RESET}")
         };
-        lines[bi] = format!(
+        *line = format!(
             "{}{}{}",
             " ".repeat(left_pad),
             styled,
@@ -11807,7 +11810,7 @@ fn session_event_matches(current_session_id: &str, event_session_id: Option<&str
 fn discard_queued_session_events(rx: &mut mpsc::UnboundedReceiver<TuiMsg>, app: &mut TuiApp) {
     enum Queued {
         Key(Key),
-        Event(SessionEvent),
+        Event(Box<SessionEvent>),
         Closed(String),
     }
     let mut queued = Vec::new();
@@ -11815,7 +11818,7 @@ fn discard_queued_session_events(rx: &mut mpsc::UnboundedReceiver<TuiMsg>, app: 
         match msg {
             TuiMsg::Event { session_id, event } => {
                 if app.accepts_session_event(session_id.as_deref()) {
-                    queued.push(Queued::Event(event));
+                    queued.push(Queued::Event(Box::new(event)));
                 }
             }
             TuiMsg::Key(key) => queued.push(Queued::Key(key)),
@@ -11824,7 +11827,7 @@ fn discard_queued_session_events(rx: &mut mpsc::UnboundedReceiver<TuiMsg>, app: 
     }
     for item in queued {
         match item {
-            Queued::Event(event) => app.handle_event(event),
+            Queued::Event(event) => app.handle_event(*event),
             Queued::Key(key) => app.handle_key(key),
             Queued::Closed(message) => app.handle_connection_closed(message),
         }
@@ -12334,7 +12337,8 @@ mod tests {
             parse_csi_sequence("<36;12;5M"),
             Some(Key::MouseDrag { x: 12, y: 5 })
         ));
-        assert!(parse_csi_sequence("1;2A").is_none());
+        assert!(matches!(parse_csi_sequence("1;2A"), Some(Key::ShiftUp)));
+        assert!(parse_csi_sequence("99;9A").is_none());
     }
 
     #[test]
@@ -15234,7 +15238,7 @@ mod tests {
         let (sidebar_w, main_w) = app.layout_widths(cols);
         let main_x = if sidebar_w > 0 { sidebar_w + 1 } else { 0 };
         let right_border = main_x + main_w + 1;
-        for (_, (_, start, _)) in &app.right_panel_hit_rows {
+        for (_, start, _) in app.right_panel_hit_rows.values() {
             assert!(
                 *start > right_border + 2,
                 "hit start {start} vs border {right_border}"
@@ -17779,7 +17783,7 @@ mod tests {
         // Highlighting wraps by logical char offset and leaves the raw text/copy clean.
         let prefix_text = "@verylongpath/with/中文";
         let wrapped_line: Vec<char> = prefix_text.chars().collect();
-        let visuals = wrap_editor_lines(&[wrapped_line.clone()], 6);
+        let visuals = wrap_editor_lines(std::slice::from_ref(&wrapped_line), 6);
         let first_visible = editor_visual_text(&wrapped_line, &visuals[0]);
         let first_ansi = render_editor_line_ansi(
             "> ",
