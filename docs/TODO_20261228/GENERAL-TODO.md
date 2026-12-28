@@ -22,7 +22,7 @@
   - 只取目标路径，不把整行剩余文本当路径；
   - 支持带空格路径与多附件（按最终 `/attach` 语义定义）；
   - 补单元测试与 PTY 冒烟。
-- [ ] `P0` 远程 TUI 客户端：
+- [x] `P0` 远程 TUI 客户端：
   - 支持连接 `dipi serve --http` 的 WebSocket 端点（如 `dipi --remote ws://host:port --token ...`，具体 CLI 名另定）；
   - token 支持参数/环境变量/token 文件，错误提示明确；
   - 断线检测、横幅/状态提示、手动重连或退避重连；

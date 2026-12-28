@@ -78,7 +78,7 @@ Common options (see `dipi --help`):
   `-n/--name`
 - Config: `--agent-dir <dir>` (or `PI_CODING_AGENT_DIR`), `--approve/--no-approve`
 - TUI connection: `--host <host[:port]>` (or `ws://`/`wss://`/`http://`/`https://`),
-  `--token <token>` (also `DIPI_SERVE_TOKEN` or `tui.json` token)
+  `--token <token>` (also `DIPI_SERVE_TOKEN` or `tui.json` token; an `@path` value reads a persisted token file)
 - Tools/resources: `-t/--tools`, `-xt/--exclude-tools`, `-nbt/--no-builtin-tools`,
   `-nt/--no-tools`, `--no-mcp`, `--skill`, `--no-skills`,
   `--prompt-template`, `--no-prompt-templates`, `-nc/--no-context-files`,
@@ -98,7 +98,7 @@ loaded unless `--no-approve` is passed.
 | File | Purpose |
 |---|---|
 | `settings.json` | Serve/agent configuration: default model/provider/thinking level, `defaultTools`, compaction/retry settings, `sessionDir`, `steeringMode`/`followUpMode`, shell path/prefix, skills/prompts paths, `httpIdleTimeoutMs` |
-| `tui.json` | TUI client configuration: local serve auto-start switches, remote `host`, optional `token` (`$VAR`/`!command` supported) |
+| `tui.json` | TUI client configuration: local serve auto-start switches, remote `host`, optional `token` (`$VAR`/`!command`/`@path` token-file supported) |
 | `tui-state.json` | Auto-written TUI runtime state (layout, per-session unread/seen cursors); not user configuration |
 | `models.json` | Providers (`baseUrl`, `api`, `apiKey`, `headers`, `compat`), chat model definitions, `modelOverrides` |
 | `auth.json` | Provider API keys / OAuth access tokens (simple static keys; browser login flows are out of scope) |
@@ -146,8 +146,9 @@ first interactive TUI launch when missing:
   (defaults to `ws://` and port `8765`), `ws://`, `wss://`, `http://`, or `https://`
   (http/https map to ws/wss with ports 80/443; path defaults to `/ws`). CLI `--host`
   overrides this value.
-- `token` (optional): remote auth token; supports `$VAR` and `!command` helpers.
-  Precedence is CLI `--token` > `DIPI_SERVE_TOKEN` > `tui.json` `token`.
+- `token` (optional): remote auth token; supports `$VAR`, `!command`, and `@path`
+  (read a token file such as the local `<socket>.token`). Precedence is CLI
+  `--token` > `DIPI_SERVE_TOKEN` > `tui.json` `token`.
 - Malformed `tui.json` emits a warning and falls back to defaults. Runtime layout and
   unread state remain in the separate auto-written `tui-state.json` (the resolved
   `--agent-dir` is used for both files).

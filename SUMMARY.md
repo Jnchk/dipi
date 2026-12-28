@@ -432,6 +432,13 @@
 
 ---
 
+## 可靠性（远程 token 文件与断线常驻提示）
+
+- 远程认证 token 解析支持 `@path` 读取 token 文件（`~` 展开、空文件/空白/读取失败给出脱敏诊断），并保持 CLI `--token` > `DIPI_SERVE_TOKEN` > `tui.json` 优先级。
+- 断线时 Notification Center 显示常驻 `Connection lost: … — use /reconnect` 错误提示，成功 `/reconnect` 后自动清除。
+
+---
+
 ## 可靠性（`/reconnect` 断线恢复）
 
 - 新增 `/reconnect` 斜杠命令（含帮助与补全列表）：重新执行本地 IPC 或远程 `--host` 连接（复用 token/配置），重新 attach 当前会话，清空过期 transcript/liveState，并通过完整 `get_messages` + `liveState` 快照恢复消息与队列状态；成功/失败分别给出通知。新增 app 层测试。

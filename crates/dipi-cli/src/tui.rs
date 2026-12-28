@@ -264,6 +264,7 @@ enum NotificationKey {
     Action,
     Compaction,
     Retry,
+    Connection,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2477,7 +2478,12 @@ impl TuiApp {
         }
         self.connection_lost = true;
         self.streaming = false;
-        self.notify_action(format!("Connection lost: {message}"), "error");
+        self.push_notification(
+            NotificationKey::Connection,
+            format!("Connection lost: {message} — use /reconnect"),
+            NotificationLevel::Error,
+            None,
+        );
         self.dirty = true;
         self.sidebar_dirty = true;
     }
@@ -10299,6 +10305,8 @@ pub async fn run_tui(
                     Ok(new_backend) => {
                         app.backend = new_backend;
                         app.connection_lost = false;
+                        app.notifications
+                            .retain(|n| n.key != NotificationKey::Connection);
                         app.entries.clear();
                         app.question_modal = None;
                         app.pending_question_answer = None;

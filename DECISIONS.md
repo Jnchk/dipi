@@ -63,6 +63,9 @@
   liveState including queues) are the recovery fallback when incremental replay is
   unavailable. Remote connections fire a one-shot close callback, fail pending
   requests, and notify the TUI (`Connection lost`), stopping periodic polling.
+- Remote auth tokens support CLI `--token`, `DIPI_SERVE_TOKEN`, and `tui.json`
+  `token` with `$VAR`/`!command`/`@path` (persisted token file) forms; connection loss
+  leaves a persistent Connection notification until `/reconnect` succeeds.
 - Secret redaction: shared `dipi_ai::redact::redact_sensitive` strips likely secrets
   from logs/diagnostics/error notifications and server error frames; MCP log lines
   are redacted before writing and `serve` does not print raw HTTP tokens to stdout.

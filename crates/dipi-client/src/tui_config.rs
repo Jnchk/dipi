@@ -27,8 +27,8 @@ pub struct TuiConfig {
     /// `wss://`). Overridden by CLI `--host`.
     #[serde(default)]
     pub host: Option<String>,
-    /// Remote serve auth token (supports `$VAR` / `!command`). Prefer
-    /// `--token` or `DIPI_SERVE_TOKEN`; CLI/env take precedence.
+    /// Remote serve auth token (supports `$VAR` / `!command` / `@path`).
+    /// Prefer `--token` or `DIPI_SERVE_TOKEN`; CLI/env take precedence.
     #[serde(default)]
     pub token: Option<String>,
 }
@@ -118,31 +118,74 @@ impl TuiConfig {
     }
 }
 
+fn read_token_file(raw: &str) -> Result<String, String> {
+    let path = raw.trim_start_matches('@').trim();
+    if path.is_empty() {
+        return Err("Empty token file path".into());
+    }
+    let expanded = if path == "~" {
+        std::env::var("HOME").unwrap_or_else(|_| path.to_string())
+    } else if let Some(rest) = path.strip_prefix("~/") {
+        std::env::var("HOME")
+            .map(|home| format!("{home}/{rest}"))
+            .unwrap_or_else(|_| path.to_string())
+    } else {
+        path.to_string()
+    };
+    let content = std::fs::read_to_string(&expanded)
+        .map_err(|e| format!("Cannot read token file {expanded}: {e}"))?;
+    let token = content.trim();
+    if token.is_empty() {
+        return Err(format!("Token file {expanded} is empty"));
+    }
+    if token.contains(['\r', '\n', ' ']) {
+        return Err(format!("Token file {expanded} contains whitespace"));
+    }
+    Ok(token.to_string())
+}
+
 /// Resolve the remote auth token. Precedence: CLI `--token` > env
-/// `DIPI_SERVE_TOKEN` > `tui.json` `token` (`$VAR` / `!command` supported).
+/// `DIPI_SERVE_TOKEN` > `tui.json` `token`. Values support `$VAR`,
+/// `!command`, and `@path` (read a persisted `<socket>.token` file).
 pub fn resolve_remote_token(
     cli_token: Option<&str>,
     env_token: Option<&str>,
     config_token: Option<&str>,
 ) -> (Option<String>, Vec<String>) {
     let mut diagnostics = Vec::new();
-    for candidate in [cli_token, env_token] {
-        if let Some(token) = candidate.map(str::trim).filter(|s| !s.is_empty()) {
-            return (Some(token.to_string()), diagnostics);
+    for (source, candidate) in [("--token", cli_token), ("DIPI_SERVE_TOKEN", env_token)] {
+        if let Some(raw) = candidate.map(str::trim).filter(|s| !s.is_empty()) {
+            if raw.starts_with('@') {
+                match read_token_file(raw) {
+                    Ok(token) => return (Some(token), diagnostics),
+                    Err(e) => {
+                        diagnostics.push(format!("{source}: {e}"));
+                        continue;
+                    }
+                }
+            }
+            return (Some(raw.to_string()), diagnostics);
         }
     }
     if let Some(raw) = config_token.map(str::trim).filter(|s| !s.is_empty()) {
-        match dipi_mcp::resolve_config_value(raw, &BTreeMap::new()) {
-            Some(resolved) => {
-                let token = resolved.trim();
-                if !token.is_empty() {
-                    return (Some(token.to_string()), diagnostics);
-                }
+        if raw.starts_with('@') {
+            match read_token_file(raw) {
+                Ok(token) => return (Some(token), diagnostics),
+                Err(e) => diagnostics.push(format!("tui.json token: {e}")),
             }
-            None => diagnostics.push(
-                "tui.json token value could not be resolved; set --token or DIPI_SERVE_TOKEN"
-                    .into(),
-            ),
+        } else {
+            match dipi_mcp::resolve_config_value(raw, &BTreeMap::new()) {
+                Some(resolved) => {
+                    let token = resolved.trim();
+                    if !token.is_empty() {
+                        return (Some(token.to_string()), diagnostics);
+                    }
+                }
+                None => diagnostics.push(
+                    "tui.json token value could not be resolved; set --token or DIPI_SERVE_TOKEN"
+                        .into(),
+                ),
+            }
         }
     }
     (None, diagnostics)
@@ -233,5 +276,23 @@ mod tests {
         let (token, diags) = resolve_remote_token(None, None, Some("!false"));
         assert!(token.is_none());
         assert!(!diags.is_empty());
+
+        let dir = tempfile::tempdir().unwrap();
+        let token_path = dir.path().join("serve.token");
+        std::fs::write(&token_path, "file-token-123\n").unwrap();
+        let raw = format!("@{}", token_path.display());
+        let (token, diags) = resolve_remote_token(None, None, Some(&raw));
+        assert_eq!(token.as_deref(), Some("file-token-123"));
+        assert!(diags.is_empty(), "{diags:?}");
+        let (token, diags) = resolve_remote_token(Some(&raw), None, None);
+        assert_eq!(token.as_deref(), Some("file-token-123"));
+        assert!(diags.is_empty(), "{diags:?}");
+        let missing = format!("@{}", dir.path().join("missing.token").display());
+        let (token, diags) = resolve_remote_token(Some(&missing), None, None);
+        assert!(token.is_none());
+        assert!(
+            diags.iter().any(|d| d.contains("Cannot read token file")),
+            "{diags:?}"
+        );
     }
 }

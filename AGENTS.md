@@ -865,8 +865,9 @@ changes in this repository unless the user explicitly overrides them.
   duplicate/out-of-order `seq` values (compatibility: frames without `sessionId`
   apply to the embedded/local backend). Remote connections detect EOF/transport
   close once, fail pending requests with `dipi serve connection closed`, and emit a
-  `ConnectionClosed` message so the TUI shows an error notification and stops
-  polling instead of looping silently; attach/reconnect performs a full snapshot
+  `ConnectionClosed` message so the TUI shows a persistent Connection notification
+  and stops polling instead of looping silently; `/reconnect` reconnects/reattaches
+  and reloads the snapshot; attach/reconnect performs a full snapshot
   reload (`get_messages` messages + `liveState` including partial assistant, active
   tools, question, compaction status, and `steering`/`follow_up` queues), which is
   the fallback when incremental replay is unavailable. Compaction progress/results are tracked in
