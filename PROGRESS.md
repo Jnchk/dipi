@@ -1,5 +1,15 @@
 # Progress
 
+## Final verification (2026-12-29)
+
+- `cargo fmt --all -- --check`: pass.
+- `cargo clippy --workspace --all-targets`: pass with no warnings.
+- `cargo test --workspace -- --skip load_pi_fixture_session`: all crates/tests pass (including PTY smoke, golden, performance, doctor/serve-control/debug-log integration tests).
+- `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu`: pass.
+- `cargo build --release --target x86_64-pc-windows-gnu`: pass; `dipi.exe` contains `.rsrc` icon resource.
+- `cargo build --release --target x86_64-unknown-linux-musl`: pass; deployed atomically (rename over busy inode) to `~/.me/bin/dipi`; `~/.me/bin/dipi --version` -> `0.1.0`; static-pie linked.
+- Manual Windows verification still recommended on real Windows: Windows Terminal `sendInput` bindings for Ctrl+Enter/Shift+Enter, `.ico` display, and native Windows TUI/serve smoke (not executable in this Linux environment).
+
 ## Status snapshot (2026-12-28)
 
 Legend: `[completed]` = implemented and/or verified; `[deferred]`/`[pending]` items live in `TODO_20261228.md` and `docs/TODO_20261228/`.

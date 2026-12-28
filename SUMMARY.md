@@ -432,6 +432,14 @@
 
 ---
 
+## 最终验证（2026-12-29）
+
+- `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets` 零警告通过；`cargo test --workspace -- --skip load_pi_fixture_session` 全绿（含 PTY 冒烟、golden、性能基准与 doctor/serve 控制/调试日志集成测试）。
+- Windows GNU 目标 `cargo check --workspace --all-targets` 与 release 构建通过，`dipi.exe` 含 `.rsrc` 图标资源；Linux `x86_64-unknown-linux-musl` release 构建通过并原子替换部署到 `~/.me/bin/dipi`（`--version` 输出 `0.1.0`，static-pie）。
+- 需在真实 Windows 环境人工确认：Windows Terminal Ctrl+Enter/Shift+Enter 的 `sendInput` 绑定、exe 图标显示与原生 TUI/serve 冒烟。
+
+---
+
 ## 质量（Clippy 清理与测试隔离）
 
 - 清理全工作区 clippy 警告（脱敏扫描器、后端回调类型别名、右侧栏命中表/循环/事件装箱、测试辅助）；集成测试 `TestEnv` 清除继承的真实 provider API key 环境变量，确保 mock 模型断言不受宿主环境影响；同步更新 CSI 解析测试以覆盖新增 Shift+方向键。全量 fmt/clippy/test 通过。
