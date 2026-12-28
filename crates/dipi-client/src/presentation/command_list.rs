@@ -40,6 +40,10 @@ pub fn builtin_commands() -> Vec<AutocompleteItem> {
         ("skills", "List loaded skills"),
         ("mcp", "Show MCP server status"),
         ("reload", "Reload config, skills, and MCP resources"),
+        (
+            "reconnect",
+            "Reconnect to the serve daemon and reload state",
+        ),
         ("quit", "Quit dipi"),
     ];
     entries

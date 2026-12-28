@@ -1915,6 +1915,7 @@ struct TuiApp {
     right_panel_hit_rows: HashMap<usize, (RightPanelGroup, usize, usize)>,
     hover_right_panel_row: Option<usize>,
     connection_lost: bool,
+    pending_reconnect: bool,
 }
 
 impl TuiApp {
@@ -2024,6 +2025,7 @@ impl TuiApp {
             right_panel_hit_rows: HashMap::new(),
             hover_right_panel_row: None,
             connection_lost: false,
+            pending_reconnect: false,
         }
     }
 
@@ -3405,7 +3407,7 @@ impl TuiApp {
         match command {
             "/help" => {
                 self.info(
-                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /workspace-name [name|-] /attach <path> /detach [n] /session /skills /mcp /reload /quit\nHints: Enter send/steer · Ctrl+Enter queue · Shift+Enter/Ctrl+J newline · Ctrl+N new session · Ctrl+R rename session · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
+                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /workspace-name [name|-] /attach <path> /detach [n] /session /skills /mcp /reload /reconnect /quit\nHints: Enter send/steer · Ctrl+Enter queue · Shift+Enter/Ctrl+J newline · Ctrl+N new session · Ctrl+R rename session · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
                     "info",
                 );
             }
@@ -3984,6 +3986,10 @@ impl TuiApp {
                 Ok(_) => self.notify_action("Reloaded configuration and resources", "success"),
                 Err(e) => self.notify_action(format!("Reload failed: {e}"), "error"),
             },
+            "/reconnect" => {
+                self.pending_reconnect = true;
+                self.notify_action("Reconnecting …", "info");
+            }
             _ => {
                 let delivery = prompt_delivery_for(self.streaming, false);
                 self.spawn_prompt(text.to_string(), delivery);
@@ -10111,12 +10117,83 @@ fn discard_queued_session_events(rx: &mut mpsc::UnboundedReceiver<TuiMsg>, app: 
     }
 }
 
+#[derive(Clone)]
+pub struct TuiReconnect {
+    pub args: crate::cli::CliArgs,
+    pub cwd: PathBuf,
+    pub host: Option<String>,
+    pub socket: PathBuf,
+    pub token: Option<String>,
+    pub agent_dir: PathBuf,
+}
+
+async fn reconnect_backend(
+    config: &TuiReconnect,
+    session_id: &str,
+    session_file: &str,
+    tx: &mpsc::UnboundedSender<TuiMsg>,
+) -> Result<SessionBackend, String> {
+    let init = match &config.host {
+        Some(host) => {
+            crate::backend::connect_remote_host_unattached(
+                &config.args,
+                &config.cwd,
+                host,
+                config.token.as_deref(),
+            )
+            .await?
+        }
+        None => {
+            crate::backend::connect_remote_unattached(&config.args, &config.cwd, &config.socket)
+                .await?
+        }
+    };
+    let backend = init.backend;
+    if !session_id.is_empty() {
+        if backend
+            .request(
+                "attach_session",
+                serde_json::json!({"sessionId": session_id}),
+            )
+            .await
+            .is_err()
+        {
+            if session_file.is_empty() {
+                return Err("Previous session is no longer available".into());
+            }
+            backend
+                .request(
+                    "switch_session",
+                    serde_json::json!({"sessionPath": session_file}),
+                )
+                .await?;
+        }
+    } else if !session_file.is_empty() {
+        backend
+            .request(
+                "switch_session",
+                serde_json::json!({"sessionPath": session_file}),
+            )
+            .await?;
+    }
+    let event_tx = tx.clone();
+    backend.set_event_callback(Arc::new(move |session_id, event| {
+        let _ = event_tx.send(TuiMsg::Event { session_id, event });
+    }));
+    let close_tx = tx.clone();
+    backend.set_close_callback(Arc::new(move |message| {
+        let _ = close_tx.send(TuiMsg::ConnectionClosed(message));
+    }));
+    Ok(backend)
+}
+
 pub async fn run_tui(
     backend: SessionBackend,
     plan: PromptPlan,
     attached: bool,
     startup_cwd: PathBuf,
     agent_dir: PathBuf,
+    reconnect: Option<TuiReconnect>,
 ) -> i32 {
     let guard = match TerminalGuard::enter() {
         Ok(g) => g,
@@ -10200,15 +10277,44 @@ pub async fn run_tui(
             app.refresh_context_usage().await;
         }
         let mut session_changed = false;
+        let mut force_history_reload = false;
         if let Some(slash) = app.pending_slash.take() {
             let previous_session_key = app.current_session_key();
             app.handle_slash_command(&slash).await;
             app.transcript_dirty = true;
-            app.refresh_cached_state().await;
+            if !app.pending_reconnect {
+                app.refresh_cached_state().await;
+            }
             if app.current_session_key() != previous_session_key {
                 session_changed = true;
             }
             app.sidebar_dirty = true;
+        }
+        if app.pending_reconnect {
+            app.pending_reconnect = false;
+            if let Some(config) = &reconnect {
+                let session_id = app.current_session_id.clone();
+                let session_file = app.current_session_file.clone();
+                match reconnect_backend(config, &session_id, &session_file, &tx).await {
+                    Ok(new_backend) => {
+                        app.backend = new_backend;
+                        app.connection_lost = false;
+                        app.entries.clear();
+                        app.question_modal = None;
+                        app.pending_question_answer = None;
+                        app.pending_prompts.clear();
+                        app.streaming = false;
+                        session_changed = true;
+                        force_history_reload = true;
+                        app.notify_action("Reconnected", "success");
+                    }
+                    Err(e) => {
+                        app.notify_action(format!("Reconnect failed: {e}"), "error");
+                    }
+                }
+            } else {
+                app.notify_action("Reconnect is not available", "error");
+            }
         }
         if let Some(action) = app.pending_action.take() {
             let previous_session_key = app.current_session_key();
@@ -10235,6 +10341,10 @@ pub async fn run_tui(
             app.compaction_status_dirty = false;
             app.context_dirty = false;
             discard_queued_session_events(&mut rx, &mut app);
+            if app.has_session() && (app.entries.is_empty() || force_history_reload) {
+                app.load_history().await;
+            }
+            app.refresh_cached_state().await;
             app.restore_current_session_draft();
         }
         let now = std::time::Instant::now();
@@ -13456,6 +13566,43 @@ mod tests {
         app.render(&mut out2);
         assert_eq!(app.bottom_button_hit, None);
         assert!(!out2.contains('↓'), "{out2:?}");
+    }
+
+    #[test]
+    fn reconnect_command_sets_pending_and_reports_unavailable_without_config() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        rt.block_on(app.handle_slash_command("/help"));
+        let help = format!("{:?}", app.entries);
+        assert!(help.contains("/reconnect"), "{help}");
+        assert!(
+            dipi_client::presentation::command_list::builtin_commands()
+                .iter()
+                .any(|c| c.value == "reconnect"),
+            "command list missing reconnect"
+        );
+        rt.block_on(app.handle_slash_command("/reconnect"));
+        assert!(app.pending_reconnect);
+        assert!(
+            app.notifications
+                .iter()
+                .any(|n| n.text.contains("Reconnecting")),
+            "{:?}",
+            app.notifications
+        );
     }
 
     #[test]

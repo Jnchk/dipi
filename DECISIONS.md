@@ -58,6 +58,11 @@
   in the bottom-right transcript border cell (outside transcript content, scrollbar
   gutter, and fold rows); its `(row, col)` hit is stored in `bottom_button_hit` and
   checked before divider/scrollbar/selection handling at that cell while scrolled up.
+- Event sequencing/connection close: per-session event frames include a monotonic
+  `seq`; clients dedupe by `(sessionId, seq)`. Full attach snapshots (messages +
+  liveState including queues) are the recovery fallback when incremental replay is
+  unavailable. Remote connections fire a one-shot close callback, fail pending
+  requests, and notify the TUI (`Connection lost`), stopping periodic polling.
 - Secret redaction: shared `dipi_ai::redact::redact_sensitive` strips likely secrets
   from logs/diagnostics/error notifications and server error frames; MCP log lines
   are redacted before writing and `serve` does not print raw HTTP tokens to stdout.
@@ -144,6 +149,10 @@
 
 - `grep`/`find` are native Rust implementations (walkdir + regex + glob approximation) rather than spawning `rg`/`fd`; `.gitignore` handling supports common patterns but not the full gitignore spec.
 - `read` images are not auto-resized/re-encoded; raw base64 + MIME are sent.
+- `/reconnect` re-runs the initial backend connect (local IPC or remote `--host` with
+  the same token/config), attaches the current session, clears stale transcript/live
+  state, and reloads the full `get_messages` + `liveState` snapshot; connection-loss
+  state clears on success.
 - `abort` stops the current assistant turn/tool, then continues queued steering and follow-up prompts (steering first) in the same run with a fresh cancel token, matching Pi; the final settled event reports aborted if any abort occurred.
 - Built-in model catalog is a curated offline subset, not Pi's full generated catalog or network catalog refresh.
 - TUI markdown covers headings, emphasis/strikethrough, inline code, links, lists, blockquotes, horizontal rules, fenced code blocks, and aligned pipe tables, but does not render images, LaTeX, or syntax highlighting inside code blocks.

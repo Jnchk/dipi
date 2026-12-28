@@ -432,6 +432,12 @@
 
 ---
 
+## 可靠性（`/reconnect` 断线恢复）
+
+- 新增 `/reconnect` 斜杠命令（含帮助与补全列表）：重新执行本地 IPC 或远程 `--host` 连接（复用 token/配置），重新 attach 当前会话，清空过期 transcript/liveState，并通过完整 `get_messages` + `liveState` 快照恢复消息与队列状态；成功/失败分别给出通知。新增 app 层测试。
+
+---
+
 ## 安全修复（日志与错误脱敏）
 
 - 新增共享 `dipi_ai::redact::redact_sensitive`：对 `Authorization`/`X-API-Key` 头、`Bearer` token、`token=`/`api_key=` 查询参数、敏感 JSON 字段（`apiKey`/`token`/`access_token`/`password`/`client_secret`/`data` 等）、data URI `;base64,` 载荷及长度 ≥32 的不透明 token/base64 串统一替换为 `<redacted>`，保留普通文本可读。

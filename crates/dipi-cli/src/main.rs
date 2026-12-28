@@ -161,6 +161,14 @@ async fn async_main() -> i32 {
         for diag in &token_diags {
             eprintln!("Warning: {}", dipi_ai::redact::redact_sensitive(diag));
         }
+        let reconnect = tui::TuiReconnect {
+            args: args.clone(),
+            cwd: cwd.clone(),
+            host: host.clone(),
+            socket: socket.clone(),
+            token: token.clone(),
+            agent_dir: agent_dir.clone(),
+        };
         if let Some(host) = host.as_deref()
             && let Err(e) = dipi_cli::ws::parse_host_url(host)
         {
@@ -200,7 +208,15 @@ async fn async_main() -> i32 {
             for diag in &init.diagnostics {
                 eprintln!("Warning: {}", dipi_ai::redact::redact_sensitive(diag));
             }
-            return tui::run_tui(init.backend, plan, attached, cwd, agent_dir).await;
+            return tui::run_tui(
+                init.backend,
+                plan,
+                attached,
+                cwd,
+                agent_dir,
+                Some(reconnect),
+            )
+            .await;
         }
         if auto_local && backend::try_connect_local(&socket).await.is_none() {
             if let Err(e) = backend::start_local_serve(&socket, Some(&agent_dir)) {
@@ -237,7 +253,15 @@ async fn async_main() -> i32 {
         for diag in &init.diagnostics {
             eprintln!("Warning: {}", dipi_ai::redact::redact_sensitive(diag));
         }
-        return tui::run_tui(init.backend, plan, attached, cwd, agent_dir).await;
+        return tui::run_tui(
+            init.backend,
+            plan,
+            attached,
+            cwd,
+            agent_dir,
+            Some(reconnect),
+        )
+        .await;
     }
 
     let setup = match runtime::setup(&args, cwd.clone()).await {

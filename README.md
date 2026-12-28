@@ -764,7 +764,9 @@ platforms. It provides:
   `/thinking [level]`, `/compact [instructions]`, `/context`, `/name` (`/rename`),
   `/workspace-name [name|-]`,
   `/attach` (`/file`), `/detach [n]`, `/session`, `/skills`, `/mcp`, `/reload`,
-  `/quit` (`/exit`), plus `/skill:<name>` and prompt templates. `/clear` clears
+  `/reconnect`, `/quit` (`/exit`), plus `/skill:<name>` and prompt templates.
+  `/reconnect` re-establishes the local IPC or remote `--host` connection, reattaches
+  the current session, and reloads messages/live state (including pending queues). `/clear` clears
   transcript, pending attachments, fold overrides, and selection and jumps to bottom;
   `/compact` runs in the background; `/model` cycles with no argument or matches
   provider/id/id/name substring; `/detach` numbers images then text (1-based); `/models`
