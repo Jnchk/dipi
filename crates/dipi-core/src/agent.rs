@@ -131,6 +131,7 @@ fn latest_persisted_compaction(session: &SessionManager) -> Option<CompactionSta
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct LiveState {
     pub streaming: bool,
     pub assistant: Option<AssistantMessage>,

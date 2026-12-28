@@ -11678,6 +11678,7 @@ pub async fn run_tui(
                 let session_file = app.current_session_file.clone();
                 match reconnect_backend(config, &session_id, &session_file, &tx).await {
                     Ok(new_backend) => {
+                        app.save_current_session_draft();
                         app.backend = new_backend;
                         app.connection_lost = false;
                         app.notifications
@@ -15018,6 +15019,168 @@ mod tests {
         assert!(ed.selection_range().is_none());
         assert!(ed.undo());
         assert_eq!(ed.text(), "abcdef");
+    }
+
+    #[test]
+    fn session_drafts_attachments_and_history_navigation_restore_consistently() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        app.current_session_id = "a".into();
+        app.current_session_file = "/tmp/a.jsonl".into();
+        app.editor.history = vec!["first prompt".into(), "second prompt".into()];
+        app.editor.history_pos = Some(0);
+        app.editor.history_draft = Some("unsaved history draft".into());
+        app.editor.set_text("draft line1\nline two");
+        app.editor.row = 1;
+        app.editor.col = 4;
+        app.pending_text_files.push(PendingTextFile {
+            name: "note.txt".into(),
+            content: "file body".into(),
+            size: 9,
+            truncated: false,
+        });
+        app.save_current_session_draft();
+
+        // Session B starts blank and has its own independent draft.
+        app.current_session_id = "b".into();
+        app.current_session_file = "/tmp/b.jsonl".into();
+        app.restore_current_session_draft();
+        assert!(app.editor.is_empty());
+        assert!(app.pending_text_files.is_empty());
+        assert_eq!(app.editor.history.len(), 2);
+        assert!(app.editor.history_pos.is_none());
+        app.editor.set_text("session B draft");
+        app.pending_images.push(PendingImage {
+            name: "shot.png".into(),
+            mime_type: "image/png".into(),
+            data: "QUJD".into(),
+            size: 3,
+        });
+        app.save_current_session_draft();
+
+        // Switching back restores A's draft, cursor, attachments, and resets
+        // history navigation while preserving prompt history entries.
+        app.current_session_id = "a".into();
+        app.current_session_file = "/tmp/a.jsonl".into();
+        app.restore_current_session_draft();
+        assert_eq!(app.editor.text(), "draft line1\nline two");
+        assert_eq!((app.editor.row, app.editor.col), (1, 4));
+        assert_eq!(app.pending_text_files.len(), 1);
+        assert_eq!(app.pending_text_files[0].name, "note.txt");
+        assert!(app.pending_images.is_empty());
+        assert_eq!(app.editor.history.len(), 2);
+        assert!(app.editor.history_pos.is_none());
+        assert!(app.editor.history_draft.is_none());
+
+        app.current_session_id = "b".into();
+        app.current_session_file = "/tmp/b.jsonl".into();
+        app.restore_current_session_draft();
+        assert_eq!(app.editor.text(), "session B draft");
+        assert_eq!(app.pending_images.len(), 1);
+        assert!(app.pending_text_files.is_empty());
+    }
+
+    #[test]
+    fn load_history_restores_pending_steer_and_queue_from_live_snapshot() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, server) = tokio::io::duplex(4096);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let server_task = rt.spawn(async move {
+            let (read_half, mut write_half) = tokio::io::split(server);
+            let mut reader = tokio::io::BufReader::new(read_half);
+            let mut line = String::new();
+            let _ = tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line).await;
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let id = request["id"].clone();
+            let response = serde_json::json!({
+                "type": "response",
+                "id": id,
+                "success": true,
+                "data": {
+                    "messages": [],
+                    "liveState": {
+                        "streaming": true,
+                        "tools": [],
+                        "steering": ["queued steer"],
+                        "follow_up": ["queued queue"]
+                    },
+                    "isStreaming": true
+                }
+            });
+            let line = serde_json::to_string(&response).unwrap() + "\n";
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut write_half, line.as_bytes()).await;
+            let _ = tokio::io::AsyncWriteExt::flush(&mut write_half).await;
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        app.current_session_id = "s".into();
+        rt.block_on(app.load_history());
+        rt.block_on(server_task).unwrap();
+        assert_eq!(
+            app.pending_prompts,
+            vec![
+                PendingPrompt {
+                    kind: QueueKind::Steer,
+                    text: "queued steer".into()
+                },
+                PendingPrompt {
+                    kind: QueueKind::Queue,
+                    text: "queued queue".into()
+                }
+            ]
+        );
+        assert!(app.streaming);
+
+        // A later reconnect-equivalent reload supplies updated empty queues.
+        let (client2, server2) = tokio::io::duplex(4096);
+        let remote2 = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client2)
+        };
+        let server_task2 = rt.spawn(async move {
+            let (read_half, mut write_half) = tokio::io::split(server2);
+            let mut reader = tokio::io::BufReader::new(read_half);
+            let mut line = String::new();
+            let _ = tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line).await;
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let id = request["id"].clone();
+            let response = serde_json::json!({
+                "type": "response",
+                "id": id,
+                "success": true,
+                "data": {"messages": [], "liveState": {"streaming": false, "tools": []}}
+            });
+            let line = serde_json::to_string(&response).unwrap() + "\n";
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut write_half, line.as_bytes()).await;
+            let _ = tokio::io::AsyncWriteExt::flush(&mut write_half).await;
+        });
+        app.backend = SessionBackend::Remote(remote2);
+        rt.block_on(app.load_history());
+        rt.block_on(server_task2).unwrap();
+        assert!(app.pending_prompts.is_empty());
     }
 
     #[test]

@@ -159,6 +159,9 @@
   display title/name/workspace label/cwd/path/id; `/sessions [query]` and
   `/resume <query>` reuse the same matcher, with `/resume` fetching the session list
   on demand before falling back to server-side id resolution.
+- `LiveState` deserializes with `#[serde(default)]` so older/partial snapshots
+  still attach; reconnect saves the current draft into the per-session map before
+  clearing stale state so restore doesn't lose in-progress input or attachments.
 - Terminal key handling accepts CSI and SS3 application-mode sequences plus
   rxvt/Linux-console Home/End (`1~/4~/7~/8~`) and modified arrows (`1;2*`,
   `2*`, `1;5*`, `5*`); terminal-specific key forwarding is handled by documented
