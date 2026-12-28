@@ -159,6 +159,11 @@
   display title/name/workspace label/cwd/path/id; `/sessions [query]` and
   `/resume <query>` reuse the same matcher, with `/resume` fetching the session list
   on demand before falling back to server-side id resolution.
+- Editor undo/redo uses snapshot stacks (cleared on submit/programmatic restore),
+  word movement treats whitespace as separators, and keyboard editor selection
+  lives as logical anchor/focus in `Editor` rendered through the shared ANSI
+  selection highlighter and extracted as clean logical text (no UI prefixes);
+  mouse clicks clear the logical editor selection.
 - Keyboard transcript selection is a modal `Ctrl+T` mode (start at first visible
   transcript row/main-pane columns, arrows/PageUp/PageDown/Home/End extend the same
   `TextSelection` used by mouse drag, Enter finishes-and-copies with the same

@@ -326,7 +326,13 @@ changes in this repository unless the user explicitly overrides them.
   default 60ms), SGR mouse press/release/drag/motion/wheel reports, PgUp/PgDn
   scrolling, bracketed paste (up to 10 MiB; without a 201~ terminator it ends at 2s
   timeout), and left-click on fold summary rows. `Home`/`End` (`CSI H`/`F` or
-  `1~`/`4~`) move within the current editor line; `Delete` deletes forward;
+  `1~`/`4~`, plus Shift variants `1;2H`/`1;2F`) move within the current editor
+  line; `Delete` deletes forward; `Ctrl+Z`/`Ctrl+Y` undo/redo editor edits,
+  `Ctrl+Left`/`Ctrl+Right` (`CSI 1;5D`/`1;5C`) move by word,
+  `Shift+Left/Right/Up/Down` (`CSI 1;2C`/`D`/`A`/`B`) select editor text with
+  visual highlight (typing/newline/Backspace/Delete replace or delete the
+  selection; `/copy selection` copies it; undo stack records each edit and clears
+  on submit);
   `Shift+Enter` inserts a newline exactly like `Ctrl+J` (accepted CSI forms:
   `ESC[13;2u`/`ESC[57414;2u`, xterm modifyOtherKeys `ESC[27;2;13~`, and
   `ESC[13;2~`; exact Shift-only modifier so it never collides with Enter submit/steer

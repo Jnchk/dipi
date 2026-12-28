@@ -777,8 +777,12 @@ platforms. It provides:
   `/compact` runs in the background; `/model` cycles with no argument or matches
   provider/id/id/name substring; `/detach` numbers images then text (1-based); `/models`
   lists at most 40 with a remaining count. `Ctrl+R` pre-fills `/name ` for renaming,
-  `Ctrl+P` cycles the model, `Shift+Tab` cycles thinking, `Ctrl+N` creates a new
-  session, `Ctrl+O` toggles visible folds, `Ctrl+G`/`Ctrl+End` jumps to bottom,
+  `Ctrl+Z`/`Ctrl+Y` undo/redo editor edits, `Ctrl+Left`/`Ctrl+Right` move by word,
+  Home/End move to logical line start/end, and `Shift+Left/Right/Up/Down/Home/End`
+  select editor text (highlighted; typing/Backspace/Delete replaces/deletes the
+  selection; `/copy selection` copies it). `Ctrl+P` cycles the model, `Shift+Tab`
+  cycles thinking, `Ctrl+N` creates a new session, `Ctrl+O` toggles visible folds,
+  `Ctrl+G`/`Ctrl+End` jumps to bottom,
   `Ctrl+B` focuses the sidebar (Up/Down select, typing filters sessions by name,
   workspace label, cwd, path, or id; Backspace edits; Enter opens the highlighted
   session; Esc clears the filter then leaves focus without aborting or clearing input),

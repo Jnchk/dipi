@@ -362,6 +362,16 @@ enum Key {
     MouseMove { x: usize, y: usize },
     Home,
     End,
+    ShiftHome,
+    ShiftEnd,
+    ShiftUp,
+    ShiftDown,
+    ShiftLeft,
+    ShiftRight,
+    CtrlLeft,
+    CtrlRight,
+    CtrlZ,
+    CtrlY,
     Tab,
     Esc,
     CtrlC,
@@ -767,6 +777,8 @@ fn spawn_input_thread(tx: mpsc::UnboundedSender<TuiMsg>) {
                     0x12 => Some(Key::CtrlR),
                     0x14 => Some(Key::CtrlT),
                     0x15 => Some(Key::CtrlU),
+                    0x19 => Some(Key::CtrlY),
+                    0x1a => Some(Key::CtrlZ),
                     b if b < 0x20 => None,
                     b => Some(Key::Char(read_utf8_char(b))),
                 }
@@ -837,6 +849,9 @@ fn parse_csi_sequence(seq: &str) -> Option<Key> {
     if is_ctrl_enter_csi(seq) {
         return Some(Key::CtrlEnter);
     }
+    if let Some(key) = parse_modified_arrow(seq) {
+        return Some(key);
+    }
     match seq {
         "A" => Some(Key::Up),
         "B" => Some(Key::Down),
@@ -863,6 +878,31 @@ fn parse_csi_sequence(seq: &str) -> Option<Key> {
             }
             Some(Key::Paste(String::from_utf8_lossy(&bytes).into_owned()))
         }
+        _ => None,
+    }
+}
+
+fn parse_modified_arrow(seq: &str) -> Option<Key> {
+    let last = seq.chars().last()?;
+    let body = &seq[..seq.len() - last.len_utf8()];
+    let mut parts = body.split(';');
+    let first = parts.next()?;
+    let modifier = parts.next()?.parse::<u32>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    if first != "1" {
+        return None;
+    }
+    match (modifier, last) {
+        (2, 'A') => Some(Key::ShiftUp),
+        (2, 'B') => Some(Key::ShiftDown),
+        (2, 'C') => Some(Key::ShiftRight),
+        (2, 'D') => Some(Key::ShiftLeft),
+        (2, 'H') => Some(Key::ShiftHome),
+        (2, 'F') => Some(Key::ShiftEnd),
+        (5, 'C') => Some(Key::CtrlRight),
+        (5, 'D') => Some(Key::CtrlLeft),
         _ => None,
     }
 }
@@ -966,6 +1006,13 @@ enum Entry {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EditorSnapshot {
+    lines: Vec<Vec<char>>,
+    row: usize,
+    col: usize,
+}
+
 struct Editor {
     lines: Vec<Vec<char>>,
     row: usize,
@@ -973,6 +1020,9 @@ struct Editor {
     history: Vec<String>,
     history_pos: Option<usize>,
     history_draft: Option<String>,
+    undo_stack: Vec<EditorSnapshot>,
+    redo_stack: Vec<EditorSnapshot>,
+    selection_anchor: Option<(usize, usize)>,
 }
 
 impl Editor {
@@ -984,7 +1034,54 @@ impl Editor {
             history: Vec::new(),
             history_pos: None,
             history_draft: None,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            selection_anchor: None,
         }
+    }
+    fn snapshot(&self) -> EditorSnapshot {
+        EditorSnapshot {
+            lines: self.lines.clone(),
+            row: self.row,
+            col: self.col,
+        }
+    }
+    fn record_undo(&mut self) {
+        let snap = self.snapshot();
+        if self.undo_stack.last() != Some(&snap) {
+            self.undo_stack.push(snap);
+            if self.undo_stack.len() > 200 {
+                self.undo_stack.remove(0);
+            }
+        }
+        self.redo_stack.clear();
+    }
+    fn restore_snapshot(&mut self, snap: EditorSnapshot) {
+        self.lines = snap.lines;
+        self.row = snap.row.min(self.lines.len().saturating_sub(1));
+        self.col = snap
+            .col
+            .min(self.lines.get(self.row).map(Vec::len).unwrap_or(0));
+        self.selection_anchor = None;
+        self.history_pos = None;
+    }
+    fn undo(&mut self) -> bool {
+        let Some(prev) = self.undo_stack.pop() else {
+            return false;
+        };
+        let current = self.snapshot();
+        self.redo_stack.push(current);
+        self.restore_snapshot(prev);
+        true
+    }
+    fn redo(&mut self) -> bool {
+        let Some(next) = self.redo_stack.pop() else {
+            return false;
+        };
+        let current = self.snapshot();
+        self.undo_stack.push(current);
+        self.restore_snapshot(next);
+        true
     }
     fn text(&self) -> String {
         self.lines
@@ -1002,12 +1099,16 @@ impl Editor {
         self.col = 0;
         self.history_pos = None;
         self.history_draft = None;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.selection_anchor = None;
     }
     fn replace_content(&mut self, text: &str) {
         self.lines = vec![Vec::new()];
         self.row = 0;
         self.col = 0;
-        self.insert_str(text);
+        self.selection_anchor = None;
+        self.insert_str_raw(text);
     }
     fn history_prev(&mut self) {
         if self.history.is_empty() {
@@ -1061,52 +1162,152 @@ impl Editor {
         self.clear();
         self.insert_str(text);
     }
-    fn insert_char(&mut self, c: char) {
+    fn selection_range(&self) -> Option<((usize, usize), (usize, usize))> {
+        let anchor = self.selection_anchor?;
+        let focus = (self.row, self.col);
+        if anchor == focus {
+            None
+        } else if anchor <= focus {
+            Some((anchor, focus))
+        } else {
+            Some((focus, anchor))
+        }
+    }
+    fn selection_text(&self) -> Option<String> {
+        let ((sr, sc), (er, ec)) = self.selection_range()?;
+        if sr >= self.lines.len() || er >= self.lines.len() {
+            return None;
+        }
+        let mut out = String::new();
+        if sr == er {
+            let start = sc.min(self.lines[sr].len());
+            let end = ec.min(self.lines[sr].len());
+            if start < end {
+                out.extend(&self.lines[sr][start..end]);
+            }
+        } else {
+            let start = sc.min(self.lines[sr].len());
+            out.extend(&self.lines[sr][start..]);
+            for line in &self.lines[sr + 1..er] {
+                out.push('\n');
+                out.extend(line.iter());
+            }
+            out.push('\n');
+            let end = ec.min(self.lines[er].len());
+            out.extend(&self.lines[er][..end]);
+        }
+        if out.is_empty() { None } else { Some(out) }
+    }
+    fn clear_selection(&mut self) {
+        self.selection_anchor = None;
+    }
+    fn clear_selection_if_collapsed(&mut self) {
+        if self.selection_anchor == Some((self.row, self.col)) {
+            self.selection_anchor = None;
+        }
+    }
+    fn start_selection(&mut self) {
+        if self.selection_anchor.is_none() {
+            self.selection_anchor = Some((self.row, self.col));
+        }
+    }
+    fn delete_selection_if_any(&mut self) -> bool {
+        let Some(((sr, sc), (er, ec))) = self.selection_range() else {
+            self.selection_anchor = None;
+            return false;
+        };
+        self.delete_range_raw(sr, sc, er, ec);
+        self.selection_anchor = None;
+        true
+    }
+    fn insert_char_raw(&mut self, c: char) {
         if c.is_control() {
             return;
         }
+        if self.row >= self.lines.len() {
+            self.row = self.lines.len().saturating_sub(1);
+        }
+        let col = self.col.min(self.lines[self.row].len());
+        self.col = col;
         self.lines[self.row].insert(self.col, c);
         self.col += 1;
     }
-    fn insert_str(&mut self, s: &str) {
-        let normalized = s.replace("\r\n", "\n").replace('\r', "\n");
-        for (i, part) in normalized.split('\n').enumerate() {
-            if i > 0 {
-                self.newline();
-            }
-            for c in part.chars() {
-                self.insert_char(c);
-            }
-        }
-    }
-    fn newline(&mut self) {
+    fn newline_raw(&mut self) {
         let rest: Vec<char> = self.lines[self.row].split_off(self.col);
         self.lines.insert(self.row + 1, rest);
         self.row += 1;
         self.col = 0;
     }
+    fn insert_str_raw(&mut self, s: &str) {
+        let normalized = s.replace("\r\n", "\n").replace('\r', "\n");
+        for (i, part) in normalized.split('\n').enumerate() {
+            if i > 0 {
+                self.newline_raw();
+            }
+            for c in part.chars() {
+                self.insert_char_raw(c);
+            }
+        }
+    }
+    fn insert_char(&mut self, c: char) {
+        if c.is_control() {
+            return;
+        }
+        self.record_undo();
+        self.delete_selection_if_any();
+        self.insert_char_raw(c);
+    }
+    fn insert_str(&mut self, s: &str) {
+        let normalized = s.replace("\r\n", "\n").replace('\r', "\n");
+        self.record_undo();
+        self.delete_selection_if_any();
+        self.insert_str_raw(&normalized);
+    }
+    fn newline(&mut self) {
+        self.record_undo();
+        self.delete_selection_if_any();
+        self.newline_raw();
+    }
     fn backspace(&mut self) {
-        if self.col > 0 {
-            self.col -= 1;
-            self.lines[self.row].remove(self.col);
-        } else if self.row > 0 {
-            let current = self.lines.remove(self.row);
-            self.row -= 1;
-            self.col = self.lines[self.row].len();
-            self.lines[self.row].extend(current);
+        if self.selection_range().is_some() {
+            self.record_undo();
+            self.delete_selection_if_any();
+            return;
+        }
+        if self.col > 0 || self.row > 0 {
+            self.record_undo();
+            self.selection_anchor = None;
+            if self.col > 0 {
+                self.col -= 1;
+                self.lines[self.row].remove(self.col);
+            } else if self.row > 0 {
+                let current = self.lines.remove(self.row);
+                self.row -= 1;
+                self.col = self.lines[self.row].len();
+                self.lines[self.row].extend(current);
+            }
         }
     }
     fn delete(&mut self) {
-        if self.col < self.lines[self.row].len() {
-            self.lines[self.row].remove(self.col);
-        } else if self.row + 1 < self.lines.len() {
-            let next = self.lines.remove(self.row + 1);
-            self.lines[self.row].extend(next);
+        if self.selection_range().is_some() {
+            self.record_undo();
+            self.delete_selection_if_any();
+            return;
+        }
+        self.selection_anchor = None;
+        if self.col < self.lines[self.row].len() || self.row + 1 < self.lines.len() {
+            self.record_undo();
+            if self.col < self.lines[self.row].len() {
+                self.lines[self.row].remove(self.col);
+            } else if self.row + 1 < self.lines.len() {
+                let next = self.lines.remove(self.row + 1);
+                self.lines[self.row].extend(next);
+            }
         }
     }
     /// Delete an exclusive editor range `[start, end)` while clamping invalid
     /// positions, then place the cursor at the range start.
-    fn delete_range(
+    fn delete_range_raw(
         &mut self,
         start_line: usize,
         start_col: usize,
@@ -1138,7 +1339,22 @@ impl Editor {
         self.row = start_line;
         self.col = start_col;
     }
+    fn delete_range(
+        &mut self,
+        start_line: usize,
+        start_col: usize,
+        end_line: usize,
+        end_col: usize,
+    ) {
+        self.record_undo();
+        self.selection_anchor = None;
+        self.delete_range_raw(start_line, start_col, end_line, end_col);
+    }
     fn move_left(&mut self) {
+        self.selection_anchor = None;
+        self.move_left_raw();
+    }
+    fn move_left_raw(&mut self) {
         if self.col > 0 {
             self.col -= 1;
         } else if self.row > 0 {
@@ -1147,6 +1363,10 @@ impl Editor {
         }
     }
     fn move_right(&mut self) {
+        self.selection_anchor = None;
+        self.move_right_raw();
+    }
+    fn move_right_raw(&mut self) {
         if self.col < self.lines[self.row].len() {
             self.col += 1;
         } else if self.row + 1 < self.lines.len() {
@@ -1155,22 +1375,99 @@ impl Editor {
         }
     }
     fn move_up(&mut self) {
+        self.selection_anchor = None;
+        self.move_up_raw();
+    }
+    fn move_up_raw(&mut self) {
         if self.row > 0 {
             self.row -= 1;
             self.col = self.col.min(self.lines[self.row].len());
         }
     }
     fn move_down(&mut self) {
+        self.selection_anchor = None;
+        self.move_down_raw();
+    }
+    fn move_down_raw(&mut self) {
         if self.row + 1 < self.lines.len() {
             self.row += 1;
             self.col = self.col.min(self.lines[self.row].len());
         }
     }
+    fn word_left(&mut self) {
+        self.selection_anchor = None;
+        if self.col == 0 && self.row > 0 {
+            self.row -= 1;
+            self.col = self.lines[self.row].len();
+            return;
+        }
+        let line = &self.lines[self.row];
+        while self.col > 0 && line[self.col - 1].is_whitespace() {
+            self.col -= 1;
+        }
+        while self.col > 0 && !line[self.col - 1].is_whitespace() {
+            self.col -= 1;
+        }
+    }
+    fn word_right(&mut self) {
+        self.selection_anchor = None;
+        let line_len = self.lines[self.row].len();
+        if self.col >= line_len && self.row + 1 < self.lines.len() {
+            self.row += 1;
+            self.col = 0;
+            return;
+        }
+        let line = &self.lines[self.row];
+        if self.col < line_len && line[self.col].is_whitespace() {
+            while self.col < line_len && line[self.col].is_whitespace() {
+                self.col += 1;
+            }
+        } else {
+            while self.col < line_len && !line[self.col].is_whitespace() {
+                self.col += 1;
+            }
+            while self.col < line_len && line[self.col].is_whitespace() {
+                self.col += 1;
+            }
+        }
+    }
     fn home(&mut self) {
+        self.selection_anchor = None;
         self.col = 0;
     }
     fn end(&mut self) {
+        self.selection_anchor = None;
         self.col = self.lines[self.row].len();
+    }
+    fn shift_left(&mut self) {
+        self.start_selection();
+        self.move_left_raw();
+        self.clear_selection_if_collapsed();
+    }
+    fn shift_right(&mut self) {
+        self.start_selection();
+        self.move_right_raw();
+        self.clear_selection_if_collapsed();
+    }
+    fn shift_up(&mut self) {
+        self.start_selection();
+        self.move_up_raw();
+        self.clear_selection_if_collapsed();
+    }
+    fn shift_down(&mut self) {
+        self.start_selection();
+        self.move_down_raw();
+        self.clear_selection_if_collapsed();
+    }
+    fn shift_home(&mut self) {
+        self.start_selection();
+        self.col = 0;
+        self.clear_selection_if_collapsed();
+    }
+    fn shift_end(&mut self) {
+        self.start_selection();
+        self.col = self.lines[self.row].len();
+        self.clear_selection_if_collapsed();
     }
     fn take(&mut self) -> String {
         let text = self.text();
@@ -1201,6 +1498,9 @@ fn restore_editor_state(editor: &mut Editor, lines: Vec<Vec<char>>, row: usize, 
     editor.col = col.min(editor.lines[editor.row].len());
     editor.history_pos = None;
     editor.history_draft = None;
+    editor.selection_anchor = None;
+    editor.undo_stack.clear();
+    editor.redo_stack.clear();
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
@@ -3521,7 +3821,7 @@ impl TuiApp {
         match command {
             "/help" => {
                 self.info(
-                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /workspace-name [name|-] /attach <path> /detach [n] /session /skills /mcp /copy /reload /reconnect /quit\nHints: Enter send/steer · Ctrl+Enter queue · Shift+Enter/Ctrl+J newline · Ctrl+B sidebar · Ctrl+U next unread/streaming · Ctrl+F find · Ctrl+T select · Ctrl+N new session · Ctrl+R rename session · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
+                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /workspace-name [name|-] /attach <path> /detach [n] /session /skills /mcp /copy /reload /reconnect /quit\nHints: Enter send/steer · Ctrl+Enter queue · Shift+Enter/Ctrl+J newline · Ctrl+B sidebar · Ctrl+U next unread/streaming · Ctrl+F find · Ctrl+T select · Ctrl+N new session · Ctrl+R rename session · Ctrl+Z undo · Ctrl+Y redo · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
                     "info",
                 );
             }
@@ -4878,6 +5178,7 @@ impl TuiApp {
                 self.toggle_visible_folds();
             }
             Key::MouseDown { x, y } => {
+                self.editor.clear_selection();
                 let raw = clamp_screen_pos(x, y);
                 let (cols, rows) = terminal_size();
                 let cols = cols.max(20);
@@ -5025,6 +5326,46 @@ impl TuiApp {
                         );
                     }
                 }
+            }
+            Key::CtrlZ => {
+                self.clear_autocomplete();
+                self.editor.undo();
+            }
+            Key::CtrlY => {
+                self.clear_autocomplete();
+                self.editor.redo();
+            }
+            Key::CtrlLeft => {
+                self.clear_autocomplete();
+                self.editor.word_left();
+            }
+            Key::CtrlRight => {
+                self.clear_autocomplete();
+                self.editor.word_right();
+            }
+            Key::ShiftLeft => {
+                self.clear_autocomplete();
+                self.editor.shift_left();
+            }
+            Key::ShiftRight => {
+                self.clear_autocomplete();
+                self.editor.shift_right();
+            }
+            Key::ShiftUp => {
+                self.clear_autocomplete();
+                self.editor.shift_up();
+            }
+            Key::ShiftDown => {
+                self.clear_autocomplete();
+                self.editor.shift_down();
+            }
+            Key::ShiftHome => {
+                self.clear_autocomplete();
+                self.editor.shift_home();
+            }
+            Key::ShiftEnd => {
+                self.clear_autocomplete();
+                self.editor.shift_end();
             }
             Key::Enter => self.submit_editor(false),
             Key::CtrlEnter => self.submit_editor(true),
@@ -5717,13 +6058,13 @@ impl TuiApp {
                     selection.finished = false;
                 }
             }
-            Key::Home => {
+            Key::Home | Key::ShiftHome => {
                 if let Some(selection) = self.selection.as_mut() {
                     selection.focus.col = selection.min_col;
                     selection.finished = false;
                 }
             }
-            Key::End => {
+            Key::End | Key::ShiftEnd => {
                 if let Some(selection) = self.selection.as_mut() {
                     selection.focus.col = selection.max_col;
                     selection.finished = false;
@@ -5773,18 +6114,64 @@ impl TuiApp {
     }
 
     fn selection_as_text(&self) -> Option<String> {
-        let selection = self.selection?;
-        if self.prev_frame.is_empty() {
-            return None;
+        if let Some(selection) = self.selection
+            && !self.prev_frame.is_empty()
+        {
+            let text = extract_selected_text_with_metadata(
+                &self.prev_frame,
+                &selection,
+                &self.last_copy_prefix_ends,
+                &self.last_copy_content_ends,
+                &self.last_copy_join_previous,
+            );
+            if !text.is_empty() {
+                return Some(text);
+            }
         }
-        let text = extract_selected_text_with_metadata(
-            &self.prev_frame,
-            &selection,
-            &self.last_copy_prefix_ends,
-            &self.last_copy_content_ends,
-            &self.last_copy_join_previous,
-        );
-        if text.is_empty() { None } else { Some(text) }
+        self.editor.selection_text()
+    }
+
+    fn editor_keyboard_selection_screen_ranges(&self) -> Vec<(usize, usize, usize)> {
+        let Some(((sr, sc), (er, ec))) = self.editor.selection_range() else {
+            return Vec::new();
+        };
+        let mut ranges = Vec::new();
+        for geo in &self.editor_row_geometries {
+            let line_idx = geo.line_idx;
+            if line_idx < sr || line_idx > er {
+                continue;
+            }
+            let Some(line) = self.editor.lines.get(line_idx) else {
+                continue;
+            };
+            let sel_start = if line_idx == sr {
+                sc.min(line.len())
+            } else {
+                0
+            };
+            let sel_end = if line_idx == er {
+                ec.min(line.len())
+            } else {
+                line.len()
+            };
+            let lo = sel_start.max(geo.start);
+            let hi = sel_end.min(geo.end);
+            if lo >= hi {
+                continue;
+            }
+            let offset: usize = line[geo.start.min(lo)..lo]
+                .iter()
+                .map(|c| char_display_width(*c))
+                .sum();
+            let width: usize = line[lo..hi].iter().map(|c| char_display_width(*c)).sum();
+            if width == 0 {
+                continue;
+            }
+            let start = geo.content_start_col + offset;
+            let end = start + width - 1;
+            ranges.push((geo.screen_row, start, end));
+        }
+        ranges
     }
 
     fn assistant_messages_latest_first(&self) -> Vec<String> {
@@ -6427,6 +6814,12 @@ impl TuiApp {
                     cursor_row = row;
                     cursor_col = (main_x + 3 + cursor_cells).min(main_x + main_w).min(cols);
                 }
+            }
+        }
+        for (screen_row, start_col, end_col) in self.editor_keyboard_selection_screen_ranges() {
+            let row_idx = screen_row.saturating_sub(1);
+            if let Some(line) = frame.get_mut(row_idx) {
+                *line = highlight_ansi_range(line, start_col, end_col);
             }
         }
         // Input footer (part of the input box, below the editor and above the
@@ -14534,6 +14927,127 @@ mod tests {
         app.render(&mut out2);
         assert_eq!(app.bottom_button_hit, None);
         assert!(!out2.contains('↓'), "{out2:?}");
+    }
+
+    #[test]
+    fn editor_supports_undo_redo_word_movement_line_edges_and_shift_selection() {
+        let mut ed = Editor::new();
+        ed.insert_str("hello world");
+        assert_eq!(ed.text(), "hello world");
+        ed.newline();
+        ed.insert_str("你好 再见");
+        assert_eq!(ed.text(), "hello world\n你好 再见");
+
+        // Undo/redo the insertion (paste = one step), then newline, then initial text.
+        assert!(ed.undo());
+        assert_eq!(ed.text(), "hello world\n");
+        assert!(ed.redo());
+        assert_eq!(ed.text(), "hello world\n你好 再见");
+        assert!(ed.undo());
+        assert!(ed.undo());
+        assert_eq!(ed.text(), "hello world");
+        assert!(ed.undo());
+        assert!(ed.is_empty());
+        assert!(!ed.undo());
+        assert!(ed.redo());
+        assert_eq!(ed.text(), "hello world");
+
+        // Word movement across spaces and CJK text.
+        ed.set_text("alpha beta  gamma");
+        ed.end();
+        ed.word_left();
+        assert_eq!(ed.col, 12);
+        ed.word_left();
+        assert_eq!(ed.col, 6);
+        ed.word_right();
+        assert_eq!(ed.col, 12);
+        ed.home();
+        assert_eq!(ed.col, 0);
+        ed.end();
+        assert_eq!(ed.col, ed.lines[0].len());
+
+        ed.set_text("你好 世界 abc");
+        ed.end();
+        ed.word_left();
+        assert_eq!(ed.col, ed.text().chars().count() - 3);
+        ed.word_left();
+        assert_eq!(ed.col, 3);
+
+        // Shift selection, delete/replace, and undo restore.
+        ed.set_text("abcdef");
+        ed.end();
+        ed.shift_left();
+        ed.shift_left();
+        assert_eq!(ed.selection_text().as_deref(), Some("ef"));
+        ed.backspace();
+        assert_eq!(ed.text(), "abcd");
+        assert!(ed.undo());
+        assert_eq!(ed.text(), "abcdef");
+        ed.end();
+        ed.shift_home();
+        ed.shift_end();
+        assert!(ed.selection_text().is_none());
+        ed.shift_left();
+        ed.shift_left();
+        ed.shift_left();
+        assert_eq!(ed.selection_text().as_deref(), Some("def"));
+        ed.insert_char('X');
+        assert_eq!(ed.text(), "abcX");
+        assert!(ed.selection_range().is_none());
+        assert!(ed.undo());
+        assert_eq!(ed.text(), "abcdef");
+    }
+
+    #[test]
+    fn editor_shift_selection_highlights_and_copies_clean_text() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        app.current_session_id = "s".into();
+        app.editor.set_text("你好abc");
+        app.handle_key(Key::ShiftLeft);
+        app.handle_key(Key::ShiftLeft);
+        assert_eq!(app.editor.selection_text().as_deref(), Some("bc"));
+
+        let mut out = String::new();
+        app.render(&mut out);
+        assert!(
+            app.prev_frame
+                .iter()
+                .any(|line| line.contains(SELECT_STYLE)),
+            "editor keyboard selection should render the selection highlight"
+        );
+        let plain = strip_ansi_sequences(&app.prev_frame.join("\n"));
+        assert!(plain.contains("你好abc"), "{plain}");
+
+        rt.block_on(app.handle_slash_command("/copy selection"));
+        assert_eq!(
+            app.pending_clipboard_escape.take(),
+            Some(osc52_clipboard_sequence("bc"))
+        );
+        assert_eq!(app.notifications[0].text, COPIED_NOTICE);
+
+        // Shift+arrow sequences override editor movement and extend selection.
+        app.handle_key(Key::Esc);
+        assert_eq!(app.editor.text(), "你好abc");
+        app.editor.set_text("abc");
+        app.editor.shift_left();
+        assert_eq!(app.editor.selection_text().as_deref(), Some("c"));
+        assert!(matches!(parse_csi_sequence("1;2D"), Some(Key::ShiftLeft)));
+        assert!(matches!(parse_csi_sequence("1;5C"), Some(Key::CtrlRight)));
+        assert!(matches!(parse_csi_sequence("1;5D"), Some(Key::CtrlLeft)));
     }
 
     #[test]
