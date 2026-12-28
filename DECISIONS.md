@@ -188,6 +188,9 @@
   documented in README rather than encoded as hard whitelists; behavior relies on
   capability detection plus graceful degradation and documented terminal/tmux
   configuration.
+- OSC 8 link capability is part of `TerminalCapabilities` (default on except
+  `TERM=dumb`, overridable via `DIPI_OSC8`); when disabled, rendered frame rows have
+  OSC 8 sequences stripped (`strip_osc8_sequences`) so the plain `text (url)` remains.
 - Terminal capabilities live in `dipi-client::terminal_caps` (pure detection +
   ANSI degradation); unsupported modes degrade gracefully instead of branching
   throughout rendering: colors degraded post-frame before diffing (so `prev_frame`

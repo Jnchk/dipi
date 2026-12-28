@@ -19,6 +19,7 @@ pub struct TerminalCapabilities {
     pub bracketed_paste: bool,
     pub mouse: bool,
     pub osc52: bool,
+    pub osc8: bool,
 }
 
 impl TerminalCapabilities {
@@ -29,6 +30,7 @@ impl TerminalCapabilities {
             bracketed_paste: true,
             mouse: true,
             osc52: true,
+            osc8: true,
         }
     }
 
@@ -83,6 +85,7 @@ impl TerminalCapabilities {
             bracketed_paste: flag("DIPI_BRACKETED_PASTE", !dumb),
             mouse: flag("DIPI_MOUSE", !dumb),
             osc52: flag("DIPI_OSC52", !dumb),
+            osc8: flag("DIPI_OSC8", !dumb),
         }
     }
 }
@@ -282,6 +285,40 @@ pub fn degrade_ansi_colors(line: &str, depth: ColorDepth) -> String {
     out
 }
 
+/// Remove OSC 8 hyperlink sequences while preserving the visible link text.
+pub fn strip_osc8_sequences(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let rest = line;
+    let bytes = rest.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && i + 2 < bytes.len() && bytes[i + 1] == b']' && bytes[i + 2] == b'8' {
+            // OSC 8: ESC ] 8 ; params ; URI (ST = ESC \ or BEL)
+            let mut j = i + 3;
+            let mut ended = None;
+            while j < bytes.len() {
+                if bytes[j] == 0x07 {
+                    ended = Some(j + 1);
+                    break;
+                }
+                if bytes[j] == 0x1b && j + 1 < bytes.len() && bytes[j + 1] == b'\\' {
+                    ended = Some(j + 2);
+                    break;
+                }
+                j += 1;
+            }
+            if let Some(end) = ended {
+                i = end;
+                continue;
+            }
+        }
+        let ch = rest[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,7 +352,13 @@ mod tests {
 
         let dumb = caps(&[("TERM", "dumb")]);
         assert_eq!(dumb.color_depth, ColorDepth::Mono);
-        assert!(!dumb.synchronized_output && !dumb.bracketed_paste && !dumb.mouse && !dumb.osc52);
+        assert!(
+            !dumb.synchronized_output
+                && !dumb.bracketed_paste
+                && !dumb.mouse
+                && !dumb.osc52
+                && !dumb.osc8
+        );
 
         let overrides = caps(&[
             ("TERM", "xterm-256color"),
@@ -324,12 +367,24 @@ mod tests {
             ("DIPI_BRACKETED_PASTE", "false"),
             ("DIPI_MOUSE", "no"),
             ("DIPI_OSC52", "off"),
+            ("DIPI_OSC8", "0"),
         ]);
         assert_eq!(overrides.color_depth, ColorDepth::Ansi16);
         assert!(!overrides.synchronized_output);
         assert!(!overrides.bracketed_paste);
         assert!(!overrides.mouse);
         assert!(!overrides.osc52);
+        assert!(!overrides.osc8);
+    }
+
+    #[test]
+    fn strips_osc8_sequences_and_preserves_plain_text() {
+        let line = "\x1b[32msee \x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\ now\x1b[0m";
+        let stripped = strip_osc8_sequences(line);
+        assert!(!stripped.contains("\x1b]8;"), "{stripped:?}");
+        assert!(stripped.contains("see "));
+        assert!(stripped.contains("link"));
+        assert!(stripped.contains(" now"));
     }
 
     #[test]

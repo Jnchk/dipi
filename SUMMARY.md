@@ -432,6 +432,12 @@
 
 ---
 
+## 终端适配（OSC 8 可点击链接与纯文本回退）
+
+- `TerminalCapabilities` 新增 `osc8`（默认开启，`TERM=dumb` 关闭，可用 `DIPI_OSC8` 覆盖）；禁用时渲染帧剥离 OSC 8 转义并保留可见纯文本 `text (url)`。新增 shared 检测/剥离测试与 TUI 帧测试。
+
+---
+
 ## 体验与安全（代码块语言标签与 OSC 8 控制图形防护）
 
 - 围栏代码块同时支持 ``` 与 ~~~，开栏 info 首个词作为轻量语言标签显示（如 `╰─ rust ─`，缺省 `╰─ code ─`），`/copy code` 继续复制无围栏内容；同步更新 markdown golden。

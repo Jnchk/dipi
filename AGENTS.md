@@ -312,8 +312,9 @@ changes in this repository unless the user explicitly overrides them.
 - **Terminal capability detection/degradation**: shared
   `dipi_client::terminal_caps::{TerminalCapabilities, ColorDepth, degrade_ansi_colors}`
   detects `TERM`/`COLORTERM`/`NO_COLOR` with `DIPI_COLOR_DEPTH`, `DIPI_SYNC_OUTPUT`,
-  `DIPI_BRACKETED_PASTE`, `DIPI_MOUSE`, and `DIPI_OSC52` overrides (`TERM=dumb`
-  disables color/sync/paste/mouse/OSC52). TerminalGuard setup/teardown only emits
+  `DIPI_BRACKETED_PASTE`, `DIPI_MOUSE`, `DIPI_OSC52`, and `DIPI_OSC8` overrides
+  (`TERM=dumb` disables color/sync/paste/mouse/OSC52/OSC8). When `osc8=false`,
+  rendered frames strip OSC 8 sequences while preserving visible plain link text. TerminalGuard setup/teardown only emits
   bracket-paste/mouse modes when enabled; render omits synchronized-output escapes
   when disabled, degrades SGR colors to ANSI16 or strips color for mono while
   preserving non-color attributes, and copy actions warn `Copy unavailable` without

@@ -21,7 +21,9 @@ use dipi_client::presentation::tool_summary::{
     format_duration_ms, is_command_or_mcp_name, is_file_tool, normalized_tool_status,
     tool_call_path, tool_category_icon, tool_fold_key, tool_result_status,
 };
-use dipi_client::terminal_caps::{ColorDepth, TerminalCapabilities, degrade_ansi_colors};
+use dipi_client::terminal_caps::{
+    ColorDepth, TerminalCapabilities, degrade_ansi_colors, strip_osc8_sequences,
+};
 use dipi_core::agent::CompactionStatus;
 use dipi_core::events::SessionEvent;
 use serde_json::{Value, json};
@@ -7182,11 +7184,14 @@ impl TuiApp {
             self.right_panel_hit_rows.clear();
         }
         draw_notification_overlay(&mut frame, &self.notifications, cols, rows);
-        if !matches!(
-            self.terminal_caps.color_depth,
-            ColorDepth::Ansi256 | ColorDepth::TrueColor
-        ) {
-            for line in &mut frame {
+        for line in &mut frame {
+            if !self.terminal_caps.osc8 {
+                *line = strip_osc8_sequences(line);
+            }
+            if !matches!(
+                self.terminal_caps.color_depth,
+                ColorDepth::Ansi256 | ColorDepth::TrueColor
+            ) {
                 *line = degrade_ansi_colors(line, self.terminal_caps.color_depth);
             }
         }
@@ -15317,6 +15322,7 @@ mod tests {
             bracketed_paste: false,
             mouse: false,
             osc52: false,
+            osc8: false,
         };
         let setup_reduced = terminal_setup_sequence(reduced);
         assert!(setup_reduced.contains("?1049h") && setup_reduced.contains("?25l"));
@@ -15387,6 +15393,37 @@ mod tests {
             "ansi16 should not emit 256-color parameters"
         );
         assert!(app.prev_frame.iter().any(|line| line.contains("\x1b[")));
+
+        // OSC 8 disabled: links remain plain text with visible URL fallback.
+        app.entries.push(Entry::Assistant {
+            blocks: vec![ContentBlock::text("[site](https://example.com)")],
+            stop_reason: StopReason::Stop,
+            error_message: None,
+            streaming: false,
+            tokens: 0,
+        });
+        app.transcript_dirty = true;
+        app.terminal_caps = TerminalCapabilities {
+            color_depth: ColorDepth::Ansi16,
+            osc8: false,
+            ..full
+        };
+        let mut no_osc8 = String::new();
+        app.render(&mut no_osc8);
+        assert!(
+            !no_osc8.contains("\x1b]8;"),
+            "OSC8 should be stripped when disabled"
+        );
+        let plain_all = app
+            .prev_frame
+            .iter()
+            .map(|line| strip_ansi_sequences(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            plain_all.contains("site (https://example.com)"),
+            "{plain_all}"
+        );
 
         // OSC 52 disabled: copy reports availability instead of emitting escape.
         app.terminal_caps.osc52 = false;
