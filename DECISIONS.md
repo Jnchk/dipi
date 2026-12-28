@@ -43,6 +43,10 @@
   `No API key found`. The remote TUI workspace-cwd local-path bug is deliberately
   left out of scope per user decision.
 
+- Editor `@path` highlight: computed from logical line char ranges (whitespace-
+  bounded tokens beginning with `@`) and applied during visual-row ANSI rendering
+  only (`38;5;215`), leaving raw editor chars/wrap geometry/copy untouched and
+  continuing highlight across soft-wrapped continuation rows.
 - OSC 8 links: markdown links carry sanitized URLs in structured `RenderedLine`
   link spans (display-column ranges) rather than embedding escape sequences in
   text, so layout/width/copy logic stays plain; ANSI output wraps link spans with

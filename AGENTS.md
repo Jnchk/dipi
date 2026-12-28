@@ -306,7 +306,12 @@ changes in this repository unless the user explicitly overrides them.
   completion at the token start; plain tokens containing `/` or starting with `.`
   complete by prefix. `Enter` on slash completion accepts and executes the command;
   `Tab`/click accepts into `/name ` without executing; file completion inserts the
-  path without `@` and keeps a directory completion open. Slash aliases are
+  path without `@` and keeps a directory completion open. Editor rows highlight
+  `@path` tokens (an `@` at line start or preceded by whitespace, extending to the
+  next whitespace; includes CJK, slash paths, unfinished tokens, spans soft wraps,
+  multiple tokens; excludes `user@host`) in light orange (`38;5;215`) via display
+  spans only — underlying editor text/wrap/cursor geometry/copy/submission remain
+  raw characters with no style escapes. Slash aliases are
   `/file`=`/attach`, `/rename`=`/name`, `/exit`=`/quit`; `/workspace-name <name>`
   sets a persistent session `workspaceName` JSONL header field (`/workspace-name`
   shows current, `-` clears), exposed in `get_state`/`get_messages`/

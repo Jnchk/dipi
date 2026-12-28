@@ -510,7 +510,12 @@ platforms. It provides:
   sessions saves the current draft/attachments and restores the target session's own
   draft (empty for a new session); switching away and back preserves each draft.
   `Home`/`End` move within the editor line, `Delete` deletes forward, and `Tab`
-  outside autocomplete inserts two spaces. Transcript user prompts render as a
+  outside autocomplete inserts two spaces. Input editor `@path` file references (an
+  `@` at line start or after whitespace, continuing to the next whitespace; CJK,
+  slash paths, and unfinished tokens included; `user@host` excluded) are highlighted
+  in light orange (`38;5;215`) as display-only spans while the raw text, wrapping,
+  cursor/click geometry, copy, history, and submitted content stay unchanged.
+  Transcript user prompts render as a
   full-width light-orange (`256-color 215`) background box with padding rows and a
   `>>> ` prompt prefix, clearly separating user turns from assistant replies.
 - Transcript follow mode: `PgUp`/`PgDn` scroll 10 rows and mouse wheel scrolls 3 rows

@@ -45,6 +45,7 @@ const UNDERLINE: &str = "\x1b[4m";
 const STRIKE: &str = "\x1b[9m";
 const GRAY: &str = "\x1b[90m";
 const SUMMARY_STYLE: &str = "\x1b[38;5;109m";
+const EDITOR_FILE_REF_STYLE: &str = "\x1b[38;5;215m";
 // Activity status scanner (opencode-style Knight Rider blocks): 8 cells, no spaces.
 const ACTIVITY_SCANNER_WIDTH: usize = 8;
 const ACTIVITY_TRAIL_STEPS: usize = 6;
@@ -5148,9 +5149,22 @@ impl TuiApp {
                 } else {
                     "  "
                 };
-                let text = format!("{prefix}{visible}");
                 let style = if self.has_session() { CYAN } else { DIM };
-                put_main(&mut frame, row, styled_line(style, &text, main_w));
+                let token_style = if self.has_session() {
+                    EDITOR_FILE_REF_STYLE
+                } else {
+                    DIM
+                };
+                let line_ansi = render_editor_line_ansi(
+                    prefix,
+                    &self.editor.lines[visual.line_idx],
+                    visual.start,
+                    &visible,
+                    style,
+                    token_style,
+                    main_w,
+                );
+                put_main(&mut frame, row, line_ansi);
                 // Editor selection copy uses the same clean content metadata as
                 // thinking blocks: strip the `> `/two-space prefix, exclude
                 // frame padding, preserve real trailing spaces, and join
@@ -5766,6 +5780,87 @@ fn build_delete_confirm_modal_rows(
 
 fn editor_content_width(main_w: usize) -> usize {
     main_w.saturating_sub(EDITOR_PREFIX_WIDTH).max(1)
+}
+
+/// Character ranges of `@path` file-reference tokens: `@` at line start or
+/// preceded by whitespace, extending until the next whitespace (unfinished
+/// tokens included; multiple tokens supported; `user@host` is not a token).
+fn file_reference_char_ranges(line: &[char]) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut i = 0usize;
+    while i < line.len() {
+        if line[i] == '@' && (i == 0 || line[i - 1].is_whitespace()) {
+            let start = i;
+            i += 1;
+            while i < line.len() && !line[i].is_whitespace() {
+                i += 1;
+            }
+            ranges.push((start, i));
+        } else {
+            i += 1;
+        }
+    }
+    ranges
+}
+
+/// Render an editor visual row with `@path` tokens highlighted. Text/cursor
+/// geometry and copied text remain the original plain characters.
+#[allow(clippy::too_many_arguments)]
+fn render_editor_line_ansi(
+    prefix: &str,
+    logical_line: &[char],
+    visual_start: usize,
+    visible: &str,
+    base_style: &str,
+    token_style: &str,
+    max_width: usize,
+) -> String {
+    let ranges = file_reference_char_ranges(logical_line);
+    let mut out = String::new();
+    let mut used = 0usize;
+    let mut prefix_text = String::new();
+    for c in prefix.chars() {
+        let w = char_display_width(c);
+        if used + w > max_width {
+            break;
+        }
+        prefix_text.push(c);
+        used += w;
+    }
+    if !prefix_text.is_empty() {
+        out.push_str(base_style);
+        out.push_str(&prefix_text);
+        out.push_str(RESET);
+    }
+    let mut run = String::new();
+    let mut run_token = false;
+    let mut run_active = false;
+    for (offset, c) in visible.chars().enumerate() {
+        let w = char_display_width(c);
+        if used + w > max_width {
+            break;
+        }
+        let idx = visual_start + offset;
+        let is_token = ranges
+            .iter()
+            .any(|(start, end)| idx >= *start && idx < *end);
+        if run_active && is_token != run_token {
+            out.push_str(if run_token { token_style } else { base_style });
+            out.push_str(&run);
+            out.push_str(RESET);
+            run.clear();
+        }
+        run_token = is_token;
+        run_active = true;
+        run.push(c);
+        used += w;
+    }
+    if run_active {
+        out.push_str(if run_token { token_style } else { base_style });
+        out.push_str(&run);
+        out.push_str(RESET);
+    }
+    out
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13431,6 +13526,63 @@ mod tests {
             expanded_text.contains(&format!("{OUTPUT_PREFIX}hi")),
             "{expanded_text}"
         );
+    }
+
+    #[test]
+    fn editor_highlights_file_reference_tokens() {
+        let line: Vec<char> = "@src/main.rs 中文 @未完成/路径 me@example.com @a @b"
+            .chars()
+            .collect();
+        let ranges = file_reference_char_ranges(&line);
+        let texts: Vec<String> = ranges
+            .iter()
+            .map(|(start, end)| line[*start..*end].iter().collect())
+            .collect();
+        assert_eq!(texts, vec!["@src/main.rs", "@未完成/路径", "@a", "@b"]);
+        let visible: String = line.iter().collect();
+        let ansi =
+            render_editor_line_ansi("> ", &line, 0, &visible, CYAN, EDITOR_FILE_REF_STYLE, 80);
+        assert_eq!(strip_ansi_sequences(&ansi), format!("> {visible}"));
+        assert!(ansi.contains(EDITOR_FILE_REF_STYLE), "{ansi:?}");
+        assert!(ansi.contains(CYAN), "{ansi:?}");
+        // Highlighting wraps by logical char offset and leaves the raw text/copy clean.
+        let prefix_text = "@verylongpath/with/中文";
+        let wrapped_line: Vec<char> = prefix_text.chars().collect();
+        let visuals = wrap_editor_lines(&[wrapped_line.clone()], 6);
+        let first_visible = editor_visual_text(&wrapped_line, &visuals[0]);
+        let first_ansi = render_editor_line_ansi(
+            "> ",
+            &wrapped_line,
+            visuals[0].start,
+            &first_visible,
+            CYAN,
+            EDITOR_FILE_REF_STYLE,
+            20,
+        );
+        let second_visible = editor_visual_text(&wrapped_line, &visuals[1]);
+        let second_ansi = render_editor_line_ansi(
+            "  ",
+            &wrapped_line,
+            visuals[1].start,
+            &second_visible,
+            CYAN,
+            EDITOR_FILE_REF_STYLE,
+            20,
+        );
+        assert!(first_ansi.contains(EDITOR_FILE_REF_STYLE));
+        assert!(second_ansi.contains(EDITOR_FILE_REF_STYLE));
+        assert_eq!(
+            strip_ansi_sequences(&first_ansi),
+            format!("> {first_visible}")
+        );
+        assert_eq!(
+            strip_ansi_sequences(&second_ansi),
+            format!("  {second_visible}")
+        );
+        // Email-like @ is not highlighted; editor raw lines are unchanged.
+        let email: Vec<char> = "mail me@example.com".chars().collect();
+        assert!(file_reference_char_ranges(&email).is_empty());
+        assert_eq!(line.iter().collect::<String>(), visible);
     }
 
     #[test]
