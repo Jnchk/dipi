@@ -43,6 +43,13 @@
   `No API key found`. The remote TUI workspace-cwd local-path bug is deliberately
   left out of scope per user decision.
 
+- `[done (0ms)]` investigation: direct measurements of the real tools in this
+  environment gave write ~17–78µs and read ~13–34µs per call; the event/persist
+  chain carries the same `duration_ms` and the value is an `as_millis`
+  truncation of a genuinely sub-millisecond operation, not a lost-timing bug.
+  Keep the integer `duration_ms` field/event compatibility and format 0 as
+  `<1ms` in shared presentation (`format_duration_ms`), applying to file tools
+  and other tool duration summaries.
 - Session workspace label: stored as `workspaceName` in the session JSONL header
   (header `extra`, rewritten with the existing snapshot persist path), exposed via
   `get_state`, `list_sessions`/`list_live_sessions`, and `/session`, and displayed

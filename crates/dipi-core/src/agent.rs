@@ -1374,6 +1374,8 @@ impl AgentSession {
                             .execute(&name, args, &ctx, cancel.clone(), Some(update))
                             .await
                     };
+                    // Millisecond truncation: genuinely sub-millisecond calls
+                    // record 0ms (the TUI renders 0 as `<1ms`).
                     let duration = started.elapsed().as_millis() as u64;
                     (index, id, name, outcome, duration)
                 }

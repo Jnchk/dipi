@@ -72,11 +72,22 @@ pub fn file_edit_summary(name: &str, args: &Value, status_text: &str) -> String 
     }
 }
 
+/// Format a measured millisecond duration for display. Tool timing is recorded
+/// with `as_millis()` truncation, so `0ms` means the operation took under 1ms;
+/// render it explicitly as `<1ms` instead of a misleading `0ms`.
+pub fn format_duration_ms(duration_ms: u64) -> String {
+    if duration_ms == 0 {
+        "<1ms".to_string()
+    } else {
+        format!("{duration_ms}ms")
+    }
+}
+
 pub fn file_edit_status_text(name: &str, status: &str, duration_ms: Option<u64>) -> String {
     match status {
         "generating" | "running" | "writing" => file_edit_active_status(name).to_string(),
         "done" => duration_ms
-            .map(|d| format!("done ({d}ms)"))
+            .map(|d| format!("done ({})", format_duration_ms(d)))
             .unwrap_or_else(|| "done".to_string()),
         other => other.to_string(),
     }
@@ -140,4 +151,26 @@ pub fn tool_fold_key(id: &str, name: &str) -> usize {
     }
     let key = hasher.finish() as usize;
     if key == 0 { 1 } else { key }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_ms_duration_is_rendered_as_less_than_one_ms() {
+        assert_eq!(format_duration_ms(0), "<1ms");
+        assert_eq!(format_duration_ms(1), "1ms");
+        assert_eq!(format_duration_ms(82), "82ms");
+        assert_eq!(
+            file_edit_status_text("write", "done", Some(0)),
+            "done (<1ms)"
+        );
+        assert_eq!(
+            file_edit_status_text("edit", "done", Some(12)),
+            "done (12ms)"
+        );
+        assert_eq!(file_edit_status_text("read", "done", None), "done");
+        assert_eq!(file_edit_status_text("read", "running", None), "reading");
+    }
 }

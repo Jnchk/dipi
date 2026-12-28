@@ -523,7 +523,11 @@ changes in this repository unless the user explicitly overrides them.
   `    ▸ ✎ Edit file <path> [editing]` / `    ▸ ✎ Read file <path> [reading]` form
   while streaming (generating) or running; completed states use the normal status
   icon/color (`✓` `[done (duration)]` / `[done]` for historical results, `✗`
-  `[error]`, `⊘` `[cancelled]`). `read` still counts as an other tool in phase
+  `[error]`, `⊘` `[cancelled]`). Tool timing is measured with `Instant` in the
+  agent loop and stored as integer `duration_ms` (truncated `as_millis`); a
+  0ms value is genuine sub-millisecond timing and must render as `<1ms`
+  (`format_duration_ms`) — never literal `0ms` — while historical `duration_ms`
+  remains compatible. `read` still counts as an other tool in phase
   summaries (never as a modified file). Expanded
   file-edit folds keep the same header and render the existing generic streaming
   call/output/result body unchanged; stable per-call keys preserve expansion across

@@ -206,7 +206,8 @@ per-call by default in the TUI regardless of command/output length (summary show
 status, duration, and output line count; expanding reveals wrapped call/arguments and
 output). File tool fold rows are `Write file <path> [writing]`, `Edit file <path>
 [editing]`, and `Read file <path> [reading]` while streaming or running, and
-`[done (duration)]` / `[error]` / `[cancelled]` after completion; expanded rows keep
+`[done (duration)]` / `[error]` / `[cancelled]` after completion (`duration` is
+formatted as `<1ms` when the measured duration truncates to 0ms); expanded rows keep
 the same file/path header and reuse the existing generic streaming call/result
 rendering (including the 200-line result cap). This is independent of phase-level
 folding: even short one-line commands such as `echo hi` stay folded until explicitly

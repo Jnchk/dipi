@@ -17,8 +17,8 @@ use dipi_client::presentation::session_text::{
 };
 use dipi_client::presentation::tool_summary::{
     compact_args, file_edit_active_status, file_edit_status_text, file_edit_summary,
-    is_command_or_mcp_name, is_file_tool, normalized_tool_status, tool_call_path,
-    tool_category_icon, tool_fold_key, tool_result_status,
+    format_duration_ms, is_command_or_mcp_name, is_file_tool, normalized_tool_status,
+    tool_call_path, tool_category_icon, tool_fold_key, tool_result_status,
 };
 use dipi_core::agent::CompactionStatus;
 use dipi_core::events::SessionEvent;
@@ -8452,7 +8452,9 @@ fn render_phase_details(
                         let expanded = tool_overrides.get(&key).copied().unwrap_or(false);
                         let display_status = normalized_tool_status(status, output);
                         let (icon, color) = tool_status_icon_color(display_status, name);
-                        let dur = duration_ms.map(|d| format!(" ({d}ms)")).unwrap_or_default();
+                        let dur = duration_ms
+                            .map(|d| format!(" ({})", format_duration_ms(d)))
+                            .unwrap_or_default();
                         let out_lines = output.lines().count();
                         let out_note = if output.trim().is_empty() {
                             String::new()
@@ -9105,7 +9107,9 @@ fn render_entry(entry: &Entry, width: usize, show_details: bool, out: &mut Vec<R
             let call_text = format!(
                 "{name}({}) [{display_status}{duration}]",
                 args.to_string().replace('\n', " "),
-                duration = duration_ms.map(|d| format!(" ({d}ms)")).unwrap_or_default(),
+                duration = duration_ms
+                    .map(|d| format!(" ({})", format_duration_ms(d)))
+                    .unwrap_or_default(),
             );
             push_wrapped_prefixed(
                 out,
@@ -10503,6 +10507,47 @@ mod tests {
             history_expanded_text.contains("read docs/a.md contents"),
             "{history_expanded_text}"
         );
+    }
+
+    #[test]
+    fn zero_ms_file_tool_duration_renders_less_than_one_ms() {
+        let entries = vec![
+            Entry::User {
+                text: "write".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::tool_call(
+                    "w1",
+                    "write",
+                    json!({"path": "a.txt", "content": "x"}),
+                )],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 5,
+            },
+            Entry::Tool {
+                id: "w1".into(),
+                name: "write".into(),
+                args: json!({"path": "a.txt", "content": "x"}),
+                status: "done".into(),
+                output: "wrote".into(),
+                duration_ms: Some(0),
+            },
+        ];
+        let built = build_transcript(&entries, 140, true, &HashMap::new(), false);
+        let text = built
+            .lines
+            .iter()
+            .map(|line| line.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text.contains("    ▸ ✓ Write file a.txt [done (<1ms)]"),
+            "{text}"
+        );
+        assert!(!text.contains("[done (0ms)]"), "{text}");
     }
 
     #[test]

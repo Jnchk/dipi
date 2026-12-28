@@ -424,6 +424,13 @@
 
 ---
 
+## 修复（#7 文件工具 `[done (0ms)]` 耗时核实与显示）
+
+- 复现/实测：直接测量真实工具路径，`write` 约 17–78µs、`read` 约 13–34µs；`agent.rs` 用 `Instant::now()` 包裹工具执行并 `as_millis()` 截断，`ToolExecutionEnd` 事件与持久化 `ToolResultMessage.duration_ms` 传递一致且均为整数毫秒，`0` 确为真实 `<1ms` 而非计时/事件丢失。
+- 修复显示：共享层新增 `format_duration_ms`，0ms 显示为 `<1ms`（文件工具 `[done (<1ms)]` 及命令/工具耗时统一使用），保留历史 `duration_ms` 字段兼容；补充共享单元与 TUI 渲染测试。
+
+---
+
 ## 功能（#6 session `workspace-name` 属性）
 
 - 新增 `/workspace-name <name>` 斜杠命令：设置当前 session 的持久 `workspaceName`（存储于 JSONL header），无参数显示当前值，`-` 清空；加入帮助与 `/` 补全。
