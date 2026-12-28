@@ -432,6 +432,13 @@
 
 ---
 
+## 体验（键盘复制入口）
+
+- 新增共享 `markdown::fenced_code_blocks` 提取围栏代码块（```/~~~、保留内容、忽略围栏行）。
+- 新增 `/copy [selection|message|prompt|code|tool] [n]`：无选区时默认复制最近 assistant 消息；`selection` 复用现有干净复制元数据并提示 `Copied selected content`；支持从最近往前第 n 条 assistant 消息、用户提示词、代码块（不带围栏）或工具输出，通过 OSC 52 写入并显示 Copied 通知。新增共享层与 TUI 复制测试。
+
+---
+
 ## 体验（会话内搜索）
 
 - 新增 `Ctrl+F`（预填 `/find `）与 `/find [--case] <query>`、`/find-next`、`/find-prev`、`/find`（清除）：在渲染后的转写行上按显示宽度（CJK 正确）匹配，当前匹配高亮为粗体黄底、其余匹配为青底，保留链接与复制元数据；命中后自动滚动到匹配行并通知 `Match x/N for query`（大小写敏感时标注）；切换/加载会话或 `/clear` 自动清除搜索。新增 CJK 列测试与高亮/导航/大小写测试。

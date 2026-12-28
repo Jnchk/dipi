@@ -159,6 +159,11 @@
   display title/name/workspace label/cwd/path/id; `/sessions [query]` and
   `/resume <query>` reuse the same matcher, with `/resume` fetching the session list
   on demand before falling back to server-side id resolution.
+- Keyboard copy uses `/copy [selection|message|prompt|code|tool] [n]` rather than
+  new modifier chords; it emits OSC 52 and a Copied notification. Selection copies use
+  the existing metadata extraction, assistant/user content comes from entries, tool
+  outputs from Tool/ToolResult entries, and code blocks from shared pure
+  `markdown::fenced_code_blocks`.
 - Transcript search is local to the rendered transcript cache: `/find [--case]
   <query>` computes non-overlapping display-column matches over each rendered line
   (CJK-width aware, case folding per char), highlights the current match in bold

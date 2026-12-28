@@ -213,3 +213,81 @@ mod tests {
         assert!(wrap_table_cell("", 5)[0].is_empty());
     }
 }
+
+/// A fenced code block extracted from markdown content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FencedCodeBlock {
+    pub language: Option<String>,
+    pub code: String,
+}
+
+/// Extract fenced code blocks (` ``` ` or `~~~`, at least 3 markers) in
+/// chronological order. Text inside fences is preserved verbatim (no fence
+/// lines), with an optional info-string language label.
+pub fn fenced_code_blocks(markdown: &str) -> Vec<FencedCodeBlock> {
+    let mut blocks = Vec::new();
+    let lines: Vec<&str> = markdown.split('\n').collect();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim_start();
+        let marker = if trimmed.starts_with("```") {
+            Some('`')
+        } else if trimmed.starts_with("~~~") {
+            Some('~')
+        } else {
+            None
+        };
+        let Some(marker_char) = marker else {
+            i += 1;
+            continue;
+        };
+        let fence_len = trimmed.chars().take_while(|c| *c == marker_char).count();
+        if fence_len < 3 {
+            i += 1;
+            continue;
+        }
+        let info = trimmed[fence_len..].trim();
+        let language = if info.is_empty() {
+            None
+        } else {
+            Some(info.split_whitespace().next().unwrap_or(info).to_string())
+        };
+        let mut code_lines: Vec<&str> = Vec::new();
+        i += 1;
+        while i < lines.len() {
+            let close_candidate = lines[i].trim_start();
+            let closing = close_candidate
+                .chars()
+                .take_while(|c| *c == marker_char)
+                .count();
+            if closing >= fence_len && close_candidate[closing..].trim().is_empty() {
+                i += 1;
+                break;
+            }
+            code_lines.push(lines[i].trim_end_matches('\r'));
+            i += 1;
+        }
+        blocks.push(FencedCodeBlock {
+            language,
+            code: code_lines.join("\n"),
+        });
+    }
+    blocks
+}
+
+#[cfg(test)]
+mod fenced_code_tests {
+    use super::*;
+
+    #[test]
+    fn extracts_backtick_and_tilde_blocks_preserving_content() {
+        let md = "intro\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```\nmid\n~~~\nplain ~~~ inside\n~~~\ntext";
+        let blocks = fenced_code_blocks(md);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].language.as_deref(), Some("rust"));
+        assert_eq!(blocks[0].code, "fn main() {\n    println!(\"hi\");\n}");
+        assert_eq!(blocks[1].language, None);
+        assert_eq!(blocks[1].code, "plain ~~~ inside");
+    }
+}

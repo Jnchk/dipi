@@ -3515,7 +3515,7 @@ impl TuiApp {
         match command {
             "/help" => {
                 self.info(
-                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /workspace-name [name|-] /attach <path> /detach [n] /session /skills /mcp /reload /reconnect /quit\nHints: Enter send/steer · Ctrl+Enter queue · Shift+Enter/Ctrl+J newline · Ctrl+B sidebar · Ctrl+U next unread/streaming · Ctrl+F find · Ctrl+N new session · Ctrl+R rename session · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
+                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /workspace-name [name|-] /attach <path> /detach [n] /session /skills /mcp /copy /reload /reconnect /quit\nHints: Enter send/steer · Ctrl+Enter queue · Shift+Enter/Ctrl+J newline · Ctrl+B sidebar · Ctrl+U next unread/streaming · Ctrl+F find · Ctrl+N new session · Ctrl+R rename session · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
                     "info",
                 );
             }
@@ -3566,6 +3566,78 @@ impl TuiApp {
                             self.notify_action(format!("Change directory failed: {e}"), "error")
                         }
                     }
+                }
+            }
+            "/copy" => {
+                let mut words = arg.split_whitespace();
+                let kind = words.next().unwrap_or("");
+                let kind = if kind.is_empty() {
+                    if self.selection.is_some() {
+                        "selection"
+                    } else {
+                        "message"
+                    }
+                } else {
+                    kind
+                };
+                let nth = match words.next() {
+                    None => 1usize,
+                    Some(raw) => match raw.parse::<usize>() {
+                        Ok(n) if n >= 1 => n,
+                        _ => {
+                            self.notify_action("Copy index must be a positive number", "warning");
+                            return;
+                        }
+                    },
+                };
+                match kind {
+                    "selection" => match self.selection_as_text() {
+                        Some(text) => self.copy_text_with_notice(text, COPIED_NOTICE.into()),
+                        None => self.notify_action("No selected content to copy", "warning"),
+                    },
+                    "message" | "msg" | "assistant" => {
+                        let target = self.assistant_messages_latest_first().get(nth - 1).cloned();
+                        match target {
+                            Some(text) => self.copy_text_with_notice(
+                                text,
+                                "Copied assistant message".into(),
+                            ),
+                            None => self.notify_action("No assistant message to copy", "warning"),
+                        }
+                    }
+                    "prompt" | "user" => {
+                        let target = self.user_prompts_latest_first().get(nth - 1).cloned();
+                        match target {
+                            Some(text) => {
+                                self.copy_text_with_notice(text, "Copied user prompt".into())
+                            }
+                            None => self.notify_action("No user prompt to copy", "warning"),
+                        }
+                    }
+                    "code" => {
+                        let target = self.code_blocks_latest_first().get(nth - 1).cloned();
+                        match target {
+                            Some(text) => {
+                                self.copy_text_with_notice(text, "Copied code block".into())
+                            }
+                            None => self.notify_action("No code block to copy", "warning"),
+                        }
+                    }
+                    "tool" => {
+                        let target = self.tool_outputs_latest_first().get(nth - 1).cloned();
+                        match target {
+                            Some(text) => {
+                                self.copy_text_with_notice(text, "Copied tool output".into())
+                            }
+                            None => self.notify_action("No tool output to copy", "warning"),
+                        }
+                    }
+                    _ => self.notify_action(
+                        format!(
+                            "Unknown copy target: {kind}. Use selection, message, prompt, code, or tool"
+                        ),
+                        "warning",
+                    ),
                 }
             }
             "/find" => {
@@ -5551,6 +5623,102 @@ impl TuiApp {
             self.search_current = Some(current);
         }
         self.search_dirty = false;
+    }
+
+    fn copy_text_with_notice(&mut self, text: String, notice: String) {
+        if text.is_empty() {
+            self.notify_action("Nothing to copy", "warning");
+            return;
+        }
+        self.pending_clipboard_escape = Some(osc52_clipboard_sequence(&text));
+        self.push_notification(
+            NotificationKey::Copied,
+            notice,
+            NotificationLevel::Success,
+            Some(COPIED_NOTIFICATION_TTL),
+        );
+        self.dirty = true;
+    }
+
+    fn selection_as_text(&self) -> Option<String> {
+        let selection = self.selection?;
+        if self.prev_frame.is_empty() {
+            return None;
+        }
+        let text = extract_selected_text_with_metadata(
+            &self.prev_frame,
+            &selection,
+            &self.last_copy_prefix_ends,
+            &self.last_copy_content_ends,
+            &self.last_copy_join_previous,
+        );
+        if text.is_empty() { None } else { Some(text) }
+    }
+
+    fn assistant_messages_latest_first(&self) -> Vec<String> {
+        self.entries
+            .iter()
+            .rev()
+            .filter_map(|entry| match entry {
+                Entry::Assistant { blocks, .. } => {
+                    let text = blocks
+                        .iter()
+                        .filter_map(|block| block.as_text())
+                        .filter(|text| !text.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n\n");
+                    if text.is_empty() { None } else { Some(text) }
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn user_prompts_latest_first(&self) -> Vec<String> {
+        self.entries
+            .iter()
+            .rev()
+            .filter_map(|entry| match entry {
+                Entry::User { text, .. } if !text.is_empty() => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn code_blocks_latest_first(&self) -> Vec<String> {
+        let mut blocks_out = Vec::new();
+        for entry in self.entries.iter().rev() {
+            let Entry::Assistant { blocks, .. } = entry else {
+                continue;
+            };
+            for block in blocks.iter().rev() {
+                if let Some(text) = block.as_text() {
+                    let mut extracted =
+                        dipi_client::presentation::markdown::fenced_code_blocks(text);
+                    extracted.reverse();
+                    for block in extracted {
+                        blocks_out.push(block.code);
+                    }
+                }
+            }
+        }
+        blocks_out
+    }
+
+    fn tool_outputs_latest_first(&self) -> Vec<String> {
+        let mut outputs = Vec::new();
+        for entry in self.entries.iter().rev() {
+            match entry {
+                Entry::Tool { output, .. } if !output.is_empty() => {
+                    outputs.push(output.clone());
+                }
+                Entry::ToolResult { content, .. } if !content.is_empty() => {
+                    outputs.push(content.clone());
+                }
+                _ => {}
+            }
+        }
+        outputs
     }
 
     fn clear_search(&mut self) {
@@ -14230,6 +14398,121 @@ mod tests {
         app.render(&mut out2);
         assert_eq!(app.bottom_button_hit, None);
         assert!(!out2.contains('↓'), "{out2:?}");
+    }
+
+    #[test]
+    fn copy_commands_copy_message_prompt_code_tool_and_selection() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        app.entries = vec![
+            Entry::User {
+                text: "first question".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::text("Hello **world**")],
+                stop_reason: StopReason::Stop,
+                error_message: None,
+                streaming: false,
+                tokens: 0,
+            },
+            Entry::Tool {
+                id: "t1".into(),
+                name: "bash".into(),
+                args: serde_json::json!({"command": "echo"}),
+                status: "done".into(),
+                output: "stdout-42".into(),
+                duration_ms: Some(1),
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::text(
+                    "Latest answer\n\n```rust\nlet x = 1;\n```\n\n```sh\necho hi\n```",
+                )],
+                stop_reason: StopReason::Stop,
+                error_message: None,
+                streaming: false,
+                tokens: 0,
+            },
+        ];
+
+        rt.block_on(app.handle_slash_command("/copy"));
+        assert_eq!(
+            app.pending_clipboard_escape.take(),
+            Some(osc52_clipboard_sequence(
+                "Latest answer\n\n```rust\nlet x = 1;\n```\n\n```sh\necho hi\n```"
+            ))
+        );
+        assert_eq!(app.notifications[0].key, NotificationKey::Copied);
+
+        rt.block_on(app.handle_slash_command("/copy message 2"));
+        assert_eq!(
+            app.pending_clipboard_escape.take(),
+            Some(osc52_clipboard_sequence("Hello **world**"))
+        );
+
+        rt.block_on(app.handle_slash_command("/copy prompt"));
+        assert_eq!(
+            app.pending_clipboard_escape.take(),
+            Some(osc52_clipboard_sequence("first question"))
+        );
+
+        rt.block_on(app.handle_slash_command("/copy code"));
+        assert_eq!(
+            app.pending_clipboard_escape.take(),
+            Some(osc52_clipboard_sequence("echo hi"))
+        );
+        rt.block_on(app.handle_slash_command("/copy code 2"));
+        assert_eq!(
+            app.pending_clipboard_escape.take(),
+            Some(osc52_clipboard_sequence("let x = 1;"))
+        );
+
+        rt.block_on(app.handle_slash_command("/copy tool"));
+        assert_eq!(
+            app.pending_clipboard_escape.take(),
+            Some(osc52_clipboard_sequence("stdout-42"))
+        );
+
+        // Selection copy uses the same extraction/metadata path and canvas.
+        app.prev_frame = vec!["\x1b[36mHello world\x1b[0m".into()];
+        app.last_copy_prefix_ends = vec![0];
+        app.last_copy_content_ends = vec![10];
+        app.last_copy_join_previous = vec![false];
+        app.selection = Some(TextSelection {
+            anchor: ScreenPos { row: 1, col: 1 },
+            focus: ScreenPos { row: 1, col: 5 },
+            min_col: 1,
+            max_col: 11,
+            finished: true,
+        });
+        app.notifications.clear();
+        rt.block_on(app.handle_slash_command("/copy selection"));
+        assert_eq!(
+            app.pending_clipboard_escape.take(),
+            Some(osc52_clipboard_sequence("Hello"))
+        );
+        assert_eq!(app.notifications[0].text, COPIED_NOTICE);
+
+        rt.block_on(app.handle_slash_command("/copy nonsense"));
+        assert!(app.pending_clipboard_escape.is_none());
+        assert!(
+            app.notifications[0].text.contains("Unknown copy target"),
+            "{:?}",
+            app.notifications
+        );
     }
 
     #[test]

@@ -765,8 +765,12 @@ platforms. It provides:
   or id; newest-first), `/delete [n|id|path]`, `/model [pattern]`, `/models`,
   `/thinking [level]`, `/compact [instructions]`, `/context`, `/name` (`/rename`),
   `/workspace-name [name|-]`,
-  `/attach` (`/file`), `/detach [n]`, `/session`, `/skills`, `/mcp`, `/reload`,
-  `/reconnect`, `/quit` (`/exit`), plus `/skill:<name>` and prompt templates.
+  `/attach` (`/file`), `/detach [n]`, `/session`, `/skills`, `/mcp`,
+  `/copy [selection|message|prompt|code|tool] [n]`, `/reload`, `/reconnect`,
+  `/quit` (`/exit`), plus `/skill:<name>` and prompt templates. `/copy` copies the
+  current selection if present or the latest assistant message by default; `n` picks
+  the nth item from the latest (assistant messages, user prompts, fenced code blocks
+  without fences, or tool outputs), and copying uses OSC 52 with a Copied notification.
   `/reconnect` re-establishes the local IPC or remote `--host` connection, reattaches
   the current session, and reloads messages/live state (including pending queues). `/clear` clears
   transcript, pending attachments, fold overrides, and selection and jumps to bottom;
