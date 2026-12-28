@@ -432,6 +432,13 @@
 
 ---
 
+## 终端适配（能力探测与降级）
+
+- 新增共享 `dipi_client::terminal_caps`：根据 `TERM`/`COLORTERM`/`NO_COLOR` 探测颜色深度（truecolor/256/16/mono），并支持 `DIPI_COLOR_DEPTH`、`DIPI_SYNC_OUTPUT`、`DIPI_BRACKETED_PASTE`、`DIPI_MOUSE`、`DIPI_OSC52` 覆盖；`TERM=dumb` 自动关闭颜色/同步输出/括号粘贴/鼠标/OSC 52。
+- TUI 启动/退出序列按能力发送 bracketed paste 与鼠标跟踪；渲染在禁用同步输出时省略 `?2026h/l`，ANSI16/单色输出对 SGR 颜色做最近 16 色映射或去色并保留粗体/暗淡/反色等属性；OSC 52 不可用时复制给出 `Copy unavailable` 提示而不发送剪贴板转义。新增探测/降级与 TUI 能力测试。
+
+---
+
 ## 体验（附件发送前大小与 base64 帧校验）
 
 - 共享附件常量新增 `MAX_PROMPT_FRAME_BYTES`（32 MiB 减去 64 KiB 元数据余量）与 `base64_encoded_len`；提交前重新校验单图原始/JSON base64 大小（≤10 MiB raw / ≤13.3 MiB base64）及估算序列化 prompt 帧总大小，超限时以“compress or remove”错误拒绝并保留编辑器文本与待发送附件。新增超限图片、多图 base64 溢出与合法载荷测试。

@@ -924,6 +924,26 @@ resource into `dipi.exe` (`crates/dipi-cli/build.rs`); Linux/macOS builds are
 unaffected, and a Windows build without `windres` warns and continues without the
 resource. See `assets/README.md`.
 
+## Terminal capability detection and degradation
+
+Terminal capabilities are detected at TUI startup from `TERM`, `COLORTERM`, and
+`NO_COLOR` and applied to setup/teardown, rendering, and clipboard behavior:
+
+- **Color depth**: `NO_COLOR` (non-empty) or `TERM=dumb` disables color; `COLORTERM`
+  containing `truecolor`/`24bit` selects true-color; `TERM` containing `256color`
+  uses 256 colors; other terminals map 256/true-color SGR to the nearest ANSI 16
+  palette; monochrome strips color SGR but keeps bold/dim/reverse/italic/underline.
+  Override with `DIPI_COLOR_DEPTH=mono|16|256|truecolor`.
+- **Synchronized output**: emitted (`ESC[?2026h/l`) only when detected/overridden;
+  `DIPI_SYNC_OUTPUT=0` disables it.
+- **Bracketed paste** (`ESC[?2004h/l`) and **mouse tracking** (`1000/1002/1003/1006`):
+  enabled by default except `TERM=dumb`; override with `DIPI_BRACKETED_PASTE=0|1`
+  and `DIPI_MOUSE=0|1`.
+- **OSC 52 clipboard**: enabled by default except `TERM=dumb` or `DIPI_OSC52=0|false|off|no`;
+  when unavailable, copy actions show a clear `Copy unavailable` warning instead of
+  emitting clipboard escapes (the selected content remains highlighted). OSC 8 link
+  support remains controlled separately by `DIPI_OSC8`.
+
 ## Logging and secret redaction
 
 Logs, diagnostics, and error messages are redacted via `dipi_ai::redact`:

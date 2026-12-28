@@ -168,6 +168,11 @@
   `pending_prompt_rows_now` so transcript/editor/divider geometry stays consistent;
   same-name re-attachment replaces in place and attachment actions use the Action
   notification key.
+- Terminal capabilities live in `dipi-client::terminal_caps` (pure detection +
+  ANSI degradation); unsupported modes degrade gracefully instead of branching
+  throughout rendering: colors degraded post-frame before diffing (so `prev_frame`
+  and copy text stay consistent), synchronized output omitted, setup/teardown
+  sequences conditioned on caps, OSC 52 copy blocked with a warning.
 - `LiveState` deserializes with `#[serde(default)]` so older/partial snapshots
   still attach; reconnect saves the current draft into the per-session map before
   clearing stale state so restore doesn't lose in-progress input or attachments.

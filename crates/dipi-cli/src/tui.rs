@@ -21,6 +21,7 @@ use dipi_client::presentation::tool_summary::{
     format_duration_ms, is_command_or_mcp_name, is_file_tool, normalized_tool_status,
     tool_call_path, tool_category_icon, tool_fold_key, tool_result_status,
 };
+use dipi_client::terminal_caps::{ColorDepth, TerminalCapabilities, degrade_ansi_colors};
 use dipi_core::agent::CompactionStatus;
 use dipi_core::events::SessionEvent;
 use serde_json::{Value, json};
@@ -399,14 +400,38 @@ enum TuiMsg {
     ConnectionClosed(String),
 }
 
+fn terminal_setup_sequence(caps: TerminalCapabilities) -> String {
+    let mut setup = String::from("\x1b[?1049h\x1b[?25l");
+    if caps.bracketed_paste {
+        setup.push_str("\x1b[?2004h");
+    }
+    if caps.mouse {
+        setup.push_str("\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h");
+    }
+    setup
+}
+
+fn terminal_teardown_sequence(caps: TerminalCapabilities) -> String {
+    let mut teardown = String::new();
+    if caps.mouse {
+        teardown.push_str("\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l");
+    }
+    if caps.bracketed_paste {
+        teardown.push_str("\x1b[?2004l");
+    }
+    teardown.push_str("\x1b[0m\x1b[?25h\x1b[?1049l");
+    teardown
+}
+
 #[cfg(unix)]
 struct TerminalGuard {
     orig: libc::termios,
+    caps: TerminalCapabilities,
 }
 
 #[cfg(unix)]
 impl TerminalGuard {
-    fn enter() -> std::io::Result<Self> {
+    fn enter(caps: TerminalCapabilities) -> std::io::Result<Self> {
         unsafe {
             let mut term: libc::termios = std::mem::zeroed();
             if libc::tcgetattr(libc::STDIN_FILENO, &mut term) != 0 {
@@ -420,11 +445,11 @@ impl TerminalGuard {
             if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &term) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            // Alternate screen, hide cursor, bracketed paste, and SGR mouse
-            // press/release/drag events (1000 + 1002).
-            print!("\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h");
+            // Alternate screen + hidden cursor; optional bracketed paste and SGR
+            // mouse press/release/drag/motion tracking based on detected caps.
+            print!("{}", terminal_setup_sequence(caps));
             let _ = std::io::stdout().flush();
-            Ok(Self { orig })
+            Ok(Self { orig, caps })
         }
     }
 }
@@ -435,9 +460,7 @@ impl Drop for TerminalGuard {
         unsafe {
             libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &self.orig);
         }
-        print!(
-            "\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[0m\x1b[?25h\x1b[?1049l"
-        );
+        print!("{}", terminal_teardown_sequence(self.caps));
         let _ = std::io::stdout().flush();
     }
 }
@@ -449,11 +472,12 @@ struct TerminalGuard {
     orig_input: u32,
     orig_output: u32,
     orig_output_cp: u32,
+    caps: TerminalCapabilities,
 }
 
 #[cfg(windows)]
 impl TerminalGuard {
-    fn enter() -> std::io::Result<Self> {
+    fn enter(caps: TerminalCapabilities) -> std::io::Result<Self> {
         use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
         use windows_sys::Win32::System::Console::{
             ENABLE_ECHO_INPUT, ENABLE_EXTENDED_FLAGS, ENABLE_LINE_INPUT, ENABLE_MOUSE_INPUT,
@@ -506,7 +530,7 @@ impl TerminalGuard {
             }
             let orig_output_cp = GetConsoleOutputCP();
             let _ = SetConsoleOutputCP(65001);
-            print!("\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h");
+            print!("{}", terminal_setup_sequence(caps));
             let _ = std::io::stdout().flush();
             Ok(Self {
                 input,
@@ -514,6 +538,7 @@ impl TerminalGuard {
                 orig_input,
                 orig_output,
                 orig_output_cp,
+                caps,
             })
         }
     }
@@ -523,9 +548,7 @@ impl TerminalGuard {
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         use windows_sys::Win32::System::Console::{SetConsoleMode, SetConsoleOutputCP};
-        print!(
-            "\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[0m\x1b[?25h\x1b[?1049l"
-        );
+        print!("{}", terminal_teardown_sequence(self.caps));
         let _ = std::io::stdout().flush();
         unsafe {
             let _ = SetConsoleMode(self.input, self.orig_input);
@@ -2284,6 +2307,7 @@ struct TuiApp {
     pending_scroll_to_line: Option<usize>,
     keyboard_selecting: bool,
     transcript_screen_rows: (usize, usize),
+    terminal_caps: TerminalCapabilities,
 }
 
 impl TuiApp {
@@ -2406,6 +2430,7 @@ impl TuiApp {
             pending_scroll_to_line: None,
             keyboard_selecting: false,
             transcript_screen_rows: (2, 2),
+            terminal_caps: TerminalCapabilities::full(),
         }
     }
 
@@ -5518,13 +5543,20 @@ impl TuiApp {
                     } else {
                         selection.finished = true;
                         self.selection = Some(selection);
-                        self.pending_clipboard_escape = Some(osc52_clipboard_sequence(&text));
-                        self.push_notification(
-                            NotificationKey::Copied,
-                            COPIED_NOTICE,
-                            NotificationLevel::Success,
-                            Some(COPIED_NOTIFICATION_TTL),
-                        );
+                        if self.terminal_caps.osc52 {
+                            self.pending_clipboard_escape = Some(osc52_clipboard_sequence(&text));
+                            self.push_notification(
+                                NotificationKey::Copied,
+                                COPIED_NOTICE,
+                                NotificationLevel::Success,
+                                Some(COPIED_NOTIFICATION_TTL),
+                            );
+                        } else {
+                            self.notify_action(
+                                "Copy unavailable: terminal does not support OSC 52 (set DIPI_OSC52=1 to override)",
+                                "warning",
+                            );
+                        }
                     }
                 }
             }
@@ -6302,6 +6334,13 @@ impl TuiApp {
     fn copy_text_with_notice(&mut self, text: String, notice: String) {
         if text.is_empty() {
             self.notify_action("Nothing to copy", "warning");
+            return;
+        }
+        if !self.terminal_caps.osc52 {
+            self.notify_action(
+                "Copy unavailable: terminal does not support OSC 52 (set DIPI_OSC52=1 to override)",
+                "warning",
+            );
             return;
         }
         self.pending_clipboard_escape = Some(osc52_clipboard_sequence(&text));
@@ -7143,6 +7182,14 @@ impl TuiApp {
             self.right_panel_hit_rows.clear();
         }
         draw_notification_overlay(&mut frame, &self.notifications, cols, rows);
+        if !matches!(
+            self.terminal_caps.color_depth,
+            ColorDepth::Ansi256 | ColorDepth::TrueColor
+        ) {
+            for line in &mut frame {
+                *line = degrade_ansi_colors(line, self.terminal_caps.color_depth);
+            }
+        }
         let cursor_row_1 = cursor_row.min(rows.saturating_sub(1)) + 1;
         let cursor_col_1 = cursor_col.min(cols.max(1));
 
@@ -7166,11 +7213,15 @@ impl TuiApp {
         let cursor_moved = self.prev_cursor != Some(cursor_pos);
         let cursor_cmd = format!("\x1b[{};{}H\x1b[?25h", cursor_row_1, cursor_col_1);
         if !updates.is_empty() {
-            // Synchronized update mode (ignored by terminals that do not support it).
-            out.push_str("\x1b[?2026h");
-            out.push_str(&updates);
-            out.push_str(&cursor_cmd);
-            out.push_str("\x1b[?2026l");
+            if self.terminal_caps.synchronized_output {
+                out.push_str("\x1b[?2026h");
+                out.push_str(&updates);
+                out.push_str(&cursor_cmd);
+                out.push_str("\x1b[?2026l");
+            } else {
+                out.push_str(&updates);
+                out.push_str(&cursor_cmd);
+            }
         } else if cursor_moved {
             out.push_str(&cursor_cmd);
         }
@@ -11764,7 +11815,8 @@ pub async fn run_tui(
     agent_dir: PathBuf,
     reconnect: Option<TuiReconnect>,
 ) -> i32 {
-    let guard = match TerminalGuard::enter() {
+    let terminal_caps = TerminalCapabilities::detect_from_env();
+    let guard = match TerminalGuard::enter(terminal_caps) {
         Ok(g) => g,
         Err(e) => {
             eprintln!("Failed to initialize terminal: {e}");
@@ -11783,6 +11835,7 @@ pub async fn run_tui(
         let _ = close_tx.send(TuiMsg::ConnectionClosed(message));
     }));
     let mut app = TuiApp::new(backend.clone(), startup_cwd, agent_dir);
+    app.terminal_caps = terminal_caps;
     if attached {
         app.load_history().await;
         // Populate cached status fields before first render.
@@ -15207,6 +15260,110 @@ mod tests {
         assert!(ed.selection_range().is_none());
         assert!(ed.undo());
         assert_eq!(ed.text(), "abcdef");
+    }
+
+    #[test]
+    fn terminal_capabilities_degrade_colors_sync_output_mouse_paste_and_osc52() {
+        // Setup/teardown sequences only enable supported terminal modes.
+        let full = TerminalCapabilities::full();
+        let setup = terminal_setup_sequence(full);
+        assert!(setup.contains("?2004h") && setup.contains("?1000h") && setup.contains("?1006h"));
+        let reduced = TerminalCapabilities {
+            color_depth: ColorDepth::Mono,
+            synchronized_output: false,
+            bracketed_paste: false,
+            mouse: false,
+            osc52: false,
+        };
+        let setup_reduced = terminal_setup_sequence(reduced);
+        assert!(setup_reduced.contains("?1049h") && setup_reduced.contains("?25l"));
+        assert!(!setup_reduced.contains("?2004h"));
+        assert!(!setup_reduced.contains("?1000h"));
+        let teardown = terminal_teardown_sequence(full);
+        assert!(teardown.contains("?2004l") && teardown.contains("?1000l"));
+        let teardown_reduced = terminal_teardown_sequence(reduced);
+        assert!(!teardown_reduced.contains("?2004l"));
+        assert!(!teardown_reduced.contains("?1000l"));
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        app.current_session_id = "s".into();
+        let mut full_out = String::new();
+        app.render(&mut full_out);
+        assert!(
+            full_out.contains("\x1b[?2026h"),
+            "full caps should sync output"
+        );
+        assert!(
+            app.prev_frame.iter().any(|line| line.contains(";5;")),
+            "full caps should keep 256-color styles"
+        );
+
+        // Monochrome + no synchronized output: colors stripped, no sync escapes.
+        app.terminal_caps = reduced;
+        let mut mono_out = String::new();
+        app.render(&mut mono_out);
+        assert!(!mono_out.contains("?2026h") && !mono_out.contains("?2026l"));
+        assert!(
+            app.prev_frame.iter().all(|line| !line.contains(";5;")
+                && !line.contains("\x1b[38;")
+                && !line.contains("\x1b[48;")),
+            "{:?}",
+            app.prev_frame
+        );
+        assert!(
+            app.prev_frame
+                .iter()
+                .any(|line| strip_ansi_sequences(line).contains("dipi ")),
+            "{:?}",
+            app.prev_frame
+        );
+
+        // ANSI16 maps 256/truecolor SGR to basic colors.
+        app.terminal_caps = TerminalCapabilities {
+            color_depth: ColorDepth::Ansi16,
+            ..full
+        };
+        let mut ansi16_out = String::new();
+        app.render(&mut ansi16_out);
+        assert!(
+            app.prev_frame.iter().all(|line| !line.contains(";5;")),
+            "ansi16 should not emit 256-color parameters"
+        );
+        assert!(app.prev_frame.iter().any(|line| line.contains("\x1b[")));
+
+        // OSC 52 disabled: copy reports availability instead of emitting escape.
+        app.terminal_caps.osc52 = false;
+        app.entries.push(Entry::Assistant {
+            blocks: vec![ContentBlock::text("copy me")],
+            stop_reason: StopReason::Stop,
+            error_message: None,
+            streaming: false,
+            tokens: 0,
+        });
+        app.notifications.clear();
+        rt.block_on(app.handle_slash_command("/copy message"));
+        assert!(app.pending_clipboard_escape.is_none());
+        assert!(
+            app.notifications.iter().any(|n| n
+                .text
+                .contains("Copy unavailable: terminal does not support OSC 52")),
+            "{:?}",
+            app.notifications
+        );
     }
 
     #[test]

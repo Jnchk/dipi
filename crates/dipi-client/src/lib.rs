@@ -8,5 +8,6 @@ pub mod cli;
 pub mod local_ipc;
 pub mod modes;
 pub mod presentation;
+pub mod terminal_caps;
 pub mod tui_config;
 pub mod ws;
