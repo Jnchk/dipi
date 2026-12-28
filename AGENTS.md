@@ -305,6 +305,10 @@ changes in this repository unless the user explicitly overrides them.
   errors remain copyable without leaking secrets. `dipi serve` never prints the raw
   HTTP token to stdout (points at the token file / `--token` instead). Keep
   attachment base64 out of logs.
+- **Supported terminal matrix**: README documents the support matrix for Linux terminals,
+  macOS (iTerm2/WezTerm/kitty and Terminal.app), Windows Terminal, SSH/remote, tmux, and
+  dumb/`NO_COLOR` modes with capability degradation and tmux/Windows Terminal key
+  configuration; keep it synced with parser/capability changes.
 - **Terminal capability detection/degradation**: shared
   `dipi_client::terminal_caps::{TerminalCapabilities, ColorDepth, degrade_ansi_colors}`
   detects `TERM`/`COLORTERM`/`NO_COLOR` with `DIPI_COLOR_DEPTH`, `DIPI_SYNC_OUTPUT`,

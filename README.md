@@ -944,6 +944,23 @@ Terminal capabilities are detected at TUI startup from `TERM`, `COLORTERM`, and
   emitting clipboard escapes (the selected content remains highlighted). OSC 8 link
   support remains controlled separately by `DIPI_OSC8`.
 
+
+### Supported terminal matrix
+
+`dipi` targets modern VT-compatible terminals with ANSI 256-color/true-color and
+alternate screen support. Capabilities degrade automatically (see above); keyboard
+sequences are normalized in the parser (see the key compatibility matrix).
+
+| Environment | Colors | Sync output | Bracket paste / SGR mouse | OSC 8 / OSC 52 | Notes |
+|---|---|---|---|---|---|
+| Linux: xterm, foot, kitty, alacritty, wezterm, gnome-terminal, konsole | 256/true-color | supported by modern versions; ignored if unsupported | yes | OSC 8 yes; OSC 52 if terminal policy allows clipboard | Primary supported Linux targets; modified arrows/Home/End/PgUp/PgDn and CSI-u/modifyOtherKeys Enter variants parsed |
+| macOS: iTerm2 / WezTerm / kitty | 256/true-color | yes (modern) | yes | OSC 8 yes; OSC 52 must be enabled in profile if disabled | Full modifier-key support |
+| macOS: Terminal.app | 256 colors | ignored if unsupported | paste/mouse yes; bracketed paste depends version | OSC 8 okay; OSC 52 not supported | Map Ctrl+Enter/Shift+Enter via terminal keybindings if needed; use `DIPI_OSC52=0` to suppress copy warning |
+| Windows Terminal (Windows 10+) | 256/true-color | yes (modern) | yes | OSC 8 yes; OSC 52 policy/version dependent | Bind `ctrl+enter`/`shift+enter` to `sendInput` (`ESC[13;5u`/`ESC[13;2u`) when not forwarded natively; native Windows Console without VT is rejected with a clear error |
+| SSH / remote `--host` | server terminal's capabilities; set `TERM=xterm-256color` | depends on local terminal | depends on local terminal | OSC 52 must be allowed locally (ssh forwards output) | Use `--host` WebSocket with token or tunnel; tmux/screen inside SSH should enable extended keys |
+| tmux | 256/true-color with `terminal-features`/`terminal-overrides` | recent tmux honors it; older tmux ignores | enable `set -g mouse on`; bracketed paste supported | OSC 52 requires `set -g set-clipboard on` (and local terminal support) | Enable `extended-keys` for Ctrl+Enter/Shift+Enter; otherwise use terminal keybinding `sendInput` |
+| Dumb / `NO_COLOR` | mono (SGR colors stripped) | off | off when `TERM=dumb` | off when `TERM=dumb`; override with `DIPI_*` flags | Useful overrides: `DIPI_COLOR_DEPTH=16`, `DIPI_MOUSE=0`, `DIPI_BRACKETED_PASTE=0`, `DIPI_OSC52=1` |
+
 ## Logging and secret redaction
 
 Logs, diagnostics, and error messages are redacted via `dipi_ai::redact`:

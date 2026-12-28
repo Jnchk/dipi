@@ -87,7 +87,7 @@
 ### 2.5 渲染与终端适配
 
 - [x] `P1` 终端能力探测与降级：颜色深度、同步输出、括号粘贴、鼠标、OSC 52、`NO_COLOR`。
-- [ ] `P1` 明确支持矩阵并写入 README：Windows Terminal/SSH、tmux、常见 Linux 终端。
+- [x] `P1` 明确支持矩阵并写入 README：Windows Terminal/SSH、tmux、常见 Linux 终端。
 - [x] `P1` 宽字符/emoji/组合字符/表格/嵌套 markdown 的换行与截断边界测试。
 - [ ] `P2` 代码块可读性增强：轻量高亮或至少语言标签、复制入口（避免高成本主题系统）。
 - [ ] `P2` 链接可点击（OSC 8）与纯文本回退（按终端能力）。

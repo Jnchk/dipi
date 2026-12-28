@@ -432,6 +432,12 @@
 
 ---
 
+## 文档（终端支持矩阵）
+
+- README 明确支持矩阵：Linux 常见 VT 终端、macOS iTerm2/WezTerm/kitty 与 Terminal.app、Windows Terminal、SSH/远程、tmux（颜色/鼠标/OSC52/extended-keys 配置）以及 dumb/`NO_COLOR` 降级与 `DIPI_*` 覆盖项；与能力探测/键位解析文档保持一致。
+
+---
+
 ## 终端适配（能力探测与降级）
 
 - 新增共享 `dipi_client::terminal_caps`：根据 `TERM`/`COLORTERM`/`NO_COLOR` 探测颜色深度（truecolor/256/16/mono），并支持 `DIPI_COLOR_DEPTH`、`DIPI_SYNC_OUTPUT`、`DIPI_BRACKETED_PASTE`、`DIPI_MOUSE`、`DIPI_OSC52` 覆盖；`TERM=dumb` 自动关闭颜色/同步输出/括号粘贴/鼠标/OSC 52。

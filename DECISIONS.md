@@ -168,6 +168,10 @@
   `pending_prompt_rows_now` so transcript/editor/divider geometry stays consistent;
   same-name re-attachment replaces in place and attachment actions use the Action
   notification key.
+- Supported terminal matrix (colors/sync/paste/mouse/OSC8/OSC52 and key notes) is
+  documented in README rather than encoded as hard whitelists; behavior relies on
+  capability detection plus graceful degradation and documented terminal/tmux
+  configuration.
 - Terminal capabilities live in `dipi-client::terminal_caps` (pure detection +
   ANSI degradation); unsupported modes degrade gracefully instead of branching
   throughout rendering: colors degraded post-frame before diffing (so `prev_frame`
