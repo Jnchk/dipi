@@ -256,7 +256,13 @@ changes in this repository unless the user explicitly overrides them.
   terminal display width (CJK-aware) and auto-grows up to 8 rows (manual height override
   from the horizontal divider wins). Transcript user prompts use a `>>> ` prefix and a
   full-width light-orange background box (`48;5;215` with dark bold text, padding rows
-  above/below) so each prompt separates chat turns visually.
+  above/below) so each prompt separates chat turns visually. User prompts longer than
+  6 visible content rows (CJK-aware wrapped lines, including the image-attachment
+  status line) collapse by default to 5 rows plus a `    ▸ … N more lines` hint
+  (adding `[N image(s)]` when the image row is hidden, shrinking words on narrow
+  widths); clicking any prompt box row toggles expansion for that entry index
+  (`prompt_overrides`), reset on history reload/`/clear`. Expanded prompts render the
+  full wrapped content for selection/copy; collapsed prompts only contain visible rows.
 - **No default max-turn cap**: `maxTurns` is optional; by default conversations run
   naturally until the model finishes or the user aborts/stops.
 - **Readable contrast on dark terminals**: do not use dark ANSI magenta/purple + DIM for

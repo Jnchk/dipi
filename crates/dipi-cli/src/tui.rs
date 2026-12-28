@@ -1675,6 +1675,7 @@ struct TuiApp {
     cached_fold_lines: HashMap<usize, usize>,
     cached_tool_fold_lines: HashMap<usize, usize>,
     cached_thinking_fold_lines: HashMap<usize, usize>,
+    cached_prompt_fold_lines: HashMap<usize, usize>,
     cached_fold_blocks: Vec<FoldBlockInfo>,
     cached_child_folds: Vec<ChildFoldInfo>,
     cached_width: usize,
@@ -1683,9 +1684,11 @@ struct TuiApp {
     fold_overrides: HashMap<usize, bool>,
     tool_overrides: HashMap<usize, bool>,
     thinking_overrides: HashMap<usize, bool>,
+    prompt_overrides: HashMap<usize, bool>,
     fold_hit_rows: HashMap<usize, usize>,
     tool_fold_hit_rows: HashMap<usize, usize>,
     thinking_fold_hit_rows: HashMap<usize, usize>,
+    prompt_fold_hit_rows: HashMap<usize, usize>,
     selection: Option<TextSelection>,
     pending_clipboard_escape: Option<String>,
     notifications: Vec<Notification>,
@@ -1773,6 +1776,7 @@ impl TuiApp {
             cached_fold_lines: HashMap::new(),
             cached_tool_fold_lines: HashMap::new(),
             cached_thinking_fold_lines: HashMap::new(),
+            cached_prompt_fold_lines: HashMap::new(),
             cached_fold_blocks: Vec::new(),
             cached_child_folds: Vec::new(),
             cached_width: 0,
@@ -1781,9 +1785,11 @@ impl TuiApp {
             fold_overrides: HashMap::new(),
             tool_overrides: HashMap::new(),
             thinking_overrides: HashMap::new(),
+            prompt_overrides: HashMap::new(),
             fold_hit_rows: HashMap::new(),
             tool_fold_hit_rows: HashMap::new(),
             thinking_fold_hit_rows: HashMap::new(),
+            prompt_fold_hit_rows: HashMap::new(),
             selection: None,
             pending_clipboard_escape: None,
             notifications: Vec::new(),
@@ -2608,6 +2614,7 @@ impl TuiApp {
         self.fold_overrides.clear();
         self.tool_overrides.clear();
         self.thinking_overrides.clear();
+        self.prompt_overrides.clear();
         self.selection = None;
         self.current_assistant = None;
         self.streaming = false;
@@ -3094,6 +3101,7 @@ impl TuiApp {
                 self.fold_overrides.clear();
                 self.tool_overrides.clear();
                 self.thinking_overrides.clear();
+                self.prompt_overrides.clear();
                 self.selection = None;
                 self.pending_images.clear();
                 self.pending_text_files.clear();
@@ -4618,6 +4626,14 @@ impl TuiApp {
             let current = self.thinking_overrides.get(&key).copied().unwrap_or(false);
             self.thinking_overrides.insert(key, !current);
             self.transcript_dirty = true;
+        } else if let Some(entry_index) = self.prompt_fold_hit_rows.get(&y).copied() {
+            let current = self
+                .prompt_overrides
+                .get(&entry_index)
+                .copied()
+                .unwrap_or(false);
+            self.prompt_overrides.insert(entry_index, !current);
+            self.transcript_dirty = true;
         }
     }
 
@@ -4707,19 +4723,21 @@ impl TuiApp {
             || self.cached_width != transcript_w
             || self.cached_expanded != self.details_expanded
         {
-            let built = build_transcript_with_tool_overrides(
+            let built = build_transcript_with_all_overrides(
                 &self.entries,
                 transcript_w,
                 self.details_expanded,
                 &self.fold_overrides,
                 &self.tool_overrides,
                 &self.thinking_overrides,
+                &self.prompt_overrides,
                 self.streaming,
             );
             self.cached_rendered = built.lines;
             self.cached_fold_lines = built.fold_lines;
             self.cached_tool_fold_lines = built.tool_fold_lines;
             self.cached_thinking_fold_lines = built.thinking_fold_lines;
+            self.cached_prompt_fold_lines = built.prompt_fold_lines;
             self.cached_fold_blocks = built.fold_blocks;
             self.cached_child_folds = built.child_folds;
             self.cached_width = transcript_w;
@@ -4887,6 +4905,7 @@ impl TuiApp {
         let mut fold_hit_rows: HashMap<usize, usize> = HashMap::new();
         let mut tool_fold_hit_rows: HashMap<usize, usize> = HashMap::new();
         let mut thinking_fold_hit_rows: HashMap<usize, usize> = HashMap::new();
+        let mut prompt_fold_hit_rows: HashMap<usize, usize> = HashMap::new();
         let mut copy_prefix_ends = vec![0usize; rows];
         let mut copy_content_ends = vec![0usize; rows];
         let mut copy_join_previous = vec![false; rows];
@@ -5012,6 +5031,9 @@ impl TuiApp {
                         }
                         if let Some(key) = self.cached_thinking_fold_lines.get(&(view_start + i)) {
                             thinking_fold_hit_rows.insert(row + 1, *key);
+                        }
+                        if let Some(key) = self.cached_prompt_fold_lines.get(&(view_start + i)) {
+                            prompt_fold_hit_rows.insert(row + 1, *key);
                         }
                     }
                 }
@@ -5282,6 +5304,7 @@ impl TuiApp {
         self.fold_hit_rows = fold_hit_rows;
         self.tool_fold_hit_rows = tool_fold_hit_rows;
         self.thinking_fold_hit_rows = thinking_fold_hit_rows;
+        self.prompt_fold_hit_rows = prompt_fold_hit_rows;
         self.session_hit_rows = session_hit_rows;
         self.new_session_hit = new_session_hit;
         self.autocomplete_hit_rows = autocomplete_hit_rows;
@@ -7812,6 +7835,8 @@ struct BuiltTranscript {
     tool_fold_lines: HashMap<usize, usize>,
     /// Map rendered line index -> thinking block key for per-thinking folds.
     thinking_fold_lines: HashMap<usize, usize>,
+    /// Map rendered line index -> user entry index for long prompt folds.
+    prompt_fold_lines: HashMap<usize, usize>,
     /// Fold block ranges used to keep expanded summaries pinned when scrolled off.
     fold_blocks: Vec<FoldBlockInfo>,
     /// Per-child fold ranges (thinking / command / MCP) for sticky child headers.
@@ -8810,6 +8835,72 @@ fn flush_phase(
     out.activity_status = activity_status;
 }
 
+const MAX_COLLAPSED_USER_PROMPT_LINES: usize = 6;
+
+/// Render a transcript user prompt box. Long prompts fold to at most
+/// `MAX_COLLAPSED_USER_PROMPT_LINES` visible lines (including the fold hint)
+/// unless expanded. Returns the rendered box line indices and whether the
+/// prompt is long enough to fold.
+fn render_user_prompt(
+    text: &str,
+    image_count: usize,
+    width: usize,
+    expanded: bool,
+    out: &mut Vec<RenderedLine>,
+) -> (Vec<usize>, bool) {
+    let prefix = ">>> ";
+    let content_width = width.saturating_sub(display_width(prefix)).max(1);
+    let mut all_lines = wrap_text(text, content_width);
+    if image_count > 0 {
+        all_lines.push(format!("[{image_count} image attachment(s)]"));
+    }
+    let total = all_lines.len();
+    let foldable = total > MAX_COLLAPSED_USER_PROMPT_LINES;
+    let collapsed = foldable && !expanded;
+    let content_count = if collapsed {
+        MAX_COLLAPSED_USER_PROMPT_LINES - 1
+    } else {
+        total
+    };
+    let start = out.len();
+    if width > 0 {
+        out.push(RenderedLine::plain(" ".repeat(width), PROMPT_STYLE));
+    }
+    for (i, line) in all_lines.iter().take(content_count).enumerate() {
+        let p = if i == 0 { prefix } else { "    " };
+        out.push(RenderedLine::plain(
+            pad_display(&format!("{p}{line}"), width),
+            PROMPT_STYLE,
+        ));
+    }
+    if collapsed {
+        let removed = total - content_count;
+        let mut hint = format!(
+            "    ▸ … {removed} more line{}",
+            if removed == 1 { "" } else { "s" }
+        );
+        if image_count > 0 {
+            let image_line_index = total - 1;
+            if image_line_index >= content_count {
+                hint.push_str(&format!(" · [{image_count} image attachment(s)]"));
+                if display_width(&hint) > width {
+                    hint = format!("    ▸ … {removed} more · [{image_count} image(s)]");
+                }
+                if display_width(&hint) > width {
+                    hint = format!("    ▸ … {removed} more · [{image_count} img]");
+                }
+            }
+        }
+        out.push(RenderedLine::plain(pad_display(&hint, width), PROMPT_STYLE));
+    }
+    if width > 0 {
+        out.push(RenderedLine::plain(" ".repeat(width), PROMPT_STYLE));
+    }
+    let box_end = out.len();
+    out.push(RenderedLine::plain("", ""));
+    ((start..box_end).collect(), foldable)
+}
+
 #[cfg(test)]
 fn build_transcript(
     entries: &[Entry],
@@ -8829,6 +8920,7 @@ fn build_transcript(
     )
 }
 
+#[cfg(test)]
 fn build_transcript_with_tool_overrides(
     entries: &[Entry],
     width: usize,
@@ -8838,11 +8930,35 @@ fn build_transcript_with_tool_overrides(
     thinking_overrides: &HashMap<usize, bool>,
     active_streaming: bool,
 ) -> BuiltTranscript {
+    build_transcript_with_all_overrides(
+        entries,
+        width,
+        global_expanded,
+        overrides,
+        tool_overrides,
+        thinking_overrides,
+        &HashMap::new(),
+        active_streaming,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_transcript_with_all_overrides(
+    entries: &[Entry],
+    width: usize,
+    global_expanded: bool,
+    overrides: &HashMap<usize, bool>,
+    tool_overrides: &HashMap<usize, bool>,
+    thinking_overrides: &HashMap<usize, bool>,
+    prompt_overrides: &HashMap<usize, bool>,
+    active_streaming: bool,
+) -> BuiltTranscript {
     let mut out = BuiltTranscript {
         lines: Vec::new(),
         fold_lines: HashMap::new(),
         tool_fold_lines: HashMap::new(),
         thinking_fold_lines: HashMap::new(),
+        prompt_fold_lines: HashMap::new(),
         fold_blocks: Vec::new(),
         child_folds: Vec::new(),
         activity_status: None,
@@ -8853,7 +8969,7 @@ fn build_transcript_with_tool_overrides(
     let mut i = 0usize;
     while i < entries.len() {
         match &entries[i] {
-            Entry::User { .. } => {
+            Entry::User { text, image_count } => {
                 flush_phase(
                     std::mem::take(&mut pending),
                     entries,
@@ -8865,7 +8981,14 @@ fn build_transcript_with_tool_overrides(
                     &mut block_counter,
                     &mut out,
                 );
-                render_entry(&entries[i], width, false, &mut out.lines);
+                let expanded = prompt_overrides.get(&i).copied().unwrap_or(false);
+                let (line_indices, foldable) =
+                    render_user_prompt(text, *image_count, width, expanded, &mut out.lines);
+                if foldable {
+                    for line_idx in line_indices {
+                        out.prompt_fold_lines.insert(line_idx, i);
+                    }
+                }
                 i += 1;
             }
             Entry::Info { .. } => {
@@ -8974,28 +9097,10 @@ fn push_wrapped_prefixed(
 fn render_entry(entry: &Entry, width: usize, show_details: bool, out: &mut Vec<RenderedLine>) {
     match entry {
         Entry::User { text, image_count } => {
-            let prefix = ">>> ";
-            let content_width = width.saturating_sub(display_width(prefix)).max(1);
-            let mut lines = wrap_text(text, content_width);
-            if *image_count > 0 {
-                lines.push(format!("[{image_count} image attachment(s)]"));
-            }
             // Full-width light-orange band with padding rows makes each user
-            // prompt read as a distinct block separating turns.
-            if width > 0 {
-                out.push(RenderedLine::plain(" ".repeat(width), PROMPT_STYLE));
-            }
-            for (i, line) in lines.iter().enumerate() {
-                let p = if i == 0 { prefix } else { "    " };
-                out.push(RenderedLine::plain(
-                    pad_display(&format!("{p}{line}"), width),
-                    PROMPT_STYLE,
-                ));
-            }
-            if width > 0 {
-                out.push(RenderedLine::plain(" ".repeat(width), PROMPT_STYLE));
-            }
-            out.push(RenderedLine::plain("", ""));
+            // prompt read as a distinct block separating turns. Direct callers
+            // get the expanded view; transcript building applies prompt folds.
+            render_user_prompt(text, *image_count, width, true, out);
         }
         Entry::Assistant {
             blocks,
@@ -13058,6 +13163,144 @@ mod tests {
         let sep = divider_line_ansi(5, Some(2));
         assert!(strip_ansi_sequences(&sep).contains("↕"));
         assert_eq!(display_width(&strip_ansi_sequences(&sep)), 5);
+    }
+
+    #[test]
+    fn long_user_prompts_fold_to_six_lines_and_expand() {
+        let long = (1..=20)
+            .map(|i| format!("prompt line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let entries = vec![Entry::User {
+            text: long.clone(),
+            image_count: 0,
+        }];
+        let collapsed = build_transcript_with_all_overrides(
+            &entries,
+            80,
+            false,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            false,
+        );
+        let text = collapsed
+            .lines
+            .iter()
+            .map(|line| line.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains(">>> prompt line 1"), "{text}");
+        assert!(text.contains("    prompt line 5"), "{text}");
+        assert!(!text.contains("prompt line 6"), "{text}");
+        assert!(text.contains("    ▸ … 15 more lines"), "{text}");
+        // The six visible prompt content rows are the five lines + fold hint.
+        let box_rows = collapsed
+            .lines
+            .iter()
+            .filter(|line| {
+                line.segments.iter().all(|(_, style)| style == PROMPT_STYLE)
+                    && !line.plain_text().trim().is_empty()
+            })
+            .count();
+        assert_eq!(box_rows, 6, "{text}");
+        assert!(!collapsed.prompt_fold_lines.is_empty());
+        assert!(
+            collapsed
+                .prompt_fold_lines
+                .values()
+                .all(|index| *index == 0)
+        );
+
+        let mut prompt_overrides = HashMap::new();
+        prompt_overrides.insert(0usize, true);
+        let expanded = build_transcript_with_all_overrides(
+            &entries,
+            80,
+            false,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &prompt_overrides,
+            false,
+        );
+        let expanded_text = expanded
+            .lines
+            .iter()
+            .map(|line| line.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(expanded_text.contains("prompt line 20"), "{expanded_text}");
+        assert!(!expanded_text.contains("more lines"), "{expanded_text}");
+
+        // Short prompts never fold.
+        let short = vec![Entry::User {
+            text: "short\nprompt".into(),
+            image_count: 0,
+        }];
+        let short_built = build_transcript(&short, 80, false, &HashMap::new(), false);
+        assert!(short_built.prompt_fold_lines.is_empty());
+        let short_text: String = short_built
+            .lines
+            .iter()
+            .map(|line| line.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(short_text.contains("    prompt"), "{short_text}");
+    }
+
+    #[test]
+    fn folded_prompt_keeps_cjk_width_and_image_count_status() {
+        let long_cjk = "中文测试内容 ".repeat(80);
+        let entries = vec![Entry::User {
+            text: long_cjk,
+            image_count: 2,
+        }];
+        let built = build_transcript(&entries, 32, false, &HashMap::new(), false);
+        for line in &built.lines {
+            let text = line.plain_text();
+            if text.is_empty() {
+                continue;
+            }
+            assert!(
+                display_width(&text) <= 32,
+                "prompt row overflow: {text:?} width {}",
+                display_width(&text)
+            );
+        }
+        let text = built
+            .lines
+            .iter()
+            .map(|line| line.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("more"), "{text}");
+        assert!(text.contains("[2 image(s)]"), "{text}");
+        assert!(!built.prompt_fold_lines.is_empty());
+
+        let mut prompt_overrides = HashMap::new();
+        prompt_overrides.insert(0usize, true);
+        let expanded = build_transcript_with_all_overrides(
+            &entries,
+            32,
+            false,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &prompt_overrides,
+            false,
+        );
+        let expanded_text = expanded
+            .lines
+            .iter()
+            .map(|line| line.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            expanded_text.contains("    [2 image attachment(s)]"),
+            "{expanded_text}"
+        );
     }
 
     #[test]

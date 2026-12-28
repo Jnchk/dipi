@@ -43,6 +43,11 @@
   `No API key found`. The remote TUI workspace-cwd local-path bug is deliberately
   left out of scope per user decision.
 
+- Long user prompt folding: user entries over 6 wrapped content rows render
+  collapsed (5 rows + `    ▸ … N more lines` hint, preserving hidden image-count
+  status in the hint) and expand on click per entry index via `prompt_overrides`
+  (cleared on history reload/`/clear`). Expanded content is the full prompt for
+  normal selection/copy semantics; no entry schema change is required.
 - `[done (0ms)]` investigation: direct measurements of the real tools in this
   environment gave write ~17–78µs and read ~13–34µs per call; the event/persist
   chain carries the same `duration_ms` and the value is an `as_millis`

@@ -614,7 +614,10 @@ platforms. It provides:
   `0 files modified` placeholder until its result arrives; `∑ tokens` is always shown
 - Transcript user prompts render with a `>>> ` prefix inside a full-width light orange
   background box; main text aligns at column 4 (prompt `>>>` and assistant `●` markers
-  at column 0). Activity status is a real icon + label in the fixed input footer; it
+  at column 0). Prompts exceeding 6 visible lines fold by default to 5 lines plus a
+  `    ▸ … N more lines` hint (with `[N image(s)]` when image attachments are hidden);
+  clicking the box toggles expansion to the full prompt, persisted per user entry
+  until history reload/clear. Activity status is a real icon + label in the fixed input footer; it
   is never rendered as a scrollable transcript text line.
 - Process detail indentation and status icons: outer phase fold summary has arrow at
   column 2 and category icon `✎` at column 4 (summary text from 6). Child
