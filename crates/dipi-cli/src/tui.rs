@@ -1256,6 +1256,28 @@ fn session_choice_key(session: &SessionChoice) -> String {
     dipi_client::presentation::session_text::session_choice_key(&session.id, &session.path)
 }
 
+fn session_matches_filter(session: &SessionChoice, query: &str) -> bool {
+    let terms: Vec<String> = query
+        .split_whitespace()
+        .map(|term| term.to_lowercase())
+        .filter(|term| !term.is_empty())
+        .collect();
+    if terms.is_empty() {
+        return true;
+    }
+    let haystack = format!(
+        "{} {} {} {} {} {}",
+        session_display_title(session),
+        session.name.as_deref().unwrap_or(""),
+        session.workspace_name.as_deref().unwrap_or(""),
+        session.cwd,
+        session.path.display(),
+        session.id,
+    )
+    .to_lowercase();
+    terms.iter().all(|term| haystack.contains(term))
+}
+
 fn streaming_spinner(frame: usize) -> &'static str {
     STREAMING_SPINNER_FRAMES[frame % STREAMING_SPINNER_FRAMES.len()]
 }
@@ -1906,6 +1928,7 @@ struct TuiApp {
     hover_sidebar_row: Option<usize>,
     sidebar_focused: bool,
     sidebar_keyboard_index: usize,
+    sidebar_filter: String,
     last_copy_prefix_ends: Vec<usize>,
     last_copy_content_ends: Vec<usize>,
     last_copy_join_previous: Vec<bool>,
@@ -2018,6 +2041,7 @@ impl TuiApp {
             hover_sidebar_row: None,
             sidebar_focused: false,
             sidebar_keyboard_index: 0,
+            sidebar_filter: String::new(),
             last_copy_prefix_ends: Vec::new(),
             last_copy_content_ends: Vec::new(),
             last_copy_join_previous: Vec::new(),
@@ -2685,14 +2709,28 @@ impl TuiApp {
         changed
     }
 
+    fn sidebar_filtered(&self) -> Vec<&SessionChoice> {
+        let query = self.sidebar_filter.trim();
+        self.sidebar_sessions
+            .iter()
+            .filter(|session| session_matches_filter(session, query))
+            .collect()
+    }
+
     fn apply_sidebar_sessions(&mut self, parsed: Vec<SessionChoice>) {
         let mut changed = parsed != self.sidebar_sessions;
         self.sidebar_sessions = parsed;
         if self.sidebar_sessions.is_empty() {
             self.sidebar_keyboard_index = 0;
             self.sidebar_focused = false;
-        } else if self.sidebar_keyboard_index >= self.sidebar_sessions.len() {
-            self.sidebar_keyboard_index = self.sidebar_sessions.len() - 1;
+            self.sidebar_filter.clear();
+        } else {
+            let filtered_len = self.sidebar_filtered().len();
+            if filtered_len == 0 {
+                self.sidebar_keyboard_index = 0;
+            } else if self.sidebar_keyboard_index >= filtered_len {
+                self.sidebar_keyboard_index = filtered_len - 1;
+            }
         }
         let snapshot = self.sidebar_sessions.clone();
         if self.observe_sidebar_unread(&snapshot) {
@@ -3487,11 +3525,26 @@ impl TuiApp {
                         .cloned()
                         .and_then(|v| serde_json::from_value(v).ok())
                         .unwrap_or_default();
+                    let list: Vec<SessionChoice> = if arg.is_empty() {
+                        list
+                    } else {
+                        list.into_iter()
+                            .filter(|session| session_matches_filter(session, arg))
+                            .collect()
+                    };
                     self.session_choices = list.clone();
                     if list.is_empty() {
-                        self.info("No sessions found", "info");
+                        if arg.is_empty() {
+                            self.info("No sessions found", "info");
+                        } else {
+                            self.info(format!("No sessions matching: {arg}"), "info");
+                        }
                     } else {
-                        let mut msg = String::from("Sessions:\n");
+                        let mut msg = if arg.is_empty() {
+                            String::from("Sessions:\n")
+                        } else {
+                            format!("Sessions matching \"{arg}\":\n")
+                        };
                         for (i, info) in list.iter().enumerate() {
                             let key = session_choice_key(info);
                             let mut tags = Vec::new();
@@ -3533,12 +3586,39 @@ impl TuiApp {
                 } else if std::path::Path::new(arg).is_file() {
                     Some(std::path::PathBuf::from(arg))
                 } else {
-                    match self.request("resolve_session", json!({"query": arg})).await {
-                        Ok(data) => data
-                            .get("path")
-                            .and_then(|v| v.as_str())
-                            .map(std::path::PathBuf::from),
-                        Err(_) => None,
+                    let local = self
+                        .session_choices
+                        .iter()
+                        .find(|session| session_matches_filter(session, arg))
+                        .map(|session| session.path.clone());
+                    if local.is_some() {
+                        local
+                    } else {
+                        let refreshed: Vec<SessionChoice> =
+                            match self.request("list_sessions", Value::Null).await {
+                                Ok(data) => data
+                                    .get("sessions")
+                                    .cloned()
+                                    .and_then(|v| serde_json::from_value(v).ok())
+                                    .unwrap_or_default(),
+                                Err(_) => Vec::new(),
+                            };
+                        let found_path = refreshed
+                            .iter()
+                            .find(|session| session_matches_filter(session, arg))
+                            .map(|session| session.path.clone());
+                        if let Some(path) = found_path {
+                            self.session_choices = refreshed;
+                            Some(path)
+                        } else {
+                            match self.request("resolve_session", json!({"query": arg})).await {
+                                Ok(data) => data
+                                    .get("path")
+                                    .and_then(|v| v.as_str())
+                                    .map(std::path::PathBuf::from),
+                                Err(_) => None,
+                            }
+                        }
                     }
                 };
                 match target {
@@ -4349,26 +4429,59 @@ impl TuiApp {
                     return;
                 }
                 Key::Down => {
-                    if self.sidebar_keyboard_index + 1 < self.sidebar_sessions.len() {
+                    let filtered_len = self.sidebar_filtered().len();
+                    if self.sidebar_keyboard_index + 1 < filtered_len {
                         self.sidebar_keyboard_index += 1;
                     }
                     self.dirty = true;
                     return;
                 }
                 Key::Enter => {
-                    if let Some(session) = self
-                        .sidebar_sessions
+                    let target = self
+                        .sidebar_filtered()
                         .get(self.sidebar_keyboard_index)
-                        .cloned()
-                    {
-                        self.pending_action = Some(SidebarAction::SwitchSession(session.path));
+                        .map(|session| session.path.clone());
+                    if let Some(path) = target {
+                        self.pending_action = Some(SidebarAction::SwitchSession(path));
+                        self.sidebar_focused = false;
+                        self.sidebar_filter.clear();
                     }
-                    self.sidebar_focused = false;
                     self.dirty = true;
                     return;
                 }
                 Key::Esc => {
-                    self.sidebar_focused = false;
+                    if self.sidebar_filter.is_empty() {
+                        self.sidebar_focused = false;
+                    } else {
+                        self.sidebar_filter.clear();
+                        self.sidebar_keyboard_index = 0;
+                        self.session_scroll = 0;
+                    }
+                    self.dirty = true;
+                    return;
+                }
+                Key::Char(c) if !c.is_control() => {
+                    self.sidebar_filter.push(c);
+                    self.sidebar_keyboard_index = 0;
+                    self.session_scroll = 0;
+                    self.dirty = true;
+                    return;
+                }
+                Key::Backspace => {
+                    self.sidebar_filter.pop();
+                    self.sidebar_keyboard_index = 0;
+                    self.session_scroll = 0;
+                    self.dirty = true;
+                    return;
+                }
+                Key::Paste(text) => {
+                    for c in text.chars() {
+                        if !c.is_control() && c != '\n' && c != '\r' {
+                            self.sidebar_filter.push(c);
+                        }
+                    }
+                    self.sidebar_keyboard_index = 0;
+                    self.session_scroll = 0;
                     self.dirty = true;
                     return;
                 }
@@ -5248,7 +5361,28 @@ impl TuiApp {
             };
             let sessions_top = sessions_top.min(body_h);
             let sessions_avail = body_h.saturating_sub(sessions_top);
-            let session_count = self.sidebar_sessions.len();
+            let filter_query = self.sidebar_filter.trim().to_string();
+            let filtered_indices: Vec<usize> = self
+                .sidebar_sessions
+                .iter()
+                .enumerate()
+                .filter(|(_, session)| session_matches_filter(session, &filter_query))
+                .map(|(idx, _)| idx)
+                .collect();
+            let session_count = filtered_indices.len();
+            if self.sidebar_focused || !self.sidebar_filter.is_empty() {
+                let filter_text = if self.sidebar_filter.is_empty() {
+                    " /type to filter".to_string()
+                } else {
+                    format!(
+                        " /{}  {}/{}",
+                        self.sidebar_filter,
+                        session_count,
+                        self.sidebar_sessions.len()
+                    )
+                };
+                sidebar_lines[0] = fixed_style("38;5;215", &filter_text, sidebar_w);
+            }
             let shown_sessions = if session_count == 0 {
                 usize::from(sessions_avail > 0)
             } else {
@@ -5269,7 +5403,12 @@ impl TuiApp {
             }
             if session_count == 0 {
                 if sessions_top < body_h {
-                    sidebar_lines[sessions_top] = fixed_style(DIM, "  (no sessions)", sidebar_w);
+                    let empty = if self.sidebar_filter.is_empty() {
+                        "  (no sessions)"
+                    } else {
+                        "  (no matches)"
+                    };
+                    sidebar_lines[sessions_top] = fixed_style(DIM, empty, sidebar_w);
                 }
             } else {
                 for slot in 0..shown_sessions {
@@ -5277,8 +5416,11 @@ impl TuiApp {
                     if line_idx >= body_h {
                         break;
                     }
-                    let Some(session) = self.sidebar_sessions.get(self.session_scroll + slot)
+                    let Some(&session_idx) = filtered_indices.get(self.session_scroll + slot)
                     else {
+                        break;
+                    };
+                    let Some(session) = self.sidebar_sessions.get(session_idx) else {
                         break;
                     };
                     let is_current = self.is_current_session(session);
@@ -13669,6 +13811,82 @@ mod tests {
         app.render(&mut out2);
         assert_eq!(app.bottom_button_hit, None);
         assert!(!out2.contains('↓'), "{out2:?}");
+    }
+
+    #[test]
+    fn sidebar_filter_matches_name_cwd_path_and_navigates() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        app.sidebar_sessions = vec![
+            SessionChoice {
+                path: PathBuf::from("/tmp/sessions/work/a.jsonl"),
+                id: "a".into(),
+                cwd: "/tmp/project-alpha".into(),
+                name: Some("Alpha".into()),
+                workspace_name: Some("WS-One".into()),
+                message_count: 2,
+                first_message: String::new(),
+                created: String::new(),
+                streaming: false,
+            },
+            SessionChoice {
+                path: PathBuf::from("/tmp/sessions/other/b.jsonl"),
+                id: "b".into(),
+                cwd: "/work/beta".into(),
+                name: Some("Beta".into()),
+                workspace_name: None,
+                message_count: 3,
+                first_message: String::new(),
+                created: String::new(),
+                streaming: false,
+            },
+        ];
+        assert!(session_matches_filter(&app.sidebar_sessions[0], "alpha"));
+        assert!(session_matches_filter(&app.sidebar_sessions[0], "ws-one"));
+        assert!(session_matches_filter(
+            &app.sidebar_sessions[0],
+            "project-alpha"
+        ));
+        assert!(session_matches_filter(&app.sidebar_sessions[1], "other"));
+        assert!(!session_matches_filter(&app.sidebar_sessions[1], "alpha"));
+        app.handle_key(Key::CtrlB);
+        for c in "beta".chars() {
+            app.handle_key(Key::Char(c));
+        }
+        assert_eq!(app.sidebar_filter, "beta");
+        assert_eq!(app.sidebar_filtered().len(), 1);
+        app.handle_key(Key::Enter);
+        match app.pending_action.take() {
+            Some(SidebarAction::SwitchSession(path)) => {
+                assert_eq!(path, PathBuf::from("/tmp/sessions/other/b.jsonl"));
+            }
+            other => panic!("expected switch action, got {other:?}"),
+        }
+        assert!(!app.sidebar_focused);
+        assert!(app.sidebar_filter.is_empty());
+        app.handle_key(Key::CtrlB);
+        app.handle_key(Key::Char('a'));
+        app.handle_key(Key::Char('l'));
+        app.handle_key(Key::Char('p'));
+        assert_eq!(app.sidebar_filtered().len(), 1);
+        app.handle_key(Key::Esc);
+        assert!(app.sidebar_focused);
+        assert!(app.sidebar_filter.is_empty());
+        app.handle_key(Key::Esc);
+        assert!(!app.sidebar_focused);
     }
 
     #[test]

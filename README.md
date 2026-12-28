@@ -760,8 +760,9 @@ platforms. It provides:
   `ESC[13;2~`. Windows Terminal can bind
   `{"command":{"action":"sendInput","input":"\u001b[13;2u"},"keys":"shift+enter"}`
   on versions that do not send a distinct Shift+Enter sequence.
-- Slash commands: `/help`, `/clear`, `/new [dir]`, `/cd [dir]` / `/cwd`, `/sessions`,
-  `/resume [n|id|path]`, `/delete [n|id|path]`, `/model [pattern]`, `/models`,
+- Slash commands: `/help`, `/clear`, `/new [dir]`, `/cd [dir]` / `/cwd`, `/sessions [query]`,
+  `/resume [n|id|path|query]` (query matches session name, workspace label, cwd, path,
+  or id; newest-first), `/delete [n|id|path]`, `/model [pattern]`, `/models`,
   `/thinking [level]`, `/compact [instructions]`, `/context`, `/name` (`/rename`),
   `/workspace-name [name|-]`,
   `/attach` (`/file`), `/detach [n]`, `/session`, `/skills`, `/mcp`, `/reload`,
@@ -774,8 +775,10 @@ platforms. It provides:
   lists at most 40 with a remaining count. `Ctrl+R` pre-fills `/name ` for renaming,
   `Ctrl+P` cycles the model, `Shift+Tab` cycles thinking, `Ctrl+N` creates a new
   session, `Ctrl+O` toggles visible folds, `Ctrl+G`/`Ctrl+End` jumps to bottom,
-  `Ctrl+B` focuses the sidebar (Up/Down select, Enter opens the highlighted session,
-  Esc returns focus to the editor without aborting or clearing input), and
+  `Ctrl+B` focuses the sidebar (Up/Down select, typing filters sessions by name,
+  workspace label, cwd, path, or id; Backspace edits; Enter opens the highlighted
+  session; Esc clears the filter then leaves focus without aborting or clearing input),
+  and
   `Ctrl+Q` quits/detaches; `PI_TUI_ESC_TIMEOUT` sets the positive Esc disambiguation
   timeout (default 60ms), and bracketed paste accepts up to 10 MiB.
   `/delete` with no argument asks for confirmation (`Cancel` is selected by default;

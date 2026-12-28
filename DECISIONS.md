@@ -153,8 +153,12 @@
 - `grep`/`find` are native Rust implementations (walkdir + regex + glob approximation) rather than spawning `rg`/`fd`; `.gitignore` handling supports common patterns but not the full gitignore spec.
 - `read` images are not auto-resized/re-encoded; raw base64 + MIME are sent.
 - Sidebar keyboard navigation uses `Ctrl+B` to focus the sidebar (Up/Down move,
-  Enter opens, Esc leaves focus; works while unattached), rendering the selected
-  row with the hover highlight and keeping it scrolled into view.
+  typing filters live, Enter opens, Esc clears filter then leaves focus; works while
+  unattached), rendering the selected row with the hover highlight and keeping it
+  scrolled into view. Session filters are case-insensitive all-term matches across
+  display title/name/workspace label/cwd/path/id; `/sessions [query]` and
+  `/resume <query>` reuse the same matcher, with `/resume` fetching the session list
+  on demand before falling back to server-side id resolution.
 - `/reconnect` re-runs the initial backend connect (local IPC or remote `--host` with
   the same token/config), attaches the current session, clears stale transcript/live
   state, and reloads the full `get_messages` + `liveState` snapshot; connection-loss
