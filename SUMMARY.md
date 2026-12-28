@@ -424,6 +424,15 @@
 
 ---
 
+## 修复（#14 `/compact` 切换会话/重启后的完成状态恢复）
+
+- 服务端事件帧新增 `sessionId` 归属字段；`RemoteSession` 事件回调携带可选 session id，TUI 仅接收当前会话事件（无 sessionId 的本地/嵌入事件保持兼容），切换会话时保留属于新会话的排队事件、丢弃旧会话事件。
+- `LiveState` 新增 `compaction: CompactionStatus`（唯一 id、reason、`running`/`done`/`cancelled`/`error`、tokensBefore/After、errorMessage），随 `get_state`（`compaction`）与 `get_messages.liveState` 返回；每次压缩完成/失败/取消后追加 `compaction_result` JSONL 条目（不参与上下文投影），并在恢复会话时载入最后状态（若为运行中则标记为中断错误）。
+- TUI 收到压缩事件后通过 `get_state` 刷新状态并去重显示完成/取消/失败消息；切换会话或重启 serve 后由 `load_history` 的 liveState 恢复并显示一次通知，上下文统计随 `CompactionEnd` 刷新。
+- 集成测试覆盖：慢压缩期间并发 `compact` 被拒绝、切到新会话、后台完成后切回验证状态与摘要、关闭并重启 serve 后重新打开仍恢复状态/摘要/上下文；新增 session 事件 id 过滤单测。
+
+---
+
 ## 修复（`/attach` 单路径解析与可读错误提示）
 
 - `/attach <path>`（别名 `/file`）现在只解析单个目标路径：首尾成对单/双引号剥离，引号内路径可含空格；未加引号时只取第一个空白分隔 token，忽略后面的消息文本；支持 Windows 盘符/反斜杠路径原样传递；多附件通过多次 `/attach` 追加，不解析 `-- <message>` 或多路径。

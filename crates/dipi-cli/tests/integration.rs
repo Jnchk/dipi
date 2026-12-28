@@ -3595,6 +3595,261 @@ fn tui_remote_host_websocket_client_and_auto_start_serve() {
     });
 }
 
+#[test]
+fn serve_compaction_result_survives_session_switch_and_restart() {
+    run_async(async {
+        let env = TestEnv::new("serve_compaction_switch");
+        let mock = MockLlm::start(vec![
+            Scenario::text("session a reply"),
+            Scenario::SlowHeaders {
+                ms: 1000,
+                text: "## Goal\nsession a compaction summary".into(),
+            },
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let socket_path = env.root.join("serve-compaction.sock");
+
+        let spawn_serve = |socket: &std::path::Path| {
+            tokio::process::Command::new(env!("CARGO_BIN_EXE_dipi"))
+                .arg("serve")
+                .arg("--socket")
+                .arg(socket)
+                .arg("--agent-dir")
+                .arg(&env.agent_dir)
+                .current_dir(&env.cwd)
+                .env("HOME", &env.home)
+                .env("PI_CODING_AGENT_DIR", &env.agent_dir)
+                .env_remove("PI_CODING_AGENT_SESSION_DIR")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let mut child = spawn_serve(&socket_path);
+        let mut stream = None;
+        for _ in 0..100 {
+            if let Ok(s) = dipi_cli::backend::connect_local(&socket_path).await {
+                stream = Some(s);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        let stream = stream.expect("serve socket did not become ready");
+        let (mut reader, mut writer) = split_local(stream);
+
+        let create = uds_rpc(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({
+                "type": "create_session",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(create["success"], true, "{create}");
+        let session_a_id = create["data"]["state"]["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let session_a_file = create["data"]["state"]["sessionFile"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let prompt = uds_rpc(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({"type": "prompt", "message": "hello session a"}),
+        )
+        .await;
+        assert_eq!(prompt["success"], true, "{prompt}");
+        let mut settled = false;
+        for _ in 0..100 {
+            let frame = read_json_line(&mut reader).await;
+            if frame.get("type").and_then(|v| v.as_str()) == Some("event")
+                && frame.to_string().contains("AgentSettled")
+            {
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled, "agent did not settle");
+
+        // Start a slow manual compaction without waiting for its response.
+        writer
+            .write_all(
+                serde_json::to_string(&json!({
+                    "id": 10,
+                    "type": "compact",
+                    "customInstructions": null
+                }))
+                .unwrap()
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        writer.write_all(b"\n").await.unwrap();
+        writer.flush().await.unwrap();
+        let mut saw_start = false;
+        for _ in 0..100 {
+            let frame = read_json_line(&mut reader).await;
+            if frame.get("type").and_then(|v| v.as_str()) == Some("event")
+                && frame
+                    .get("event")
+                    .and_then(|e| e.get("CompactionStart"))
+                    .is_some()
+            {
+                assert_eq!(
+                    frame.get("sessionId").and_then(|v| v.as_str()),
+                    Some(session_a_id.as_str()),
+                    "event frame must carry sessionId: {frame}"
+                );
+                saw_start = true;
+                break;
+            }
+        }
+        assert!(saw_start, "compaction_start event not received");
+
+        // Concurrent compaction is rejected immediately without corrupting state.
+        let concurrent = uds_rpc(&mut reader, &mut writer, 11, json!({"type": "compact"})).await;
+        assert_eq!(concurrent["success"], false, "{concurrent}");
+        assert!(
+            concurrent["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("already in progress"),
+            "{concurrent}"
+        );
+
+        // Switch away while compaction is still running in the background.
+        let new_session =
+            uds_rpc(&mut reader, &mut writer, 12, json!({"type": "new_session"})).await;
+        assert_eq!(new_session["success"], true, "{new_session}");
+        let session_b_id = new_session["data"]["state"]["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(session_a_id, session_b_id);
+        tokio::time::sleep(std::time::Duration::from_millis(1400)).await;
+
+        // Switch back: persisted/live state must expose the completion result.
+        let switch_back = uds_rpc(
+            &mut reader,
+            &mut writer,
+            13,
+            json!({"type": "switch_session", "sessionPath": session_a_file}),
+        )
+        .await;
+        assert_eq!(switch_back["success"], true, "{switch_back}");
+        let state = uds_rpc(&mut reader, &mut writer, 14, json!({"type": "get_state"})).await;
+        assert_eq!(state["success"], true, "{state}");
+        assert_eq!(state["data"]["isCompacting"], false, "{state}");
+        assert_eq!(state["data"]["compaction"]["status"], "done", "{state}");
+        assert!(
+            state["data"]["compaction"]["tokensBefore"]
+                .as_u64()
+                .unwrap_or(0)
+                > 0,
+            "{state}"
+        );
+        assert!(
+            state["data"]["compaction"]["tokensAfter"]
+                .as_u64()
+                .is_some(),
+            "{state}"
+        );
+        let messages = uds_rpc(
+            &mut reader,
+            &mut writer,
+            15,
+            json!({"type": "get_messages"}),
+        )
+        .await;
+        assert!(
+            messages["data"]["messages"]
+                .to_string()
+                .contains("session a compaction summary"),
+            "{messages}"
+        );
+        assert_eq!(
+            messages["data"]["liveState"]["compaction"]["status"], "done",
+            "{messages}"
+        );
+        let raw = std::fs::read_to_string(&session_a_file).unwrap();
+        assert!(raw.contains("\"compaction_result\""), "{raw}");
+        assert!(raw.contains("\"status\":\"done\""), "{raw}");
+
+        let shutdown = uds_rpc(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        assert_eq!(shutdown["success"], true, "{shutdown}");
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        if child.try_wait().ok().flatten().is_none() {
+            let _ = child.start_kill();
+        }
+
+        // Restart serve from the same agent dir; reopen the session and verify
+        // the persisted compaction status/summary are still recoverable.
+        let mut child = spawn_serve(&socket_path);
+        let mut stream = None;
+        for _ in 0..100 {
+            if let Ok(s) = dipi_cli::backend::connect_local(&socket_path).await {
+                stream = Some(s);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        let stream = stream.expect("restarted serve socket did not become ready");
+        let (mut reader, mut writer) = split_local(stream);
+        let init = uds_rpc(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({
+                "type": "init_client",
+                "options": {
+                    "agent_dir": env.agent_dir.to_string_lossy(),
+                    "provider": "mock",
+                    "model": "mock-model"
+                },
+                "cwd": env.cwd.to_string_lossy()
+            }),
+        )
+        .await;
+        assert_eq!(init["success"], true, "{init}");
+        let reopened = uds_rpc(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({"type": "switch_session", "sessionPath": session_a_file}),
+        )
+        .await;
+        assert_eq!(reopened["success"], true, "{reopened}");
+        let state = uds_rpc(&mut reader, &mut writer, 3, json!({"type": "get_state"})).await;
+        assert_eq!(state["data"]["compaction"]["status"], "done", "{state}");
+        let messages = uds_rpc(&mut reader, &mut writer, 4, json!({"type": "get_messages"})).await;
+        assert!(
+            messages["data"]["messages"]
+                .to_string()
+                .contains("session a compaction summary"),
+            "{messages}"
+        );
+        assert_eq!(
+            messages["data"]["liveState"]["compaction"]["status"], "done",
+            "{messages}"
+        );
+        let shutdown = uds_rpc(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        assert_eq!(shutdown["success"], true, "{shutdown}");
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        if child.try_wait().ok().flatten().is_none() {
+            let _ = child.start_kill();
+        }
+    });
+}
+
 async fn read_json_line<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Value {
     let mut line = String::new();
     let n = tokio::time::timeout(

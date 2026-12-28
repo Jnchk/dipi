@@ -102,7 +102,7 @@ Status: **待处理**（仅记录需求，未修改代码）。
 
 ## 14. 修复 `/compact` 运行中切换 session 后原 session 收不到完成消息
 
-- [ ] `P0` 压缩在一个 session 后台执行时切换到另一个 session，原 session 的 `CompactionEnd`/完成状态不能丢失；切回或重启后应正确显示压缩成功/失败与更新后的 context。
+- [x] `P0` 压缩在一个 session 后台执行时切换到另一个 session，原 session 的 `CompactionEnd`/完成状态不能丢失；切回或重启后应正确显示压缩成功/失败与更新后的 context。
   - 现状代码：`/compact` 用 `tokio::spawn` 调 `backend.request("compact", ...)` 后不等待；`CompactionEnd` 事件按连接事件流处理；切换 session 时 `load_history`/会话切换会丢弃旧 session 的 stale events/状态；服务端 compaction 结束状态需要正确持久化并可按 session 重新读取。
   - 期望：明确事件归属 session id；原 session 的 compaction 结果持久化/广播到订阅该 session 的连接；客户端切回原 session 时通过 `get_messages`/`get_state`/live state 恢复结果或通知；正在压缩状态/完成通知在切换会话和重启后都正确；避免丢失完成通知或误显示在新 session。
   - 补多 session 切换、并发 `compact`、重连/重启场景测试。

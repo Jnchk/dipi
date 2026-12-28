@@ -403,6 +403,14 @@ stdin EOF triggers orderly shutdown.
 
 ### TUI
 
+Compaction completion is session-scoped: event frames include `sessionId`, the
+latest compaction status (`status`, `reason`, `tokensBefore`, `tokensAfter`,
+`errorMessage`) is exposed via `get_state` and `get_messages.liveState.compaction`,
+and each completed attempt is persisted as a `compaction_result` JSONL entry. If
+`/compact` finishes after switching to another session (or after a serve restart),
+switching back restores and shows the completion/cancelled/error status and updated
+context once.
+
 `dipi serve` keeps only currently attached/streaming sessions in memory: idle,
 unattached live sessions are evicted after `DIPI_IDLE_SESSION_TTL_SECS` (default 120s,
 minimum 1s; sweep interval `DIPI_PRUNE_INTERVAL_MS`, default 30000ms, minimum 50ms) and

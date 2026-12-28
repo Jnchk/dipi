@@ -92,6 +92,44 @@ pub struct LiveQuestion {
     pub options: Vec<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CompactionStatus {
+    pub id: String,
+    pub reason: String,
+    /// `"running"`, `"done"`, `"cancelled"`, or `"error"`.
+    pub status: String,
+    pub tokens_before: Option<u64>,
+    pub tokens_after: Option<u64>,
+    pub error_message: Option<String>,
+}
+
+impl CompactionStatus {
+    fn new_id() -> String {
+        uuid::Uuid::new_v4().to_string()
+    }
+}
+
+fn latest_persisted_compaction(session: &SessionManager) -> Option<CompactionStatus> {
+    for entry in session.entries.iter().rev() {
+        if entry.kind != "compaction_result" {
+            continue;
+        }
+        let Some(value) = entry.get("compaction") else {
+            continue;
+        };
+        let Ok(mut status) = serde_json::from_value::<CompactionStatus>(value.clone()) else {
+            continue;
+        };
+        if status.status == "running" {
+            status.status = "error".into();
+            status.error_message = Some("Compaction interrupted".into());
+        }
+        return Some(status);
+    }
+    None
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct LiveState {
     pub streaming: bool,
@@ -99,6 +137,11 @@ pub struct LiveState {
     pub tools: Vec<LiveToolState>,
     #[serde(default)]
     pub question: Option<LiveQuestion>,
+    /// Latest manual/auto compaction progress/result for this session. Persisted
+    /// as a `compaction_result` JSONL entry after completion so it can be
+    /// recovered after switching sessions or restarting serve.
+    #[serde(default)]
+    pub compaction: Option<CompactionStatus>,
 }
 
 #[derive(Debug)]
@@ -173,6 +216,10 @@ impl AgentSession {
         let follow_up_mode = config.settings.follow_up_mode().to_string();
         let thinking_level = config.model.clamp_thinking(config.thinking_level);
         let initial_cwd = config.paths.cwd.clone();
+        let initial_live = LiveState {
+            compaction: latest_persisted_compaction(&config.session),
+            ..Default::default()
+        };
         Arc::new(Self {
             paths: config.paths,
             cwd: RwLock::new(initial_cwd),
@@ -186,7 +233,7 @@ impl AgentSession {
             selection: RwLock::new(config.selection),
             mcp: config.mcp,
             events: StdMutex::new(config.events),
-            live: StdMutex::new(LiveState::default()),
+            live: StdMutex::new(initial_live),
             pending_question: StdMutex::new(None),
             is_streaming: AtomicBool::new(false),
             is_compacting: AtomicBool::new(false),
@@ -226,8 +273,10 @@ impl AgentSession {
         };
         match event {
             SessionEvent::AgentStart => {
+                let compaction = live.compaction.take();
                 *live = LiveState {
                     streaming: true,
+                    compaction,
                     ..Default::default()
                 };
             }
@@ -235,7 +284,11 @@ impl AgentSession {
                 live.streaming = true;
             }
             SessionEvent::AgentSettled { .. } => {
-                *live = LiveState::default();
+                let compaction = live.compaction.take();
+                *live = LiveState {
+                    compaction,
+                    ..Default::default()
+                };
             }
             SessionEvent::MessageStart { message } => match message {
                 AgentMessage::Assistant(a) => {
@@ -320,6 +373,44 @@ impl AgentSession {
                 {
                     live.question = None;
                 }
+            }
+            SessionEvent::CompactionStart { reason } => {
+                live.compaction = Some(CompactionStatus {
+                    id: CompactionStatus::new_id(),
+                    reason: reason.clone(),
+                    status: "running".into(),
+                    tokens_before: None,
+                    tokens_after: None,
+                    error_message: None,
+                });
+            }
+            SessionEvent::CompactionEnd {
+                reason,
+                result,
+                aborted,
+                error_message,
+                ..
+            } => {
+                let id = live
+                    .compaction
+                    .as_ref()
+                    .map(|c| c.id.clone())
+                    .unwrap_or_else(CompactionStatus::new_id);
+                let status = if result.is_some() {
+                    "done"
+                } else if *aborted {
+                    "cancelled"
+                } else {
+                    "error"
+                };
+                live.compaction = Some(CompactionStatus {
+                    id,
+                    reason: reason.clone(),
+                    status: status.into(),
+                    tokens_before: result.as_ref().map(|r| r.tokens_before),
+                    tokens_after: result.as_ref().and_then(|r| r.estimated_tokens_after),
+                    error_message: error_message.clone(),
+                });
             }
             SessionEvent::ToolExecutionEnd {
                 tool_call_id,
@@ -1558,6 +1649,7 @@ impl AgentSession {
         self.emit(SessionEvent::CompactionStart {
             reason: reason.to_string(),
         });
+        let compaction_session_id = self.session_id().await;
         let model = self.model.read().await.clone();
         let thinking = *self.thinking_level.read().await;
         let resolved = match self.registry.resolve_for_stream(&model) {
@@ -1571,12 +1663,13 @@ impl AgentSession {
                     will_retry: false,
                     error_message: Some(msg.clone()),
                 });
+                self.persist_latest_compaction_status(&compaction_session_id)
+                    .await;
                 self.is_compacting.store(false, Ordering::SeqCst);
                 self.notify_idle();
                 return Err(msg);
             }
         };
-        let compaction_session_id = self.session_id().await;
         let preparation = {
             let session = self.session.lock().await;
             prepare_compaction(&session, &self.settings, &model, force_if_empty)
@@ -1678,9 +1771,32 @@ impl AgentSession {
                 error_message: Some(err.clone()),
             }),
         }
+        self.persist_latest_compaction_status(&compaction_session_id)
+            .await;
         self.is_compacting.store(false, Ordering::SeqCst);
         self.notify_idle();
         result
+    }
+
+    async fn persist_latest_compaction_status(&self, session_id: &str) {
+        let status = self
+            .live
+            .lock()
+            .ok()
+            .and_then(|live| live.compaction.clone());
+        let Some(status) = status else {
+            return;
+        };
+        let Ok(value) = serde_json::to_value(&status) else {
+            return;
+        };
+        let mut session = self.session.lock().await;
+        if session.session_id != session_id {
+            return;
+        }
+        let mut fields = serde_json::Map::new();
+        fields.insert("compaction".into(), value);
+        let _ = session.append_raw("compaction_result", fields);
     }
 
     pub async fn compact(
@@ -1831,6 +1947,11 @@ impl AgentSession {
         );
         map.insert("messageCount".into(), json!(session.message_count()));
         drop(session);
+        let live_compaction = self.live.lock().ok().and_then(|l| l.compaction.clone());
+        map.insert(
+            "compaction".into(),
+            serde_json::to_value(live_compaction).unwrap_or(Value::Null),
+        );
         map.insert(
             "pendingMessageCount".into(),
             json!(self.pending_count().await),

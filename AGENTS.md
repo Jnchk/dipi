@@ -757,6 +757,18 @@ changes in this repository unless the user explicitly overrides them.
   and RPC `new_session` create fresh sessions, and new/empty sessions persist their
   JSONL header immediately. Session lists/resume searches still scan all cwd folders
   recursively under `<agent_dir>/sessions`.
+- **Session-scoped events and compaction recovery**: remote event frames carry the
+  server `sessionId`; clients drop events whose session id does not match the
+  currently attached session (compatibility: frames without `sessionId` apply to
+  the embedded/local backend). Compaction progress/results are tracked in
+  `LiveState.compaction` (`CompactionStatus` with a unique id, reason, status
+  `running`/`done`/`cancelled`/`error`, tokens before/after, error message),
+  exposed by `get_state` and `get_messages.liveState`, and persisted as a
+  `compaction_result` JSONL entry after each completion (ignored by context
+  projection). Switching sessions or restarting serve recovers the last status
+  and completion notice once per status id; stale/old-session events never leak
+  into a newly attached session. Compaction success still persists its normal
+  `compaction` summary/checkpoint.
 - **Switching/new sessions must not abort a running session**: the serve hub keeps
   separate `SessionEntry` objects; `new_session` creates a fresh entry using the source
   entry's options/current model/thinking/cwd, and `switch_session` attaches an existing

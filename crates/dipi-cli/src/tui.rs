@@ -20,6 +20,7 @@ use dipi_client::presentation::tool_summary::{
     is_command_or_mcp_name, is_file_edit_tool, normalized_tool_status, tool_call_path,
     tool_category_icon, tool_fold_key, tool_result_status,
 };
+use dipi_core::agent::CompactionStatus;
 use dipi_core::events::SessionEvent;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -356,7 +357,10 @@ enum Key {
 #[allow(clippy::large_enum_variant)]
 enum TuiMsg {
     Key(Key),
-    Event(SessionEvent),
+    Event {
+        session_id: Option<String>,
+        event: SessionEvent,
+    },
 }
 
 #[cfg(unix)]
@@ -1587,6 +1591,8 @@ struct TuiApp {
     last_copy_content_ends: Vec<usize>,
     last_copy_join_previous: Vec<bool>,
     editor_row_geometries: Vec<EditorRowGeometry>,
+    shown_compaction_ids: HashSet<String>,
+    compaction_status_dirty: bool,
 }
 
 impl TuiApp {
@@ -1682,6 +1688,8 @@ impl TuiApp {
             last_copy_content_ends: Vec::new(),
             last_copy_join_previous: Vec::new(),
             editor_row_geometries: Vec::new(),
+            shown_compaction_ids: HashSet::new(),
+            compaction_status_dirty: false,
         }
     }
 
@@ -2083,6 +2091,52 @@ impl TuiApp {
         self.refresh_context_usage().await;
     }
 
+    fn accepts_session_event(&self, session_id: Option<&str>) -> bool {
+        session_event_matches(&self.current_session_id, session_id)
+    }
+
+    fn apply_compaction_status(&mut self, status: &CompactionStatus) {
+        if status.status == "running" {
+            self.info(format!("Compaction started ({}) …", status.reason), "info");
+            return;
+        }
+        if self.shown_compaction_ids.contains(&status.id) {
+            return;
+        }
+        self.shown_compaction_ids.insert(status.id.clone());
+        match status.status.as_str() {
+            "done" => self.info(
+                format!(
+                    "Compaction complete: {} tokens before, ~{} after",
+                    status.tokens_before.unwrap_or(0),
+                    status.tokens_after.unwrap_or(0)
+                ),
+                "success",
+            ),
+            "cancelled" => self.info("Compaction cancelled", "info"),
+            _ => self.info(
+                status
+                    .error_message
+                    .clone()
+                    .unwrap_or_else(|| "Compaction failed".into()),
+                "error",
+            ),
+        }
+    }
+
+    async fn refresh_compaction_status(&mut self) {
+        let state = self
+            .request("get_state", Value::Null)
+            .await
+            .unwrap_or(Value::Null);
+        let Some(status) = state.get("compaction").cloned() else {
+            return;
+        };
+        if let Ok(Some(status)) = serde_json::from_value::<Option<CompactionStatus>>(status) {
+            self.apply_compaction_status(&status);
+        }
+    }
+
     async fn refresh_context_usage(&mut self) {
         let Ok(stats) = self.request("get_session_stats", Value::Null).await else {
             return;
@@ -2442,6 +2496,9 @@ impl TuiApp {
                 (Vec::new(), dipi_core::agent::LiveState::default())
             }
         };
+        if let Some(status) = live.compaction.clone() {
+            self.apply_compaction_status(&status);
+        }
         let completed_tools: BTreeSet<String> = messages
             .iter()
             .filter_map(|message| match message {
@@ -2754,32 +2811,12 @@ impl TuiApp {
                 }
                 self.sidebar_dirty = true;
             }
-            SessionEvent::CompactionStart { reason } => {
-                self.info(format!("Compaction started ({reason}) …"), "info");
-            }
-            SessionEvent::CompactionEnd {
-                result,
-                aborted,
-                error_message,
-                ..
-            } => {
-                if let Some(res) = result {
-                    self.info(
-                        format!(
-                            "Compaction complete: {} tokens before, ~{} after",
-                            res.tokens_before,
-                            res.estimated_tokens_after.unwrap_or(0)
-                        ),
-                        "success",
-                    );
-                } else if aborted {
-                    self.info("Compaction cancelled", "info");
-                } else {
-                    self.info(
-                        error_message.unwrap_or_else(|| "Compaction failed".into()),
-                        "error",
-                    );
-                }
+            SessionEvent::CompactionStart { .. } | SessionEvent::CompactionEnd { .. } => {
+                // Compaction can finish while another session is attached; the
+                // server exposes the latest per-session status via get_state and
+                // get_messages/liveState. Refresh it here so the completion notice
+                // is shown once with the persisted status id.
+                self.compaction_status_dirty = true;
             }
             SessionEvent::AutoRetryStart {
                 attempt,
@@ -9016,18 +9053,36 @@ fn result_content_text(value: &Value) -> String {
     String::new()
 }
 
+fn session_event_matches(current_session_id: &str, event_session_id: Option<&str>) -> bool {
+    match event_session_id {
+        None => true,
+        Some(event_id) => current_session_id.is_empty() || current_session_id == event_id,
+    }
+}
+
 /// Events emitted while a session is being aborted/replaced belong to the old
 /// session and must not be replayed into the newly created/resumed transcript.
 fn discard_queued_session_events(rx: &mut mpsc::UnboundedReceiver<TuiMsg>, app: &mut TuiApp) {
-    let mut keys = Vec::new();
+    enum Queued {
+        Key(Key),
+        Event(SessionEvent),
+    }
+    let mut queued = Vec::new();
     while let Ok(msg) = rx.try_recv() {
         match msg {
-            TuiMsg::Event(_) => {}
-            TuiMsg::Key(key) => keys.push(key),
+            TuiMsg::Event { session_id, event } => {
+                if app.accepts_session_event(session_id.as_deref()) {
+                    queued.push(Queued::Event(event));
+                }
+            }
+            TuiMsg::Key(key) => queued.push(Queued::Key(key)),
         }
     }
-    for key in keys {
-        app.handle_key(key);
+    for item in queued {
+        match item {
+            Queued::Event(event) => app.handle_event(event),
+            Queued::Key(key) => app.handle_key(key),
+        }
     }
 }
 
@@ -9049,8 +9104,8 @@ pub async fn run_tui(
     let input_tx = tx.clone();
     spawn_input_thread(input_tx);
     let event_tx = tx.clone();
-    backend.set_event_callback(Arc::new(move |event| {
-        let _ = event_tx.send(TuiMsg::Event(event));
+    backend.set_event_callback(Arc::new(move |session_id, event| {
+        let _ = event_tx.send(TuiMsg::Event { session_id, event });
     }));
     let mut app = TuiApp::new(backend.clone(), startup_cwd, agent_dir);
     if attached {
@@ -9089,7 +9144,11 @@ pub async fn run_tui(
         loop {
             match rx.try_recv() {
                 Ok(TuiMsg::Key(key)) => app.handle_key(key),
-                Ok(TuiMsg::Event(event)) => app.handle_event(event),
+                Ok(TuiMsg::Event { session_id, event }) => {
+                    if app.accepts_session_event(session_id.as_deref()) {
+                        app.handle_event(event);
+                    }
+                }
                 Err(mpsc::error::TryRecvError::Empty) => break,
                 Err(mpsc::error::TryRecvError::Disconnected) => {
                     disconnected = true;
@@ -9099,6 +9158,10 @@ pub async fn run_tui(
         }
         if app.should_quit {
             break;
+        }
+        if app.compaction_status_dirty && app.has_session() {
+            app.compaction_status_dirty = false;
+            app.refresh_compaction_status().await;
         }
         if app.context_dirty && app.has_session() {
             app.context_dirty = false;
@@ -9137,8 +9200,9 @@ pub async fn run_tui(
             app.send_question_answer(action).await;
         }
         if session_changed {
-            discard_queued_session_events(&mut rx, &mut app);
+            app.compaction_status_dirty = false;
             app.context_dirty = false;
+            discard_queued_session_events(&mut rx, &mut app);
             app.restore_current_session_draft();
         }
         let now = std::time::Instant::now();
@@ -9203,7 +9267,11 @@ pub async fn run_tui(
         let wait = wait.max(std::time::Duration::from_millis(1));
         match tokio::time::timeout(wait, rx.recv()).await {
             Ok(Some(TuiMsg::Key(key))) => app.handle_key(key),
-            Ok(Some(TuiMsg::Event(event))) => app.handle_event(event),
+            Ok(Some(TuiMsg::Event { session_id, event })) => {
+                if app.accepts_session_event(session_id.as_deref()) {
+                    app.handle_event(event);
+                }
+            }
             Ok(None) => break,
             Err(_) => {
                 if terminal_size() != app.last_size {
@@ -9231,6 +9299,15 @@ pub async fn run_tui(
 mod tests {
     use super::*;
     use dipi_client::presentation::session_text::{normalize_modified_path, shorten_cwd_with_home};
+
+    #[test]
+    fn session_event_matching_filters_stale_session_ids() {
+        assert!(session_event_matches("", Some("s1")));
+        assert!(session_event_matches("s1", Some("s1")));
+        assert!(!session_event_matches("s1", Some("s2")));
+        // Embedded/local events without a session id always apply.
+        assert!(session_event_matches("s1", None));
+    }
 
     fn build_transcript_expanded_tools(
         entries: &[Entry],

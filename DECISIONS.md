@@ -43,6 +43,13 @@
   `No API key found`. The remote TUI workspace-cwd local-path bug is deliberately
   left out of scope per user decision.
 
+- Compaction result ownership/recovery: server event frames include `sessionId`
+  so clients can drop stale-session events. `AgentSession` records the latest
+  compaction status in `LiveState.compaction` (unique id/status/tokens/error),
+  surfaced by `get_state`/`get_messages`, and appends a `compaction_result` JSONL
+  entry after completion (ignored by context building) so switching sessions or
+  restarting serve recovers the outcome. Compaction summaries continue to use the
+  existing Pi-compatible `compaction` entry.
 - `/attach` parsing: single path per invocation. Quoted input (`"..."`/`'...'`)
   extracts the quoted segment (supporting spaces); unquoted input takes the first
   whitespace token and ignores trailing message text. Multi-attachment uses repeated

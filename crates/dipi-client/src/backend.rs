@@ -16,7 +16,10 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
-pub type EventCallback = Arc<dyn Fn(SessionEvent) + Send + Sync>;
+/// Session event callback. The first argument is the session id carried by
+/// remote event frames (server-owned session attribution); embedded events
+/// pass `None`.
+pub type EventCallback = Arc<dyn Fn(Option<String>, SessionEvent) + Send + Sync>;
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
 
 pub struct RemoteSession {
@@ -70,9 +73,13 @@ impl RemoteSession {
                 let Ok(event) = serde_json::from_value::<SessionEvent>(event_value.clone()) else {
                     return;
                 };
+                let session_id = frame
+                    .get("sessionId")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
                 let callback = callback.read().unwrap().clone();
                 if let Some(callback) = callback {
-                    callback(event);
+                    callback(session_id, event);
                 }
             }
             _ => {}
@@ -178,7 +185,7 @@ impl SessionBackend {
             SessionBackend::Embedded(session) => {
                 let callback = callback.clone();
                 session.set_events(EventBus::callback(Arc::new(move |event| {
-                    callback(event);
+                    callback(None, event);
                 })));
             }
             SessionBackend::Remote(remote) => remote.set_event_callback(callback),
@@ -463,7 +470,7 @@ mod tests {
             let session = RemoteSession::from_stream(client);
             let events: Arc<Mutex<Vec<SessionEvent>>> = Arc::new(Mutex::new(Vec::new()));
             let events_cb = events.clone();
-            session.set_event_callback(Arc::new(move |event| {
+            session.set_event_callback(Arc::new(move |_sid, event| {
                 events_cb.lock().unwrap().push(event);
             }));
             let server_task = tokio::spawn(async move {
@@ -484,6 +491,7 @@ mod tests {
                         Some("ok") => {
                             let event = json!({
                                 "type": "event",
+                                "sessionId": "session-42",
                                 "event": {"CwdChanged": {"cwd": "/server/cwd"}}
                             });
                             let event_line = serde_json::to_string(&event).unwrap() + "\n";

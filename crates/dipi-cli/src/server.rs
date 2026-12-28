@@ -122,20 +122,26 @@ fn set_private_permissions(path: &Path, mode: u32) {
 fn set_private_permissions(_path: &Path, _mode: u32) {}
 
 struct EventBroadcaster {
+    session_id: String,
     subscribers: Mutex<Vec<mpsc::UnboundedSender<Value>>>,
     last_active: Mutex<Instant>,
 }
 
 impl Default for EventBroadcaster {
     fn default() -> Self {
-        Self {
-            subscribers: Mutex::new(Vec::new()),
-            last_active: Mutex::new(Instant::now()),
-        }
+        Self::new(String::new())
     }
 }
 
 impl EventBroadcaster {
+    fn new(session_id: String) -> Self {
+        Self {
+            session_id,
+            subscribers: Mutex::new(Vec::new()),
+            last_active: Mutex::new(Instant::now()),
+        }
+    }
+
     fn touch(&self) {
         if let Ok(mut last) = self.last_active.lock() {
             *last = Instant::now();
@@ -181,7 +187,12 @@ impl EventBroadcaster {
             SessionEvent::AgentSettled { .. } | SessionEvent::CompactionEnd { .. }
         );
         let event_value = serde_json::to_value(&event).unwrap_or(Value::Null);
-        let frame = json!({"type": "event", "event": event_value});
+        let mut frame = json!({"type": "event", "event": event_value});
+        if !self.session_id.is_empty()
+            && let Some(obj) = frame.as_object_mut()
+        {
+            obj.insert("sessionId".into(), json!(self.session_id));
+        }
         {
             let mut subs = self.subscribers.lock().unwrap();
             subs.retain(|tx| tx.send(frame.clone()).is_ok());
@@ -279,7 +290,7 @@ impl SessionHub {
         let (entry, state) = if let Some(found) = existing {
             found
         } else {
-            let broadcaster = Arc::new(EventBroadcaster::default());
+            let broadcaster = Arc::new(EventBroadcaster::new(sid.clone()));
             let bc = broadcaster.clone();
             new_session.set_events(EventBus::callback(Arc::new(move |event| {
                 bc.emit(event);
@@ -501,6 +512,7 @@ impl SessionHub {
                 "model": state.get("model"),
                 "thinkingLevel": state.get("thinkingLevel"),
                 "isStreaming": state.get("isStreaming"),
+                "isCompacting": state.get("isCompacting"),
                 "messageCount": state.get("messageCount"),
             }));
         }
