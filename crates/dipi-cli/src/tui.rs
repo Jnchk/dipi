@@ -2,14 +2,31 @@ use crate::backend::SessionBackend;
 use crate::modes::PromptPlan;
 use base64::Engine;
 use dipi_ai::types::{AgentMessage, ContentBlock, StopReason};
+use dipi_client::presentation::attachments::{
+    LoadedAttachment, PendingImage, PendingTextFile, load_attachment,
+};
+use dipi_client::presentation::command_list::{
+    AutocompleteItem, AutocompleteKind, builtin_commands, filter_command_items, filter_file_items,
+};
+use dipi_client::presentation::markdown::{
+    TableAlign, is_table_separator, split_table_row, table_aligns, table_column_widths,
+};
+use dipi_client::presentation::session_text::{
+    char_display_width, display_cwd, display_width, format_file_size, format_tokens,
+    truncate_chars, wrap_text,
+};
+use dipi_client::presentation::tool_summary::{
+    compact_args, file_edit_active_status, file_edit_status_text, file_edit_summary,
+    is_command_or_mcp_name, is_file_edit_tool, normalized_tool_status, tool_call_path,
+    tool_category_icon, tool_fold_key, tool_result_status,
+};
 use dipi_core::events::SessionEvent;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::mpsc;
-use unicode_width::UnicodeWidthChar;
 
 const RESET: &str = "\x1b[0m";
 const BOLD: &str = "\x1b[1m";
@@ -1095,19 +1112,11 @@ struct SessionChoice {
 }
 
 fn session_display_title(session: &SessionChoice) -> String {
-    if let Some(name) = session
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-    {
-        return name.to_string();
-    }
-    let first = session.first_message.trim();
-    if !first.is_empty() && first != "(no messages)" {
-        return first.chars().take(40).collect();
-    }
-    dipi_core::session::default_session_title(&session.created)
+    dipi_client::presentation::session_text::session_display_title(
+        session.name.as_deref(),
+        &session.first_message,
+        &session.created,
+    )
 }
 
 fn sidebar_session_hit_rows(title_line_idx: usize, body_h: usize) -> Vec<usize> {
@@ -1140,11 +1149,7 @@ fn unattached_center_lines(workspace_cwd: &str) -> Vec<(String, &'static str)> {
 }
 
 fn session_choice_key(session: &SessionChoice) -> String {
-    if !session.id.is_empty() {
-        format!("id:{}", session.id)
-    } else {
-        format!("path:{}", session.path.to_string_lossy())
-    }
+    dipi_client::presentation::session_text::session_choice_key(&session.id, &session.path)
 }
 
 fn streaming_spinner(frame: usize) -> &'static str {
@@ -1418,262 +1423,6 @@ fn toggle_visible_fold_overrides(
         thinking_overrides.insert(*key, target);
     }
     Some(target)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AutocompleteKind {
-    Slash,
-    File,
-}
-
-#[derive(Debug, Clone)]
-struct AutocompleteItem {
-    value: String,
-    label: String,
-    description: String,
-    is_dir: bool,
-}
-
-fn builtin_commands() -> Vec<AutocompleteItem> {
-    let entries = [
-        ("help", "Show available slash commands and hints"),
-        ("clear", "Clear transcript and pending attachments"),
-        ("new", "Start a new session, optionally in a directory"),
-        ("cd", "Show cwd or start a new session in a directory"),
-        ("cwd", "Show or change the working directory"),
-        ("sessions", "List saved sessions"),
-        ("resume", "Resume a session by number, id, or path"),
-        (
-            "delete",
-            "Delete current (with confirmation) or saved session",
-        ),
-        ("model", "Switch model by query or cycle"),
-        ("models", "List available models"),
-        ("thinking", "Set or cycle thinking level"),
-        ("compact", "Compact conversation context"),
-        ("context", "Show context window usage"),
-        ("name", "Set session display name"),
-        ("attach", "Attach an image or text file from a path"),
-        ("detach", "Remove pending attachments"),
-        ("session", "Show current session info"),
-        ("skills", "List loaded skills"),
-        ("mcp", "Show MCP server status"),
-        ("reload", "Reload config, skills, and MCP resources"),
-        ("quit", "Quit dipi"),
-    ];
-    entries
-        .into_iter()
-        .map(|(name, description)| AutocompleteItem {
-            value: name.to_string(),
-            label: name.to_string(),
-            description: description.to_string(),
-            is_dir: false,
-        })
-        .collect()
-}
-
-fn fuzzy_score(haystack: &str, query: &str) -> Option<i32> {
-    if query.is_empty() {
-        return Some(0);
-    }
-    let haystack = haystack.to_lowercase();
-    let query = query.to_lowercase();
-    if haystack == query {
-        return Some(100);
-    }
-    if haystack.starts_with(&query) {
-        return Some(80);
-    }
-    if haystack.contains(&query) {
-        return Some(50);
-    }
-    let mut chars = haystack.chars();
-    for wanted in query.chars() {
-        if !chars.any(|c| c == wanted) {
-            return None;
-        }
-    }
-    Some(20)
-}
-
-fn filter_command_items(items: &[AutocompleteItem], prefix: &str) -> Vec<AutocompleteItem> {
-    let query = prefix.trim_start_matches('/');
-    let mut scored: Vec<(i32, usize, AutocompleteItem)> = Vec::new();
-    for (idx, item) in items.iter().enumerate() {
-        let score = fuzzy_score(&item.value, query).or_else(|| {
-            item.value
-                .strip_prefix("skill:")
-                .and_then(|bare| fuzzy_score(bare, query))
-        });
-        if let Some(score) = score {
-            scored.push((score, idx, item.clone()));
-        }
-    }
-    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    scored
-        .into_iter()
-        .take(50)
-        .map(|(_, _, item)| item)
-        .collect()
-}
-
-fn filter_file_items(
-    dirs: &[String],
-    files: &[String],
-    query: &str,
-    fuzzy: bool,
-) -> Vec<AutocompleteItem> {
-    let query = query.trim_start_matches('@');
-    let mut scored: Vec<(i32, usize, String, AutocompleteItem)> = Vec::new();
-    for (is_dir, path) in dirs
-        .iter()
-        .map(|p| (true, p))
-        .chain(files.iter().map(|p| (false, p)))
-    {
-        if !fuzzy && !query.is_empty() && !path.starts_with(query) {
-            continue;
-        }
-        let basename = path.rsplit('/').next().unwrap_or(path);
-        let score = if query.is_empty() {
-            0
-        } else {
-            let base_score = fuzzy_score(basename, query).unwrap_or(-100);
-            let path_score = fuzzy_score(path, query).map(|s| s - 10).unwrap_or(-100);
-            let score = base_score.max(path_score);
-            if score < 0 {
-                continue;
-            }
-            score
-        };
-        let score = score + if is_dir { 10 } else { 0 };
-        let depth = path.matches('/').count();
-        let value = if is_dir {
-            format!("{path}/")
-        } else {
-            path.clone()
-        };
-        let label = if is_dir {
-            format!("{basename}/")
-        } else {
-            basename.to_string()
-        };
-        scored.push((
-            score,
-            depth,
-            path.clone(),
-            AutocompleteItem {
-                value,
-                label,
-                description: path.clone(),
-                is_dir,
-            },
-        ));
-    }
-    scored.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then(a.1.cmp(&b.1))
-            .then(a.2.len().cmp(&b.2.len()))
-            .then(a.2.cmp(&b.2))
-    });
-    scored
-        .into_iter()
-        .take(50)
-        .map(|(_, _, _, item)| item)
-        .collect()
-}
-
-#[derive(Clone)]
-struct PendingImage {
-    name: String,
-    mime_type: String,
-    data: String,
-    size: u64,
-}
-
-#[derive(Clone)]
-struct PendingTextFile {
-    name: String,
-    content: String,
-    size: u64,
-    truncated: bool,
-}
-
-enum LoadedAttachment {
-    Image(PendingImage),
-    Text(PendingTextFile),
-}
-
-fn image_mime_for_path(path: &Path) -> Option<&'static str> {
-    let ext = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(|ext| ext.to_ascii_lowercase());
-    match ext.as_deref() {
-        Some("png") => Some("image/png"),
-        Some("jpg") | Some("jpeg") => Some("image/jpeg"),
-        Some("gif") => Some("image/gif"),
-        Some("webp") => Some("image/webp"),
-        Some("bmp") => Some("image/bmp"),
-        _ => None,
-    }
-}
-
-fn format_file_size(size: u64) -> String {
-    if size >= 1024 * 1024 {
-        format!("{:.1} MB", size as f64 / (1024.0 * 1024.0))
-    } else if size >= 1024 {
-        format!("{:.1} KB", size as f64 / 1024.0)
-    } else {
-        format!("{size} B")
-    }
-}
-
-fn load_attachment(path: &Path) -> Result<LoadedAttachment, String> {
-    let meta =
-        std::fs::metadata(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
-    if !meta.is_file() {
-        return Err(format!("{} is not a file", path.display()));
-    }
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("attachment")
-        .to_string();
-    if let Some(mime_type) = image_mime_for_path(path) {
-        if meta.len() > 10 * 1024 * 1024 {
-            return Err(format!("Image too large (max 10 MB): {name}"));
-        }
-        let bytes =
-            std::fs::read(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
-        let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        return Ok(LoadedAttachment::Image(PendingImage {
-            name,
-            mime_type: mime_type.to_string(),
-            data,
-            size: meta.len(),
-        }));
-    }
-    let mut file =
-        std::fs::File::open(path).map_err(|e| format!("Cannot open {}: {e}", path.display()))?;
-    let mut bytes = Vec::new();
-    let mut limited = (&mut file).take((512 * 1024 + 1) as u64);
-    limited
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
-    let truncated = bytes.len() > 512 * 1024;
-    if truncated {
-        bytes.truncate(512 * 1024);
-    }
-    if bytes.contains(&0) {
-        return Err(format!("Binary file is not supported: {name}"));
-    }
-    let content = String::from_utf8_lossy(&bytes).to_string();
-    Ok(LoadedAttachment::Text(PendingTextFile {
-        name,
-        content,
-        size: meta.len(),
-        truncated,
-    }))
 }
 
 #[derive(Debug, Clone)]
@@ -5350,31 +5099,6 @@ fn model_display_label(provider: &str, id: &str, name: Option<&str>) -> Option<S
     }
 }
 
-fn shorten_cwd_with_home(cwd: &str, home: Option<&str>) -> String {
-    let cwd = cwd.trim();
-    if let Some(home) = home
-        .map(|h| h.trim_end_matches(['/', '\\']))
-        .filter(|h| !h.is_empty())
-    {
-        if cwd == home {
-            return "~".into();
-        }
-        if let Some(rest) = cwd.strip_prefix(&format!("{home}/")) {
-            return format!("~/{rest}");
-        }
-        if let Some(rest) = cwd.strip_prefix(&format!("{home}\\")) {
-            return format!("~/{}", rest.replace('\\', "/"));
-        }
-    }
-    cwd.to_string()
-}
-
-fn display_cwd(cwd: &str) -> String {
-    let home_dir = dipi_core::config::home_dir();
-    let home = home_dir.to_string_lossy();
-    shorten_cwd_with_home(cwd, Some(home.as_ref()))
-}
-
 fn transcript_content_width(main_w: usize) -> usize {
     main_w.saturating_sub(SCROLLBAR_WIDTH).max(1)
 }
@@ -6469,18 +6193,6 @@ fn styled_line(style: &str, text: &str, width: usize) -> String {
     format!("{style}{}{RESET}", truncate_chars(text, width))
 }
 
-fn char_display_width(c: char) -> usize {
-    if c == '\t' {
-        4
-    } else {
-        UnicodeWidthChar::width(c).unwrap_or(0)
-    }
-}
-
-fn display_width(text: &str) -> usize {
-    text.chars().map(char_display_width).sum()
-}
-
 fn pad_ansi_to_width(line: &str, width: usize) -> String {
     let used = display_width(&strip_ansi_sequences(line));
     if used >= width {
@@ -6951,38 +6663,6 @@ fn clamp_screen_pos(x: usize, y: usize) -> ScreenPos {
     }
 }
 
-/// Truncate a string to fit in `width` terminal cells, appending ` …` when needed.
-fn truncate_chars(text: &str, width: usize) -> String {
-    if width == 0 {
-        return String::new();
-    }
-    if display_width(text) <= width {
-        return text.to_string();
-    }
-    if width == 1 {
-        return "…".to_string();
-    }
-    let budget = width.saturating_sub(2);
-    let mut out = String::new();
-    let mut used = 0usize;
-    for c in text.chars() {
-        let w = char_display_width(c);
-        if used + w > budget {
-            break;
-        }
-        out.push(c);
-        used += w;
-    }
-    while out.ends_with(' ') {
-        out.pop();
-    }
-    if out.is_empty() {
-        return "…".to_string();
-    }
-    out.push_str(" …");
-    out
-}
-
 /// Clip a string to at most `width` terminal cells without adding an ellipsis.
 #[cfg(test)]
 fn clip_display(text: &str, width: usize) -> String {
@@ -6997,35 +6677,6 @@ fn clip_display(text: &str, width: usize) -> String {
         used += w;
     }
     out
-}
-
-fn wrap_text(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(8);
-    let mut lines = Vec::new();
-    for raw_line in text.split('\n') {
-        if raw_line.is_empty() {
-            lines.push(String::new());
-            continue;
-        }
-        let mut current = String::new();
-        let mut used = 0usize;
-        for c in raw_line.chars() {
-            let w = char_display_width(c);
-            if !current.is_empty() && used + w > width {
-                lines.push(std::mem::take(&mut current));
-                used = 0;
-            }
-            current.push(c);
-            used += w;
-        }
-        if !current.is_empty() {
-            lines.push(current);
-        }
-    }
-    if lines.is_empty() {
-        lines.push(String::new());
-    }
-    lines
 }
 
 /// Return the visible part of an editor line for a terminal of `width` cells,
@@ -7340,36 +6991,6 @@ fn wrap_spans(spans: &[(String, String)], width: usize) -> Vec<RenderedLine> {
     lines
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TableAlign {
-    Left,
-    Right,
-    Center,
-}
-
-fn split_table_row(line: &str) -> Vec<String> {
-    let trimmed = line.trim();
-    let trimmed = trimmed.strip_prefix('|').unwrap_or(trimmed);
-    let trimmed = trimmed.strip_suffix('|').unwrap_or(trimmed);
-    trimmed
-        .split('|')
-        .map(|cell| cell.trim().to_string())
-        .collect()
-}
-
-fn is_table_separator(line: &str) -> bool {
-    if !line.contains('-') {
-        return false;
-    }
-    let cells = split_table_row(line);
-    !cells.is_empty()
-        && cells.iter().all(|cell| {
-            !cell.is_empty()
-                && cell.contains('-')
-                && cell.chars().all(|c| c == '-' || c == ':' || c == ' ')
-        })
-}
-
 fn markdown_cell_plain(cell: &str) -> String {
     parse_inline_markdown(cell, "")
         .into_iter()
@@ -7401,18 +7022,7 @@ fn render_markdown_table(
     let header = split_table_row(lines[start]);
     let separators = split_table_row(lines[start + 1]);
     let cols = header.len().max(separators.len()).max(1);
-    let aligns: Vec<TableAlign> = (0..cols)
-        .map(|i| {
-            let sep = separators.get(i).map(String::as_str).unwrap_or("---");
-            if sep.starts_with(':') && sep.ends_with(':') {
-                TableAlign::Center
-            } else if sep.ends_with(':') {
-                TableAlign::Right
-            } else {
-                TableAlign::Left
-            }
-        })
-        .collect();
+    let aligns: Vec<TableAlign> = table_aligns(&separators, cols);
 
     let mut raw_rows: Vec<Vec<String>> = vec![header];
     let mut idx = start + 2;
@@ -7454,18 +7064,7 @@ fn render_markdown_table(
         return idx;
     }
 
-    let mut widths: Vec<usize> = natural.iter().map(|w| (*w).clamp(1, max_width)).collect();
-    while widths.iter().sum::<usize>() + overhead > max_width {
-        let Some((widest, _)) = widths
-            .iter()
-            .enumerate()
-            .filter(|(_, w)| **w > 1)
-            .max_by_key(|(_, w)| **w)
-        else {
-            break;
-        };
-        widths[widest] -= 1;
-    }
+    let widths: Vec<usize> = table_column_widths(&natural, max_width, overhead);
 
     let border = |left: &str, mid: &str, right: &str| -> String {
         let segments: Vec<String> = widths.iter().map(|w| "─".repeat(w + 2)).collect();
@@ -7599,21 +7198,6 @@ fn render_markdown_lines(text: &str, width: usize, base_style: &str) -> Vec<Rend
     out
 }
 
-fn format_tokens(tokens: u64) -> String {
-    let (value, suffix) = if tokens >= 1_000_000 {
-        (tokens as f64 / 1_000_000.0, "M")
-    } else if tokens >= 1_000 {
-        (tokens as f64 / 1_000.0, "k")
-    } else {
-        return tokens.to_string();
-    };
-    if (value.fract()).abs() < 0.05 {
-        format!("{value:.0}{suffix}")
-    } else {
-        format!("{value:.1}{suffix}")
-    }
-}
-
 fn context_usage_style(percent: f64, known: bool) -> &'static str {
     if !known {
         INPUT_FOOTER_IDLE_STYLE
@@ -7705,61 +7289,6 @@ impl ContextUsage {
             "Context usage: 0 tokens".into()
         }
     }
-}
-
-fn normalize_modified_path(raw: &str) -> Option<String> {
-    let unified = raw.trim().replace('\\', "/");
-    if unified.is_empty() {
-        return None;
-    }
-    let absolute = unified.starts_with('/');
-    let mut parts: Vec<&str> = Vec::new();
-    for part in unified.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                if let Some(last) = parts.last()
-                    && *last != ".."
-                {
-                    parts.pop();
-                } else if !absolute {
-                    parts.push("..");
-                }
-            }
-            other => parts.push(other),
-        }
-    }
-    if parts.is_empty() {
-        return Some(if absolute { "/".into() } else { ".".into() });
-    }
-    let joined = parts.join("/");
-    Some(if absolute {
-        format!("/{joined}")
-    } else {
-        joined
-    })
-}
-
-fn tool_call_path(args: &Value) -> Option<String> {
-    let parsed;
-    let obj = match args {
-        Value::String(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                return None;
-            }
-            parsed = serde_json::from_str::<Value>(trimmed).ok()?;
-            &parsed
-        }
-        Value::Object(_) => args,
-        _ => return None,
-    };
-    let path = obj
-        .get("path")
-        .or_else(|| obj.get("file_path"))
-        .or_else(|| obj.get("filePath"))
-        .and_then(Value::as_str)?;
-    normalize_modified_path(path)
 }
 
 #[derive(Default)]
@@ -8404,92 +7933,6 @@ fn render_phase_texts(phase: &Phase, width: usize, out: &mut Vec<RenderedLine>) 
     }
 }
 
-fn is_command_or_mcp_name(name: &str) -> bool {
-    name == "bash"
-        || name == "powershell"
-        || name.starts_with("mcp__")
-        || matches!(
-            name,
-            "list_mcp_resources" | "list_mcp_resource_templates" | "read_mcp_resource"
-        )
-}
-
-fn is_file_edit_tool(name: &str) -> bool {
-    name == "write" || name == "edit"
-}
-
-fn file_edit_label(name: &str) -> &'static str {
-    if name == "edit" {
-        "Edit file"
-    } else {
-        "Write file"
-    }
-}
-
-fn file_edit_active_status(name: &str) -> &'static str {
-    if name == "edit" { "editing" } else { "writing" }
-}
-
-fn file_edit_summary(name: &str, args: &Value, status_text: &str) -> String {
-    let label = file_edit_label(name);
-    match tool_call_path(args) {
-        Some(path) => format!("{label} {path} [{status_text}]"),
-        None => format!("{label} [{status_text}]"),
-    }
-}
-
-fn file_edit_status_text(name: &str, status: &str, duration_ms: Option<u64>) -> String {
-    match status {
-        "generating" | "running" | "writing" => file_edit_active_status(name).to_string(),
-        "done" => duration_ms
-            .map(|d| format!("done ({d}ms)"))
-            .unwrap_or_else(|| "done".to_string()),
-        other => other.to_string(),
-    }
-}
-
-fn tool_category_icon(name: &str) -> &'static str {
-    if name == "bash" || name == "powershell" {
-        "⌘"
-    } else if name.starts_with("mcp__")
-        || matches!(
-            name,
-            "list_mcp_resources" | "list_mcp_resource_templates" | "read_mcp_resource"
-        )
-    {
-        "◎"
-    } else if name == "write" || name == "edit" {
-        "✎"
-    } else {
-        "⚙"
-    }
-}
-
-fn tool_error_is_cancelled(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    lower.contains("aborted") || lower.contains("cancelled") || lower.contains("canceled")
-}
-
-fn tool_result_status(is_error: bool, content: &str) -> &'static str {
-    if !is_error {
-        "done"
-    } else if tool_error_is_cancelled(content) {
-        "cancelled"
-    } else {
-        "error"
-    }
-}
-
-fn normalized_tool_status<'a>(status: &'a str, output: &str) -> &'a str {
-    if status == "error" && tool_error_is_cancelled(output) {
-        "cancelled"
-    } else if matches!(status, "running" | "done" | "error" | "cancelled") {
-        status
-    } else {
-        "running"
-    }
-}
-
 fn tool_status_icon_color(status: &str, name: &str) -> (&'static str, &'static str) {
     match status {
         "done" => ("✓", GREEN),
@@ -8499,31 +7942,11 @@ fn tool_status_icon_color(status: &str, name: &str) -> (&'static str, &'static s
     }
 }
 
-/// Stable fold key shared by a streaming generating tool call and its later
-/// running/done tool entry/result so expand/collapse state survives transitions.
-fn tool_fold_key(id: &str, name: &str) -> usize {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    if id.is_empty() {
-        "synthetic".hash(&mut hasher);
-        name.hash(&mut hasher);
-    } else {
-        id.hash(&mut hasher);
-    }
-    let key = hasher.finish() as usize;
-    if key == 0 { 1 } else { key }
-}
-
 fn has_unfinished_tool_call(blocks: &[ContentBlock], completed: &BTreeSet<String>) -> bool {
     blocks.iter().any(|block| match block {
         ContentBlock::ToolCall { id, .. } => !completed.contains(id),
         _ => false,
     })
-}
-
-fn compact_args(args: &Value, max_chars: usize) -> String {
-    let raw = args.to_string().replace('\n', " ");
-    truncate_chars(&raw, max_chars)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -9806,6 +9229,7 @@ pub async fn run_tui(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dipi_client::presentation::session_text::{normalize_modified_path, shorten_cwd_with_home};
 
     fn build_transcript_expanded_tools(
         entries: &[Entry],

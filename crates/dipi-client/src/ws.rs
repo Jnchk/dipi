@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 use tokio_rustls::TlsConnector;
 use uuid::Uuid;
 
-pub(crate) fn sha1(data: &[u8]) -> [u8; 20] {
+pub fn sha1(data: &[u8]) -> [u8; 20] {
     let mut h0: u32 = 0x67452301;
     let mut h1: u32 = 0xEFCDAB89;
     let mut h2: u32 = 0x98BADCFE;
@@ -71,12 +71,12 @@ pub(crate) fn sha1(data: &[u8]) -> [u8; 20] {
     out
 }
 
-pub(crate) fn ws_accept_key(key: &str) -> String {
+pub fn ws_accept_key(key: &str) -> String {
     let combined = format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
     base64::engine::general_purpose::STANDARD.encode(sha1(combined.as_bytes()))
 }
 
-pub(crate) fn ws_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
+pub fn ws_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(10 + payload.len());
     out.push(0x80 | opcode);
     let len = payload.len();
@@ -93,7 +93,7 @@ pub(crate) fn ws_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
     out
 }
 
-pub(crate) fn ws_frame_masked(opcode: u8, payload: &[u8]) -> Vec<u8> {
+pub fn ws_frame_masked(opcode: u8, payload: &[u8]) -> Vec<u8> {
     let uuid = Uuid::new_v4();
     let mask = &uuid.as_bytes()[0..4];
     let mut out = Vec::with_capacity(14 + payload.len());
@@ -116,9 +116,7 @@ pub(crate) fn ws_frame_masked(opcode: u8, payload: &[u8]) -> Vec<u8> {
 }
 
 /// Read one complete WebSocket frame from any async byte stream.
-pub(crate) async fn read_ws_frame<R: AsyncRead + Unpin>(
-    stream: &mut R,
-) -> Option<(bool, u8, Vec<u8>)> {
+pub async fn read_ws_frame<R: AsyncRead + Unpin>(stream: &mut R) -> Option<(bool, u8, Vec<u8>)> {
     let mut head = [0u8; 2];
     stream.read_exact(&mut head).await.ok()?;
     let fin = head[0] & 0x80 != 0;

@@ -814,6 +814,18 @@ changes in this repository unless the user explicitly overrides them.
   glibc free heap after settle/compaction/prune. Treat memory scaling with the actively
   loaded session history as expected.
 
+## Shared client and presentation layer
+
+- `dipi-client` owns the shared client transport/config modules (`backend`,
+  `ws`, `local_ipc`, `modes`, `cli`, `tui_config`) and the pure `presentation`
+  module (`command_list`, `markdown`, `tool_summary`, `session_text`,
+  `attachments`). `dipi-cli` depends on `dipi-client` and re-exports these
+  modules so existing `dipi_cli::*` paths stay stable; do not fork protocol,
+  config, command-list, attachment, markdown, tool-summary, or session-text
+  logic into a second frontend copy. Presentation code must stay free of ANSI
+  escapes, terminal state, and GUI toolkit types. GUI crates (if added later)
+  must depend on `dipi-client`, not on `dipi-cli` internals.
+
 ## Engineering workflow
 
 - Prefer the simplest working solution (stdlib/native/cached dependencies first); avoid

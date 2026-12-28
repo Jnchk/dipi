@@ -4,13 +4,14 @@
 
 Legend: `[completed]` = implemented and/or verified; `[deferred]`/`[pending]` items live in `TODO_20261228.md` and `docs/TODO_20261228/`.
 
+- [completed] Shared client/presentation layer: added workspace crate `dipi-client` containing `backend`, `ws`, `local_ipc`, `modes`, `cli`, `tui_config`, and pure `presentation` modules (`command_list`, `markdown`, `tool_summary`, `session_text`, `attachments`); `dipi-cli` re-exports the moved modules so TUI behavior/paths are unchanged. Added shared-layer tests for response matching/error propagation, connection-close pending failures, event callback forwarding, host/WS parsing, and presentation helpers; 89 TUI unit tests remain green.
 - [completed] Server-owned API key/config resolution: `ModelRegistry` no longer accepts a session cwd; `!command` runs in the server agent dir with server home env, `$HOME`/`~` expand from the server home, failed commands keep sanitized diagnostics that surface instead of `No API key`, and file/auth config resolves once at load. Unit tests cover command cwd resolution, session-cwd independence, server-home `~`/`$HOME`, failure diagnostics/redaction, and server `HOME` env.
 - [completed] Cross-platform Linux/macOS/Windows TUI + `dipi serve` + local IPC (UDS / Windows named pipe), `tui.json` configuration/auto-start, and remote `--host` WebSocket TUI client.
 - [completed] Application-level custom prompt capability verified (global `~/.dipi/APPEND_SYSTEM.md`, `AGENTS.md`, `SYSTEM.md` behavior documented in `docs/TODO_20261228/app-level-custom-prompt-requirements.md`; no code change required).
 - [completed] Windows remote serve setup documentation (`windows-remote-serve-setup.md`, nb HTTP/WebSocket + token configuration).
 - [completed] Documentation backfill, existing cross-platform tests/builds, and previous TUI/server features recorded in the sections below.
 - [completed] API key/config path resolution fix (server-owned config context; `remote-windows-cwd-bug.md` problem A).
-- [pending] `dipi-client` + `presentation` shared-layer extraction (non-GUI work only).
+- [completed] `dipi-client` + `presentation` shared-layer extraction (non-GUI work only).
 - [pending] `/attach` parsing/error fix and the 16 user-feedback items in `TODO_20261228.md`.
 - [deferred] GUI implementation (including A/H1 spikes and packaging), `cell-diff`, remote TUI local-workspace cwd behavior, and C++ rewrite.
 

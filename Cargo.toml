@@ -6,6 +6,7 @@ members = [
     "crates/dipi-mcp",
     "crates/dipi-skills",
     "crates/dipi-tools",
+    "crates/dipi-client",
     "crates/dipi-cli",
 ]
 

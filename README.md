@@ -793,10 +793,14 @@ crates/
   dipi-mcp/     MCP config/naming, stdio + Streamable HTTP client, manager with
                     concurrent initialization, model-facing content conversion
   dipi-skills/  skill discovery/frontmatter/formatting/commands and prompt templates
-  dipi-cli/     argument parser, runtime assembly, print/JSON/RPC/TUI modes,
-                    cross-platform local IPC (Unix socket / Windows named pipe),
-                    shared serve daemon (`serve`), remote WebSocket TUI client,
-                    `tui.json` config, TUI frontend, binary `dipi`
+  dipi-client/  shared client layer used by TUI (and future GUI frontends):
+                    CLI args, local IPC, WebSocket client, `RemoteSession`
+                    protocol handling, `tui.json` config, and pure `presentation`
+                    helpers (command list, markdown tables, tool summaries,
+                    session text/width formatting, attachment rules)
+  dipi-cli/     runtime assembly, print/JSON/RPC modes, shared serve daemon
+                    (`serve`), TUI frontend, binary `dipi` (re-exports the shared
+                    client modules)
 ```
 
 The agent loop is provider-agnostic: providers emit normalized
@@ -826,6 +830,9 @@ diff, Keep/Revert; not yet implemented) is specified in
 - `dipi-mcp`: mock stdio server + mock Streamable HTTP server covering
   initialize, tools/list, tools/call, non-ASCII/big results, headers/env,
   timeouts, SSE responses, JSON-RPC errors, crashes, server isolation.
+- `dipi-client`: protocol response matching/error propagation, connection-close
+  pending-request failure, event callback forwarding, host URL parsing/masking,
+  `tui.json` defaults/auto-start/token precedence, and pure presentation helpers.
 - `dipi-cli`: mock LLM HTTP server for OpenAI-compatible, Anthropic, Google, and
   Responses APIs; tests streaming text/thinking, incremental tool-call assembly,
   multi-turn built-in tools, session persistence/continue, skills + MCP agent

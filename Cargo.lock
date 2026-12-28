@@ -185,10 +185,32 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "dipi-ai",
+ "dipi-client",
  "dipi-core",
  "dipi-mcp",
  "dipi-skills",
  "dipi-tools",
+ "libc",
+ "rustls",
+ "rustls-platform-verifier",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "unicode-width",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dipi-client"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "dipi-ai",
+ "dipi-core",
+ "dipi-mcp",
  "libc",
  "rustls",
  "rustls-platform-verifier",

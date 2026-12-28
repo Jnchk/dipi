@@ -424,6 +424,14 @@
 
 ---
 
+## 重构（抽取 `dipi-client` 与 `presentation` 共享层）
+
+- 新增 workspace crate `dipi-client`，迁入原 `dipi-cli` 的共享客户端模块：`backend.rs`（`RemoteSession`/`SessionBackend`/本地与远程连接初始化）、`ws.rs`（WebSocket 客户端/服务端辅助）、`local_ipc.rs`（Unix socket / Windows named pipe）、`modes.rs`（RPC/JSON/print 协议分发）、`cli.rs`（参数解析）与 `tui_config.rs`（`tui.json`）。
+- 新增纯展示模块 `dipi_client::presentation`：`command_list`（内置 21 个斜杠命令与 `/`、`@` 过滤）、`markdown`（表格切分/对齐/列宽压缩，供后续单元格换行与 OSC 8 扩展）、`tool_summary`（工具路径/标签/状态/折叠 key/参数摘要）、`session_text`（会话标题、cwd 缩写、token/文件大小格式化、显示宽度/截断/换行）、`attachments`（图片 MIME、10 MB/512 KB 限制与加载）。不依赖终端或 GUI 类型。
+- `dipi-cli` 改为依赖 `dipi-client` 并重导出原模块路径，TUI 行为不变（89 个 TUI 单测全绿）；新增共享层单测覆盖响应匹配、错误传播、连接关闭时 pending 请求失败、事件回调转发、host/token 配置和展示模块。同步 README/AGENTS/DECISIONS/TODO/PROGRESS/GENERAL-TODO/GUI-TODO。
+
+---
+
 ## 修复（API key / 配置路径解析使用 server 上下文）
 
 - `ModelRegistry::load` 改为只接收 server agent dir 与 CLI API key，不再传入/使用 session workspace cwd；`models.json`/`auth.json` 中的 `apiKey`/`baseUrl`/headers 在加载时用统一的 server 配置上下文解析一次。

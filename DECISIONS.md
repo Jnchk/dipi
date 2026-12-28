@@ -43,6 +43,14 @@
   `No API key found`. The remote TUI workspace-cwd local-path bug is deliberately
   left out of scope per user decision.
 
+- Shared client/presentation layer: `dipi-client` is a non-GUI crate holding
+  transport/config (`backend`, `ws`, `local_ipc`, `modes`, `cli`, `tui_config`)
+  plus pure `presentation` helpers (`command_list`, `markdown`, `tool_summary`,
+  `session_text`, `attachments`). `dipi-cli` re-exports the moved modules to
+  preserve its public paths and TUI behavior; future GUI frontends depend on
+  `dipi-client` rather than duplicating protocol/config/presentation logic.
+  Presentation modules contain no ANSI/terminal/GUI toolkit types.
+
 ## Known deviations / ceilings
 
 - `grep`/`find` are native Rust implementations (walkdir + regex + glob approximation) rather than spawning `rg`/`fd`; `.gitignore` handling supports common patterns but not the full gitignore spec.

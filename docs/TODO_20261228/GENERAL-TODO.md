@@ -13,7 +13,7 @@
 
 ## 1. P0：共享能力与正确性（优先）
 
-- [ ] `P0` 抽 `dipi-client` + `presentation` 共享层（与 `GUI-TODO.md` Phase 0 同一项）：
+- [x] `P0` 抽 `dipi-client` + `presentation` 共享层（与 `GUI-TODO.md` Phase 0 同一项）：
   - 迁出 `backend.rs`、`ws.rs`、`local_ipc.rs`、`tui_config.rs` 的客户端传输/配置逻辑；
   - 抽出命令列表、markdown、工具摘要、会话文本、附件规则等纯展示模块；
   - TUI 改为依赖共享层，行为不变，现有测试全绿。

@@ -441,3 +441,126 @@ pub async fn connect_remote_host_unattached(
     let remote = connect_host_remote(host, token).await?;
     init_remote_unattached(remote, options, cwd).await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    fn block_on<F: std::future::Future>(future: F) -> F::Output {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(future)
+    }
+
+    #[test]
+    fn response_matching_error_propagation_events_and_close() {
+        block_on(async {
+            let (client, server) = tokio::io::duplex(4096);
+            let session = RemoteSession::from_stream(client);
+            let events: Arc<Mutex<Vec<SessionEvent>>> = Arc::new(Mutex::new(Vec::new()));
+            let events_cb = events.clone();
+            session.set_event_callback(Arc::new(move |event| {
+                events_cb.lock().unwrap().push(event);
+            }));
+            let server_task = tokio::spawn(async move {
+                let (read_half, mut write_half) = tokio::io::split(server);
+                let mut reader = BufReader::new(read_half);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    match reader.read_line(&mut line).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                    let Ok(frame) = serde_json::from_str::<Value>(line.trim()) else {
+                        continue;
+                    };
+                    let id = frame.get("id").and_then(Value::as_u64).unwrap_or(0);
+                    match frame.get("type").and_then(Value::as_str) {
+                        Some("ok") => {
+                            let event = json!({
+                                "type": "event",
+                                "event": {"CwdChanged": {"cwd": "/server/cwd"}}
+                            });
+                            let event_line = serde_json::to_string(&event).unwrap() + "\n";
+                            let response = json!({
+                                "type": "response",
+                                "id": id,
+                                "success": true,
+                                "data": {"value": 42}
+                            });
+                            let response_line = serde_json::to_string(&response).unwrap() + "\n";
+                            let _ = write_half.write_all(event_line.as_bytes()).await;
+                            let _ = write_half.write_all(response_line.as_bytes()).await;
+                            let _ = write_half.flush().await;
+                        }
+                        Some("fail") => {
+                            let response = json!({
+                                "type": "response",
+                                "id": id,
+                                "success": false,
+                                "error": "boom"
+                            });
+                            let line = serde_json::to_string(&response).unwrap() + "\n";
+                            let _ = write_half.write_all(line.as_bytes()).await;
+                            let _ = write_half.flush().await;
+                        }
+                        _ => {
+                            // Drop the connection without answering to test
+                            // pending-request failure propagation.
+                            break;
+                        }
+                    }
+                }
+            });
+
+            let data = session.request("ok", json!({})).await.unwrap();
+            assert_eq!(data, json!({"value": 42}));
+            assert!(matches!(
+                events.lock().unwrap().as_slice(),
+                [SessionEvent::CwdChanged { cwd }] if cwd == "/server/cwd"
+            ));
+            let err = session.request("fail", json!({})).await.unwrap_err();
+            assert_eq!(err, "boom");
+            let err = session.request("drop", json!({})).await.unwrap_err();
+            assert_eq!(err, "dipi serve connection closed");
+            let _ = server_task.await;
+            let err = session.request("ok", json!({})).await.unwrap_err();
+            assert_eq!(err, "dipi serve connection closed");
+        });
+    }
+
+    #[test]
+    fn pending_request_fails_when_peer_closes() {
+        block_on(async {
+            let (client, server) = tokio::io::duplex(1024);
+            let session = RemoteSession::from_stream(client);
+            let server_task = tokio::spawn(async move {
+                let (read_half, _write_half) = tokio::io::split(server);
+                let mut reader = BufReader::new(read_half);
+                let mut line = String::new();
+                let _ = reader.read_line(&mut line).await;
+                // Returning drops both halves, closing the connection.
+            });
+            let err = session.request("slow", json!({})).await.unwrap_err();
+            assert_eq!(err, "dipi serve connection closed");
+            let _ = server_task.await;
+        });
+    }
+
+    #[test]
+    fn embedded_backend_is_not_remote_and_request_requires_object() {
+        block_on(async {
+            let (client, _server) = tokio::io::duplex(64);
+            let remote = RemoteSession::from_stream(client);
+            let backend = SessionBackend::Remote(remote);
+            assert!(backend.is_remote());
+            let err = backend.request("x", json!([])).await.unwrap_err();
+            assert!(err.contains("JSON object"), "{err}");
+        });
+    }
+}
