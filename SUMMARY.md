@@ -424,6 +424,14 @@
 
 ---
 
+## 功能（#4 `pd` 像素风 dipi 图标及 Windows 资源嵌入）
+
+- 自绘 MIT 许可的 16×16 像素风 `pd` 字母组合图案（深紫底、青/粉边框、黄色 `p`、青色 `d`、彩色点缀），提供 `assets/dipi-icon.svg`、16/32/256 PNG、`dipi.ico`（16/32 BMP + 256 PNG）及纯标准库生成脚本 `generate_icon.py`，`assets/README.md` 记录文件与许可。
+- 新增 `crates/dipi-cli/build.rs`：仅 Windows target 自动查找 `$WINDRES`/`<target>-windres`/`x86_64-w64-mingw32-windres`/`windres`/`llvm-windres` 编译 `assets/dipi.rc` 为 COFF 资源并链接进 `dipi.exe`；找不到时给 cargo warning 继续构建，Linux/macOS 不执行资源编译、不引入新依赖。
+- 验证 `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu` 与 Windows release 构建成功，且 `dipi.exe` 包含 `.rsrc` 段。
+
+---
+
 ## 功能（#15 右侧栏显示当前会话已加载并注入的 skill/MCP）
 
 - `get_state` 新增 `activeSkills`（已加载且实际注入 system prompt 的 skill：未禁用模型调用且当前工具选择包含 `read`/`bash`）与 `activeMcp`（已连接且当前会话工具选择中有激活工具的 MCP server 及激活工具数）；不返回全部启用/失败配置。

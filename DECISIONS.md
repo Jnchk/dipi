@@ -43,6 +43,11 @@
   `No API key found`. The remote TUI workspace-cwd local-path bug is deliberately
   left out of scope per user decision.
 
+- Application icon: self-drawn 16x16 pixel-art `pd` monogram upscaled crisply to
+  32/256; generated with Python stdlib only (SVG/PNG/ICO committed under `assets/`,
+  project MIT license). Windows binaries link a `windres`-compiled COFF icon resource
+  from `crates/dipi-cli/build.rs` when a MinGW `windres` is found; no build-dependency
+  crate or Linux/macOS impact.
 - Right sidebar active capabilities: `get_state` exposes `activeSkills` (loaded
   skills injected into the system prompt: model invocation enabled and `read`/`bash`
   selected) and `activeMcp` (connected servers with at least one tool in the active

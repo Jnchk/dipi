@@ -474,6 +474,12 @@ changes in this repository unless the user explicitly overrides them.
   sees the same sessions; unnamed sessions show first user message, or a
   creation-time label (`Session MM-DD HH:MM:SS`) when empty — never a session-id/UUID
   prefix that stays identical across newly created UUIDv7 sessions.
+- **Application icon assets**: `assets/` holds the self-drawn MIT-licensed pixel-art
+  `pd` icon (`dipi-icon.svg`, `dipi-icon-16/32/256.png`, `dipi.ico`, `dipi.rc`,
+  `generate_icon.py`). Keep icon generation stdlib-only and do not introduce
+  third-party restricted artwork; `crates/dipi-cli/build.rs` embeds the ICO resource
+  into Windows `dipi.exe` via MinGW `windres` when building Windows targets without
+  affecting Linux/macOS builds or adding heavy build dependencies.
 - **Focus/terminal cleanup**: restore raw mode, cursor visibility, mouse tracking,
   bracketed paste, and leave alternate screen on exit (RAII guard); cancel active work
   cleanly on exit.

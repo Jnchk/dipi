@@ -154,7 +154,7 @@
 - [x] 1. `read` 工具调用/结果按 per-call 自动折叠（对齐 `write`/`edit`）。
 - [x] 2. `+ New session` 改为 `Sessions` 标题右侧的 `+` 按钮，移除独立行。
 - [x] 3. 流式队列快捷键由 `Alt+Enter` 改为 `Ctrl+Enter`（Windows Terminal 兼容）。
-- [ ] 4. 设计并加入 `pd` 字母组合的 dipi 图标。
+- [x] 4. 设计并加入 `pd` 字母组合的 dipi 图标。
 - [x] 5. 优化 `/attach` 路径解析与文件不存在等失败报错（含 Windows 路径/引号/空格）。
 - [x] 6. 轻量支持工作目录命名，并在 session 旁显示名称。
 - [x] 7. 调查并修正文件工具 `[done (0ms)]` 耗时显示。

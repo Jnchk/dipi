@@ -887,6 +887,16 @@ Planned workspace checkpoint/change-review feature (phase 2: workspace baselines
 diff, Keep/Revert; not yet implemented) is specified in
 [`docs/design_workspace_checkpoints.md`](docs/design_workspace_checkpoints.md).
 
+## Icon
+
+`assets/` contains the self-drawn MIT-licensed pixel-art `pd` dipi icon:
+`dipi-icon.svg` source, 16/32/256 PNGs, `dipi.ico` (16/32/256), `dipi.rc`, and the
+stdlib generator `generate_icon.py`. Windows builds compile `dipi.rc` via MinGW
+`windres` (auto-detected; override with `WINDRES`) and link the compiled COFF
+resource into `dipi.exe` (`crates/dipi-cli/build.rs`); Linux/macOS builds are
+unaffected, and a Windows build without `windres` warns and continues without the
+resource. See `assets/README.md`.
+
 ## Tests
 
 - Cross-platform coverage: local serve/TUI tests use the platform local-IPC helper
