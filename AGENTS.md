@@ -333,6 +333,11 @@ changes in this repository unless the user explicitly overrides them.
   visual highlight (typing/newline/Backspace/Delete replace or delete the
   selection; `/copy selection` copies it; undo stack records each edit and clears
   on submit);
+  `parse_escape` accepts SS3 `ESC O A/B/C/D/H/F`; CSI parser accepts xterm
+  `1;5C/D` and rxvt `5C/D` for Ctrl+Left/Right, rxvt `2A/B/C/D`/`1;2A/B/C/D` for
+  Shift+arrows, rxvt `7~/8~` and SS3 `H/F` for Home/End, and `5~/6~` for
+  PgUp/PgDn; tmux extended-keys and Windows Terminal `sendInput` bindings are
+  documented for Ctrl+Enter/Shift+Enter.
   `Shift+Enter` inserts a newline exactly like `Ctrl+J` (accepted CSI forms:
   `ESC[13;2u`/`ESC[57414;2u`, xterm modifyOtherKeys `ESC[27;2;13~`, and
   `ESC[13;2~`; exact Shift-only modifier so it never collides with Enter submit/steer

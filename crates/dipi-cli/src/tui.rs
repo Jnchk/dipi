@@ -802,6 +802,10 @@ fn parse_escape() -> Option<Key> {
         // (the Windows Terminal Alt+Enter shortcut is intercepted by the terminal).
         return Some(Key::CtrlEnter);
     }
+    if next == b'O' {
+        let b = read_byte_timeout(timeout)?;
+        return parse_ss3_sequence(b as char);
+    }
     if next != b'[' {
         return Some(Key::Esc);
     }
@@ -818,6 +822,18 @@ fn parse_escape() -> Option<Key> {
         }
     }
     parse_csi_sequence(&seq)
+}
+
+fn parse_ss3_sequence(final_byte: char) -> Option<Key> {
+    match final_byte {
+        'A' => Some(Key::Up),
+        'B' => Some(Key::Down),
+        'C' => Some(Key::Right),
+        'D' => Some(Key::Left),
+        'H' => Some(Key::Home),
+        'F' => Some(Key::End),
+        _ => None,
+    }
 }
 
 fn parse_csi_sequence(seq: &str) -> Option<Key> {
@@ -857,11 +873,17 @@ fn parse_csi_sequence(seq: &str) -> Option<Key> {
         "B" => Some(Key::Down),
         "C" => Some(Key::Right),
         "D" => Some(Key::Left),
-        "H" | "1~" => Some(Key::Home),
-        "F" | "4~" => Some(Key::End),
+        "H" | "1~" | "7~" => Some(Key::Home),
+        "F" | "4~" | "8~" => Some(Key::End),
         "3~" => Some(Key::Delete),
         "5~" => Some(Key::PageUp),
         "6~" => Some(Key::PageDown),
+        "2A" => Some(Key::ShiftUp),
+        "2B" => Some(Key::ShiftDown),
+        "2C" => Some(Key::ShiftRight),
+        "2D" => Some(Key::ShiftLeft),
+        "5C" => Some(Key::CtrlRight),
+        "5D" => Some(Key::CtrlLeft),
         "Z" => Some(Key::ShiftTab),
         "200~" => {
             let mut bytes: Vec<u8> = Vec::new();
@@ -14996,6 +15018,72 @@ mod tests {
         assert!(ed.selection_range().is_none());
         assert!(ed.undo());
         assert_eq!(ed.text(), "abcdef");
+    }
+
+    #[test]
+    fn terminal_key_compatibility_matrix_parses_csi_ss3_and_variants() {
+        // Ctrl+Enter: kitty/CSI-u, keypad, xterm modifyOtherKeys, and CSV variant.
+        for seq in ["13;5u", "57414;5u", "27;5;13~", "13;5~"] {
+            assert!(
+                matches!(parse_csi_sequence(seq), Some(Key::CtrlEnter)),
+                "Ctrl+Enter form {seq}"
+            );
+        }
+        // Shift+Enter variants.
+        for seq in ["13;2u", "57414;2u", "27;2;13~", "13;2~"] {
+            assert!(
+                matches!(parse_csi_sequence(seq), Some(Key::Newline)),
+                "Shift+Enter form {seq}"
+            );
+        }
+        // Ctrl+arrow: xterm/tmux/Windows Terminal CSI with modifiers, rxvt bare modifier.
+        for seq in ["1;5C", "5C"] {
+            assert!(
+                matches!(parse_csi_sequence(seq), Some(Key::CtrlRight)),
+                "{seq}"
+            );
+        }
+        for seq in ["1;5D", "5D"] {
+            assert!(
+                matches!(parse_csi_sequence(seq), Some(Key::CtrlLeft)),
+                "{seq}"
+            );
+        }
+        // Shift+arrow variants.
+        for (seq, expected) in [
+            ("1;2A", "up"),
+            ("1;2B", "down"),
+            ("1;2C", "right"),
+            ("1;2D", "left"),
+            ("2A", "up"),
+            ("2C", "right"),
+        ] {
+            let key = parse_csi_sequence(seq).expect(seq);
+            let tag = match key {
+                Key::ShiftUp => "up",
+                Key::ShiftDown => "down",
+                Key::ShiftRight => "right",
+                Key::ShiftLeft => "left",
+                _ => "other",
+            };
+            assert_eq!(tag, expected, "{seq}");
+        }
+        // Home/End: xterm, VT100 (SS3), Linux console, rxvt forms.
+        for seq in ["H", "1~", "7~"] {
+            assert!(matches!(parse_csi_sequence(seq), Some(Key::Home)), "{seq}");
+        }
+        for seq in ["F", "4~", "8~"] {
+            assert!(matches!(parse_csi_sequence(seq), Some(Key::End)), "{seq}");
+        }
+        assert!(matches!(parse_ss3_sequence('H'), Some(Key::Home)));
+        assert!(matches!(parse_ss3_sequence('F'), Some(Key::End)));
+        assert!(matches!(parse_ss3_sequence('A'), Some(Key::Up)));
+        assert!(matches!(parse_ss3_sequence('D'), Some(Key::Left)));
+        // PgUp/PgDn and Shift+Home/End.
+        assert!(matches!(parse_csi_sequence("5~"), Some(Key::PageUp)));
+        assert!(matches!(parse_csi_sequence("6~"), Some(Key::PageDown)));
+        assert!(matches!(parse_csi_sequence("1;2H"), Some(Key::ShiftHome)));
+        assert!(matches!(parse_csi_sequence("1;2F"), Some(Key::ShiftEnd)));
     }
 
     #[test]

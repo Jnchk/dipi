@@ -159,6 +159,11 @@
   display title/name/workspace label/cwd/path/id; `/sessions [query]` and
   `/resume <query>` reuse the same matcher, with `/resume` fetching the session list
   on demand before falling back to server-side id resolution.
+- Terminal key handling accepts CSI and SS3 application-mode sequences plus
+  rxvt/Linux-console Home/End (`1~/4~/7~/8~`) and modified arrows (`1;2*`,
+  `2*`, `1;5*`, `5*`); terminal-specific key forwarding is handled by documented
+  tmux extended-keys and Windows Terminal `sendInput` configuration rather than
+  changing protocol semantics.
 - Editor undo/redo uses snapshot stacks (cleared on submit/programmatic restore),
   word movement treats whitespace as separators, and keyboard editor selection
   lives as logical anchor/focus in `Editor` rendered through the shared ANSI

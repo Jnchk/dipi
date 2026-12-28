@@ -432,6 +432,13 @@
 
 ---
 
+## 兼容性（终端键位矩阵）
+
+- 输入解析新增 SS3 应用模式 (`ESC O A/B/C/D/H/F`)、rxvt/Linux 控制台 Home/End (`7~/8~`) 与 rxvt 修饰方向键 (`2A/B/C/D`、`5C/D`)，继续支持 xterm CSI、CSI-u/kitty、modifyOtherKeys 的 Ctrl/Shift+Enter 及 Alt+Enter 兼容别名；补充覆盖各终端序列的矩阵测试。
+- README 增加终端兼容矩阵：SSH/Linux 常见终端、tmux `extended-keys` 配置、Windows Terminal `sendInput` 绑定，以及方向键/PgUp/PgDn/Home/End 行为说明。
+
+---
+
 ## 体验（编辑器操作补齐）
 
 - 编辑器新增撤销/重做（`Ctrl+Z`/`Ctrl+Y`，快照栈，提交/程序恢复时清空）、按词移动（`Ctrl+Left`/`Ctrl+Right`，支持空格与中文边界）、行首/行尾维持（Home/End），以及 `Shift+方向键/Home/End` 逻辑选区：共享选区高亮渲染、输入/换行/退格/删除替换或删除选区、`/copy selection` 可复制干净逻辑文本、鼠标点击清除逻辑选区；解析 `CSI 1;2/1;5` 修饰方向键。新增编辑器与渲染/复制/解析测试。
