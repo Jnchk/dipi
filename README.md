@@ -897,7 +897,17 @@ resource into `dipi.exe` (`crates/dipi-cli/build.rs`); Linux/macOS builds are
 unaffected, and a Windows build without `windres` warns and continues without the
 resource. See `assets/README.md`.
 
-## Tests
+## Transcript safety and copy
+
+Model/user/tool/history/Info text is filtered for terminal safety before display:
+C0 control characters are shown as Unicode control pictures (`ESC` -> `␛`, `BEL` ->
+`␇`, ...), DEL as `␡`, C1 as `�`, tabs as four spaces, and line breaks as `␊` at the
+ANSI boundary. Raw ESC/OSC/CSI from content is never executed (only renderer SGR and
+validated OSC 8 links are emitted); editor input drops control characters and
+notification text is sanitized. Selection copy decodes control pictures back to the
+original control bytes, preserving original content.
+
+## Icon
 
 - Cross-platform coverage: local serve/TUI tests use the platform local-IPC helper
   (Unix socket on Linux/macOS, named pipe on Windows), and a remote-host integration

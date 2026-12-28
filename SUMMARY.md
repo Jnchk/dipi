@@ -424,6 +424,13 @@
 
 ---
 
+## 安全修复（转写内容终端控制序列统一净化）
+
+- 共享层新增 `sanitize_control_chars`/`decode_control_chars`：C0 控制字符显示为 Unicode 控制图形（ESC→`␛`、BEL→`␇` 等）、DEL→`␡`、C1→`�`，制表符展开 4 空格；markdown/工具输出/thinking/Info/通知文本在换行、截断与最终 ANSI 边界统一净化，模型/历史/用户内容无法注入 ESC/OSC/CSI（清屏、改标题、OSC 52、光标移动等）；编辑器插入/粘贴丢弃控制字符。
+- 选区复制时把 C0 控制图形还原为原始字节，显示安全同时复制内容保持原始；补充共享层与 TUI 注入/复制测试。
+
+---
+
 ## 功能（#4 `pd` 像素风 dipi 图标及 Windows 资源嵌入）
 
 - 自绘 MIT 许可的 16×16 像素风 `pd` 字母组合图案（深紫底、青/粉边框、黄色 `p`、青色 `d`、彩色点缀），提供 `assets/dipi-icon.svg`、16/32/256 PNG、`dipi.ico`（16/32 BMP + 256 PNG）及纯标准库生成脚本 `generate_icon.py`，`assets/README.md` 记录文件与许可。

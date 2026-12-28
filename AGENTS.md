@@ -288,6 +288,14 @@ changes in this repository unless the user explicitly overrides them.
 - **Readable contrast on dark terminals**: do not use dark ANSI magenta/purple + DIM for
   thinking; use a readable light color (currently 256-color `183`). Avoid overly dim
   low-contrast text for important content.
+- **Transcript terminal-control safety**: all model/user/tool/history/Info content is
+  sanitized before terminal output: C0 controls render as Unicode control pictures
+  (`ESC` -> `␛`, `BEL` -> `␇`, etc.), DEL -> `␡`, C1 -> `�`, tabs expand to four
+  spaces, and newlines become `␊` at the final ANSI boundary; raw ESC/OSC/CSI from
+  content is never emitted (only renderer-generated SGR/OSC 8 sequences and validated
+  links). Editor input drops control characters on insert/paste, notification text
+  is sanitized, and selection copy decodes C0 control pictures back to the original
+  content bytes (so copy preserves source content while display stays safe).
 - **CJK / IME correctness**: all cursor columns, wrapping, truncation, padding, and
   horizontal scrolling must use terminal display width (`unicode-width`), not Unicode
   scalar/byte counts. Keep the cursor visible and leave room for IME preedit.

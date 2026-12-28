@@ -2,6 +2,54 @@
 
 use unicode_width::UnicodeWidthChar;
 
+/// Make terminal control characters safe for display using visible control
+/// pictures (ESC -> ␛, BEL -> ␇, DEL -> ␡, C1 -> �) while preserving newlines;
+/// tabs expand to four spaces so display widths stay consistent. Copy helpers
+/// decode C0 pictures back to the original bytes.
+pub fn sanitize_control_chars(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c == '\n' {
+            out.push('\n');
+        } else if c == '\t' {
+            out.push_str("    ");
+        } else if c.is_control() {
+            let code = c as u32;
+            if code <= 0x1f
+                && let Some(picture) = char::from_u32(0x2400 + code)
+            {
+                out.push(picture);
+            } else if code == 0x7f {
+                out.push('\u{2421}');
+            } else {
+                out.push('\u{FFFD}');
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Reverse the visible C0 control-picture escaping for copied text so copies
+/// preserve the original content rather than the safe display decoration.
+pub fn decode_control_chars(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let code = c as u32;
+        if (0x2400..=0x241f).contains(&code) {
+            if let Some(original) = char::from_u32(code - 0x2400) {
+                out.push(original);
+            }
+        } else if c == '\u{2421}' {
+            out.push('\u{7f}');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 pub fn char_display_width(c: char) -> usize {
     if c == '\t' {
         4
@@ -19,8 +67,9 @@ pub fn truncate_chars(text: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
-    if display_width(text) <= width {
-        return text.to_string();
+    let text = sanitize_control_chars(text).replace('\n', " ");
+    if display_width(&text) <= width {
+        return text;
     }
     if width == 1 {
         return "…".to_string();
@@ -46,10 +95,35 @@ pub fn truncate_chars(text: &str, width: usize) -> String {
     out
 }
 
+#[cfg(test)]
+mod control_tests {
+    use super::*;
+
+    #[test]
+    fn control_chars_are_sanitized_for_display_and_decoded_on_copy() {
+        let raw = "hi\x1b[2J\x1b]0;evil\x07\x1b]52;c;abc\x07\u{9b}2J\x7f";
+        let safe = sanitize_control_chars(raw);
+        assert!(!safe.contains('\x1b'));
+        assert!(!safe.contains('\x07'));
+        assert!(!safe.contains('\u{9b}'));
+        assert!(safe.contains("␛[2J"));
+        assert!(safe.contains("␛]0;evil␇"));
+        assert!(safe.contains('�'));
+        assert!(safe.contains('␡'));
+        assert!(decode_control_chars(&safe).starts_with("hi\x1b[2J"));
+        assert!(decode_control_chars(&safe).contains('\x07'));
+        let lines = wrap_text("a\x1b[1Ab", 10);
+        assert_eq!(lines, vec!["a␛[1Ab"]);
+        assert_eq!(wrap_text("a\tb", 12), vec!["a    b"]);
+        assert_eq!(truncate_chars("ab\x1bcd", 10), "ab␛cd");
+    }
+}
+
 pub fn wrap_text(text: &str, width: usize) -> Vec<String> {
     let width = width.max(8);
+    let sanitized = sanitize_control_chars(text);
     let mut lines = Vec::new();
-    for raw_line in text.split('\n') {
+    for raw_line in sanitized.split('\n') {
         if raw_line.is_empty() {
             lines.push(String::new());
             continue;

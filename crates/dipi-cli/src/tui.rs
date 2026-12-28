@@ -13,8 +13,8 @@ use dipi_client::presentation::markdown::{
     table_column_widths_with_min, wrap_table_cell,
 };
 use dipi_client::presentation::session_text::{
-    char_display_width, display_cwd, display_width, format_file_size, format_tokens,
-    truncate_chars, wrap_text,
+    char_display_width, decode_control_chars, display_cwd, display_width, format_file_size,
+    format_tokens, sanitize_control_chars, truncate_chars, wrap_text,
 };
 use dipi_client::presentation::tool_summary::{
     compact_args, file_edit_active_status, file_edit_status_text, file_edit_summary,
@@ -1050,6 +1050,9 @@ impl Editor {
         self.insert_str(text);
     }
     fn insert_char(&mut self, c: char) {
+        if c.is_control() {
+            return;
+        }
         self.lines[self.row].insert(self.col, c);
         self.col += 1;
     }
@@ -4993,7 +4996,7 @@ impl TuiApp {
             &mut self.notifications,
             Notification {
                 key,
-                text: text.into(),
+                text: sanitize_control_chars(&text.into()).replace('\n', " "),
                 level,
                 expires_at,
             },
@@ -7048,7 +7051,7 @@ fn extract_selected_text_with_metadata(
         }
         out.push_str(&line);
     }
-    out
+    decode_control_chars(&out)
 }
 
 fn update_active_sgr(active: &mut String, seq: &str) {
@@ -7535,7 +7538,8 @@ impl RenderedLine {
         let mut used = 0usize;
         let mut clipped = false;
         if self.links.is_empty() || !osc8_enabled() {
-            'segments: for (text, style) in &self.segments {
+            'segments: for (raw_text, style) in &self.segments {
+                let text = sanitize_rendered_segment(raw_text);
                 let mut chunk = String::new();
                 for c in text.chars() {
                     let w = char_display_width(c);
@@ -7558,7 +7562,8 @@ impl RenderedLine {
                 }
             }
         } else {
-            'segments: for (text, style) in &self.segments {
+            'segments: for (raw_text, style) in &self.segments {
+                let text = sanitize_rendered_segment(raw_text);
                 let mut chunk = String::new();
                 let mut chunk_link: Option<&str> = None;
                 for c in text.chars() {
@@ -7615,6 +7620,15 @@ fn osc8_enabled_from(setting: Option<&str>) -> bool {
 fn osc8_enabled() -> bool {
     let setting = std::env::var("DIPI_OSC8").ok();
     osc8_enabled_from(setting.as_deref())
+}
+
+fn sanitize_rendered_segment(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.chars().any(char::is_control) {
+        let safe = sanitize_control_chars(text).replace('\n', "␊");
+        std::borrow::Cow::Owned(safe)
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
 }
 
 fn push_ansi_chunk(out: &mut String, chunk: &str, style: &str, link: Option<&str>) {
@@ -8031,9 +8045,10 @@ fn render_markdown_table(
 }
 
 fn render_markdown_lines(text: &str, width: usize, base_style: &str) -> Vec<RenderedLine> {
+    let sanitized = sanitize_control_chars(text);
     let mut out = Vec::new();
     let mut in_code = false;
-    let lines: Vec<&str> = text.split('\n').collect();
+    let lines: Vec<&str> = sanitized.split('\n').collect();
     let mut idx = 0usize;
     while idx < lines.len() {
         let raw = lines[idx];
@@ -10531,6 +10546,62 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(text.contains("let x = **1**;"));
+    }
+
+    #[test]
+    fn transcript_control_sequences_are_sanitized_for_display_and_preserved_on_copy() {
+        let malicious = "hello \x1b[2J\x1b]0;title\x07\x1b]52;c;abc\x07\x1b[1;1H\x1b[31mred world";
+        let lines = render_markdown_lines(malicious, 120, GREEN);
+        let ansi: String = lines
+            .iter()
+            .map(|line| line.to_ansi_with_frame(120, 0))
+            .collect();
+        assert!(!ansi.contains("\x1b[2J"), "{ansi:?}");
+        assert!(!ansi.contains("\x1b]0;"), "{ansi:?}");
+        assert!(!ansi.contains("\x1b]52;"), "{ansi:?}");
+        assert!(!ansi.contains("\x1b[1;1H"), "{ansi:?}");
+        assert!(ansi.contains("hello"), "{ansi:?}");
+        assert!(ansi.contains("red world"), "{ansi:?}");
+        let visible = strip_ansi_sequences(&ansi);
+        assert!(visible.contains('␛'), "{visible:?}");
+        assert!(visible.contains('␇'), "{visible:?}");
+        // Selection/copy decodes control pictures back to the original content.
+        let visible_line = visible.trim_end().to_string();
+        let width = display_width(&visible_line);
+        let selection = TextSelection {
+            anchor: ScreenPos { row: 1, col: 1 },
+            focus: ScreenPos { row: 1, col: width },
+            finished: true,
+            min_col: 1,
+            max_col: width,
+        };
+        let frame = vec![ansi.clone()];
+        let copied = extract_selected_text_with_metadata(&frame, &selection, &[], &[], &[]);
+        assert!(copied.contains("hello "), "{copied:?}");
+        assert!(copied.contains("\x1b[2J"), "{copied:?}");
+        assert!(copied.contains("\x1b]0;title\x07"), "{copied:?}");
+        assert!(copied.contains("\x1b]52;c;abc\x07"), "{copied:?}");
+        // Tool output and Info rendering sanitize at the wrapping/display boundary too.
+        let entry = Entry::Tool {
+            id: "t1".into(),
+            name: "read".into(),
+            args: json!({"path": "a.txt"}),
+            status: "done".into(),
+            output: "out\x1b[2J\x1b]0;x\x07".into(),
+            duration_ms: Some(1),
+        };
+        let mut rendered = Vec::new();
+        render_entry(&entry, 80, true, &mut rendered);
+        let rendered_ansi: String = rendered
+            .iter()
+            .map(|line| line.to_ansi_with_frame(80, 0))
+            .collect();
+        assert!(!rendered_ansi.contains("\x1b[2J"), "{rendered_ansi:?}");
+        assert!(!rendered_ansi.contains("\x1b]0;x"), "{rendered_ansi:?}");
+        // Editor input cannot keep/echo control characters.
+        let mut editor = Editor::new();
+        editor.insert_str("ab\x1b[2Jcd");
+        assert_eq!(editor.text(), "ab[2Jcd");
     }
 
     #[test]

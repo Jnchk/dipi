@@ -58,6 +58,10 @@
   in the bottom-right transcript border cell (outside transcript content, scrollbar
   gutter, and fold rows); its `(row, col)` hit is stored in `bottom_button_hit` and
   checked before divider/scrollbar/selection handling at that cell while scrolled up.
+- Transcript control-sequence safety: display sanitization uses Unicode control
+  pictures (C0/DEL), replacement for C1, tab expansion, and newline glyphs at the
+  final ANSI boundary so raw content cannot inject ESC/OSC/CSI; selection copy
+  decodes C0 pictures back to original bytes so copied content matches the source.
 - Action feedback notifications: action/event feedback uses Notification Center
   keys (`Action`, `Compaction`, `Retry`) with success 3s, info/warning 4s, error 6s
   TTLs instead of pushing transcript `Entry::Info`; long command outputs and
