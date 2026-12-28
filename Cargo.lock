@@ -184,6 +184,7 @@ name = "dipi-cli"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "chrono",
  "dipi-ai",
  "dipi-client",
  "dipi-core",

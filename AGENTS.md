@@ -661,6 +661,15 @@ changes in this repository unless the user explicitly overrides them.
 
 ## Providers, compaction, tools, attachments, and transport limits
 
+- **Operations (`dipi doctor`, `dipi serve status|stop`, debug logs)**: `dipi doctor`
+  reports `[ok]/[warn]/[fail]/[info]` checks for agent dir writability, settings/
+  models parsing, default model + provider credentials, MCP config, local serve/token
+  file, terminal capabilities, and debug-log status; exits nonzero only on `[fail]`.
+  `dipi serve status|stop` control the local daemon via `list_live_sessions`/`shutdown`
+  (exit 1 when not running). Structured debug logs are off by default, enabled by
+  `--verbose` / `DIPI_DEBUG_LOG` to `<agent_dir>/logs/debug.jsonl`, `stderr`, or a path,
+  emit JSONL (`ts/level/component/event/fields`) and always pass through
+  `redact_sensitive`; `--verbose` no longer only implies startup chatter.
 - **Server-owned config/credential resolution**: `ModelRegistry::load(agent_dir, api_key)`
   resolves API keys and config values only from the server agent dir (resolved
   `--agent-dir`/`PI_CODING_AGENT_DIR`, default server home `~/.dipi` on Linux

@@ -58,6 +58,11 @@
   in the bottom-right transcript border cell (outside transcript content, scrollbar
   gutter, and fold rows); its `(row, col)` hit is stored in `bottom_button_hit` and
   checked before divider/scrollbar/selection handling at that cell while scrolled up.
+- Operations use explicit subcommands (`dipi doctor`, `dipi serve status|stop`) rather
+  than daemon pid files; status/stop connect over the local IPC endpoint and use the
+  existing `list_live_sessions`/`shutdown` RPCs. Structured debug logging is a global
+  opt-in JSONL sink (`DIPI_DEBUG_LOG`/`--verbose`) with per-line redaction and a
+  documented default path (`<agent_dir>/logs/debug.jsonl`).
 - Event sequencing/connection close: per-session event frames include a monotonic
   `seq`; clients dedupe by `(sessionId, seq)`. Full attach snapshots (messages +
   liveState including queues) are the recovery fallback when incremental replay is

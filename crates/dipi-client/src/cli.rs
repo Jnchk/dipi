@@ -292,6 +292,9 @@ Tools and resources:
 Other:
   serve [options]                Start shared session daemon (Unix socket / Windows
                                  named pipe; optional --http <addr> + --token <token>)
+  serve status|stop              Show local daemon/live sessions or stop the daemon
+  doctor                         Check config, provider/model credentials, MCP,
+                                 local serve/token, terminal capabilities, debug log
   --host <host[:port]>           Connect the TUI to a remote serve HTTP/WebSocket
                                  endpoint (ws://, wss://, http://, https://, or host)
   --token <token>                Auth token for remote --host connections (default:
@@ -300,7 +303,8 @@ Other:
   -h, --help                     Show this help
   -v, --version                  Show version
   --offline                      Disable automatic network activity
-  --verbose                      Verbose startup information
+  --verbose                      Enable structured debug log (<agent_dir>/logs/debug.jsonl;
+                                 or set DIPI_DEBUG_LOG=1|stderr|<path>; default off)
 "
     )
 }

@@ -24,6 +24,9 @@ async fn async_main() -> i32 {
         eprintln!("Error: the desktop GUI has been removed. Use `dipi` for the terminal UI.");
         return 1;
     }
+    if raw_args.first().map(|s| s.as_str()) == Some("doctor") {
+        return dipi_cli::doctor::run_doctor(&raw_args[1..]).await;
+    }
     if raw_args.first().map(|s| s.as_str()) == Some("serve") {
         return server::run_serve(&raw_args[1..]).await;
     }
@@ -57,6 +60,8 @@ async fn async_main() -> i32 {
             return 1;
         }
     };
+    let early_agent_dir = resolve_agent_dir(&args, &cwd);
+    dipi_cli::debug_log::init_global(Some(&early_agent_dir), args.verbose);
     if args.mode.as_deref() == Some("rpc") && !args.file_args.is_empty() {
         eprintln!("Error: @file arguments are not supported in RPC mode");
         return 1;

@@ -4356,3 +4356,185 @@ fn pty_smoke_tui_startup_stream_scroll_fold_search_copy_resize_reconnect() {
         assert!(stdout.contains("PTY smoke OK"), "{stdout}");
     });
 }
+
+#[test]
+fn doctor_subcommand_checks_config_provider_mcp_terminal_and_debug_log() {
+    run_async(async {
+        let env = TestEnv::new("doctor");
+        env.write_models("http://127.0.0.1:1", "openai-completions");
+        env.default_settings();
+        let socket = env.root.join("missing.sock");
+        let debug_path = env.root.join("doctor-debug.jsonl");
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_dipi"));
+        cmd.arg("doctor")
+            .arg("--agent-dir")
+            .arg(&env.agent_dir)
+            .arg("--socket")
+            .arg(&socket)
+            .env("HOME", &env.home)
+            .env("DIPI_DEBUG_LOG", &debug_path)
+            .env_remove("PI_CODING_AGENT_DIR")
+            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .stdin(Stdio::null());
+        let output = cmd.output().await.unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "doctor failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(stdout.contains("[ok] agent dir:"), "{stdout}");
+        assert!(stdout.contains("[ok] settings:"), "{stdout}");
+        assert!(
+            stdout.contains("[ok] default model: mock/mock-model"),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("[ok] provider credentials: mock resolved"),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("[ok] MCP: 0 configured server(s)"),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("[warn] local serve: not running"),
+            "{stdout}"
+        );
+        assert!(stdout.contains("[ok] terminal: color="), "{stdout}");
+        assert!(
+            stdout.contains(&format!(
+                "[ok] debug log: enabled -> {}",
+                debug_path.display()
+            )),
+            "{stdout}"
+        );
+
+        // Broken models.json makes doctor fail with a redacted diagnostic.
+        std::fs::write(env.agent_dir.join("models.json"), "{ not json").unwrap();
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_dipi"));
+        cmd.arg("doctor")
+            .arg("--agent-dir")
+            .arg(&env.agent_dir)
+            .arg("--socket")
+            .arg(&socket)
+            .env("HOME", &env.home)
+            .env_remove("PI_CODING_AGENT_DIR")
+            .stdin(Stdio::null());
+        let output = cmd.output().await.unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(!output.status.success(), "{stdout}");
+        assert!(stdout.contains("[fail] models config:"), "{stdout}");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn serve_status_stop_control_commands_and_debug_log_file() {
+    run_async(async {
+        let env = TestEnv::new("serve_control");
+        let socket = env.root.join("control.sock");
+        let debug_path = env.root.join("debug.jsonl");
+        let mut serve = tokio::process::Command::new(env!("CARGO_BIN_EXE_dipi"))
+            .arg("serve")
+            .arg("--agent-dir")
+            .arg(&env.agent_dir)
+            .arg("--socket")
+            .arg(&socket)
+            .env("HOME", &env.home)
+            .env("DIPI_DEBUG_LOG", &debug_path)
+            .env_remove("PI_CODING_AGENT_DIR")
+            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut ready = false;
+        for _ in 0..200 {
+            if dipi_cli::backend::try_connect_local(&socket)
+                .await
+                .is_some()
+            {
+                ready = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(ready, "serve listener did not start");
+
+        let status = tokio::process::Command::new(env!("CARGO_BIN_EXE_dipi"))
+            .args(["serve", "status", "--socket"])
+            .arg(&socket)
+            .env("HOME", &env.home)
+            .env_remove("PI_CODING_AGENT_DIR")
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .unwrap();
+        let status_out = String::from_utf8_lossy(&status.stdout);
+        assert!(status.status.success(), "{status_out}");
+        assert!(
+            status_out.contains(&format!("dipi serve: running at {}", socket.display())),
+            "{status_out}"
+        );
+        assert!(status_out.contains("live sessions: 0"), "{status_out}");
+
+        let stop = tokio::process::Command::new(env!("CARGO_BIN_EXE_dipi"))
+            .args(["serve", "stop", "--socket"])
+            .arg(&socket)
+            .env("HOME", &env.home)
+            .env_remove("PI_CODING_AGENT_DIR")
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .unwrap();
+        let stop_out = String::from_utf8_lossy(&stop.stdout);
+        assert!(stop.status.success(), "{stop_out}");
+        assert!(
+            stop_out.contains(&format!("Stopped dipi serve at {}", socket.display())),
+            "{stop_out}"
+        );
+        let _ = serve.wait().await;
+
+        let missing = tokio::process::Command::new(env!("CARGO_BIN_EXE_dipi"))
+            .args(["serve", "status", "--socket"])
+            .arg(&socket)
+            .env("HOME", &env.home)
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .unwrap();
+        assert!(!missing.status.success());
+        assert!(
+            String::from_utf8_lossy(&missing.stderr).contains("dipi serve is not running"),
+            "{}",
+            String::from_utf8_lossy(&missing.stderr)
+        );
+
+        let log = std::fs::read_to_string(&debug_path).expect("debug log file created");
+        let lines: Vec<Value> = log
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap_or_else(|e| panic!("{e}: {line}")))
+            .collect();
+        assert!(
+            lines
+                .iter()
+                .any(|v| v["component"] == "serve" && v["event"] == "starting"),
+            "{log}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|v| v["component"] == "serve" && v["event"] == "listening"),
+            "{log}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|v| v["component"] == "serve" && v["event"] == "shutdown_requested"),
+            "{log}"
+        );
+    });
+}

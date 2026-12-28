@@ -432,6 +432,14 @@
 
 ---
 
+## 运维与诊断（doctor、serve status/stop、结构化调试日志）
+
+- 新增 `dipi doctor [--agent-dir] [--socket]`：检查 agent 目录存在/可写、settings/models 解析、默认模型与 provider 凭据解析、MCP 配置、本地 serve/token 文件、终端能力、调试日志状态，输出 `[ok]/[warn]/[fail]/[info]`，存在 `[fail]` 时退出码 1。
+- 新增 `dipi serve status [--socket]`（显示运行端点、live session 数及 id/流式标签/消息数/路径）与 `dipi serve stop [--socket]`（发送 `shutdown` 并报告停止），未运行时退出码 1。
+- 新增结构化 JSONL 调试日志，默认关闭；`--verbose` 或 `DIPI_DEBUG_LOG` 可启用（`1`→`<agent_dir>/logs/debug.jsonl`、`stderr`、或显式路径），每行含 `ts/level/component/event` 与字段并统一经 `redact_sensitive` 脱敏；serve 启停/关闭与 TUI 断线/重连已埋点。新增 doctor、serve 控制与日志脱敏/文件测试。
+
+---
+
 ## 终端适配（OSC 8 可点击链接与纯文本回退）
 
 - `TerminalCapabilities` 新增 `osc8`（默认开启，`TERM=dumb` 关闭，可用 `DIPI_OSC8` 覆盖）；禁用时渲染帧剥离 OSC 8 转义并保留可见纯文本 `text (url)`。新增 shared 检测/剥离测试与 TUI 帧测试。

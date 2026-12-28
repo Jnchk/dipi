@@ -24,6 +24,7 @@ struct ServeOptions {
     http: Option<String>,
     token: Option<String>,
     agent_dir: Option<PathBuf>,
+    verbose: bool,
     help: bool,
 }
 
@@ -32,6 +33,8 @@ fn serve_help() -> &'static str {
 
 Usage:
   dipi serve [options]
+  dipi serve status [--socket <path>]   Show local daemon status and live sessions
+  dipi serve stop [--socket <path>]     Ask the local daemon to shut down
 
 Options:
   --socket <path>    Local endpoint path (default: $DIPI_SOCKET or
@@ -43,7 +46,12 @@ Options:
   --token <token>    Auth token for HTTP/WebSocket clients (default: env
                      DIPI_SERVE_TOKEN or persisted <socket>.token file)
   --agent-dir <dir>  Default config directory for remote sessions
+  --verbose          Enable structured debug log at <agent-dir>/logs/debug.jsonl
   -h, --help         Show this help
+
+  Structured debug logging is off by default; enable it with --verbose or
+  DIPI_DEBUG_LOG=1 (default file <agent-dir>/logs/debug.jsonl), `stderr`, or an
+  explicit file path. Events are JSONL, timestamped, and redacted before writing.
 
 Notes:
   Local TUI clients connect to the Unix socket (or Windows named pipe) and the
@@ -61,6 +69,7 @@ fn parse_serve_options(args: &[String]) -> Result<ServeOptions, String> {
         http: None,
         token: None,
         agent_dir: None,
+        verbose: false,
         help: false,
     };
     let mut i = 0usize;
@@ -78,6 +87,7 @@ fn parse_serve_options(args: &[String]) -> Result<ServeOptions, String> {
             "--http" | "--listen" => opts.http = Some(next_value("--http")?),
             "--token" => opts.token = Some(next_value("--token")?),
             "--agent-dir" => opts.agent_dir = Some(PathBuf::from(next_value("--agent-dir")?)),
+            "--verbose" => opts.verbose = true,
             "--help" | "-h" => opts.help = true,
             other => return Err(format!("Unknown serve option: {other}")),
         }
@@ -1041,6 +1051,7 @@ impl ConnHandler {
                 });
             }
             "shutdown" => {
+                crate::debug_log::log_event("serve", "shutdown_requested", json!({}));
                 self.send(response_success(id, "shutdown", None));
                 let socket_path = self.hub.socket_path.clone();
                 tokio::spawn(async move {
@@ -1399,7 +1410,142 @@ fn prune_interval() -> Duration {
     Duration::from_millis(ms.max(50))
 }
 
+fn parse_control_socket(args: &[String]) -> Result<PathBuf, String> {
+    let mut socket = backend::default_socket_path();
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--socket" => {
+                if i + 1 >= args.len() {
+                    return Err("--socket requires a value".into());
+                }
+                i += 1;
+                socket = PathBuf::from(&args[i]);
+            }
+            "--help" | "-h" => return Err(String::new()),
+            other => return Err(format!("unknown option: {other}")),
+        }
+        i += 1;
+    }
+    Ok(socket)
+}
+
+async fn serve_status(args: &[String]) -> i32 {
+    let socket = match parse_control_socket(args) {
+        Ok(socket) => socket,
+        Err(e) => {
+            if !e.is_empty() {
+                eprintln!("Error: {e}");
+            }
+            return if e.is_empty() { 0 } else { 1 };
+        }
+    };
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let init = match tokio::time::timeout(
+        Duration::from_secs(3),
+        backend::connect_remote_unattached(&CliArgs::default(), &cwd, &socket),
+    )
+    .await
+    {
+        Ok(Ok(init)) => init,
+        _ => {
+            eprintln!("dipi serve is not running at {}", socket.display());
+            return 1;
+        }
+    };
+    match init
+        .backend
+        .request("list_live_sessions", Value::Null)
+        .await
+    {
+        Ok(data) => {
+            let sessions = data
+                .get("sessions")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            println!("dipi serve: running at {}", socket.display());
+            println!("live sessions: {}", sessions.len());
+            for session in sessions {
+                let id = session
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?");
+                let file = session
+                    .get("sessionFile")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let streaming = session
+                    .get("isStreaming")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let messages = session
+                    .get("messageCount")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                println!(
+                    "  {id} {} {messages} msgs {}",
+                    if streaming { "[streaming]" } else { "[idle]" },
+                    file
+                );
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!(
+                "dipi serve status failed: {}",
+                dipi_ai::redact::redact_sensitive(&e)
+            );
+            1
+        }
+    }
+}
+
+async fn serve_stop(args: &[String]) -> i32 {
+    let socket = match parse_control_socket(args) {
+        Ok(socket) => socket,
+        Err(e) => {
+            if !e.is_empty() {
+                eprintln!("Error: {e}");
+            }
+            return if e.is_empty() { 0 } else { 1 };
+        }
+    };
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let init = match tokio::time::timeout(
+        Duration::from_secs(3),
+        backend::connect_remote_unattached(&CliArgs::default(), &cwd, &socket),
+    )
+    .await
+    {
+        Ok(Ok(init)) => init,
+        _ => {
+            eprintln!("dipi serve is not running at {}", socket.display());
+            return 1;
+        }
+    };
+    match init.backend.request("shutdown", Value::Null).await {
+        Ok(_) => {
+            println!("Stopped dipi serve at {}", socket.display());
+            0
+        }
+        Err(e) => {
+            eprintln!(
+                "dipi serve stop failed: {}",
+                dipi_ai::redact::redact_sensitive(&e)
+            );
+            1
+        }
+    }
+}
+
 pub async fn run_serve(args: &[String]) -> i32 {
+    if args.first().map(String::as_str) == Some("status") {
+        return serve_status(&args[1..]).await;
+    }
+    if args.first().map(String::as_str) == Some("stop") {
+        return serve_stop(&args[1..]).await;
+    }
     let opts = match parse_serve_options(args) {
         Ok(opts) => opts,
         Err(e) => {
@@ -1411,6 +1557,20 @@ pub async fn run_serve(args: &[String]) -> i32 {
         println!("{}", serve_help());
         return 0;
     }
+    let debug_agent_dir = opts
+        .agent_dir
+        .clone()
+        .unwrap_or_else(dipi_core::config::default_agent_dir);
+    crate::debug_log::init_global(Some(&debug_agent_dir), opts.verbose);
+    crate::debug_log::log_event(
+        "serve",
+        "starting",
+        json!({
+            "socket": opts.socket.to_string_lossy(),
+            "http_enabled": opts.http.is_some(),
+            "agent_dir": debug_agent_dir.to_string_lossy(),
+        }),
+    );
 
     let socket = opts.socket.clone();
     if !local_ipc::is_pipe_endpoint(&socket)
@@ -1498,6 +1658,11 @@ pub async fn run_serve(args: &[String]) -> i32 {
     let _ = http_token;
     println!("dipi serve listening on {}", socket.display());
     let _ = std::io::Write::flush(&mut std::io::stdout());
+    crate::debug_log::log_event(
+        "serve",
+        "listening",
+        json!({"socket": socket.to_string_lossy(), "http_enabled": opts.http.is_some()}),
+    );
 
     // Periodically evict idle, unattached sessions and return freed heap memory.
     let hub_prune = hub.clone();

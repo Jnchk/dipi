@@ -2885,6 +2885,7 @@ impl TuiApp {
         }
         self.connection_lost = true;
         self.streaming = false;
+        crate::debug_log::log_event("tui", "connection_lost", json!({"message": message}));
         self.push_notification(
             NotificationKey::Connection,
             format!("Connection lost: {message} — use /reconnect"),
@@ -11962,6 +11963,7 @@ pub async fn run_tui(
                         app.streaming = false;
                         session_changed = true;
                         force_history_reload = true;
+                        crate::debug_log::log_event("tui", "reconnected", json!({}));
                         app.notify_action("Reconnected", "success");
                     }
                     Err(e) => {

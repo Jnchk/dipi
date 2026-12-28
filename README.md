@@ -799,6 +799,26 @@ platforms. It provides:
   (it no longer clears the draft, avoiding accidental follow-up aborts), `Ctrl+C`
   clears a non-empty draft, and `Ctrl+Q` or empty `Ctrl+C` quits
 
+## Diagnostics and operations
+
+- `dipi doctor [--agent-dir <dir>] [--socket <path>]` prints `[ok]/[warn]/[fail]/[info]`
+  checks for the agent directory (existence/writability), `settings.json`/`models.json`
+  parsing, default model resolution and provider credentials (`resolve_for_stream`),
+  MCP config validation/count, local serve listening state, persisted token file,
+  terminal capabilities, and debug-log status; it exits 1 only when a check fails
+  (missing serve or agent dir is a warning/info).
+- `dipi serve status [--socket <path>]` connects to the local daemon and reports
+  `dipi serve: running at ...`, live session count, and each live session's
+  id/streaming tag/message count/path; exits 1 if the daemon is not running.
+  `dipi serve stop [--socket <path>]` sends the daemon `shutdown`, prints
+  `Stopped dipi serve at ...`, and exits 1 when nothing is listening.
+- **Structured debug logging** is off by default. Enable with `--verbose` / server
+  `--verbose` (writes `<agent_dir>/logs/debug.jsonl`) or `DIPI_DEBUG_LOG`:
+  `1`/`true`/`on` (default file), `stderr`, `0`/`false`/`off` (disabled), or an explicit
+  file path (`~` expands). Each JSONL line has `ts`, `level`, `component`, `event`, and
+  fields, is passed through secret redaction before writing, and the location is
+  reported by `dipi doctor`.
+
 ## Shared serve
 
 `dipi` (TUI) and `dipi serve` are separate processes:
