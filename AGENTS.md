@@ -507,12 +507,14 @@ changes in this repository unless the user explicitly overrides them.
   status icon + `[done]` / `[error]` / `[cancelled]`), followed by
   `      ⌘ bash(...)` / `      ◎ mcp(...)`, `      ↳ bash result:`, and plain
   10-space-indented output lines with **no vertical bar**. Clicking the header/call/result
-  line collapses the block again. File-edit (`write`/`edit`) calls/results are folded
-  per-call as child folds by default even inside an expanded phase: collapsed and
-  expanded headers keep the full `    ▸ ✎ Write file <path> [writing]` /
-  `    ▸ ✎ Edit file <path> [editing]` form while streaming (generating) or running;
-  completed states use the normal status icon/color (`✓` `[done (duration)]` /
-  `[done]` for historical results, `✗` `[error]`, `⊘` `[cancelled]`). Expanded
+  line collapses the block again. File tools (`write`/`edit`/`read`) calls/results are
+  folded per-call as child folds by default even inside an expanded phase: collapsed
+  and expanded headers keep the full `    ▸ ✎ Write file <path> [writing]` /
+  `    ▸ ✎ Edit file <path> [editing]` / `    ▸ ✎ Read file <path> [reading]` form
+  while streaming (generating) or running; completed states use the normal status
+  icon/color (`✓` `[done (duration)]` / `[done]` for historical results, `✗`
+  `[error]`, `⊘` `[cancelled]`). `read` still counts as an other tool in phase
+  summaries (never as a modified file). Expanded
   file-edit folds keep the same header and render the existing generic streaming
   call/output/result body unchanged; stable per-call keys preserve expansion across
   generating → running → done. Other non-command/non-file-edit tool calls/results stay
@@ -532,12 +534,12 @@ changes in this repository unless the user explicitly overrides them.
   (no truncation with `…`); keep indent/prefix alignment on continuation rows and handle
   CJK display width correctly. Only collapsed summaries/previews may compact content.
 - **Per-call command/MCP/file-edit output folding**: inside expanded phase details,
-  `bash`/`powershell`, MCP, and file-edit (`write`/`edit`) calls/results are
+  `bash`/`powershell`, MCP, and file tools (`write`/`edit`/`read`) calls/results are
   individually collapsible rows that are collapsed by default (`▸`/`▾`); clicking
   toggles that call. Long commands are truncated in the collapsed summary but expanded
-  view shows the complete command plus wrapped output; file-edit rows show the full
-  path plus active `[writing]`/`[editing]` status and keep the same header when
-  expanded while reusing current streaming content; other tools stay inline.
+  view shows the complete command plus wrapped output; file tool rows show the full
+  path plus active `[writing]`/`[editing]`/`[reading]` status and keep the same header
+  when expanded while reusing current streaming content; other tools stay inline.
 - Streaming summaries/status indicators refresh continuously (throttled but frequent)
   as events arrive; usage/tool counts update live when data is available.
 

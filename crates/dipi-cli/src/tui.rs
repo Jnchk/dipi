@@ -17,7 +17,7 @@ use dipi_client::presentation::session_text::{
 };
 use dipi_client::presentation::tool_summary::{
     compact_args, file_edit_active_status, file_edit_status_text, file_edit_summary,
-    is_command_or_mcp_name, is_file_edit_tool, normalized_tool_status, tool_call_path,
+    is_command_or_mcp_name, is_file_tool, normalized_tool_status, tool_call_path,
     tool_category_icon, tool_fold_key, tool_result_status,
 };
 use dipi_core::agent::CompactionStatus;
@@ -8301,7 +8301,7 @@ fn render_phase_details(
                         content_end: out.len(),
                         expanded,
                     });
-                } else if is_file_edit_tool(name) {
+                } else if is_file_tool(name) {
                     let key = tool_fold_key(id, name);
                     let expanded = tool_overrides.get(&key).copied().unwrap_or(false);
                     let (icon, color) = tool_status_icon_color("running", name);
@@ -8432,7 +8432,7 @@ fn render_phase_details(
                         output,
                         duration_ms,
                         ..
-                    } if is_file_edit_tool(name) => {
+                    } if is_file_tool(name) => {
                         let key = tool_fold_key(id, name);
                         let expanded = tool_overrides.get(&key).copied().unwrap_or(false);
                         let display_status = normalized_tool_status(status, output);
@@ -8476,7 +8476,7 @@ fn render_phase_details(
                         let display_name = paired
                             .map(|(_, call_name, _)| call_name.as_str())
                             .unwrap_or(name.as_str());
-                        if is_file_edit_tool(display_name) {
+                        if is_file_tool(display_name) {
                             let key = tool_fold_key(tool_call_id, display_name);
                             let expanded = tool_overrides.get(&key).copied().unwrap_or(false);
                             let display_status = tool_result_status(*is_error, content);
@@ -10154,6 +10154,252 @@ mod tests {
         );
         assert!(
             history_expanded_text.contains("edited docs/a.md"),
+            "{history_expanded_text}"
+        );
+    }
+
+    #[test]
+    fn read_tool_blocks_fold_live_and_history_states() {
+        let generating = vec![
+            Entry::User {
+                text: "read".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::tool_call(
+                    "r1",
+                    "read",
+                    json!({"path": "src/main.rs"}),
+                )],
+                stop_reason: StopReason::Pending,
+                error_message: None,
+                streaming: true,
+                tokens: 0,
+            },
+        ];
+        let built = build_transcript(&generating, 140, true, &HashMap::new(), false);
+        let text = built
+            .lines
+            .iter()
+            .map(|line| line.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text.contains("    ▸ ✎ Read file src/main.rs [reading]"),
+            "{text}"
+        );
+        assert!(
+            !text.lines().any(|line| line.starts_with("      ⚙ read(")),
+            "read fold must start collapsed: {text}"
+        );
+
+        let running_entries = vec![
+            Entry::User {
+                text: "read".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::tool_call(
+                    "r1",
+                    "read",
+                    json!({"path": "src/main.rs"}),
+                )],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 5,
+            },
+            Entry::Tool {
+                id: "r1".into(),
+                name: "read".into(),
+                args: json!({"path": "src/main.rs"}),
+                status: "running".into(),
+                output: String::new(),
+                duration_ms: None,
+            },
+        ];
+        let running = build_transcript(&running_entries, 140, true, &HashMap::new(), false);
+        let running_text = running
+            .lines
+            .iter()
+            .map(|line| line.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            running_text.contains("    ▸ ✎ Read file src/main.rs [reading]"),
+            "{running_text}"
+        );
+
+        let long_output = (1..=205)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let done_entries = vec![
+            Entry::User {
+                text: "read".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::tool_call(
+                    "r1",
+                    "read",
+                    json!({"path": "src/main.rs"}),
+                )],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 5,
+            },
+            Entry::Tool {
+                id: "r1".into(),
+                name: "read".into(),
+                args: json!({"path": "src/main.rs"}),
+                status: "done".into(),
+                output: long_output,
+                duration_ms: Some(7),
+            },
+        ];
+        let done = build_transcript(&done_entries, 140, true, &HashMap::new(), false);
+        let done_text = done
+            .lines
+            .iter()
+            .map(|line| line.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            done_text.contains("    ▸ ✓ Read file src/main.rs [done (7ms)]"),
+            "{done_text}"
+        );
+        assert!(done_text.contains("⚙ 1 other tool"), "{done_text}");
+        assert!(!done_text.contains("file modified"), "{done_text}");
+        assert!(!done_text.contains("line 1"), "{done_text}");
+        let done_key = *done.tool_fold_lines.values().next().unwrap();
+        let mut overrides = HashMap::new();
+        overrides.insert(done_key, true);
+        let expanded = build_transcript_with_tool_overrides(
+            &done_entries,
+            140,
+            true,
+            &HashMap::new(),
+            &overrides,
+            &HashMap::new(),
+            false,
+        );
+        let expanded_text = expanded
+            .lines
+            .iter()
+            .map(|line| line.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            expanded_text.contains("    ▾ ✓ Read file src/main.rs [done (7ms)]"),
+            "{expanded_text}"
+        );
+        assert!(expanded_text.contains("line 200"), "{expanded_text}");
+        assert!(!expanded_text.contains("line 201"), "{expanded_text}");
+        assert!(expanded_text.contains("more lines"), "{expanded_text}");
+
+        let error_entries = vec![
+            Entry::User {
+                text: "read".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::tool_call(
+                    "r2",
+                    "read",
+                    json!({"path": "missing.txt"}),
+                )],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 5,
+            },
+            Entry::Tool {
+                id: "r2".into(),
+                name: "read".into(),
+                args: json!({"path": "missing.txt"}),
+                status: "error".into(),
+                output: "file not found".into(),
+                duration_ms: Some(2),
+            },
+        ];
+        let error = build_transcript(&error_entries, 140, true, &HashMap::new(), false);
+        let error_text = error
+            .lines
+            .iter()
+            .map(|line| line.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            error_text.contains("    ▸ ✗ Read file missing.txt [error]"),
+            "{error_text}"
+        );
+
+        let history_entries = vec![
+            Entry::User {
+                text: "read".into(),
+                image_count: 0,
+            },
+            Entry::Assistant {
+                blocks: vec![ContentBlock::tool_call(
+                    "hr1",
+                    "read",
+                    json!({"path": "docs/a.md"}),
+                )],
+                stop_reason: StopReason::ToolUse,
+                error_message: None,
+                streaming: false,
+                tokens: 5,
+            },
+            Entry::ToolResult {
+                tool_call_id: "hr1".into(),
+                name: "read".into(),
+                content: "read docs/a.md contents".into(),
+                is_error: false,
+            },
+        ];
+        let history = build_transcript(&history_entries, 140, true, &HashMap::new(), false);
+        let history_text = history
+            .lines
+            .iter()
+            .map(|line| line.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            history_text.contains("    ▸ ✓ Read file docs/a.md [done]"),
+            "{history_text}"
+        );
+        assert!(
+            !history_text.contains("read docs/a.md contents"),
+            "{history_text}"
+        );
+        let history_key = *history.tool_fold_lines.values().next().unwrap();
+        let mut history_overrides = HashMap::new();
+        history_overrides.insert(history_key, true);
+        let history_expanded = build_transcript_with_tool_overrides(
+            &history_entries,
+            140,
+            true,
+            &HashMap::new(),
+            &history_overrides,
+            &HashMap::new(),
+            false,
+        );
+        let history_expanded_text = history_expanded
+            .lines
+            .iter()
+            .map(|line| line.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            history_expanded_text
+                .lines()
+                .any(|line| line.starts_with("      ⚙ read(")),
+            "{history_expanded_text}"
+        );
+        assert!(
+            history_expanded_text.contains("read docs/a.md contents"),
             "{history_expanded_text}"
         );
     }

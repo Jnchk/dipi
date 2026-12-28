@@ -201,14 +201,16 @@ the server handles `compact` concurrently, so TUI stats, rendering, and input re
 responsive; the input-footer context usage updates from a post-compaction estimate
 that ignores assistant usage at or before the latest compaction summary timestamp.
 
-Command/MCP and file-edit (`write`/`edit`) tool calls/results are folded per-call by
-default in the TUI regardless of command/output length (summary shows status,
-duration, and output line count; expanding reveals wrapped call/arguments and output).
-File-edit fold rows are `Write file <path> [writing]` / `Edit file <path> [editing]`
-while streaming or running, and `[done (duration)]` / `[error]` / `[cancelled]` after
-completion; expanded rows keep the same file/path header and reuse the existing
-generic streaming call/result rendering. This is independent of phase-level folding:
-even short one-line commands such as `echo hi` stay folded until explicitly expanded.
+Command/MCP and file tools (`write`/`edit`/`read`) tool calls/results are folded
+per-call by default in the TUI regardless of command/output length (summary shows
+status, duration, and output line count; expanding reveals wrapped call/arguments and
+output). File tool fold rows are `Write file <path> [writing]`, `Edit file <path>
+[editing]`, and `Read file <path> [reading]` while streaming or running, and
+`[done (duration)]` / `[error]` / `[cancelled]` after completion; expanded rows keep
+the same file/path header and reuse the existing generic streaming call/result
+rendering (including the 200-line result cap). This is independent of phase-level
+folding: even short one-line commands such as `echo hi` stay folded until explicitly
+expanded.
 
 API keys resolve in order: `--api-key` > `auth.json` > `models.json` `apiKey` >
 provider environment variables (e.g. `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
@@ -625,9 +627,10 @@ platforms. It provides:
   (including the first-line `·` dot) in the same light orange.
 - Command/MCP calls are folded during generation too: streaming tool calls show
   `    ▸ ⌘ bash({partial args}) [generating]` by default (not auto-expanded) and share
-  a stable fold key with the same call's running/done block. File-edit calls are
-  likewise folded during generation/running as `    ▸ ✎ Write file <path> [writing]`
-  or `    ▸ ✎ Edit file <path> [editing]`; their stable fold key survives transitions
+  a stable fold key with the same call's running/done block. File tool calls
+  (`write`/`edit`/`read`) are likewise folded during generation/running as
+  `    ▸ ✎ Write file <path> [writing]`, `    ▸ ✎ Edit file <path> [editing]`, or
+  `    ▸ ✎ Read file <path> [reading]`; their stable fold key survives transitions
   to `[done (duration)]`, `[error]`, and `[cancelled]` (historical results use
   `[done]`). Expanded command/MCP
   blocks retain a compact header without args/output count — `    ▾ ✓ bash [done

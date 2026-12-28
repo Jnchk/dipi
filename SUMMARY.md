@@ -424,6 +424,13 @@
 
 ---
 
+## 改进（#1 `read` 工具调用/结果按调用自动折叠）
+
+- `read` 与 `write`/`edit` 共用 per-call 子折叠：流式/运行显示 `    ▸ ✎ Read file <path> [reading]`，完成显示 `[done (duration)]` / 历史 `[done]` / `[error]` / `[cancelled]` 及对应状态图标与颜色；稳定 fold key 跨 generating → running → done 保持展开状态。
+- 点击折叠行或 `Ctrl+O` 展开显示完整 `read(...)` 调用与结果，保留错误着色和 200 行截断；`read` 在 phase 统计中仍计为 other tool、不计入 modified files。新增 live/generating/running/done/error/history 单测。
+
+---
+
 ## 改进（#8 支持 `Shift+Enter` 换行）
 
 - 输入框新增 `Shift+Enter` 换行，与 `Ctrl+J` 等效且不发送消息；解析 CSI-u `13;2u` / keypad `57414;2u`、xterm modifyOtherKeys `27;2;13~` 与 `13;2~`（仅精确 Shift 修饰，避免与 Enter 提交/steer、Ctrl+Enter queue 冲突）。

@@ -43,6 +43,9 @@
   `No API key found`. The remote TUI workspace-cwd local-path bug is deliberately
   left out of scope per user decision.
 
+- `read` shares the per-call file-tool fold presentation with `write`/`edit`
+  (`is_file_tool`), using `Read file <path> [reading]` active headers while keeping
+  read in the other-tool phase count rather than modified files.
 - Shift+Enter newline: parsed in the same CSI-u/modifyOtherKeys forms with exact
   Shift-only modifier (`13;2u`, `57414;2u`, `27;2;13~`, `13;2~`) and mapped to the
   same newline action as Ctrl+J; footer/help hint updated. Windows Terminal may

@@ -17,8 +17,15 @@ pub fn is_file_edit_tool(name: &str) -> bool {
     name == "write" || name == "edit"
 }
 
+/// File-edit tools (`write`/`edit`) and `read` use per-call fold rows.
+pub fn is_file_tool(name: &str) -> bool {
+    name == "write" || name == "edit" || name == "read"
+}
+
 pub fn file_edit_label(name: &str) -> &'static str {
-    if name == "edit" {
+    if name == "read" {
+        "Read file"
+    } else if name == "edit" {
         "Edit file"
     } else {
         "Write file"
@@ -26,7 +33,13 @@ pub fn file_edit_label(name: &str) -> &'static str {
 }
 
 pub fn file_edit_active_status(name: &str) -> &'static str {
-    if name == "edit" { "editing" } else { "writing" }
+    if name == "read" {
+        "reading"
+    } else if name == "edit" {
+        "editing"
+    } else {
+        "writing"
+    }
 }
 
 pub fn tool_call_path(args: &Value) -> Option<String> {
@@ -79,7 +92,7 @@ pub fn tool_category_icon(name: &str) -> &'static str {
         )
     {
         "◎"
-    } else if name == "write" || name == "edit" {
+    } else if name == "write" || name == "edit" || name == "read" {
         "✎"
     } else {
         "⚙"

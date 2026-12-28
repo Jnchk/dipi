@@ -12,7 +12,7 @@ Status: **待处理**（仅记录需求，未修改代码）。
 
 ## 1. `read` 工具调用补上按调用自动折叠
 
-- [ ] `P1` 让 `read` 与 `write`/`edit` 使用同一套 **per-call 子折叠**语义。
+- [x] `P1` 让 `read` 与 `write`/`edit` 使用同一套 **per-call 子折叠**语义。
   - 现状：`is_file_edit_tool()` 只包含 `write`/`edit`；`read` 作为普通工具 inline 显示，在 `Entry::Tool` 与历史 `Entry::ToolResult` 两条渲染路径都没有折叠。
   - 期望：`read` 调用/结果默认折叠为一行子折叠；摘要包含目标路径，例如 `Read file <path> [done (Nms)]`（流式/运行态对应 `reading` 等状态）；跨 `generating → running → done` 使用稳定 key；点击折叠行或 `Ctrl+O` 可展开，展开后保留现有调用参数/结果内容/错误颜色与 200 行输出截断策略。
   - 需要覆盖：live `Entry::Tool`、历史 `Entry::ToolResult`、配对 `tool_call_id`、`tool_overrides`、可见折叠的 `Ctrl+O`、phase 统计与测试。
