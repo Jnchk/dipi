@@ -99,7 +99,7 @@
 - [ ] `P2` `dipi doctor`：检查 socket/服务状态、token、agent 目录、provider 配置、模型、MCP、终端能力。
 - [ ] `P2` `dipi serve status/stop` 或等价运维命令；明确 serve 生命周期与 idle TTL 状态。
 - [ ] `P2` 结构化调试日志开关（默认关闭、敏感字段脱敏、日志位置明确）。
-- [ ] `P1` 补 PTY 冒烟测试：启动/退出、流式、滚动、折叠、resize、搜索、复制、断线重连提示。
+- [x] `P1` 补 PTY 冒烟测试：启动/退出、流式、滚动、折叠、resize、搜索、复制、断线重连提示。
 - [ ] `P1` 渲染 golden 测试：markdown/表格/折叠/状态行/中文宽度在固定宽度下快照。
 - [ ] `P1` 性能基准：长会话（1k/5k entries）滚动、流式追加、折叠展开、内存与首屏时间。
 - [ ] `P2` 清理过期文档：`dipi/TODO.md` 中已实现项（如命令补全）与 README 现状对齐。

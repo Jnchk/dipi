@@ -995,7 +995,9 @@ changes in this repository unless the user explicitly overrides them.
     `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu` (and
     `cargo build --release --target x86_64-pc-windows-gnu` when the toolchain linker
     is available); macOS shares the Unix path and is verified by CI/native builds
-- For TUI behavior changes, add/extend unit tests and run a PTY smoke test when the
+- For TUI behavior changes, add/extend unit tests and run the PTY smoke test
+  (`scripts/pty_smoke.py`, invoked by the Unix integration test
+  `pty_smoke_tui_startup_stream_scroll_fold_search_copy_resize_reconnect`) when the
   change affects interactive rendering, input sequences, cursor placement, folding, or
   mouse events.
 - **Planned workspace checkpoints**: the future workspace-level change review

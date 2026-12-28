@@ -924,6 +924,18 @@ resource into `dipi.exe` (`crates/dipi-cli/build.rs`); Linux/macOS builds are
 unaffected, and a Windows build without `windres` warns and continues without the
 resource. See `assets/README.md`.
 
+## Testing the TUI in a PTY
+
+`scripts/pty_smoke.py` drives a real `dipi serve` + `dipi` TUI pair in a pseudo-terminal
+(mock LLM via the agent directory) and verifies startup/unattached hints, Ctrl+N
+session creation, streaming prompt + tool call/response, fold expand/collapse via
+Ctrl+O, PgUp/PgDn/Ctrl+G scrolling, `/find` search/clear, `/copy message` OSC 52
+sequence, terminal resize redraw, serve disconnect (`Connection lost` / `/reconnect`
+after restart), and clean Ctrl+Q exit. It runs as part of
+`cargo test --workspace -- --skip load_pi_fixture_session` on Unix
+(`pty_smoke_tui_startup_stream_scroll_fold_search_copy_resize_reconnect`) and can be
+invoked manually with `--bin`, `--agent-dir`, `--home`, `--cwd`, and `--socket`.
+
 ## Terminal capability detection and degradation
 
 Terminal capabilities are detected at TUI startup from `TERM`, `COLORTERM`, and

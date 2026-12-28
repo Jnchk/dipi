@@ -4296,3 +4296,63 @@ async fn ws_ping_roundtrip(addr: &str, token: &str) -> Value {
     stream.read_exact(&mut payload_out).await.unwrap();
     serde_json::from_slice(&payload_out).unwrap_or(Value::Null)
 }
+
+#[cfg(unix)]
+#[test]
+fn pty_smoke_tui_startup_stream_scroll_fold_search_copy_resize_reconnect() {
+    run_async(async {
+        let env = TestEnv::new("pty_smoke");
+        let mock = MockLlm::start(vec![
+            Scenario::tool_calls(vec![MockToolCall {
+                id: "call_smoke".into(),
+                name: "bash".into(),
+                args: json!({"command": "echo smoke-tool"}),
+            }]),
+            Scenario::text("final smoke reply"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/pty_smoke.py")
+            .canonicalize()
+            .expect("scripts/pty_smoke.py");
+        let socket = env.root.join("pty.sock");
+        let mut cmd = tokio::process::Command::new("python3");
+        cmd.arg(&script)
+            .arg("--bin")
+            .arg(env!("CARGO_BIN_EXE_dipi"))
+            .arg("--agent-dir")
+            .arg(&env.agent_dir)
+            .arg("--home")
+            .arg(&env.home)
+            .arg("--cwd")
+            .arg(&env.cwd)
+            .arg("--socket")
+            .arg(&socket)
+            .current_dir(&env.cwd)
+            .env("HOME", &env.home)
+            .env_remove("PI_CODING_AGENT_DIR")
+            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = tokio::time::timeout(std::time::Duration::from_secs(75), cmd.output())
+            .await
+            .expect("pty smoke timed out")
+            .expect("failed to run python3 pty smoke");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let serve_log = std::fs::read_to_string(
+            env.root
+                .join("pty.sock")
+                .with_file_name("serve-pty-smoke.log"),
+        )
+        .unwrap_or_default();
+        assert!(
+            output.status.success(),
+            "pty smoke failed\nstdout:\n{stdout}\nstderr:\n{stderr}\nserve log:\n{serve_log}"
+        );
+        assert!(stdout.contains("PTY smoke OK"), "{stdout}");
+    });
+}

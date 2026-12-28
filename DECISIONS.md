@@ -168,6 +168,10 @@
   `pending_prompt_rows_now` so transcript/editor/divider geometry stays consistent;
   same-name re-attachment replaces in place and attachment actions use the Action
   notification key.
+- PTY smoke uses a standalone stdlib Python driver (`scripts/pty_smoke.py`) that
+  starts real `dipi serve` + PTY-hosted `dipi` processes with a mock LLM, scripted
+  keystrokes, winch resize, serve kill/restart, and output/OSC52 assertions; invoked
+  by a Unix-only Rust integration test with a 75s timeout.
 - Supported terminal matrix (colors/sync/paste/mouse/OSC8/OSC52 and key notes) is
   documented in README rather than encoded as hard whitelists; behavior relies on
   capability detection plus graceful degradation and documented terminal/tmux

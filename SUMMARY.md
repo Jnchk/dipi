@@ -432,6 +432,12 @@
 
 ---
 
+## 测试（PTY 冒烟套件）
+
+- 新增 `scripts/pty_smoke.py` 与 Unix 集成测试：在伪终端中驱动真实 `dipi serve` + `dipi` TUI，覆盖启动/未 attach 提示、Ctrl+N 新会话、流式回复与工具调用、Ctrl+O 折叠展开、PgUp/PgDn/Ctrl+G 滚动、`/find` 搜索与清除、`/copy message` OSC 52 输出、resize 重绘、杀掉 serve 后 `Connection lost` 常驻提示与重启后 `/reconnect` 恢复、Ctrl+Q 干净退出；本地运行通过。
+
+---
+
 ## 文档（终端支持矩阵）
 
 - README 明确支持矩阵：Linux 常见 VT 终端、macOS iTerm2/WezTerm/kitty 与 Terminal.app、Windows Terminal、SSH/远程、tmux（颜色/鼠标/OSC52/extended-keys 配置）以及 dumb/`NO_COLOR` 降级与 `DIPI_*` 覆盖项；与能力探测/键位解析文档保持一致。
