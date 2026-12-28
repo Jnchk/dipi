@@ -3850,6 +3850,144 @@ fn serve_compaction_result_survives_session_switch_and_restart() {
     });
 }
 
+#[test]
+fn workspace_name_rpc_state_list_and_persistence() {
+    run_async(async {
+        let env = TestEnv::new("workspace_name");
+        env.write_models("http://127.0.0.1:1", "openai-completions");
+        env.default_settings();
+        let socket_path = env.root.join("serve-workspace.sock");
+        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_dipi"))
+            .arg("serve")
+            .arg("--socket")
+            .arg(&socket_path)
+            .arg("--agent-dir")
+            .arg(&env.agent_dir)
+            .current_dir(&env.cwd)
+            .env("HOME", &env.home)
+            .env("PI_CODING_AGENT_DIR", &env.agent_dir)
+            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stream = None;
+        for _ in 0..100 {
+            if let Ok(s) = dipi_cli::backend::connect_local(&socket_path).await {
+                stream = Some(s);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        let stream = stream.expect("serve socket did not become ready");
+        let (mut reader, mut writer) = split_local(stream);
+        let create = uds_rpc(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({
+                "type": "create_session",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(create["success"], true, "{create}");
+        let session_file = create["data"]["state"]["sessionFile"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let state = uds_rpc(&mut reader, &mut writer, 2, json!({"type": "get_state"})).await;
+        assert!(state["data"]["workspaceName"].is_null(), "{state}");
+
+        let set = uds_rpc(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({"type": "set_workspace_name", "name": "backend"}),
+        )
+        .await;
+        assert_eq!(set["success"], true, "{set}");
+        assert_eq!(set["data"]["workspaceName"], "backend", "{set}");
+        let state = uds_rpc(&mut reader, &mut writer, 4, json!({"type": "get_state"})).await;
+        assert_eq!(state["data"]["workspaceName"], "backend", "{state}");
+        let live = uds_rpc(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({"type": "list_live_sessions"}),
+        )
+        .await;
+        assert!(
+            live["data"]["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["workspaceName"] == "backend"),
+            "{live}"
+        );
+        let listed = uds_rpc(
+            &mut reader,
+            &mut writer,
+            6,
+            json!({"type": "list_sessions"}),
+        )
+        .await;
+        assert!(
+            listed["data"]["sessions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["workspaceName"] == "backend"),
+            "{listed}"
+        );
+        let raw = std::fs::read_to_string(&session_file).unwrap();
+        assert!(raw.contains("\"workspaceName\":\"backend\""), "{raw}");
+
+        // Switch to a new session and back: the attribute belongs to the session.
+        let other = uds_rpc(&mut reader, &mut writer, 7, json!({"type": "new_session"})).await;
+        assert_eq!(other["success"], true, "{other}");
+        let other_state = uds_rpc(&mut reader, &mut writer, 8, json!({"type": "get_state"})).await;
+        assert!(
+            other_state["data"]["workspaceName"].is_null(),
+            "{other_state}"
+        );
+        let back = uds_rpc(
+            &mut reader,
+            &mut writer,
+            9,
+            json!({"type": "switch_session", "sessionPath": session_file}),
+        )
+        .await;
+        assert_eq!(back["success"], true, "{back}");
+        let state = uds_rpc(&mut reader, &mut writer, 10, json!({"type": "get_state"})).await;
+        assert_eq!(state["data"]["workspaceName"], "backend", "{state}");
+
+        // Clearing removes the header field (and the sidebar suffix).
+        let cleared = uds_rpc(
+            &mut reader,
+            &mut writer,
+            11,
+            json!({"type": "set_workspace_name", "name": null}),
+        )
+        .await;
+        assert_eq!(cleared["success"], true, "{cleared}");
+        assert!(cleared["data"]["workspaceName"].is_null(), "{cleared}");
+        let state = uds_rpc(&mut reader, &mut writer, 12, json!({"type": "get_state"})).await;
+        assert!(state["data"]["workspaceName"].is_null(), "{state}");
+        let raw = std::fs::read_to_string(&session_file).unwrap();
+        assert!(!raw.contains("workspaceName"), "{raw}");
+
+        let shutdown = uds_rpc(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        assert_eq!(shutdown["success"], true, "{shutdown}");
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        if child.try_wait().ok().flatten().is_none() {
+            let _ = child.start_kill();
+        }
+    });
+}
+
 async fn read_json_line<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Value {
     let mut line = String::new();
     let n = tokio::time::timeout(

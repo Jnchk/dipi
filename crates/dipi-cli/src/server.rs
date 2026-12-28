@@ -506,6 +506,7 @@ impl SessionHub {
             out.push(json!({
                 "sessionId": state.get("sessionId"),
                 "sessionName": state.get("sessionName"),
+                "workspaceName": state.get("workspaceName"),
                 "sessionFile": state.get("sessionFile"),
                 "cwd": state.get("cwd"),
                 "created": state.get("sessionCreated"),
@@ -890,23 +891,27 @@ impl ConnHandler {
                                 .and_then(Value::as_str)
                                 .unwrap_or("")
                                 .to_string();
-                            let streaming = live
-                                .iter()
-                                .find(|live| {
-                                    let live_id =
-                                        live.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                                    let live_file = live
-                                        .get("sessionFile")
-                                        .and_then(Value::as_str)
-                                        .unwrap_or("");
-                                    (!id.is_empty() && live_id == id)
-                                        || (!path.is_empty() && live_file == path)
-                                })
+                            let live_match = live.iter().find(|live| {
+                                let live_id =
+                                    live.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                                let live_file = live
+                                    .get("sessionFile")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("");
+                                (!id.is_empty() && live_id == id)
+                                    || (!path.is_empty() && live_file == path)
+                            });
+                            let streaming = live_match
                                 .and_then(|live| live.get("isStreaming"))
                                 .and_then(Value::as_bool)
                                 .unwrap_or(false);
+                            let live_workspace =
+                                live_match.and_then(|live| live.get("workspaceName"));
                             if let Some(obj) = item.as_object_mut() {
                                 obj.insert("streaming".into(), json!(streaming));
+                                if let Some(workspace) = live_workspace {
+                                    obj.insert("workspaceName".into(), workspace.clone());
+                                }
                             }
                         }
                         for live in &live {
@@ -931,6 +936,7 @@ impl ConnHandler {
                                     "id": live_id,
                                     "cwd": live.get("cwd").and_then(Value::as_str).unwrap_or(""),
                                     "name": live.get("sessionName").cloned().unwrap_or(Value::Null),
+                                    "workspaceName": live.get("workspaceName").cloned().unwrap_or(Value::Null),
                                     "created": live.get("created").cloned().unwrap_or(Value::Null),
                                     "messageCount": live.get("messageCount").and_then(Value::as_u64).unwrap_or(0),
                                     "firstMessage": "",

@@ -424,6 +424,15 @@
 
 ---
 
+## 功能（#6 session `workspace-name` 属性）
+
+- 新增 `/workspace-name <name>` 斜杠命令：设置当前 session 的持久 `workspaceName`（存储于 JSONL header），无参数显示当前值，`-` 清空；加入帮助与 `/` 补全。
+- session JSONL 旧文件无该字段时默认为空；`get_state`、`get_messages`、`list_sessions`、`list_live_sessions`、`set_workspace_name` RPC 与 `/session` 均返回/展示该字段；serve 列表合并 live session 值。
+- 侧栏会话标题在设置后显示为 `<session name> [<workspace name>]`（未设置不显示后缀，截断/宽度规则保持）；切换/重启/重新打开后保持正确。
+- 新增 session 持久化/重开/清空单测、serve RPC+列表+切换+清空集成测试与侧栏显示单测。
+
+---
+
 ## 改进（#2 侧栏 `+ New session` 行改为 `Sessions` 标题右侧 `+` 按钮）
 
 - 移除独立的 `+ New session` 行；`Sessions` 标题行左侧显示标题、右侧显示可点击 `+` 按钮（窄侧栏自适应为紧凑 `+`），会话列表上移（标题下保留一个空白行），空列表/滚动/窄栏布局稳定。

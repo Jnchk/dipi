@@ -33,6 +33,7 @@ pub fn builtin_commands() -> Vec<AutocompleteItem> {
         ("compact", "Compact conversation context"),
         ("context", "Show context window usage"),
         ("name", "Set session display name"),
+        ("workspace-name", "Set a workspace label for this session"),
         ("attach", "Attach an image or text file from a path"),
         ("detach", "Remove pending attachments"),
         ("session", "Show current session info"),

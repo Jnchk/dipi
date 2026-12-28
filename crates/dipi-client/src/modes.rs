@@ -553,6 +553,7 @@ pub fn session_list_values(
                 "id": info.id,
                 "cwd": info.cwd,
                 "name": info.name,
+                "workspaceName": info.workspace_name,
                 "created": info.created,
                 "messageCount": info.message_count,
                 "firstMessage": info.first_message,
@@ -906,6 +907,21 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
             "get_last_assistant_text",
             Some(json!({"text": session.get_last_assistant_text().await})),
         )),
+        "set_workspace_name" => {
+            let name = value
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != "-");
+            match session.set_workspace_name(name).await {
+                Ok(name) => Ok(response_success(
+                    id,
+                    "set_workspace_name",
+                    Some(json!({"workspaceName": name})),
+                )),
+                Err(e) => Err(err(e)),
+            }
+        }
         "set_session_name" => {
             let Some(name) = as_string(&value, "name") else {
                 return Err(err("set_session_name requires name".into()));
@@ -1065,6 +1081,7 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
                 sessions.push(json!({
                     "sessionId": state.get("sessionId"),
                     "sessionName": state.get("sessionName"),
+                    "workspaceName": state.get("workspaceName"),
                     "sessionFile": state.get("sessionFile"),
                     "cwd": state.get("cwd"),
                     "created": state.get("sessionCreated"),

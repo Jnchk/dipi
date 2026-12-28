@@ -301,7 +301,12 @@ changes in this repository unless the user explicitly overrides them.
   complete by prefix. `Enter` on slash completion accepts and executes the command;
   `Tab`/click accepts into `/name ` without executing; file completion inserts the
   path without `@` and keeps a directory completion open. Slash aliases are
-  `/file`=`/attach`, `/rename`=`/name`, `/exit`=`/quit`; `/compact [instructions]`
+  `/file`=`/attach`, `/rename`=`/name`, `/exit`=`/quit`; `/workspace-name <name>`
+  sets a persistent session `workspaceName` JSONL header field (`/workspace-name`
+  shows current, `-` clears), exposed in `get_state`/`get_messages`/
+  `list_sessions`/`list_live_sessions`/`/session` and shown in the sidebar as
+  `<session name> [<workspace name>]` when set (no suffix when unset; legacy
+  sessions default empty); `/compact [instructions]`
   runs the RPC in the background; `/clear` clears transcript, pending attachments,
   fold overrides, and selection and jumps to bottom; `/model [pattern]` cycles with no
   argument or matches `provider/id`, id substring, or name substring; `/thinking
@@ -375,7 +380,9 @@ changes in this repository unless the user explicitly overrides them.
   any clickable row of a session slot highlights that session row with a subtle
   background (`48;5;238`, combined with reverse/bold for current/unread) so the
   clickable range has immediate visual feedback. Each row shows
-  `●` for the current session / `○` otherwise. While a session is streaming show the
+  `●` for the current session / `○` otherwise. When `workspaceName` is set, the
+  sidebar title renders as `<session name> [<workspace name>]` before truncation;
+  unset renders only the session name. While a session is streaming show the
   animated Braille spinner (`⠋`/`⠙`/`⠹`/`⠸`/`⠼`/`⠴`/`⠦`/`⠧`/`⠇`/`⠏`, one full rotation over 10 glyphs, not `[streaming]` text, 160ms per glyph = every 4th 40ms animation frame)
   at the **right edge** of the sidebar row, colored with the input-footer scanner's
   active warm amber (`38;5;226`; reverse-video current rows use the reverse-aware

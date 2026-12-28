@@ -618,6 +618,7 @@ pub struct SessionInfo {
     pub id: String,
     pub cwd: String,
     pub name: Option<String>,
+    pub workspace_name: Option<String>,
     pub parent_session_path: Option<String>,
     pub created: String,
     pub modified_ms: i64,
@@ -1432,6 +1433,32 @@ impl SessionManager {
         name
     }
 
+    /// Session-scoped workspace label persisted in the JSONL header as
+    /// `workspaceName`. Legacy sessions without the field return `None`.
+    pub fn get_workspace_name(&self) -> Option<String> {
+        self.header
+            .extra
+            .get("workspaceName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    }
+
+    pub fn set_workspace_name(&mut self, name: Option<&str>) -> Result<(), String> {
+        match name.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(name) => {
+                self.header
+                    .extra
+                    .insert("workspaceName".into(), json!(name));
+            }
+            None => {
+                self.header.extra.remove("workspaceName");
+            }
+        }
+        Ok(())
+    }
+
     pub fn get_last_assistant_text(&self) -> Option<String> {
         let path = self.build_path(None);
         for entry in path.iter().rev() {
@@ -1787,6 +1814,13 @@ pub fn parse_session_info(path: &Path) -> Option<SessionInfo> {
         }
     }
     let header = header?;
+    let workspace_name = header
+        .extra
+        .get("workspaceName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let modified_ms = last_activity.unwrap_or_else(|| {
         std::fs::metadata(path)
             .and_then(|m| m.modified())
@@ -1800,6 +1834,7 @@ pub fn parse_session_info(path: &Path) -> Option<SessionInfo> {
         id: header.id,
         cwd: header.cwd,
         name,
+        workspace_name,
         parent_session_path: header.parent_session,
         created: header.timestamp,
         modified_ms,
@@ -1995,6 +2030,40 @@ fn _unused(_: SystemMessage, _: UserMessage, _: AssistantMessage, _: ToolResultM
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_name_persists_in_header_and_clears() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent_dir = dir.path().join("agent");
+        let cwd = dir.path().join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let mut manager = SessionManager::create(&cwd, &agent_dir, None, true, None, None).unwrap();
+        let path = PathBuf::from(manager.path_string().unwrap());
+        assert_eq!(parse_session_info(&path).unwrap().workspace_name, None);
+        assert_eq!(manager.get_workspace_name(), None);
+
+        manager.set_workspace_name(Some("backend")).unwrap();
+        manager.persist_snapshot().unwrap();
+        assert_eq!(manager.get_workspace_name().as_deref(), Some("backend"));
+        assert_eq!(
+            parse_session_info(&path).unwrap().workspace_name.as_deref(),
+            Some("backend")
+        );
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("\"workspaceName\":\"backend\""), "{raw}");
+
+        let reopened = SessionManager::open(&path, &agent_dir, None, false).unwrap();
+        assert_eq!(reopened.get_workspace_name().as_deref(), Some("backend"));
+
+        let mut manager = SessionManager::open(&path, &agent_dir, None, true).unwrap();
+        manager.set_workspace_name(None).unwrap();
+        manager.persist_snapshot().unwrap();
+        assert_eq!(manager.get_workspace_name(), None);
+        assert_eq!(parse_session_info(&path).unwrap().workspace_name, None);
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("workspaceName"), "{raw}");
+    }
 
     #[test]
     fn load_pi_fixture_session() {

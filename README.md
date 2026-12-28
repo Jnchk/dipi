@@ -464,6 +464,12 @@ platforms. It provides:
   and a sidebar-click hint. The editor rejects input while unattached; only sidebar
   session clicks, the heading `+` button, `Ctrl+N`, `Ctrl+R`, `Ctrl+Q`/`Ctrl+C`,
   layout dragging/scrolling and mouse selection are active until a session attaches.
+- Session workspace label: `/workspace-name <name>` sets a persistent
+  `workspaceName` field in the session JSONL header; `/workspace-name` without an
+  argument shows the current value, and `/workspace-name -` clears it. The sidebar
+  renders sessions as `<session name> [<workspace name>]` when set (no suffix when
+  unset); `get_state`, `get_messages`, `list_sessions`, `list_live_sessions`, and
+  `/session` expose it, and legacy sessions without the field default to empty.
 - Session sidebar list: the `Sessions` heading has one blank row above it, with a
   right-aligned clickable `+` new-session button on the same heading line (precise
   button-column hit area and matching hover highlight, kept clear of the divider
@@ -710,6 +716,7 @@ platforms. It provides:
 - Slash commands: `/help`, `/clear`, `/new [dir]`, `/cd [dir]` / `/cwd`, `/sessions`,
   `/resume [n|id|path]`, `/delete [n|id|path]`, `/model [pattern]`, `/models`,
   `/thinking [level]`, `/compact [instructions]`, `/context`, `/name` (`/rename`),
+  `/workspace-name [name|-]`,
   `/attach` (`/file`), `/detach [n]`, `/session`, `/skills`, `/mcp`, `/reload`,
   `/quit` (`/exit`), plus `/skill:<name>` and prompt templates. `/clear` clears
   transcript, pending attachments, fold overrides, and selection and jumps to bottom;

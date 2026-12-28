@@ -1941,6 +1941,7 @@ impl AgentSession {
         if let Some(name) = session.get_session_name() {
             map.insert("sessionName".into(), json!(name));
         }
+        map.insert("workspaceName".into(), json!(session.get_workspace_name()));
         map.insert(
             "autoCompactionEnabled".into(),
             json!(self.auto_compaction_enabled.load(Ordering::SeqCst)),
@@ -2039,6 +2040,25 @@ impl AgentSession {
 
     pub async fn get_session_name(&self) -> Option<String> {
         self.session.lock().await.get_session_name()
+    }
+
+    pub async fn get_workspace_name(&self) -> Option<String> {
+        self.session.lock().await.get_workspace_name()
+    }
+
+    /// Set or clear the session's persisted workspace label. `None` (or a blank
+    /// string) clears the attribute from the JSONL header.
+    pub async fn set_workspace_name(&self, name: Option<&str>) -> Result<Option<String>, String> {
+        let normalized = name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        {
+            let mut session = self.session.lock().await;
+            session.set_workspace_name(normalized.as_deref())?;
+            session.persist_snapshot()?;
+        }
+        Ok(normalized)
     }
 
     pub async fn new_session(&self) -> Result<(), String> {

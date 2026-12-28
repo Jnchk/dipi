@@ -43,6 +43,11 @@
   `No API key found`. The remote TUI workspace-cwd local-path bug is deliberately
   left out of scope per user decision.
 
+- Session workspace label: stored as `workspaceName` in the session JSONL header
+  (header `extra`, rewritten with the existing snapshot persist path), exposed via
+  `get_state`, `list_sessions`/`list_live_sessions`, and `/session`, and displayed
+  in the sidebar as `<session name> [<workspace name>]` only when non-empty. `/workspace-name -`
+  clears it; old sessions without the header field behave as unset.
 - Sidebar new-session action: removed the separate `+ New session` row and moved a
   right-aligned `+` button onto the `Sessions` heading row, freeing rows for the
   session list. Hit testing is column-exact for the button (avoiding the divider

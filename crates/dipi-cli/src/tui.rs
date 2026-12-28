@@ -1178,6 +1178,8 @@ struct SessionChoice {
     cwd: String,
     #[serde(default)]
     name: Option<String>,
+    #[serde(default, alias = "workspaceName")]
+    workspace_name: Option<String>,
     #[serde(default, alias = "messageCount")]
     message_count: usize,
     #[serde(default, alias = "firstMessage")]
@@ -1291,7 +1293,17 @@ fn sidebar_session_text(
     spinner: &str,
     hovered: bool,
 ) -> (String, &'static str) {
-    let title = session_display_title(session);
+    let base_title = session_display_title(session);
+    let title = if let Some(workspace) = session
+        .workspace_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|workspace| !workspace.is_empty())
+    {
+        format!("{base_title} [{workspace}]")
+    } else {
+        base_title
+    };
     let marker = if is_current { "●" } else { "○" };
     let mut flags = String::new();
     if session.streaming {
@@ -3071,7 +3083,7 @@ impl TuiApp {
         match command {
             "/help" => {
                 self.info(
-                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /attach <path> /detach [n] /session /skills /mcp /reload /quit\nHints: Enter send/steer · Ctrl+Enter queue · Shift+Enter/Ctrl+J newline · Ctrl+N new session · Ctrl+R rename session · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
+                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /workspace-name [name|-] /attach <path> /detach [n] /session /skills /mcp /reload /quit\nHints: Enter send/steer · Ctrl+Enter queue · Shift+Enter/Ctrl+J newline · Ctrl+N new session · Ctrl+R rename session · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
                     "info",
                 );
             }
@@ -3468,6 +3480,49 @@ impl TuiApp {
                     }
                 }
             }
+            "/workspace-name" => {
+                if arg.is_empty() {
+                    let name =
+                        self.request("get_state", Value::Null)
+                            .await
+                            .ok()
+                            .and_then(|state| {
+                                state
+                                    .get("workspaceName")
+                                    .and_then(|v| v.as_str())
+                                    .map(|s| s.to_string())
+                            });
+                    self.info(
+                        format!(
+                            "Workspace name: {}",
+                            name.unwrap_or_else(|| "(none)".into())
+                        ),
+                        "info",
+                    );
+                } else {
+                    let clear = arg == "-";
+                    let payload = if clear {
+                        json!({"name": null})
+                    } else {
+                        json!({"name": arg})
+                    };
+                    match self.request("set_workspace_name", payload).await {
+                        Ok(data) => {
+                            self.sidebar_dirty = true;
+                            if clear {
+                                self.info("Workspace name cleared", "success");
+                            } else {
+                                let name = data
+                                    .get("workspaceName")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or(arg);
+                                self.info(format!("Workspace name set: {name}"), "success");
+                            }
+                        }
+                        Err(e) => self.info(format!("Workspace name failed: {e}"), "error"),
+                    }
+                }
+            }
             "/session" => {
                 let state = self
                     .request("get_state", Value::Null)
@@ -3504,8 +3559,13 @@ impl TuiApp {
                     .and_then(|v| v.as_str())
                     .map(display_cwd)
                     .unwrap_or_else(|| display_cwd(&self.workspace_cwd));
+                let workspace_name = state
+                    .get("workspaceName")
+                    .and_then(|v| v.as_str())
+                    .filter(|v| !v.trim().is_empty())
+                    .unwrap_or("(none)");
                 self.info(
-                    format!("Session {id}\nCwd: {cwd}\nFile: {file}\nModel: {provider}/{model} (thinking {level})\nMessages: {count}\n{}", self.context_usage.detail_text()),
+                    format!("Session {id}\nCwd: {cwd}\nWorkspace name: {workspace_name}\nFile: {file}\nModel: {provider}/{model} (thinking {level})\nMessages: {count}\n{}", self.context_usage.detail_text()),
                     "info",
                 );
             }
@@ -13584,6 +13644,7 @@ mod tests {
             id: "abcdef123456".into(),
             cwd: "/tmp".into(),
             name: Some("A very long session title".into()),
+            workspace_name: None,
             message_count: 3,
             first_message: "hello".into(),
             created: String::new(),
@@ -13617,6 +13678,19 @@ mod tests {
         );
         let short_spinner_col = display_width(&short_text[..short_text.find('⠋').unwrap()]);
         assert_eq!(short_spinner_col, 28 - 2 - display_width(flags));
+        let labeled = SessionChoice {
+            name: Some("Work".into()),
+            workspace_name: Some("backend".into()),
+            ..session.clone()
+        };
+        let (labeled_text, _) = sidebar_session_text(&labeled, 28, false, false, "⠋", false);
+        assert!(
+            labeled_text.starts_with(" ○ Work [backend] "),
+            "{labeled_text:?}"
+        );
+        assert_eq!(display_width(&labeled_text), 28);
+        let (unlabeled_text, _) = sidebar_session_text(&short, 28, false, false, "⠋", false);
+        assert!(!unlabeled_text.contains('['), "{unlabeled_text:?}");
 
         let (stream_only, _) = sidebar_session_text(&session, 28, false, false, "⠋", false);
         assert!(stream_only.ends_with("⠋  "), "{stream_only:?}");
@@ -13713,6 +13787,7 @@ mod tests {
             id: "01a2adad-7a44-7301-9af8-ad73758ae6da".into(),
             cwd: "/tmp".into(),
             name: None,
+            workspace_name: None,
             message_count: 0,
             first_message: "(no messages)".into(),
             created: "2026-12-25T14:17:52.429Z".into(),
@@ -13743,6 +13818,7 @@ mod tests {
             id: "abcdef123456".into(),
             cwd: "/tmp".into(),
             name: Some("Streaming session".into()),
+            workspace_name: None,
             message_count: 2,
             first_message: "hello".into(),
             created: String::new(),
@@ -13812,6 +13888,7 @@ mod tests {
             id: id.into(),
             cwd: "/tmp".into(),
             name: None,
+            workspace_name: None,
             message_count,
             first_message: "hello".into(),
             created: String::new(),
@@ -14018,6 +14095,7 @@ mod tests {
             id: id.into(),
             cwd: "/tmp".into(),
             name: None,
+            workspace_name: None,
             message_count,
             first_message: "hello".into(),
             created: String::new(),
@@ -14120,6 +14198,7 @@ mod tests {
             id: id.into(),
             cwd: "/tmp".into(),
             name: None,
+            workspace_name: None,
             message_count,
             first_message: "hello".into(),
             created: String::new(),
@@ -14182,6 +14261,7 @@ mod tests {
             id: id.into(),
             cwd: "/tmp".into(),
             name: None,
+            workspace_name: None,
             message_count: 1,
             first_message: "hello".into(),
             created: String::new(),

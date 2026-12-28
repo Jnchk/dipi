@@ -48,7 +48,7 @@ Status: **待处理**（仅记录需求，未修改代码）。
 
 ## 6. 支持为工作目录命名，并在会话后显示名称
 
-- [ ] `P1` **为 session 增加 `workspace-name` 属性**，用于区分多个 session 的用途；侧栏 session 列表显示为 `<session name> [<workspace name>]`。
+- [x] `P1` **为 session 增加 `workspace-name` 属性**，用于区分多个 session 的用途；侧栏 session 列表显示为 `<session name> [<workspace name>]`。
   - 已确认交互：新增 `/workspace-name <name>` 斜杠命令设置/修改当前 session 的 workspace 名称；这是 **session 自身的持久属性**（不是客户端本地 cwd 映射），提供给侧栏显示；未设置时侧栏仍只显示 session name。
   - 需要设计：session JSONL/header 字段兼容（旧会话缺省为空）、serve RPC（如 `set_workspace_name`/`get_state`/`list_sessions` 返回该字段）、`/session` 信息展示、侧栏截断/窄栏规则、清空语义（无参数显示当前或 `-` 清空以实现前确定）、`/workspace-name` 在帮助/补全中登记。
   - 约束：保持轻量，不引入重型 workspace 数据库；不改变现有 session 语义与文件兼容性；后续更完整实现放在 weaver。
