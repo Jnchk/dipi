@@ -424,6 +424,14 @@
 
 ---
 
+## 改进（#9 聊天窗口右下角向下跳转箭头）
+
+- 移除底部 footer 左侧的 `↓ Bottom (Ctrl+G)` 文本按钮，改为在聊天转写区右下角右边框单元格显示可点击 `↓`（仅在非 follow-bottom 且无模态框/自动补全覆盖时显示）。
+- 点击命中该单元格，与 `Ctrl+G`/`Ctrl+End` 走同一跳转逻辑；位于转写正文、滚动条 gutter 与折叠命中行之外，且点击优先于该格的右分隔线拖动，不破坏文本选择/折叠/滚动条行为。
+- 新增位置几何与 TuiApp 渲染/点击/滚动条独立性测试。
+
+---
+
 ## 改进（#13 动作类 `Info` 改为 Notification Center 通知）
 
 - 审计所有 `self.info` 调用：动作/事件反馈（delete、reload、rename、cwd、attach 错误、workspace-name、model/thinking、compact、retry、加载/回答/会话切换错误等）统一改为 Notification Center 通知（`Action`/`Compaction`/`Retry` key；成功 3s、信息/警告 4s、错误 6s），不再向聊天窗口追加 `Entry::Info`。

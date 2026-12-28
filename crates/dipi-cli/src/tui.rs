@@ -145,6 +145,18 @@ const OUTPUT_PREFIX: &str = "          ";
 const OUTPUT_MORE_PREFIX: &str = "          ";
 const OUTPUT_CONTINUATION: &str = "          ";
 
+fn bottom_button_position(
+    sidebar_w: usize,
+    main_w: usize,
+    transcript_h: usize,
+) -> Option<(usize, usize)> {
+    if transcript_h == 0 || main_w == 0 {
+        return None;
+    }
+    let main_x = if sidebar_w > 0 { sidebar_w + 1 } else { 0 };
+    Some((transcript_h + 1, main_x + main_w + 1))
+}
+
 fn content_marker(icon: &str) -> String {
     format!(
         "{icon}{}",
@@ -1635,6 +1647,7 @@ struct TuiApp {
     follow_bottom: bool,
     scroll_pin_top: Option<usize>,
     last_view_top: usize,
+    /// (terminal row, terminal column) of the bottom-right jump-to-latest icon.
     bottom_button_hit: Option<(usize, usize)>,
     current_assistant: Option<usize>,
     streaming: bool,
@@ -2238,6 +2251,13 @@ impl TuiApp {
 
     fn accepts_session_event(&self, session_id: Option<&str>) -> bool {
         session_event_matches(&self.current_session_id, session_id)
+    }
+
+    fn hit_bottom_button(&self, x: usize, y: usize) -> bool {
+        self.question_modal.is_none()
+            && self.delete_confirm_modal.is_none()
+            && !self.follow_bottom
+            && self.bottom_button_hit == Some((y, x))
     }
 
     fn apply_compaction_status(&mut self, status: &CompactionStatus) {
@@ -4127,6 +4147,13 @@ impl TuiApp {
                 let (cols, rows) = terminal_size();
                 let cols = cols.max(20);
                 let rows = rows.max(1);
+                if self.hit_bottom_button(raw.col, raw.row) {
+                    self.jump_to_bottom();
+                    self.status_message = "Jumped to latest output".into();
+                    self.selection = None;
+                    self.dirty = true;
+                    return;
+                }
                 if let Some(handle) = self.divider_hit_at(raw.col, raw.row, cols, rows) {
                     self.selection = None;
                     self.resize_drag = Some(handle);
@@ -4625,12 +4652,7 @@ impl TuiApp {
             self.cancel_pending_prompt(index);
             return;
         }
-        if !self.follow_bottom
-            && y == terminal_size().1
-            && let Some((start, end)) = self.bottom_button_hit
-            && x >= start
-            && x <= end
-        {
+        if self.hit_bottom_button(x, y) {
             self.jump_to_bottom();
             self.status_message = "Jumped to latest output".into();
             return;
@@ -4884,8 +4906,23 @@ impl TuiApp {
                 }
             }
         }
+        let jump_button = if self.has_session()
+            && !self.follow_bottom
+            && self.question_modal.is_none()
+            && self.delete_confirm_modal.is_none()
+            && self.autocomplete_items.is_empty()
+        {
+            bottom_button_position(sidebar_w, main_w, transcript_h)
+        } else {
+            None
+        };
+        self.bottom_button_hit = jump_button;
         let border_glyph = |row0: usize, handle: ResizeHandle| -> String {
-            if pointer_hover.is_some_and(|h| h.handle == handle && h.y == row0 + 1) {
+            if handle == ResizeHandle::Right
+                && jump_button.is_some_and(|(jump_y, _)| row0 + 1 == jump_y)
+            {
+                styled_line(BOLD_CYAN, "↓", 1)
+            } else if pointer_hover.is_some_and(|h| h.handle == handle && h.y == row0 + 1) {
                 styled_line(BOLD_CYAN, "↔", 1)
             } else {
                 styled_line(GRAY, "│", 1)
@@ -5259,19 +5296,11 @@ impl TuiApp {
         }
         // Fixed key-hints footer.
         if rows > 0 {
-            let mut status = if self.has_session() {
+            let status = if self.has_session() {
                 footer_text(self.streaming)
             } else {
                 " Ctrl+N new session · Ctrl+R resume latest session · Ctrl+Q quit".to_string()
             };
-            if !self.follow_bottom {
-                let button = " ↓ Bottom (Ctrl+G)";
-                let button_w = display_width(button);
-                status = format!("{button} ·{status}");
-                self.bottom_button_hit = Some((1, button_w));
-            } else {
-                self.bottom_button_hit = None;
-            }
             frame[rows - 1] = styled_line(DIM, &status, width);
         }
         if let Some(selection) = self
@@ -12740,6 +12769,70 @@ mod tests {
         assert!(highlighted.contains("\x1b[1m"), "{highlighted}");
         let unselected = highlight_ansi_range(line, 100, 110);
         assert_eq!(unselected, line);
+    }
+
+    #[test]
+    fn bottom_jump_arrow_is_in_transcript_corner_and_clickable() {
+        assert_eq!(bottom_button_position(0, 20, 10), Some((11, 21)));
+        assert_eq!(bottom_button_position(24, 40, 10), Some((11, 24 + 40 + 2)));
+        assert_eq!(bottom_button_position(24, 40, 0), None);
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        app.current_session_id = "s1".into();
+        let long_text = (1..=200)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        app.entries.push(Entry::Info {
+            text: long_text,
+            level: "info",
+        });
+        app.follow_bottom = false;
+        app.scroll_pin_top = Some(0);
+        let mut out = String::new();
+        app.render(&mut out);
+        let (cols, rows) = terminal_size();
+        let (sidebar_w, main_w) = app.layout_widths(cols.max(20));
+        let transcript_h = app.transcript_view_height_now(main_w, rows.max(1));
+        let expected = bottom_button_position(sidebar_w, main_w, transcript_h).unwrap();
+        assert_eq!(app.bottom_button_hit, Some(expected));
+        assert!(out.contains('↓'), "jump arrow should render: {out:?}");
+        assert!(!out.contains("Bottom (Ctrl+G)"), "{out:?}");
+        // Scrollbar gutter cell stays independently hittable; the arrow sits on
+        // the right border column and does not overlap transcript content.
+        let (jump_y, jump_x) = expected;
+        let scrollbar_x = jump_x - 1;
+        assert!(
+            app.scrollbar_hit_at(scrollbar_x, jump_y, cols.max(20), rows.max(1))
+                .is_some()
+        );
+        assert!(
+            app.scrollbar_hit_at(jump_x, jump_y, cols.max(20), rows.max(1))
+                .is_none()
+        );
+        app.handle_key(Key::MouseDown {
+            x: jump_x,
+            y: jump_y,
+        });
+        assert!(app.follow_bottom, "clicking arrow should jump to bottom");
+        let mut out2 = String::new();
+        app.render(&mut out2);
+        assert_eq!(app.bottom_button_hit, None);
+        assert!(!out2.contains('↓'), "{out2:?}");
     }
 
     #[test]

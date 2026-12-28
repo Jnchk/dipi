@@ -522,9 +522,11 @@ platforms. It provides:
   (wheel over the sidebar scrolls sessions by 3 instead). Scrolling up pins the
   absolute viewport top so new streaming lines grow below without moving visible
   content; scrolling back to the bottom resumes follow-bottom. `Ctrl+G` or `Ctrl+End`
-  and clicking the `↓ Bottom (Ctrl+G)` button (shown only while scrolled up in the
-  bottom footer) jump to the latest output; sending a prompt, new/switch session,
-  `/clear`, and scrollbar drag-to-bottom also restore follow-bottom.
+  and clicking the `↓` jump arrow at the bottom-right corner of the transcript border
+  (shown only while scrolled up, outside transcript text/scrollbar/fold hit areas;
+  the old footer `↓ Bottom (Ctrl+G)` text button was removed) jump to the latest
+  output; sending a prompt, new/switch session, `/clear`, and scrollbar
+  drag-to-bottom also restore follow-bottom.
 - New fixed **input footer** belongs to the input box: it sits directly below the
   editor and one blank gap row above the key-hints footer (that gap row is reserved in
   the input-block height), spanning the bordered main-content width with symmetric

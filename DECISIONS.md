@@ -43,6 +43,10 @@
   `No API key found`. The remote TUI workspace-cwd local-path bug is deliberately
   left out of scope per user decision.
 
+- Jump-to-bottom arrow: replaced the footer text button with a clickable `↓` glyph
+  in the bottom-right transcript border cell (outside transcript content, scrollbar
+  gutter, and fold rows); its `(row, col)` hit is stored in `bottom_button_hit` and
+  checked before divider/scrollbar/selection handling at that cell while scrolled up.
 - Action feedback notifications: action/event feedback uses Notification Center
   keys (`Action`, `Compaction`, `Retry`) with success 3s, info/warning 4s, error 6s
   TTLs instead of pushing transcript `Entry::Info`; long command outputs and

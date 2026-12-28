@@ -195,10 +195,10 @@ changes in this repository unless the user explicitly overrides them.
   layout calculations (transcript viewport, scrollbar, divider hit row, editor max
   rows) for the reserved pending rows.
 - **Footer bars**: always keep the fixed key-hints footer at the bottom (plus
-  streaming abort hint and the `↓ Bottom (Ctrl+G)` button when scrolled up); it holds
-  no activity status. The input footer above it keeps the icon+label activity status
-  always visible regardless of transcript scroll; transient status messages belong in
-  the Notification Center overlay, not replacing either footer or the header.
+  streaming abort hint); it holds no activity status and no bottom-jump text button.
+  The input footer above it keeps the icon+label activity status always visible
+  regardless of transcript scroll; transient status messages belong in the
+  Notification Center overlay, not replacing either footer or the header.
 - **Transcript scroll follow and jump-to-bottom**: `PgUp`/`PgDn` scroll the transcript
   by 10 rows per keypress and mouse wheel scrolls by 3 rows (a wheel over the sidebar
   scrolls the session list by 3 rows instead). Scrolling up pins the absolute viewport
