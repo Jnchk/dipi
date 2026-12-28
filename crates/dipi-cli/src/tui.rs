@@ -74,6 +74,7 @@ const SIDEBAR_HOVER_STYLE: &str = "\x1b[48;5;238m";
 const SIDEBAR_CURRENT_HOVER_STYLE: &str = "\x1b[7;48;5;238m";
 const SIDEBAR_UNREAD_HOVER_STYLE: &str = "\x1b[1;48;5;238m";
 const SELECT_STYLE: &str = "\x1b[1;97;44m"; // bright white on blue
+const ATTACHMENT_PREVIEW_STYLE: &str = "\x1b[48;5;236;38;5;215m";
 const SEARCH_MATCH_STYLE: &str = "\x1b[30;46m";
 const SEARCH_CURRENT_STYLE: &str = "\x1b[1;30;43m";
 const COPIED_NOTICE: &str = "Copied selected content";
@@ -2473,6 +2474,7 @@ impl TuiApp {
 
     fn pending_prompt_rows_now(&self, main_w: usize) -> usize {
         pending_prompt_block_height(&self.pending_prompts, main_w)
+            + self.attachment_preview_block(main_w).len()
     }
 
     fn editor_rows_now(&self, main_w: usize, rows: usize) -> usize {
@@ -4148,27 +4150,26 @@ impl TuiApp {
                     if self.attachment_count() == 0 {
                         self.info("No attachments. Use /attach <path>", "info");
                     } else {
-                        let mut msg = String::from("Attachments:\n");
+                        let total = self.attachment_count();
+                        let mut msg = format!("Attachments ({total}):\n");
                         let mut idx = 1usize;
                         for image in &self.pending_images {
                             msg.push_str(&format!(
-                                "  {idx}. [image] {} ({}, {})\n",
-                                image.name,
-                                image.mime_type,
-                                format_file_size(image.size)
+                                "  {idx}. {}\n",
+                                Self::attachment_kind_label_image(image)
                             ));
                             idx += 1;
                         }
                         for file in &self.pending_text_files {
                             msg.push_str(&format!(
-                                "  {idx}. [file] {}{} ({})\n",
-                                file.name,
-                                if file.truncated { " (truncated)" } else { "" },
-                                format_file_size(file.size)
+                                "  {idx}. {}\n",
+                                Self::attachment_kind_label_text(file)
                             ));
                             idx += 1;
                         }
-                        msg.push_str("Use /detach [n] to remove attachments");
+                        msg.push_str(
+                            "Use /detach <n> to remove one, /detach to clear, /attach <path> to add/replace",
+                        );
                         self.info(msg, "info");
                     }
                 } else {
@@ -4182,18 +4183,19 @@ impl TuiApp {
                 } else if arg.is_empty() {
                     self.pending_images.clear();
                     self.pending_text_files.clear();
-                    self.status_message = "Cleared attachments".into();
+                    self.notify_action("Cleared attachments", "success");
                 } else if let Ok(n) = arg.parse::<usize>() {
-                    if n == 0 || n > total {
-                        self.notify_action(format!("Invalid attachment number: {n}"), "error");
-                    } else if n <= self.pending_images.len() {
-                        let removed = self.pending_images.remove(n - 1);
-                        self.status_message = format!("Removed attachment {}", removed.name);
-                    } else {
-                        let removed = self
-                            .pending_text_files
-                            .remove(n - 1 - self.pending_images.len());
-                        self.status_message = format!("Removed attachment {}", removed.name);
+                    match self.remove_attachment_by_index(n) {
+                        Some(name) => {
+                            let remaining = self.attachment_count();
+                            self.notify_action(
+                                format!("Removed attachment {name} ({remaining} remaining)"),
+                                "success",
+                            );
+                        }
+                        None => {
+                            self.notify_action(format!("Invalid attachment number: {n}"), "error")
+                        }
                     }
                 } else {
                     self.notify_action("Usage: /detach [n]", "error");
@@ -4743,18 +4745,59 @@ impl TuiApp {
         match load_attachment(&path) {
             Ok(LoadedAttachment::Image(image)) => {
                 let name = image.name.clone();
+                let replaced = self
+                    .pending_images
+                    .iter()
+                    .position(|existing| existing.name == name)
+                    .map(|idx| {
+                        self.pending_images.remove(idx);
+                        true
+                    })
+                    .or_else(|| {
+                        self.pending_text_files
+                            .iter()
+                            .position(|existing| existing.name == name)
+                            .map(|idx| {
+                                self.pending_text_files.remove(idx);
+                                true
+                            })
+                    })
+                    .unwrap_or(false);
+                let detail = Self::attachment_kind_label_image(&image);
                 self.pending_images.push(image);
-                self.status_message = format!("Attached image {name}");
+                if replaced {
+                    self.notify_action(format!("Replaced attachment {detail}"), "success");
+                } else {
+                    self.notify_action(format!("Attached {detail}"), "success");
+                }
             }
             Ok(LoadedAttachment::Text(file)) => {
                 let name = file.name.clone();
-                let truncated = file.truncated;
+                let replaced = self
+                    .pending_text_files
+                    .iter()
+                    .position(|existing| existing.name == name)
+                    .map(|idx| {
+                        self.pending_text_files.remove(idx);
+                        true
+                    })
+                    .or_else(|| {
+                        self.pending_images
+                            .iter()
+                            .position(|existing| existing.name == name)
+                            .map(|idx| {
+                                self.pending_images.remove(idx);
+                                true
+                            })
+                    })
+                    .unwrap_or(false);
+                let detail = Self::attachment_kind_label_text(&file);
                 self.pending_text_files.push(file);
-                self.status_message = if truncated {
-                    format!("Attached file {name} (truncated)")
+                if replaced {
+                    self.notify_action(format!("Replaced attachment {detail}"), "success");
                 } else {
-                    format!("Attached file {name}")
-                };
+                    self.notify_action(format!("Attached {detail}"), "success");
+                }
             }
             Err(e) => {
                 self.notify_action(format!("Attach failed: {e}"), "error");
@@ -4765,6 +4808,79 @@ impl TuiApp {
 
     fn attachment_count(&self) -> usize {
         self.pending_images.len() + self.pending_text_files.len()
+    }
+
+    fn attachment_kind_label_image(image: &PendingImage) -> String {
+        format!(
+            "[image] {} ({}, {})",
+            image.name,
+            image.mime_type,
+            format_file_size(image.size)
+        )
+    }
+
+    fn attachment_kind_label_text(file: &PendingTextFile) -> String {
+        format!(
+            "[file] {}{} ({})",
+            file.name,
+            if file.truncated { " (truncated)" } else { "" },
+            format_file_size(file.size)
+        )
+    }
+
+    fn attachment_detail_list(&self) -> String {
+        let mut parts = Vec::new();
+        for image in &self.pending_images {
+            parts.push(Self::attachment_kind_label_image(image));
+        }
+        for file in &self.pending_text_files {
+            parts.push(Self::attachment_kind_label_text(file));
+        }
+        parts.join(" · ")
+    }
+
+    fn attachment_preview_block(&self, main_w: usize) -> Vec<String> {
+        if self.attachment_count() == 0 || main_w == 0 {
+            return Vec::new();
+        }
+        let raw = sanitize_control_chars(&dipi_ai::redact::redact_sensitive(&format!(
+            " Attachments: {}",
+            self.attachment_detail_list()
+        )));
+        let mut lines = wrap_text(&raw, main_w);
+        if lines.is_empty() {
+            lines.push(String::new());
+        }
+        if lines.len() > 3 {
+            lines.truncate(3);
+            let last = lines.pop().unwrap_or_default();
+            let truncated = format!("{} …", truncate_chars(&last, main_w.saturating_sub(2)));
+            lines.push(truncated);
+        }
+        lines
+            .into_iter()
+            .map(|line| {
+                format!(
+                    "{ATTACHMENT_PREVIEW_STYLE}{}{RESET}",
+                    pad_display(&line, main_w)
+                )
+            })
+            .collect()
+    }
+
+    fn remove_attachment_by_index(&mut self, index: usize) -> Option<String> {
+        if index == 0 || index > self.attachment_count() {
+            return None;
+        }
+        if index <= self.pending_images.len() {
+            Some(self.pending_images.remove(index - 1).name)
+        } else {
+            Some(
+                self.pending_text_files
+                    .remove(index - 1 - self.pending_images.len())
+                    .name,
+            )
+        }
     }
 
     fn spawn_prompt(&mut self, text: String, delivery: PromptDelivery) {
@@ -6329,7 +6445,8 @@ impl TuiApp {
         let input_footer_text_rows = input_footer_required_rows(main_w, &input_footer_content);
         let input_footer_rows = input_footer_text_rows + INPUT_FOOTER_BOTTOM_GAP;
         let pending_block = build_pending_prompt_block(&self.pending_prompts, main_w);
-        let pending_rows = pending_block.rows.len();
+        let attachment_preview_rows = self.attachment_preview_block(main_w);
+        let pending_rows = pending_block.rows.len() + attachment_preview_rows.len();
         let editor_visuals = wrap_editor_lines(&self.editor.lines, editor_content_width(main_w));
         let editor_rows = editor_visible_rows(
             editor_visuals.len(),
@@ -6740,6 +6857,14 @@ impl TuiApp {
             if let Some(line) = pending_row {
                 put_main(&mut frame, row_idx, line.clone());
             }
+        }
+        let attachment_start = pending_start + pending_block.rows.len();
+        for (offset, line) in attachment_preview_rows.iter().enumerate() {
+            let row_idx = attachment_start + offset;
+            if row_idx >= rows.saturating_sub(1) {
+                break;
+            }
+            put_main(&mut frame, row_idx, line.clone());
         }
         let cancel_w = display_width(PENDING_PROMPT_CANCEL);
         for hit in &pending_block.cancel_hits {
@@ -15019,6 +15144,128 @@ mod tests {
         assert!(ed.selection_range().is_none());
         assert!(ed.undo());
         assert_eq!(ed.text(), "abcdef");
+    }
+
+    #[test]
+    fn attachment_preview_list_remove_and_replace_show_clear_state() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        app.current_session_id = "s".into();
+        app.pending_images.push(PendingImage {
+            name: "shot.png".into(),
+            mime_type: "image/png".into(),
+            data: "QUJD".into(),
+            size: 1234,
+        });
+        app.pending_text_files.push(PendingTextFile {
+            name: "note.txt".into(),
+            content: "first".into(),
+            size: 5,
+            truncated: false,
+        });
+
+        let preview = app.attachment_preview_block(120);
+        assert_eq!(preview.len(), 1);
+        let plain = strip_ansi_sequences(&preview[0]);
+        assert!(plain.contains("Attachments:"), "{plain}");
+        assert!(plain.contains("[image] shot.png (image/png"), "{plain}");
+        assert!(plain.contains("[file] note.txt"), "{plain}");
+        assert!(preview[0].contains(ATTACHMENT_PREVIEW_STYLE));
+        let narrow = app.attachment_preview_block(40);
+        assert!(narrow.len() >= 2, "narrow preview should wrap: {narrow:?}");
+        for line in &narrow {
+            assert_eq!(display_width(&strip_ansi_sequences(line)), 40);
+        }
+
+        let mut out = String::new();
+        app.render(&mut out);
+        let frame_plain: String = app
+            .prev_frame
+            .iter()
+            .map(|line| strip_ansi_sequences(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(frame_plain.contains("Attachments:"), "{frame_plain}");
+        assert!(frame_plain.contains("shot.png"), "{frame_plain}");
+        assert!(frame_plain.contains("note.txt"), "{frame_plain}");
+
+        // The command list gives a numbered preview and the same details.
+        rt.block_on(app.handle_slash_command("/attach"));
+        let info_text = app
+            .entries
+            .iter()
+            .rev()
+            .find_map(|entry| match entry {
+                Entry::Info { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .expect("attachment list info");
+        assert!(info_text.contains("Attachments (2):"), "{info_text}");
+        assert!(info_text.contains("1. [image] shot.png"), "{info_text}");
+        assert!(info_text.contains("2. [file] note.txt"), "{info_text}");
+
+        // Removing one updates state and reports the remaining count.
+        rt.block_on(app.handle_slash_command("/detach 1"));
+        assert_eq!(app.attachment_count(), 1);
+        assert_eq!(app.pending_images.len(), 0);
+        assert_eq!(app.pending_text_files.len(), 1);
+        assert!(
+            app.notifications
+                .iter()
+                .any(|n| n.text.contains("Removed attachment shot.png (1 remaining)")),
+            "{:?}",
+            app.notifications
+        );
+        rt.block_on(app.handle_slash_command("/detach"));
+        assert_eq!(app.attachment_count(), 0);
+        assert!(app.attachment_preview_block(60).is_empty());
+        assert!(
+            app.notifications
+                .iter()
+                .any(|n| n.text == "Cleared attachments")
+        );
+
+        // Attaching a file with the same name replaces the pending attachment.
+        let work = tempfile::tempdir().unwrap();
+        std::fs::write(work.path().join("note.txt"), "first body").unwrap();
+        app.workspace_cwd = work.path().to_string_lossy().to_string();
+        rt.block_on(app.handle_slash_command("/attach note.txt"));
+        assert_eq!(app.pending_text_files.len(), 1);
+        assert_eq!(app.pending_text_files[0].content, "first body");
+        std::fs::write(work.path().join("note.txt"), "updated body").unwrap();
+        rt.block_on(app.handle_slash_command("/attach note.txt"));
+        assert_eq!(app.pending_text_files.len(), 1);
+        assert_eq!(app.pending_text_files[0].content, "updated body");
+        assert!(
+            app.notifications
+                .iter()
+                .any(|n| n.text.contains("Replaced attachment [file] note.txt")),
+            "{:?}",
+            app.notifications
+        );
+        std::fs::write(work.path().join("other.txt"), "other").unwrap();
+        rt.block_on(app.handle_slash_command("/attach other.txt"));
+        assert_eq!(app.pending_text_files.len(), 2);
+        assert!(
+            app.notifications
+                .iter()
+                .any(|n| n.text.contains("Attached [file] other.txt")),
+            "{:?}",
+            app.notifications
+        );
     }
 
     #[test]

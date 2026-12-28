@@ -159,6 +159,11 @@
   display title/name/workspace label/cwd/path/id; `/sessions [query]` and
   `/resume <query>` reuse the same matcher, with `/resume` fetching the session list
   on demand before falling back to server-side id resolution.
+- Pending attachments share the reserved rows above the input separator with pending
+  prompts (up to 3 wrapped preview rows, dark band), counted in
+  `pending_prompt_rows_now` so transcript/editor/divider geometry stays consistent;
+  same-name re-attachment replaces in place and attachment actions use the Action
+  notification key.
 - `LiveState` deserializes with `#[serde(default)]` so older/partial snapshots
   still attach; reconnect saves the current draft into the per-session map before
   clearing stale state so restore doesn't lose in-progress input or attachments.
