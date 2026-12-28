@@ -41,10 +41,16 @@ pub fn sanitize_osc8_url(raw: &str) -> Option<String> {
     if url.is_empty() || url.len() > 2048 {
         return None;
     }
-    if url
-        .chars()
-        .any(|c| c.is_control() || c.is_whitespace() || c == '\u{7f}')
-    {
+    if url.chars().any(|c| {
+        c.is_control()
+            || c.is_whitespace()
+            || c == '\u{7f}'
+            // Rendered control pictures produced by terminal-control sanitization
+            // (for example ESC -> ␛, BEL -> ␇) or the C1 replacement char must
+            // never survive into an OSC 8 URI.
+            || ('\u{2400}'..='\u{2426}').contains(&c)
+            || c == '\u{fffd}'
+    }) {
         return None;
     }
     let lower = url.to_ascii_lowercase();
@@ -196,6 +202,8 @@ mod tests {
         assert!(sanitize_osc8_url("data:text/html,<h1>x</h1>").is_none());
         assert!(sanitize_osc8_url("file:///etc/passwd").is_none());
         assert!(sanitize_osc8_url("https://a.com/\x1b]8;;evil\x07").is_none());
+        assert!(sanitize_osc8_url("https://a.com/␛]8;;evil␇").is_none());
+        assert!(sanitize_osc8_url("https://a.com/\u{fffd}").is_none());
         assert!(sanitize_osc8_url("https://a.com/with space").is_none());
         assert!(sanitize_osc8_url("").is_none());
     }

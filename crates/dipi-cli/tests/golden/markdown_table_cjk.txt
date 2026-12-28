@@ -14,7 +14,7 @@
     │ cell       │     │   内容    │
     └────────────┴─────┴───────────┘
   
-    ╰─ code ─
+    ╰─ rust ─
     │ fn main() { println!("hi"); }
     ╰─ end code ─
   

@@ -9692,22 +9692,48 @@ fn render_markdown_table(
 fn render_markdown_lines(text: &str, width: usize, base_style: &str) -> Vec<RenderedLine> {
     let sanitized = sanitize_control_chars(text);
     let mut out = Vec::new();
-    let mut in_code = false;
+    let mut code_fence: Option<char> = None;
     let lines: Vec<&str> = sanitized.split('\n').collect();
     let mut idx = 0usize;
     while idx < lines.len() {
         let raw = lines[idx];
         let trimmed = raw.trim_end();
-        if trimmed.trim_start().starts_with("```") {
-            in_code = !in_code;
-            out.push(RenderedLine::plain(
-                format!("  ╰─ {} ─", if in_code { "code" } else { "end code" }),
-                GRAY,
-            ));
-            idx += 1;
-            continue;
+        let leading = trimmed.trim_start();
+        let fence_char = if leading.starts_with("```") {
+            Some('`')
+        } else if leading.starts_with("~~~") {
+            Some('~')
+        } else {
+            None
+        };
+        if let Some(fc) = fence_char {
+            if code_fence.is_none() {
+                let info = leading.trim_start_matches(fc).trim();
+                let label: String = info
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("code")
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(24)
+                    .collect();
+                let label = if label.is_empty() {
+                    "code".into()
+                } else {
+                    label
+                };
+                code_fence = Some(fc);
+                out.push(RenderedLine::plain(format!("  ╰─ {label} ─"), GRAY));
+                idx += 1;
+                continue;
+            } else if code_fence == Some(fc) {
+                code_fence = None;
+                out.push(RenderedLine::plain("  ╰─ end code ─", GRAY));
+                idx += 1;
+                continue;
+            }
         }
-        if in_code {
+        if code_fence.is_some() {
             let inner_width = width.saturating_sub(4).max(4);
             for wrapped in wrap_text(raw, inner_width) {
                 out.push(RenderedLine::plain(
@@ -12313,6 +12339,23 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(text.contains("let x = **1**;"));
+        assert!(text.contains("╰─ rust ─"), "{text}");
+        assert!(text.contains("╰─ end code ─"), "{text}");
+        let tilde = render_markdown_lines("~~~python\nprint('ok')\n~~~", 80, GREEN);
+        let tilde_text: String = tilde
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(tilde_text.contains("╰─ python ─"), "{tilde_text}");
+        assert!(tilde_text.contains("print('ok')"), "{tilde_text}");
+        let unlabeled = render_markdown_lines("```\nplain\n```", 80, GREEN);
+        let unlabeled_text: String = unlabeled
+            .iter()
+            .map(|l| l.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(unlabeled_text.contains("╰─ code ─"), "{unlabeled_text}");
     }
 
     #[test]

@@ -168,6 +168,10 @@
   `pending_prompt_rows_now` so transcript/editor/divider geometry stays consistent;
   same-name re-attachment replaces in place and attachment actions use the Action
   notification key.
+- Code fences support backtick and tilde fences and display the opening info word
+  as a lightweight language label (no syntax highlighting engine); OSC 8 URL
+  validation also rejects rendered control pictures so sanitized injection cannot
+  become a hyperlink.
 - Performance benchmarks are ordinary unit tests with generous debug-time budgets
   and printed `PERF` metrics (1k/5k entries first frame, 30 warm scroll frames,
   10 streaming rebuilds, 100-fold expansion, Linux `/proc/self/statm` RSS delta),
