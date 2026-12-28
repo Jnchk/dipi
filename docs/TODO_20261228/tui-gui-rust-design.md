@@ -329,7 +329,7 @@ crates/
 |---|---|---|
 | Enter | 发送；流式时 steer（`submit_editor(false)`） | 同左；组合态期间不触发（IME 必须拦截） |
 | Ctrl+Enter（Alt+Enter 兼容别名） | 流式时入队 followUp；空闲发送（`submit_editor(true)`） | 同左；队列上限 5，超限提示 `Cannot queue: pending limit reached (max 5)` |
-| Ctrl+J | 输入框换行 | 同左 |
+| Ctrl+J / Shift+Enter | 输入框换行 | 同左 |
 | Esc | 有补全先关补全；流式时 abort；关闭弹窗 | 同左（弹窗优先，其次补全，再 abort） |
 | Ctrl+C | 流式 abort；非流式清空输入；空输入/无会话退出 | 无选区时同左；**有文本选区时优先复制（待确认）** |
 | Ctrl+Q | 退出 | 同左 |

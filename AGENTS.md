@@ -276,7 +276,11 @@ changes in this repository unless the user explicitly overrides them.
   scrolling, bracketed paste (up to 10 MiB; without a 201~ terminator it ends at 2s
   timeout), and left-click on fold summary rows. `Home`/`End` (`CSI H`/`F` or
   `1~`/`4~`) move within the current editor line; `Delete` deletes forward;
-  `Ctrl+P` cycles the model, `Shift+Tab` cycles thinking level, `Ctrl+R` pre-fills
+  `Shift+Enter` inserts a newline exactly like `Ctrl+J` (accepted CSI forms:
+  `ESC[13;2u`/`ESC[57414;2u`, xterm modifyOtherKeys `ESC[27;2;13~`, and
+  `ESC[13;2~`; exact Shift-only modifier so it never collides with Enter submit/steer
+  or Ctrl+Enter queue; Windows Terminal may need a `sendInput` keybinding as documented
+  in README). `Ctrl+P` cycles the model, `Shift+Tab` cycles thinking level, `Ctrl+R` pre-fills
   `/name `, `Ctrl+N` starts a new session, `Ctrl+G`/`Ctrl+End` jumps to bottom,
   `Ctrl+O` toggles visible folds, and `Ctrl+Q` quits/detaches. `Tab` outside an active
   autocomplete inserts two spaces.

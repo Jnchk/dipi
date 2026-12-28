@@ -66,7 +66,7 @@ const ACTIVITY_INACTIVE_STYLES: [&str; ACTIVITY_TRAIL_STEPS] = [
     "\x1b[38;5;239m",
     "\x1b[38;5;240m",
 ];
-const FOOTER_HINTS: &str = "Enter send · Ctrl+J newline · Ctrl+N new session · PgUp/PgDn scroll · Ctrl+O details · Esc abort · Ctrl+C cancel/quit · /help";
+const FOOTER_HINTS: &str = "Enter send · Shift+Enter newline · Ctrl+N new session · PgUp/PgDn scroll · Ctrl+O details · Esc abort · Ctrl+C cancel/quit · /help";
 const REVERSE: &str = "\x1b[7m";
 const SIDEBAR_HOVER_STYLE: &str = "\x1b[48;5;238m";
 const SIDEBAR_CURRENT_HOVER_STYLE: &str = "\x1b[7;48;5;238m";
@@ -802,6 +802,9 @@ fn parse_csi_sequence(seq: &str) -> Option<Key> {
     if seq == "1;5F" || seq == "1;5~" {
         return Some(Key::JumpBottom);
     }
+    if is_shift_enter_csi(seq) {
+        return Some(Key::Newline);
+    }
     if is_ctrl_enter_csi(seq) {
         return Some(Key::CtrlEnter);
     }
@@ -837,6 +840,30 @@ fn parse_csi_sequence(seq: &str) -> Option<Key> {
 
 fn csi_modifier_has_ctrl(modifier: u32) -> bool {
     modifier >= 1 && (modifier - 1) & 4 != 0
+}
+
+/// Recognize Shift+Enter (exact Shift modifier) terminal encodings:
+/// CSI-u/kitty (`13;2u`, keypad `57414;2u`), xterm modifyOtherKeys
+/// (`27;2;13~`), and variant `13;2~`.
+fn is_shift_enter_csi(seq: &str) -> bool {
+    if let Some(body) = seq.strip_suffix('u') {
+        let fields: Vec<&str> = body.split(';').collect();
+        let Some(code) = fields.first().and_then(|v| v.parse::<u32>().ok()) else {
+            return false;
+        };
+        return matches!(code, 13 | 57414)
+            && fields.get(1).and_then(|v| v.parse::<u32>().ok()) == Some(2);
+    }
+    if let Some(body) = seq.strip_suffix('~') {
+        let fields: Vec<&str> = body.split(';').collect();
+        if fields.len() == 3 && fields[0] == "27" && fields[2] == "13" {
+            return fields[1] == "2";
+        }
+        if fields.len() == 2 && fields[0] == "13" {
+            return fields[1] == "2";
+        }
+    }
+    false
 }
 
 /// Recognize Ctrl+Enter terminal encodings:
@@ -2997,7 +3024,7 @@ impl TuiApp {
         match command {
             "/help" => {
                 self.info(
-                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /attach <path> /detach [n] /session /skills /mcp /reload /quit\nHints: Enter send/steer · Ctrl+Enter queue · Ctrl+J newline · Ctrl+N new session · Ctrl+R rename session · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
+                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /attach <path> /detach [n] /session /skills /mcp /reload /quit\nHints: Enter send/steer · Ctrl+Enter queue · Shift+Enter/Ctrl+J newline · Ctrl+N new session · Ctrl+R rename session · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
                     "info",
                 );
             }
@@ -9478,7 +9505,12 @@ mod tests {
         ));
         assert!(matches!(parse_csi_sequence("13;5~"), Some(Key::CtrlEnter)));
         assert!(parse_csi_sequence("13;1u").is_none());
-        assert!(parse_csi_sequence("13;2u").is_none());
+        // Shift+Enter inserts a newline (same as Ctrl+J/newline).
+        assert!(matches!(parse_csi_sequence("13;2u"), Some(Key::Newline)));
+        assert!(matches!(parse_csi_sequence("57414;2u"), Some(Key::Newline)));
+        assert!(matches!(parse_csi_sequence("27;2;13~"), Some(Key::Newline)));
+        assert!(matches!(parse_csi_sequence("13;2~"), Some(Key::Newline)));
+        assert!(parse_csi_sequence("13;4u").is_none());
         assert!(matches!(
             parse_csi_sequence("<64;10;5M"),
             Some(Key::WheelUp { x: 10, y: 5 })
@@ -10479,6 +10511,8 @@ mod tests {
         let idle = footer_text(false);
         let streaming = footer_text(true);
         assert!(idle.contains("Enter send"));
+        assert!(idle.contains("Shift+Enter newline"));
+        assert!(streaming.contains("Shift+Enter newline"));
         assert!(idle.contains("Ctrl+O details"));
         assert!(idle.contains("Ctrl+Q quit"));
         assert!(!idle.contains("Esc abort"));

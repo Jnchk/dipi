@@ -696,6 +696,12 @@ platforms. It provides:
   (nor modifyOtherKeys); add a keybinding such as
   `{"command":{"action":"sendInput","input":"\u001b[13;5u"},"keys":"ctrl+enter"}`
   if your Windows Terminal version does not forward the modified key natively.
+- `Shift+Enter` inserts a newline in the input editor (equivalent to `Ctrl+J`; Enter
+  still submits, streaming Enter steers, Ctrl+Enter queues). Parsed forms are CSI-u
+  `ESC[13;2u` (keypad `57414;2u`), xterm modifyOtherKeys `ESC[27;2;13~`, and
+  `ESC[13;2~`. Windows Terminal can bind
+  `{"command":{"action":"sendInput","input":"\u001b[13;2u"},"keys":"shift+enter"}`
+  on versions that do not send a distinct Shift+Enter sequence.
 - Slash commands: `/help`, `/clear`, `/new [dir]`, `/cd [dir]` / `/cwd`, `/sessions`,
   `/resume [n|id|path]`, `/delete [n|id|path]`, `/model [pattern]`, `/models`,
   `/thinking [level]`, `/compact [instructions]`, `/context`, `/name` (`/rename`),

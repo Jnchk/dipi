@@ -424,6 +424,13 @@
 
 ---
 
+## 改进（#8 支持 `Shift+Enter` 换行）
+
+- 输入框新增 `Shift+Enter` 换行，与 `Ctrl+J` 等效且不发送消息；解析 CSI-u `13;2u` / keypad `57414;2u`、xterm modifyOtherKeys `27;2;13~` 与 `13;2~`（仅精确 Shift 修饰，避免与 Enter 提交/steer、Ctrl+Enter queue 冲突）。
+- footer 提示改为 `Shift+Enter newline`，`/help` 提示 `Shift+Enter/Ctrl+J newline`；README 记录 Windows Terminal 可绑定 `sendInput` 发送 `\u001b[13;2u`。补充解析与 footer 单测。
+
+---
+
 ## 改进（#3 流式队列快捷键 `Alt+Enter` → `Ctrl+Enter`）
 
 - 流式 follow-up queue 快捷键改为 `Ctrl+Enter`，流式 footer 提示更新为 `Enter steer · Ctrl+Enter queue`，`/help` 提示同步更新；`Alt+Enter` 的 `ESC CR`/`ESC LF` 序列保留为兼容别名。

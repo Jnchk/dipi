@@ -43,6 +43,10 @@
   `No API key found`. The remote TUI workspace-cwd local-path bug is deliberately
   left out of scope per user decision.
 
+- Shift+Enter newline: parsed in the same CSI-u/modifyOtherKeys forms with exact
+  Shift-only modifier (`13;2u`, `57414;2u`, `27;2;13~`, `13;2~`) and mapped to the
+  same newline action as Ctrl+J; footer/help hint updated. Windows Terminal may
+  require a `sendInput` keybinding on versions without native modified-Enter.
 - Streaming queue shortcut: changed from `Alt+Enter` to `Ctrl+Enter` because
   Windows Terminal reserves Alt+Enter (fullscreen). The parser accepts CSI-u
   (`13;5u`/`57414;5u` with Ctrl bit), xterm modifyOtherKeys (`27;5;13~`), and

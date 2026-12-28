@@ -62,7 +62,7 @@ Status: **待处理**（仅记录需求，未修改代码）。
 
 ## 8. 支持 `Shift+Enter` 换行（与 `Ctrl+J` 等效）
 
-- [ ] `P1` 输入框中 `Shift+Enter` 插入换行，效果与 `Ctrl+J` 一致；不发送消息。
+- [x] `P1` 输入框中 `Shift+Enter` 插入换行，效果与 `Ctrl+J` 一致；不发送消息。
   - 需要确认 Windows Terminal/常见终端发送的 Shift+Enter 序列并加入 `parse_escape`/`parse_csi_sequence`；与 `Enter` 发送、流式 `Enter` steer、`Ctrl+Enter` queue 区分；保持 Asc/Alt 超时逻辑不影响普通输入。
   - 更新 footer/help 提示和键位测试（含中文/多行换行）。
 
