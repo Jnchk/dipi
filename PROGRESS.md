@@ -4,6 +4,7 @@
 
 Legend: `[completed]` = implemented and/or verified; `[deferred]`/`[pending]` items live in `TODO_20261228.md` and `docs/TODO_20261228/`.
 
+- [completed] `/attach` parsing/errors: `parse_attach_path` in `dipi_client::presentation::attachments` takes one path (strips matched quotes for spaced paths, unquoted uses first token and ignores trailing text, supports Windows paths), and `load_attachment` returns short classified errors with the real path (`file not found`, `is a directory`, `permission denied`, `image too large (max 10 MB)`, `binary file not supported`) instead of raw OS strings. Unit tests cover quoted/spaced/Windows/extra-text parsing, missing/directory/binary/oversized/permission-denied errors; TUI passes parsed paths through unchanged.
 - [completed] Shared client/presentation layer: added workspace crate `dipi-client` containing `backend`, `ws`, `local_ipc`, `modes`, `cli`, `tui_config`, and pure `presentation` modules (`command_list`, `markdown`, `tool_summary`, `session_text`, `attachments`); `dipi-cli` re-exports the moved modules so TUI behavior/paths are unchanged. Added shared-layer tests for response matching/error propagation, connection-close pending failures, event callback forwarding, host/WS parsing, and presentation helpers; 89 TUI unit tests remain green.
 - [completed] Server-owned API key/config resolution: `ModelRegistry` no longer accepts a session cwd; `!command` runs in the server agent dir with server home env, `$HOME`/`~` expand from the server home, failed commands keep sanitized diagnostics that surface instead of `No API key`, and file/auth config resolves once at load. Unit tests cover command cwd resolution, session-cwd independence, server-home `~`/`$HOME`, failure diagnostics/redaction, and server `HOME` env.
 - [completed] Cross-platform Linux/macOS/Windows TUI + `dipi serve` + local IPC (UDS / Windows named pipe), `tui.json` configuration/auto-start, and remote `--host` WebSocket TUI client.
@@ -12,7 +13,8 @@ Legend: `[completed]` = implemented and/or verified; `[deferred]`/`[pending]` it
 - [completed] Documentation backfill, existing cross-platform tests/builds, and previous TUI/server features recorded in the sections below.
 - [completed] API key/config path resolution fix (server-owned config context; `remote-windows-cwd-bug.md` problem A).
 - [completed] `dipi-client` + `presentation` shared-layer extraction (non-GUI work only).
-- [pending] `/attach` parsing/error fix and the 16 user-feedback items in `TODO_20261228.md`.
+- [completed] `/attach` single-path parsing and classified error messages.
+- [pending] The 16 user-feedback items in `TODO_20261228.md` (#5 covered by `/attach` fix).
 - [deferred] GUI implementation (including A/H1 spikes and packaging), `cell-diff`, remote TUI local-workspace cwd behavior, and C++ rewrite.
 
 ## Completed

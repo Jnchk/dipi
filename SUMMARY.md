@@ -424,6 +424,14 @@
 
 ---
 
+## 修复（`/attach` 单路径解析与可读错误提示）
+
+- `/attach <path>`（别名 `/file`）现在只解析单个目标路径：首尾成对单/双引号剥离，引号内路径可含空格；未加引号时只取第一个空白分隔 token，忽略后面的消息文本；支持 Windows 盘符/反斜杠路径原样传递；多附件通过多次 `/attach` 追加，不解析 `-- <message>` 或多路径。
+- 附件失败提示改为简短可操作且保留真实路径：`file not found: <path>`、`is a directory: <path>`、`permission denied: <path>`、`image too large (max 10 MB): <path>`、`binary file not supported: <path>` 等，不再拼接原始 OS 错误串；TUI 显示为 `Attach failed: ...`。
+- 共享层单元测试覆盖引号/空格/Windows 路径/尾随文本、缺失文件、目录、二进制、超限图片、不可读文件；同步 README/AGENTS/DECISIONS/TODO/PROGRESS。
+
+---
+
 ## 重构（抽取 `dipi-client` 与 `presentation` 共享层）
 
 - 新增 workspace crate `dipi-client`，迁入原 `dipi-cli` 的共享客户端模块：`backend.rs`（`RemoteSession`/`SessionBackend`/本地与远程连接初始化）、`ws.rs`（WebSocket 客户端/服务端辅助）、`local_ipc.rs`（Unix socket / Windows named pipe）、`modes.rs`（RPC/JSON/print 协议分发）、`cli.rs`（参数解析）与 `tui_config.rs`（`tui.json`）。

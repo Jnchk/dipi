@@ -627,12 +627,19 @@ changes in this repository unless the user explicitly overrides them.
   codes. `grep`/`find` honor the repo's gitignore approximation and `grep` supports
   regex/literal/ignoreCase/glob/context/limit; `ls` includes dotfiles and sorts
   case-insensitively.
-- **Attachments**: `/attach <path>` (alias `/file`) resolves relative paths against the
-  session cwd or accepts absolute paths. Image extensions png/jpg/jpeg/gif/webp/bmp up
-  to 10 MiB are base64-encoded with MIME; other files are read as text up to 512 KiB
-  (truncated, NUL-containing files rejected as binary). With no path, `/attach` lists
-  pending attachments; `/detach [n]` clears all or removes a 1-based item numbered
-  images first then text. Pending text files are sent before the prompt as
+- **Attachments**: `/attach <path>` (alias `/file`) takes exactly one path per call:
+  matching surrounding quotes (`"..."`/`'...'`) are stripped so quoted paths with
+  spaces work; unquoted input uses only the first whitespace-delimited token and
+  ignores trailing text; never treat the whole remainder as one path and never parse
+  multiple paths/`-- message` in one command (repeat `/attach` to append). Relative
+  paths resolve against the session cwd or accept absolute/Windows paths. Image
+  extensions png/jpg/jpeg/gif/webp/bmp up to 10 MiB are base64-encoded with MIME;
+  other files are read as text up to 512 KiB (truncated, NUL-containing files
+  rejected as binary). Failures are short classified messages that keep the real
+  path (`file not found`, `is a directory`, `permission denied`, `image too large
+  (max 10 MB)`, `binary file not supported`) instead of raw OS error strings. With no
+  path, `/attach` lists pending attachments; `/detach [n]` clears all or removes a
+  1-based item numbered images first then text. Pending text files are sent before the prompt as
   `<file name="...">\ncontent\n</file>` blocks, images as `{data,mimeType}` prompt
   images; pending attachments clear after send, on new/switch session, and `/clear`.
   CLI `@path` arguments inject `<file name="...">` text blocks and supported image

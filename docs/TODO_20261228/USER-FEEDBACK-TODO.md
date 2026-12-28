@@ -41,7 +41,7 @@ Status: **待处理**（仅记录需求，未修改代码）。
 
 ## 5. 优化 `/attach` 失败报错与路径解析（含 Windows 路径）
 
-- [ ] `P0` 改进 `/attach` 报错可读性，并修复路径解析问题；与 `GENERAL-TODO` P0 `/attach`、`windows-image-paste-design.md` §1.1 重叠。
+- [x] `P0` 改进 `/attach` 报错可读性，并修复路径解析问题；与 `GENERAL-TODO` P0 `/attach`、`windows-image-paste-design.md` §1.1 重叠。
   - 现状：`handle_slash_command` 用 `splitn(2, char::is_whitespace)` 把命令后整行剩余文本都作为路径；`attach_file` 不剥引号；`load_attachment` 以 `Cannot open {path}: {e}` 拼接错误，Windows/shell 错误信息与带空格/引号路径混在一起很丑。
   - 已确认语义：`/attach <path>` 只接收一个路径（剥掉首尾成对引号、支持带空格路径）；不再把整行剩余消息当路径；多附件通过**多次 `/attach`** 依次追加实现；`/attach <path> -- <message>` 暂不需要。文件不存在时输出简短、可操作的提示（如 `Attach failed: file not found: <path>`），区分目录/不可读/类型不支持/超限/二进制等错误；不要在终端里出现转义错乱或难懂的原始 OS 错误串；保留真实路径显示。
   - 补单元测试、Windows 路径用例与 PTY 冒烟。

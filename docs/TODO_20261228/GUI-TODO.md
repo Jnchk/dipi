@@ -53,7 +53,7 @@
 - [x] `P0` 迁入客户端传输/配置模块：`backend.rs`、`ws.rs`、`local_ipc.rs`、`tui_config.rs`（含 `RemoteSession`、帧分发、连接、token 解析）。
 - [x] `P0` 抽出 `presentation` 纯模块：`command_list`、`markdown`、`tool_summary`、`session_text`、`attachments`；不依赖 egui/wgpu/winit。
 - [x] `P0` `dipi-cli`/TUI 改为依赖共享层，保持行为不变，现有测试全绿（89 个 TUI 测试 + workspace 全量测试）。
-- [ ] `P0` 修复共享层里的 `/attach` 参数解析 bug（去掉引号、只把目标路径当参数，处理剩余消息文本），补单元测试。
+- [x] `P0` 修复共享层里的 `/attach` 参数解析 bug（去掉引号、只把目标路径当参数，处理剩余消息文本），补单元测试。
 - [x] `P1` 为共享层补测试：response 匹配/错误传播、连接关闭错误 `dipi serve connection closed`、事件回调转发、token/host 配置解析。
 - [x] `P0` 更新设计文档/`DECISIONS.md` 记录共享层 API 与迁移结果。
 

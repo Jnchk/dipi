@@ -312,9 +312,16 @@ returns an error result for nonzero exits. `grep` supports regex/literal/ignoreC
 glob/context/limit and respects the gitignore approximation; `find` respects
 gitignore and does not follow symlinks.
 
-`/attach <path>` (alias `/file`) accepts images (png/jpg/jpeg/gif/webp/bmp, max
-10 MiB, base64-encoded) or text files (read up to 512 KiB, truncated; files with NUL
-bytes rejected as binary). With no path it lists pending attachments; `/detach [n]`
+`/attach <path>` (alias `/file`) takes a single path per call: wrap paths with
+spaces in quotes (`"..."`/`'...'`); for unquoted input only the first
+whitespace-delimited token is used (trailing message text is ignored). Attach multiple
+files by repeating `/attach`; `-- <message>` and multi-path syntax are not supported.
+It accepts images (png/jpg/jpeg/gif/webp/bmp, max 10 MiB, base64-encoded) or text
+files (read up to 512 KiB, truncated; files with NUL bytes rejected as binary).
+Failures are short actionable messages with the real path (e.g.
+`Attach failed: file not found: <path>`, `is a directory`, `permission denied`,
+`image too large (max 10 MB)`, `binary file not supported`) rather than raw OS error
+strings. With no path it lists pending attachments; `/detach [n]`
 clears all or removes the 1-based image-then-text item. Attachments travel with the
 next prompt (text files as `<file name="...">` blocks before the message, images in
 `prompt.images`), are isolated per session, and clear after send, new/switch session,

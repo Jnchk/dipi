@@ -3,7 +3,7 @@ use crate::modes::PromptPlan;
 use base64::Engine;
 use dipi_ai::types::{AgentMessage, ContentBlock, StopReason};
 use dipi_client::presentation::attachments::{
-    LoadedAttachment, PendingImage, PendingTextFile, load_attachment,
+    LoadedAttachment, PendingImage, PendingTextFile, load_attachment, parse_attach_path,
 };
 use dipi_client::presentation::command_list::{
     AutocompleteItem, AutocompleteKind, builtin_commands, filter_command_items, filter_file_items,
@@ -3540,16 +3540,17 @@ impl TuiApp {
     }
 
     fn attach_file(&mut self, raw: &str) {
-        let raw = raw.trim();
-        if raw.is_empty() {
+        let Some(target) = parse_attach_path(raw) else {
+            self.info("Attach failed: empty path", "error");
+            self.dirty = true;
             return;
-        }
+        };
         let cwd = if !self.workspace_cwd.is_empty() {
             PathBuf::from(&self.workspace_cwd)
         } else {
             std::env::current_dir().unwrap_or_default()
         };
-        let path = dipi_core::config::normalize_path(Path::new(raw), &cwd);
+        let path = dipi_core::config::normalize_path(Path::new(&target), &cwd);
         match load_attachment(&path) {
             Ok(LoadedAttachment::Image(image)) => {
                 let name = image.name.clone();

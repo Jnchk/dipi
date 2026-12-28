@@ -43,6 +43,11 @@
   `No API key found`. The remote TUI workspace-cwd local-path bug is deliberately
   left out of scope per user decision.
 
+- `/attach` parsing: single path per invocation. Quoted input (`"..."`/`'...'`)
+  extracts the quoted segment (supporting spaces); unquoted input takes the first
+  whitespace token and ignores trailing message text. Multi-attachment uses repeated
+  `/attach`; no `-- message` or multi-path syntax. Attachment failures use classified
+  short messages preserving the real path rather than raw OS error strings.
 - Shared client/presentation layer: `dipi-client` is a non-GUI crate holding
   transport/config (`backend`, `ws`, `local_ipc`, `modes`, `cli`, `tui_config`)
   plus pure `presentation` helpers (`command_list`, `markdown`, `tool_summary`,
