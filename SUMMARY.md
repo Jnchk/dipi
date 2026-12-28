@@ -424,6 +424,14 @@
 
 ---
 
+## 安全修复（日志与错误脱敏）
+
+- 新增共享 `dipi_ai::redact::redact_sensitive`：对 `Authorization`/`X-API-Key` 头、`Bearer` token、`token=`/`api_key=` 查询参数、敏感 JSON 字段（`apiKey`/`token`/`access_token`/`password`/`client_secret`/`data` 等）、data URI `;base64,` 载荷及长度 ≥32 的不透明 token/base64 串统一替换为 `<redacted>`，保留普通文本可读。
+- MCP 日志行写入前脱敏；setup 诊断、远程错误帧、CLI/`dipi serve` stderr 错误、TUI Info/通知/状态文本均脱敏；`dipi serve` 不再向 stdout 打印原始 HTTP token（改为提示 token 文件或 `--token`）。
+- 补充 redaction 单测、MCP 日志脱敏测试与远程错误帧脱敏测试。
+
+---
+
 ## 安全修复（转写内容终端控制序列统一净化）
 
 - 共享层新增 `sanitize_control_chars`/`decode_control_chars`：C0 控制字符显示为 Unicode 控制图形（ESC→`␛`、BEL→`␇` 等）、DEL→`␡`、C1→`�`，制表符展开 4 空格；markdown/工具输出/thinking/Info/通知文本在换行、截断与最终 ANSI 边界统一净化，模型/历史/用户内容无法注入 ESC/OSC/CSI（清屏、改标题、OSC 52、光标移动等）；编辑器插入/粘贴丢弃控制字符。

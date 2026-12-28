@@ -33,9 +33,9 @@ async fn async_main() -> i32 {
         for (level, message) in &args.diagnostics {
             if level == "error" {
                 has_error = true;
-                eprintln!("Error: {message}");
+                eprintln!("Error: {}", dipi_ai::redact::redact_sensitive(message));
             } else if level == "warning" {
-                eprintln!("Warning: {message}");
+                eprintln!("Warning: {}", dipi_ai::redact::redact_sensitive(message));
             }
         }
         if has_error {
@@ -91,7 +91,7 @@ async fn async_main() -> i32 {
             match dipi_core::session::SessionManager::open(&input_path, &agent_dir, None, false) {
                 Ok(m) => m,
                 Err(e) => {
-                    eprintln!("Error: {e}");
+                    eprintln!("Error: {}", dipi_ai::redact::redact_sensitive(&e));
                     return 1;
                 }
             };
@@ -105,7 +105,7 @@ async fn async_main() -> i32 {
                 return 0;
             }
             Err(e) => {
-                eprintln!("Error: {e}");
+                eprintln!("Error: {}", dipi_ai::redact::redact_sensitive(&e));
                 return 1;
             }
         }
@@ -142,14 +142,14 @@ async fn async_main() -> i32 {
             match modes::build_prompt_plan(args.messages.clone(), &args.file_args, None, &cwd) {
                 Ok(p) => p,
                 Err(e) => {
-                    eprintln!("Error: {e}");
+                    eprintln!("Error: {}", dipi_ai::redact::redact_sensitive(&e));
                     return 1;
                 }
             };
         let agent_dir = resolve_agent_dir(&args, &cwd);
         let (tui_config, config_diags) = load_or_create_tui_config(&agent_dir);
         for diag in &config_diags {
-            eprintln!("Warning: {diag}");
+            eprintln!("Warning: {}", dipi_ai::redact::redact_sensitive(diag));
         }
         let socket = backend::default_socket_path();
         let host = tui_config.effective_host(args.host.as_deref());
@@ -159,12 +159,12 @@ async fn async_main() -> i32 {
             tui_config.token.as_deref(),
         );
         for diag in &token_diags {
-            eprintln!("Warning: {diag}");
+            eprintln!("Warning: {}", dipi_ai::redact::redact_sensitive(diag));
         }
         if let Some(host) = host.as_deref()
             && let Err(e) = dipi_cli::ws::parse_host_url(host)
         {
-            eprintln!("Error: {e}");
+            eprintln!("Error: {}", dipi_ai::redact::redact_sensitive(&e));
             return 1;
         }
         let explicit_session = args.continue_session
@@ -183,7 +183,7 @@ async fn async_main() -> i32 {
                 && backend::try_connect_local(&socket).await.is_none()
                 && let Err(e) = backend::start_local_serve(&socket, Some(&agent_dir))
             {
-                eprintln!("Warning: {e}");
+                eprintln!("Warning: {}", dipi_ai::redact::redact_sensitive(&e));
             }
             let init = if attached {
                 backend::connect_remote_host_session(&args, &cwd, host, token.as_deref()).await
@@ -193,18 +193,18 @@ async fn async_main() -> i32 {
             let init = match init {
                 Ok(init) => init,
                 Err(e) => {
-                    eprintln!("Error: {e}");
+                    eprintln!("Error: {}", dipi_ai::redact::redact_sensitive(&e));
                     return 1;
                 }
             };
             for diag in &init.diagnostics {
-                eprintln!("Warning: {diag}");
+                eprintln!("Warning: {}", dipi_ai::redact::redact_sensitive(diag));
             }
             return tui::run_tui(init.backend, plan, attached, cwd, agent_dir).await;
         }
         if auto_local && backend::try_connect_local(&socket).await.is_none() {
             if let Err(e) = backend::start_local_serve(&socket, Some(&agent_dir)) {
-                eprintln!("Error: {e}");
+                eprintln!("Error: {}", dipi_ai::redact::redact_sensitive(&e));
                 return 1;
             }
             if !backend::wait_for_local_serve(&socket, Duration::from_secs(10)).await {
@@ -224,15 +224,18 @@ async fn async_main() -> i32 {
             Ok(init) => init,
             Err(e) => {
                 if !auto_local {
-                    eprintln!("Error: {e} (autoStartServe is disabled in tui.json)");
+                    eprintln!(
+                        "Error: {} (autoStartServe is disabled in tui.json)",
+                        dipi_ai::redact::redact_sensitive(&e)
+                    );
                 } else {
-                    eprintln!("Error: {e}");
+                    eprintln!("Error: {}", dipi_ai::redact::redact_sensitive(&e));
                 }
                 return 1;
             }
         };
         for diag in &init.diagnostics {
-            eprintln!("Warning: {diag}");
+            eprintln!("Warning: {}", dipi_ai::redact::redact_sensitive(diag));
         }
         return tui::run_tui(init.backend, plan, attached, cwd, agent_dir).await;
     }
@@ -240,12 +243,12 @@ async fn async_main() -> i32 {
     let setup = match runtime::setup(&args, cwd.clone()).await {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("Error: {e}");
+            eprintln!("Error: {}", dipi_ai::redact::redact_sensitive(&e));
             return 1;
         }
     };
     for diag in &setup.diagnostics {
-        eprintln!("Warning: {diag}");
+        eprintln!("Warning: {}", dipi_ai::redact::redact_sensitive(diag));
     }
     let session = setup.session;
 
@@ -275,7 +278,7 @@ async fn async_main() -> i32 {
             ) {
                 Ok(p) => p,
                 Err(e) => {
-                    eprintln!("Error: {e}");
+                    eprintln!("Error: {}", dipi_ai::redact::redact_sensitive(&e));
                     return 1;
                 }
             };

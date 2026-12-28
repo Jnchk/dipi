@@ -2885,7 +2885,7 @@ impl TuiApp {
 
     fn info(&mut self, text: impl Into<String>, level: &'static str) {
         self.entries.push(Entry::Info {
-            text: text.into(),
+            text: dipi_ai::redact::redact_sensitive(&text.into()),
             level,
         });
         self.transcript_dirty = true;
@@ -4996,7 +4996,8 @@ impl TuiApp {
             &mut self.notifications,
             Notification {
                 key,
-                text: sanitize_control_chars(&text.into()).replace('\n', " "),
+                text: sanitize_control_chars(&dipi_ai::redact::redact_sensitive(&text.into()))
+                    .replace('\n', " "),
                 level,
                 expires_at,
             },
@@ -5047,7 +5048,10 @@ impl TuiApp {
                     &mut self.notifications,
                     Notification {
                         key: NotificationKey::Status,
-                        text: self.status_message.clone(),
+                        text: sanitize_control_chars(&dipi_ai::redact::redact_sensitive(
+                            &self.status_message,
+                        ))
+                        .replace('\n', " "),
                         level,
                         expires_at: Some(std::time::Instant::now() + ttl),
                     },

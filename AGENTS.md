@@ -288,6 +288,17 @@ changes in this repository unless the user explicitly overrides them.
 - **Readable contrast on dark terminals**: do not use dark ANSI magenta/purple + DIM for
   thinking; use a readable light color (currently 256-color `183`). Avoid overly dim
   low-contrast text for important content.
+- **Secret redaction for logs and errors**: use `dipi_ai::redact::redact_sensitive`
+  before writing logs/diagnostics/error text: Authorization/X-API-Key headers,
+  Bearer tokens, `token=`/`token:` query/field values, API keys/access tokens
+  (`apiKey`, `api_key`, `token`, `access_token`, `password`, `client_secret`), JSON
+  `data` payloads, data-URI `;base64,` payloads, and long (>=32-char) opaque
+  token/base64 runs become `<redacted>`. MCP log lines are redacted before writing;
+  setup diagnostics, remote server error frames, CLI/server stderr diagnostics,
+  transcript Info entries and Notification Center/status text are redacted so
+  errors remain copyable without leaking secrets. `dipi serve` never prints the raw
+  HTTP token to stdout (points at the token file / `--token` instead). Keep
+  attachment base64 out of logs.
 - **Transcript terminal-control safety**: all model/user/tool/history/Info content is
   sanitized before terminal output: C0 controls render as Unicode control pictures
   (`ESC` -> `␛`, `BEL` -> `␇`, etc.), DEL -> `␡`, C1 -> `�`, tabs expand to four

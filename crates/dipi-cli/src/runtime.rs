@@ -337,6 +337,10 @@ pub async fn setup(args: &CliArgs, cwd: PathBuf) -> Result<SetupOutput, String> 
         no_tools: args.no_tools,
     })
     .await;
+    let diagnostics = diagnostics
+        .into_iter()
+        .map(|d| dipi_ai::redact::redact_sensitive(&d))
+        .collect();
     Ok(SetupOutput {
         session: agent,
         diagnostics,

@@ -110,11 +110,14 @@ pub struct McpClient {
 
 fn format_log_line(server: &str, level: &str, message: &str) -> String {
     let now = chrono::Utc::now().to_rfc3339();
+    let message = dipi_ai::redact::redact_sensitive(message);
     format!("{now} [{server}] {level} {message}\n")
 }
 
 fn append_log(path: &Option<PathBuf>, line: &str) {
     let Some(path) = path else { return };
+    let line = dipi_ai::redact::redact_sensitive(line);
+    let line = line.as_str();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -1143,4 +1146,22 @@ pub fn call_result_to_content(
         None
     };
     (new_content, full_path)
+}
+
+#[cfg(test)]
+mod redaction_tests {
+    use super::*;
+
+    #[test]
+    fn mcp_log_lines_redact_secrets() {
+        let line = format_log_line(
+            "srv",
+            "info",
+            "Authorization: Bearer secret-token {\"apiKey\":\"sk-1234567890abcdef\",\"data\":\"QUJDREVGR0g=\"}",
+        );
+        assert!(!line.contains("secret-token"), "{line}");
+        assert!(!line.contains("sk-1234567890abcdef"), "{line}");
+        assert!(!line.contains("QUJDREVGR0g="), "{line}");
+        assert!(line.contains("<redacted>"), "{line}");
+    }
 }

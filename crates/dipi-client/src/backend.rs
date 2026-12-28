@@ -56,11 +56,12 @@ impl RemoteSession {
                 let result = if success {
                     Ok(frame.get("data").cloned().unwrap_or(Value::Null))
                 } else {
-                    Err(frame
-                        .get("error")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("unknown server error")
-                        .to_string())
+                    Err(dipi_ai::redact::redact_sensitive(
+                        frame
+                            .get("error")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("unknown server error"),
+                    ))
                 };
                 if let Some(sender) = pending.lock().unwrap().remove(&id) {
                     let _ = sender.send(result);
@@ -517,6 +518,17 @@ mod tests {
                             let _ = write_half.write_all(line.as_bytes()).await;
                             let _ = write_half.flush().await;
                         }
+                        Some("leak") => {
+                            let response = json!({
+                                "type": "response",
+                                "id": id,
+                                "success": false,
+                                "error": "Authorization: Bearer secret-token-123"
+                            });
+                            let line = serde_json::to_string(&response).unwrap() + "\n";
+                            let _ = write_half.write_all(line.as_bytes()).await;
+                            let _ = write_half.flush().await;
+                        }
                         _ => {
                             // Drop the connection without answering to test
                             // pending-request failure propagation.
@@ -534,6 +546,9 @@ mod tests {
             ));
             let err = session.request("fail", json!({})).await.unwrap_err();
             assert_eq!(err, "boom");
+            let err = session.request("leak", json!({})).await.unwrap_err();
+            assert!(!err.contains("secret-token-123"), "{err}");
+            assert!(err.contains("<redacted>"), "{err}");
             let err = session.request("drop", json!({})).await.unwrap_err();
             assert_eq!(err, "dipi serve connection closed");
             let _ = server_task.await;

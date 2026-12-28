@@ -1398,7 +1398,7 @@ pub async fn run_serve(args: &[String]) -> i32 {
     let opts = match parse_serve_options(args) {
         Ok(opts) => opts,
         Err(e) => {
-            eprintln!("Error: {e}");
+            eprintln!("Error: {}", dipi_ai::redact::redact_sensitive(&e));
             return 1;
         }
     };
@@ -1445,7 +1445,10 @@ pub async fn run_serve(args: &[String]) -> i32 {
         let token = match resolve_http_token(opts.token.clone(), &socket) {
             Ok(token) => token,
             Err(e) => {
-                eprintln!("Error: cannot resolve HTTP token: {e}");
+                eprintln!(
+                    "Error: cannot resolve HTTP token: {}",
+                    dipi_ai::redact::redact_sensitive(&e)
+                );
                 return 1;
             }
         };
@@ -1462,7 +1465,10 @@ pub async fn run_serve(args: &[String]) -> i32 {
         });
         println!("HTTP/WebSocket: http://{local_addr}/health");
         if std::io::stdout().is_terminal() {
-            println!("Token: {token}");
+            println!(
+                "Token: <redacted> (see {} or pass --token)",
+                local_ipc::token_path_for_socket(&socket).display()
+            );
         }
         let hub_http = hub.clone();
         let token_http = token.clone();

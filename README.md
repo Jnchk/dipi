@@ -897,6 +897,18 @@ resource into `dipi.exe` (`crates/dipi-cli/build.rs`); Linux/macOS builds are
 unaffected, and a Windows build without `windres` warns and continues without the
 resource. See `assets/README.md`.
 
+## Logging and secret redaction
+
+Logs, diagnostics, and error messages are redacted via `dipi_ai::redact`:
+`Authorization`/`X-API-Key` headers, `Bearer` tokens, `token=`/`api_key=` query
+values, sensitive JSON fields (`apiKey`, `api_key`, `token`, `access_token`,
+`password`, `client_secret`, `data`), `data:...;base64,` payloads, and long
+(≥32-char) opaque token/base64 runs become `<redacted>` while normal text remains
+readable. MCP log lines, setup diagnostics, remote error frames, CLI/`dipi serve`
+stderr diagnostics, and TUI transcript info/notification/status text are sanitized;
+`dipi serve` no longer prints raw HTTP tokens to stdout (use `--token` or the
+`<socket>.token` file).
+
 ## Transcript safety and copy
 
 Model/user/tool/history/Info text is filtered for terminal safety before display:

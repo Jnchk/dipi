@@ -14,6 +14,7 @@ pub fn install_crypto_provider() {
 pub mod api;
 pub mod errors;
 pub mod models;
+pub mod redact;
 pub mod types;
 
 pub use api::{EventSink, StreamRequest, stream_model};
