@@ -15021,6 +15021,97 @@ mod tests {
     }
 
     #[test]
+    fn multiline_paste_cjk_emoji_wrap_and_newline_regression() {
+        let mut ed = Editor::new();
+        let pasted = "第一行\r\n第二行 😀👍🏽\n第三行 e\u{301}\x1b\x07";
+        ed.insert_str(pasted);
+        assert_eq!(ed.lines.len(), 3);
+        assert_eq!(ed.row, 2);
+        assert_eq!(ed.text(), "第一行\n第二行 😀👍🏽\n第三行 e\u{301}");
+        assert!(!ed.text().chars().any(|c| c != '\n' && c.is_control()));
+
+        // Wrapping CJK, wide emoji, skin-tone modifier, and combining marks
+        // must terminate, preserve characters, and respect display width.
+        for width in [3usize, 5, 7] {
+            let visuals = wrap_editor_lines(&ed.lines, width);
+            let mut rebuilt: Vec<String> = vec![String::new(); ed.lines.len()];
+            for visual in &visuals {
+                let text = editor_visual_text(&ed.lines[visual.line_idx], visual);
+                assert!(
+                    display_width(&text) <= width,
+                    "width {width}: {text:?} width {}",
+                    display_width(&text)
+                );
+                rebuilt[visual.line_idx].push_str(&text);
+            }
+            let expected: Vec<String> = ed.lines.iter().map(|l| l.iter().collect()).collect();
+            assert_eq!(rebuilt, expected);
+        }
+
+        // Newline at a CJK/emoji boundary and undo/redo keep exact content.
+        ed.set_text("中文😀\n下一行");
+        ed.row = 0;
+        ed.col = 0;
+        ed.shift_right();
+        ed.shift_right();
+        assert_eq!(ed.selection_text().as_deref(), Some("中文"));
+        ed.newline();
+        assert_eq!(ed.text(), "\n😀\n下一行");
+        assert!(ed.undo());
+        assert_eq!(ed.text(), "中文😀\n下一行");
+        assert!(ed.redo());
+        assert_eq!(ed.text(), "\n😀\n下一行");
+
+        // Backspace joins lines and cursor lands at the join boundary.
+        ed.set_text("😀a\n中文");
+        ed.row = 1;
+        ed.col = 0;
+        ed.backspace();
+        assert_eq!(ed.text(), "😀a中文");
+        assert_eq!((ed.row, ed.col), (0, 2)); // emoji(1 char) + a, cursor at char index 2
+    }
+
+    #[test]
+    fn app_paste_cjk_emoji_and_shift_enter_newline_regression() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        app.current_session_id = "s".into();
+        app.handle_key(Key::Paste(
+            "第一段\r\n第二段 😀\n第三段 👨\u{200d}👩\u{200d}👧\u{200d}👦".into(),
+        ));
+        assert_eq!(app.editor.lines.len(), 3);
+        assert!(app.editor.text().contains("第一段\n第二段 😀\n第三段"));
+        // Shift+Enter arrives as Key::Newline and inserts another line.
+        app.handle_key(Key::Newline);
+        app.handle_key(Key::Char('结'));
+        app.handle_key(Key::Char('尾'));
+        assert_eq!(app.editor.lines.len(), 4);
+        assert_eq!(app.editor.lines[3].iter().collect::<String>(), "结尾");
+        app.handle_key(Key::Backspace);
+        app.handle_key(Key::Backspace);
+        assert_eq!(app.editor.lines[3].len(), 0);
+        app.handle_key(Key::Backspace);
+        assert_eq!(app.editor.lines.len(), 3);
+        // Render wraps without panicking or overflowing row geometry.
+        let mut out = String::new();
+        app.render(&mut out);
+        assert!(!out.is_empty());
+    }
+
+    #[test]
     fn terminal_key_compatibility_matrix_parses_csi_ss3_and_variants() {
         // Ctrl+Enter: kitty/CSI-u, keypad, xterm modifyOtherKeys, and CSV variant.
         for seq in ["13;5u", "57414;5u", "27;5;13~", "13;5~"] {

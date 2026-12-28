@@ -432,6 +432,12 @@
 
 ---
 
+## 测试（多行粘贴/中文/宽字符/emoji 回归）
+
+- 新增回归测试覆盖 CRLF 多行粘贴规范化、控制字符丢弃、中文/宽字符/emoji/肤色修饰/组合字符在窄宽度（3/5/7 列）软换行后内容完整且不超宽、选区换行与撤销/重做、跨行退格字符游标，以及 app 层 bracketed paste + Shift+Enter 换行 + ZWJ emoji 渲染。
+
+---
+
 ## 兼容性（终端键位矩阵）
 
 - 输入解析新增 SS3 应用模式 (`ESC O A/B/C/D/H/F`)、rxvt/Linux 控制台 Home/End (`7~/8~`) 与 rxvt 修饰方向键 (`2A/B/C/D`、`5C/D`)，继续支持 xterm CSI、CSI-u/kitty、modifyOtherKeys 的 Ctrl/Shift+Enter 及 Alt+Enter 兼容别名；补充覆盖各终端序列的矩阵测试。
