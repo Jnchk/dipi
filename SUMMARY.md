@@ -432,6 +432,13 @@
 
 ---
 
+## 体验（外部剪贴板命令回退与 P2 范围评估）
+
+- OSC 52 不可用/禁用时若设置 `DIPI_CLIPBOARD_COMMAND`（如 `wl-copy`、`xclip -selection clipboard`、`xsel --clipboard --input`、`clip.exe`），复制文本通过 `sh -c`/`cmd /C` 的 stdin 传入该命令；失败或均不可用显示脱敏 `Copy failed: ...` 提示。
+- P2 评估结论：不增加会话标签/固定/归档与可配置键位（避免状态/配置膨胀）；不引入图片压缩/拖入图片（避免重型依赖，超限校验与压缩/移除提示已覆盖；文本附件截断已在共享 `load_attachment` 统一）。清理 `TODO.md`/`PARITY.md` 过期条目并勾选完成定义。
+
+---
+
 ## 运维与诊断（doctor、serve status/stop、结构化调试日志）
 
 - 新增 `dipi doctor [--agent-dir] [--socket]`：检查 agent 目录存在/可写、settings/models 解析、默认模型与 provider 凭据解析、MCP 配置、本地 serve/token 文件、终端能力、调试日志状态，输出 `[ok]/[warn]/[fail]/[info]`，存在 `[fail]` 时退出码 1。

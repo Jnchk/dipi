@@ -36,15 +36,20 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
   print/JSON/RPC and the `serve` daemon for shared TUI sessions) is the supported
   interface. Preserve the optional HTTP/WebSocket server transport (`--http`/`--token`,
   `/health`, `/ws`) for remote TUI clients; do not serve a browser Web UI page.
-- Remote TUI client follow-ups over the preserved HTTP/WebSocket protocol:
-  automatic reconnect/resume, persisted host/token profiles, and richer connection-
-  status UX (connection, token handling, and session attach are implemented).
+- Remote TUI client: implemented WebSocket transport, CLI/env/`tui.json`/`@path`
+  token resolution, persistent connection-loss notice, `/reconnect` (reattach +
+  full snapshot reload), and session-scoped event dedupe. Incremental event replay
+  buffers beyond the full-snapshot fallback remain future work.
 - Built-in TLS termination for `dipi serve --http` (currently reverse proxy/SSH tunnel),
   multi-token/per-client permissions or read-only tokens, browser Origin allowlist and
   CSRF hardening for future remote clients.
-- Live attach snapshot completeness while a turn is mid-stream; per-client event replay
-  cursor/resume buffer beyond current snapshot+live broadcast.
-- `dipi serve --stop` / status CLI convenience wrapper.
+- Full attach snapshots (messages + live state with partial assistant/active tools/
+  question/compaction/pending queues) and full-snapshot reconnect fallback are
+  implemented; optional per-client incremental replay cursor/resume buffers beyond
+  the snapshot+live broadcast remain future work.
+- `dipi serve status` / `dipi serve stop`, `dipi doctor`, and opt-in redacted JSONL
+  debug logging (`DIPI_DEBUG_LOG`/`--verbose`) are implemented; richer serve
+  lifecycle metrics remain future work.
 
 ## Compaction quality
 
@@ -67,12 +72,16 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - Session parity: branch summarization (`/tree` navigation with LLM summary),
   full `/export` themes, `context_edit` recovery edge cases, labels/usage in
   HTML export.
-- RPC/TUI: extension UI subprotocol, richer markdown rendering in TUI (images, LaTeX,
-  syntax highlighting in code blocks), command autocomplete, keyboard navigation for
-  sidebar lists.
-- Attachments follow-ups: image resizing/compression for large screenshots, richer
-  previews/thumbnails, and TUI clipboard image capture where the terminal supports it
-  (currently TUI uses `/attach <path>`).
-- Abort semantics: continue queued messages after abort like Pi; provider-level
-  streaming timeout configuration parity.
+- RPC/TUI: extension UI subprotocol and richer markdown rendering in TUI (images,
+  LaTeX, syntax highlighting in code blocks) remain future work. Command/file
+  autocomplete, keyboard sidebar navigation/filtering/ops, transcript search,
+  `/copy` targets, editor undo/redo/word/selection, terminal capability adaptation,
+  PTY/golden/perf tests, and OSC 8/attachment UX are implemented (see README).
+- Attachments follow-ups: image resizing/compression for large screenshots and TUI
+  clipboard image capture/drag-in remain future work (currently `/attach <path>` with
+  preview strip, replace/detach status, size/base64-frame validation, and external
+  clipboard command fallback); thumbnails/previews and text truncation are implemented.
+- Provider request timeout configuration (`retry.provider.timeoutMs`/
+  `httpIdleTimeoutMs`) and abort continuation of queued steering/follow-up prompts are
+  implemented; provider-specific streaming quirks remain in provider parity work.
 - Add `pi mcp add/remove/list/login/logout` and `pi auth` CLI subcommands.

@@ -196,6 +196,15 @@
 - OSC 8 link capability is part of `TerminalCapabilities` (default on except
   `TERM=dumb`, overridable via `DIPI_OSC8`); when disabled, rendered frame rows have
   OSC 8 sequences stripped (`strip_osc8_sequences`) so the plain `text (url)` remains.
+- OSC 52-disabled copy falls back to `DIPI_CLIPBOARD_COMMAND` (`sh -c`/`cmd /C` with
+  text on stdin) when configured; failure/absence reports `Copy failed: ...` with a
+  redacted error.
+- P2 scope evaluations: session tags/pin/archive and configurable keybindings are not
+  added (avoid state/config bloat; existing rename/workspace-name/unread and fixed
+  documented keybindings cover daily use); image compression/drag-image capture are
+  not added (no heavy image dependency; size/raw-base64 validation rejects oversized
+  attachments with compress-or-remove guidance, while text attachment truncation is
+  unified in shared `load_attachment`).
 - Terminal capabilities live in `dipi-client::terminal_caps` (pure detection +
   ANSI degradation); unsupported modes degrade gracefully instead of branching
   throughout rendering: colors degraded post-frame before diffing (so `prev_frame`

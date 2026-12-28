@@ -285,6 +285,19 @@ pub fn degrade_ansi_colors(line: &str, depth: ColorDepth) -> String {
     out
 }
 
+pub fn clipboard_command_from_env() -> Option<String> {
+    clipboard_command_from_lookup(|name| std::env::var(name).ok())
+}
+
+fn clipboard_command_from_lookup<F>(get: F) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    get("DIPI_CLIPBOARD_COMMAND")
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
 /// Remove OSC 8 hyperlink sequences while preserving the visible link text.
 pub fn strip_osc8_sequences(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
@@ -368,6 +381,7 @@ mod tests {
             ("DIPI_MOUSE", "no"),
             ("DIPI_OSC52", "off"),
             ("DIPI_OSC8", "0"),
+            ("DIPI_CLIPBOARD_COMMAND", "wl-copy"),
         ]);
         assert_eq!(overrides.color_depth, ColorDepth::Ansi16);
         assert!(!overrides.synchronized_output);
@@ -375,6 +389,24 @@ mod tests {
         assert!(!overrides.mouse);
         assert!(!overrides.osc52);
         assert!(!overrides.osc8);
+    }
+
+    #[test]
+    fn clipboard_command_env_override_is_optional() {
+        assert_eq!(
+            clipboard_command_from_lookup(
+                |key| (key == "DIPI_CLIPBOARD_COMMAND").then(|| " wl-copy ".into())
+            )
+            .as_deref(),
+            Some("wl-copy")
+        );
+        assert_eq!(
+            clipboard_command_from_lookup(
+                |key| (key == "DIPI_CLIPBOARD_COMMAND").then(|| "  ".into())
+            ),
+            None
+        );
+        assert_eq!(clipboard_command_from_lookup(|_| None), None);
     }
 
     #[test]

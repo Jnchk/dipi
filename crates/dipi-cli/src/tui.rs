@@ -22,7 +22,8 @@ use dipi_client::presentation::tool_summary::{
     tool_call_path, tool_category_icon, tool_fold_key, tool_result_status,
 };
 use dipi_client::terminal_caps::{
-    ColorDepth, TerminalCapabilities, degrade_ansi_colors, strip_osc8_sequences,
+    ColorDepth, TerminalCapabilities, clipboard_command_from_env, degrade_ansi_colors,
+    strip_osc8_sequences,
 };
 use dipi_core::agent::CompactionStatus;
 use dipi_core::events::SessionEvent;
@@ -2310,6 +2311,7 @@ struct TuiApp {
     keyboard_selecting: bool,
     transcript_screen_rows: (usize, usize),
     terminal_caps: TerminalCapabilities,
+    clipboard_command: Option<String>,
 }
 
 impl TuiApp {
@@ -2433,6 +2435,7 @@ impl TuiApp {
             keyboard_selecting: false,
             transcript_screen_rows: (2, 2),
             terminal_caps: TerminalCapabilities::full(),
+            clipboard_command: None,
         }
     }
 
@@ -5546,19 +5549,24 @@ impl TuiApp {
                     } else {
                         selection.finished = true;
                         self.selection = Some(selection);
-                        if self.terminal_caps.osc52 {
-                            self.pending_clipboard_escape = Some(osc52_clipboard_sequence(&text));
-                            self.push_notification(
-                                NotificationKey::Copied,
-                                COPIED_NOTICE,
-                                NotificationLevel::Success,
-                                Some(COPIED_NOTIFICATION_TTL),
-                            );
-                        } else {
-                            self.notify_action(
-                                "Copy unavailable: terminal does not support OSC 52 (set DIPI_OSC52=1 to override)",
-                                "warning",
-                            );
+                        match self.deliver_clipboard(&text) {
+                            Ok(()) => {
+                                self.push_notification(
+                                    NotificationKey::Copied,
+                                    COPIED_NOTICE,
+                                    NotificationLevel::Success,
+                                    Some(COPIED_NOTIFICATION_TTL),
+                                );
+                            }
+                            Err(error) => {
+                                self.notify_action(
+                                    format!(
+                                        "Copy failed: {}",
+                                        dipi_ai::redact::redact_sensitive(&error)
+                                    ),
+                                    "error",
+                                );
+                            }
                         }
                     }
                 }
@@ -6334,26 +6342,42 @@ impl TuiApp {
         }
     }
 
+    fn deliver_clipboard(&mut self, text: &str) -> Result<(), String> {
+        if self.terminal_caps.osc52 {
+            self.pending_clipboard_escape = Some(osc52_clipboard_sequence(text));
+            return Ok(());
+        }
+        if let Some(command) = self.clipboard_command.clone() {
+            return copy_via_external_command(&command, text);
+        }
+        Err(
+            "Copy unavailable: terminal does not support OSC 52 (set DIPI_OSC52=1 or configure DIPI_CLIPBOARD_COMMAND=wl-copy|xclip|xsel|clip.exe)"
+                .into(),
+        )
+    }
+
     fn copy_text_with_notice(&mut self, text: String, notice: String) {
         if text.is_empty() {
             self.notify_action("Nothing to copy", "warning");
             return;
         }
-        if !self.terminal_caps.osc52 {
-            self.notify_action(
-                "Copy unavailable: terminal does not support OSC 52 (set DIPI_OSC52=1 to override)",
-                "warning",
-            );
-            return;
+        match self.deliver_clipboard(&text) {
+            Ok(()) => {
+                self.push_notification(
+                    NotificationKey::Copied,
+                    notice,
+                    NotificationLevel::Success,
+                    Some(COPIED_NOTIFICATION_TTL),
+                );
+                self.dirty = true;
+            }
+            Err(error) => {
+                self.notify_action(
+                    format!("Copy failed: {}", dipi_ai::redact::redact_sensitive(&error)),
+                    "error",
+                );
+            }
         }
-        self.pending_clipboard_escape = Some(osc52_clipboard_sequence(&text));
-        self.push_notification(
-            NotificationKey::Copied,
-            notice,
-            NotificationLevel::Success,
-            Some(COPIED_NOTIFICATION_TTL),
-        );
-        self.dirty = true;
     }
 
     fn selection_as_text(&self) -> Option<String> {
@@ -8905,6 +8929,44 @@ fn draw_notification_overlay(
 fn osc52_clipboard_sequence(text: &str) -> String {
     let encoded = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
     format!("\x1b]52;c;{encoded}\x07")
+}
+
+fn copy_via_external_command(command: &str, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    #[cfg(windows)]
+    let mut cmd = {
+        let mut cmd = Command::new("cmd");
+        cmd.arg("/C").arg(command);
+        cmd
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg(command);
+        cmd
+    };
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Copy command failed to start: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(text.as_bytes());
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("Copy command failed: {e}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(format!(
+            "Copy command exited with {}: {}",
+            output.status, stderr
+        ))
+    }
 }
 
 fn autocomplete_overlay_geometry(transcript_h: usize, item_count: usize) -> (usize, usize) {
@@ -11868,6 +11930,7 @@ pub async fn run_tui(
     }));
     let mut app = TuiApp::new(backend.clone(), startup_cwd, agent_dir);
     app.terminal_caps = terminal_caps;
+    app.clipboard_command = clipboard_command_from_env();
     if attached {
         app.load_history().await;
         // Populate cached status fields before first render.
@@ -15443,6 +15506,56 @@ mod tests {
             app.notifications.iter().any(|n| n
                 .text
                 .contains("Copy unavailable: terminal does not support OSC 52")),
+            "{:?}",
+            app.notifications
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clipboard_command_fallback_copies_when_osc52_disabled_and_reports_failures() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        app.current_session_id = "s".into();
+        app.entries.push(Entry::Assistant {
+            blocks: vec![ContentBlock::text("中文 fallback copy")],
+            stop_reason: StopReason::Stop,
+            error_message: None,
+            streaming: false,
+            tokens: 0,
+        });
+        app.terminal_caps.osc52 = false;
+        let out_file = dir.path().join("clipboard.txt");
+        app.clipboard_command = Some(format!("cat > \"{}\"", out_file.display()));
+        rt.block_on(app.handle_slash_command("/copy message"));
+        assert!(app.pending_clipboard_escape.is_none());
+        assert_eq!(
+            std::fs::read_to_string(&out_file).unwrap(),
+            "中文 fallback copy"
+        );
+        assert_eq!(app.notifications[0].key, NotificationKey::Copied);
+        assert!(app.notifications[0].text.contains("Copied"));
+
+        app.notifications.clear();
+        app.clipboard_command = Some("exit 7".into());
+        rt.block_on(app.handle_slash_command("/copy message"));
+        assert!(
+            app.notifications
+                .iter()
+                .any(|n| n.text.starts_with("Copy failed:")),
             "{:?}",
             app.notifications
         );
