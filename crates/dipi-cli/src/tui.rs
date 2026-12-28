@@ -9,8 +9,8 @@ use dipi_client::presentation::command_list::{
     AutocompleteItem, AutocompleteKind, builtin_commands, filter_command_items, filter_file_items,
 };
 use dipi_client::presentation::markdown::{
-    TableAlign, is_table_separator, split_table_row, table_aligns, table_column_widths_with_min,
-    wrap_table_cell,
+    TableAlign, is_table_separator, sanitize_osc8_url, split_table_row, table_aligns,
+    table_column_widths_with_min, wrap_table_cell,
 };
 use dipi_client::presentation::session_text::{
     char_display_width, display_cwd, display_width, format_file_size, format_tokens,
@@ -6629,6 +6629,24 @@ fn highlight_ansi_range(line: &str, start_col: usize, end_col: usize) -> String 
             let _ = start;
             continue;
         }
+        if chars[i] == '\x1b' && i + 1 < chars.len() && chars[i + 1] == ']' {
+            // Pass OSC sequences (e.g. OSC 8 hyperlinks) through unchanged;
+            // they occupy no terminal columns.
+            let mut seq = String::from("\x1b]");
+            i += 2;
+            let mut prev_esc = false;
+            while i < chars.len() {
+                let c = chars[i];
+                i += 1;
+                seq.push(c);
+                if c == '\x07' || (prev_esc && c == '\\') {
+                    break;
+                }
+                prev_esc = c == '\x1b';
+            }
+            out.push_str(&seq);
+            continue;
+        }
         let c = chars[i];
         i += 1;
         let w = char_display_width(c).max(1);
@@ -6945,9 +6963,18 @@ fn editor_visible_slice(line: &[char], cursor_col: Option<usize>, width: usize) 
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LinkSpan {
+    start_col: usize,
+    end_col: usize,
+    uri: String,
+}
+
 #[derive(Clone, Debug)]
 struct RenderedLine {
     segments: Vec<(String, String)>,
+    /// OSC 8 hyperlink regions as 0-based display-column ranges within the line.
+    links: Vec<LinkSpan>,
     /// Leading display columns in the main pane that are pure UI decoration
     /// (indent/bar/prefix) and must be stripped when copying text.
     copy_prefix_width: usize,
@@ -6966,6 +6993,7 @@ impl RenderedLine {
         if text.is_empty() {
             Self {
                 segments: Vec::new(),
+                links: Vec::new(),
                 copy_prefix_width: 0,
                 copy_join_previous: false,
                 activity_indicator: false,
@@ -6973,6 +7001,7 @@ impl RenderedLine {
         } else {
             Self {
                 segments: vec![(text, style)],
+                links: Vec::new(),
                 copy_prefix_width: 0,
                 copy_join_previous: false,
                 activity_indicator: false,
@@ -7023,26 +7052,54 @@ impl RenderedLine {
         let mut out = String::new();
         let mut used = 0usize;
         let mut clipped = false;
-        'segments: for (text, style) in &self.segments {
-            let mut chunk = String::new();
-            for c in text.chars() {
-                let w = char_display_width(c);
-                if used + w > width {
-                    if !chunk.is_empty() {
-                        out.push_str(style);
-                        out.push_str(&chunk);
-                        out.push_str(RESET);
+        if self.links.is_empty() || !osc8_enabled() {
+            'segments: for (text, style) in &self.segments {
+                let mut chunk = String::new();
+                for c in text.chars() {
+                    let w = char_display_width(c);
+                    if used + w > width {
+                        if !chunk.is_empty() {
+                            out.push_str(style);
+                            out.push_str(&chunk);
+                            out.push_str(RESET);
+                        }
+                        clipped = true;
+                        break 'segments;
                     }
-                    clipped = true;
-                    break 'segments;
+                    chunk.push(c);
+                    used += w;
                 }
-                chunk.push(c);
-                used += w;
+                if !chunk.is_empty() {
+                    out.push_str(style);
+                    out.push_str(&chunk);
+                    out.push_str(RESET);
+                }
             }
-            if !chunk.is_empty() {
-                out.push_str(style);
-                out.push_str(&chunk);
-                out.push_str(RESET);
+        } else {
+            'segments: for (text, style) in &self.segments {
+                let mut chunk = String::new();
+                let mut chunk_link: Option<&str> = None;
+                for c in text.chars() {
+                    let w = char_display_width(c);
+                    if used + w > width {
+                        push_ansi_chunk(&mut out, &chunk, style, chunk_link);
+                        clipped = true;
+                        break 'segments;
+                    }
+                    let link = self
+                        .links
+                        .iter()
+                        .find(|span| used >= span.start_col && used < span.end_col)
+                        .map(|span| span.uri.as_str());
+                    if !chunk.is_empty() && link != chunk_link {
+                        push_ansi_chunk(&mut out, &chunk, style, chunk_link);
+                        chunk.clear();
+                    }
+                    chunk_link = link;
+                    chunk.push(c);
+                    used += w;
+                }
+                push_ansi_chunk(&mut out, &chunk, style, chunk_link);
             }
         }
         if self.activity_indicator && !clipped && used < width {
@@ -7065,6 +7122,36 @@ impl RenderedLine {
     }
 }
 
+fn osc8_enabled_from(setting: Option<&str>) -> bool {
+    if let Some(value) = setting {
+        let value = value.trim().to_ascii_lowercase();
+        return !matches!(value.as_str(), "0" | "false" | "off" | "no");
+    }
+    true
+}
+
+fn osc8_enabled() -> bool {
+    let setting = std::env::var("DIPI_OSC8").ok();
+    osc8_enabled_from(setting.as_deref())
+}
+
+fn push_ansi_chunk(out: &mut String, chunk: &str, style: &str, link: Option<&str>) {
+    if chunk.is_empty() {
+        return;
+    }
+    if let Some(uri) = link {
+        out.push_str("\x1b]8;;");
+        out.push_str(uri);
+        out.push_str("\x1b\\");
+    }
+    out.push_str(style);
+    out.push_str(chunk);
+    out.push_str(RESET);
+    if link.is_some() {
+        out.push_str("\x1b]8;;\x1b\\");
+    }
+}
+
 fn push_rendered_span(target: &mut Vec<(String, String)>, text: &str, style: &str) {
     if text.is_empty() {
         return;
@@ -7075,13 +7162,6 @@ fn push_rendered_span(target: &mut Vec<(String, String)>, text: &str, style: &st
         last.0.push_str(text);
     } else {
         target.push((text.to_string(), style.to_string()));
-    }
-}
-
-fn flush_raw_span(target: &mut Vec<(String, String)>, buf: &mut String, style: &str) {
-    if !buf.is_empty() {
-        push_rendered_span(target, buf, style);
-        buf.clear();
     }
 }
 
@@ -7100,18 +7180,68 @@ fn find_marker(chars: &[char], from: usize, marker: &str) -> Option<usize> {
         .find(|&i| chars[i..i + marker_chars.len()] == marker_chars[..])
 }
 
-fn parse_inline_markdown(text: &str, base_style: &str) -> Vec<(String, String)> {
+#[derive(Clone, Debug)]
+struct MarkdownSpan {
+    text: String,
+    style: String,
+    link: Option<String>,
+}
+
+fn push_markdown_span(target: &mut Vec<MarkdownSpan>, text: &str, style: &str, link: Option<&str>) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(last) = target.last_mut()
+        && last.style == style
+        && last.link.as_deref() == link
+    {
+        last.text.push_str(text);
+    } else {
+        target.push(MarkdownSpan {
+            text: text.to_string(),
+            style: style.to_string(),
+            link: link.map(str::to_string),
+        });
+    }
+}
+
+fn flush_raw_markdown_span(
+    target: &mut Vec<MarkdownSpan>,
+    buf: &mut String,
+    style: &str,
+    link: Option<&str>,
+) {
+    if !buf.is_empty() {
+        push_markdown_span(target, buf, style, link);
+        buf.clear();
+    }
+}
+
+fn strip_inline_controls(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).collect()
+}
+
+fn parse_inline_markdown(text: &str, base_style: &str) -> Vec<MarkdownSpan> {
+    parse_inline_markdown_inner(text, base_style, None)
+}
+
+fn parse_inline_markdown_inner(
+    text: &str,
+    base_style: &str,
+    link: Option<&str>,
+) -> Vec<MarkdownSpan> {
     let chars: Vec<char> = text.chars().collect();
-    let mut out: Vec<(String, String)> = Vec::new();
+    let mut out: Vec<MarkdownSpan> = Vec::new();
     let mut buf = String::new();
     let mut i = 0usize;
     while i < chars.len() {
         if chars[i] == '`'
             && let Some(end) = find_marker(&chars, i + 1, "`")
         {
-            flush_raw_span(&mut out, &mut buf, base_style);
+            flush_raw_markdown_span(&mut out, &mut buf, base_style, link);
             let inner: String = chars[i + 1..end].iter().collect();
-            push_rendered_span(&mut out, &inner, &format!("{base_style}{CYAN}"));
+            let inner = strip_inline_controls(&inner);
+            push_markdown_span(&mut out, &inner, &format!("{base_style}{CYAN}"), link);
             i = end + 1;
             continue;
         }
@@ -7119,14 +7249,25 @@ fn parse_inline_markdown(text: &str, base_style: &str) -> Vec<(String, String)> 
             && let Some(label_end) = find_marker(&chars, i + 1, "](")
             && let Some(url_end) = find_marker(&chars, label_end + 2, ")")
         {
-            flush_raw_span(&mut out, &mut buf, base_style);
-            let label: String = chars[i + 1..label_end].iter().collect();
-            let url: String = chars[label_end + 2..url_end].iter().collect();
-            let mut inner =
-                parse_inline_markdown(&label, &format!("{base_style}{UNDERLINE}{CYAN}"));
+            flush_raw_markdown_span(&mut out, &mut buf, base_style, link);
+            let raw_label: String = chars[i + 1..label_end].iter().collect();
+            let raw_url: String = chars[label_end + 2..url_end].iter().collect();
+            let safe_url = sanitize_osc8_url(&raw_url);
+            let label = strip_inline_controls(&raw_label);
+            let mut inner = parse_inline_markdown_inner(
+                &label,
+                &format!("{base_style}{UNDERLINE}{CYAN}"),
+                safe_url.as_deref(),
+            );
             out.append(&mut inner);
-            if !url.is_empty() && url != label {
-                push_rendered_span(&mut out, &format!(" ({url})"), base_style);
+            if !raw_url.is_empty() && raw_url != raw_label {
+                let display_url = strip_inline_controls(&raw_url);
+                push_markdown_span(
+                    &mut out,
+                    &format!(" ({display_url})"),
+                    base_style,
+                    safe_url.as_deref(),
+                );
             }
             i = url_end + 1;
             continue;
@@ -7134,9 +7275,10 @@ fn parse_inline_markdown(text: &str, base_style: &str) -> Vec<(String, String)> 
         if starts_with_chars(&chars, i, "***")
             && let Some(end) = find_marker(&chars, i + 3, "***")
         {
-            flush_raw_span(&mut out, &mut buf, base_style);
+            flush_raw_markdown_span(&mut out, &mut buf, base_style, link);
             let inner: String = chars[i + 3..end].iter().collect();
-            let mut spans = parse_inline_markdown(&inner, &format!("{base_style}{BOLD}{ITALIC}"));
+            let mut spans =
+                parse_inline_markdown_inner(&inner, &format!("{base_style}{BOLD}{ITALIC}"), link);
             out.append(&mut spans);
             i = end + 3;
             continue;
@@ -7144,9 +7286,10 @@ fn parse_inline_markdown(text: &str, base_style: &str) -> Vec<(String, String)> 
         if (starts_with_chars(&chars, i, "**") || starts_with_chars(&chars, i, "__"))
             && let Some(end) = find_marker(&chars, i + 2, if chars[i] == '*' { "**" } else { "__" })
         {
-            flush_raw_span(&mut out, &mut buf, base_style);
+            flush_raw_markdown_span(&mut out, &mut buf, base_style, link);
             let inner: String = chars[i + 2..end].iter().collect();
-            let mut spans = parse_inline_markdown(&inner, &format!("{base_style}{BOLD}"));
+            let mut spans =
+                parse_inline_markdown_inner(&inner, &format!("{base_style}{BOLD}"), link);
             out.append(&mut spans);
             i = end + 2;
             continue;
@@ -7154,9 +7297,10 @@ fn parse_inline_markdown(text: &str, base_style: &str) -> Vec<(String, String)> 
         if starts_with_chars(&chars, i, "~~")
             && let Some(end) = find_marker(&chars, i + 2, "~~")
         {
-            flush_raw_span(&mut out, &mut buf, base_style);
+            flush_raw_markdown_span(&mut out, &mut buf, base_style, link);
             let inner: String = chars[i + 2..end].iter().collect();
-            let mut spans = parse_inline_markdown(&inner, &format!("{base_style}{STRIKE}"));
+            let mut spans =
+                parse_inline_markdown_inner(&inner, &format!("{base_style}{STRIKE}"), link);
             out.append(&mut spans);
             i = end + 2;
             continue;
@@ -7165,9 +7309,10 @@ fn parse_inline_markdown(text: &str, base_style: &str) -> Vec<(String, String)> 
             && let Some(end) = find_marker(&chars, i + 1, "*")
             && end > i + 1
         {
-            flush_raw_span(&mut out, &mut buf, base_style);
+            flush_raw_markdown_span(&mut out, &mut buf, base_style, link);
             let inner: String = chars[i + 1..end].iter().collect();
-            let mut spans = parse_inline_markdown(&inner, &format!("{base_style}{ITALIC}"));
+            let mut spans =
+                parse_inline_markdown_inner(&inner, &format!("{base_style}{ITALIC}"), link);
             out.append(&mut spans);
             i = end + 1;
             continue;
@@ -7178,48 +7323,93 @@ fn parse_inline_markdown(text: &str, base_style: &str) -> Vec<(String, String)> 
             && end > i + 1
             && (end + 1 == chars.len() || !chars[end + 1].is_alphanumeric())
         {
-            flush_raw_span(&mut out, &mut buf, base_style);
+            flush_raw_markdown_span(&mut out, &mut buf, base_style, link);
             let inner: String = chars[i + 1..end].iter().collect();
-            let mut spans = parse_inline_markdown(&inner, &format!("{base_style}{ITALIC}"));
+            let mut spans =
+                parse_inline_markdown_inner(&inner, &format!("{base_style}{ITALIC}"), link);
             out.append(&mut spans);
             i = end + 1;
             continue;
         }
-        buf.push(chars[i]);
+        if !chars[i].is_control() {
+            buf.push(chars[i]);
+        }
         i += 1;
     }
-    flush_raw_span(&mut out, &mut buf, base_style);
+    flush_raw_markdown_span(&mut out, &mut buf, base_style, link);
     out
 }
 
-fn wrap_spans(spans: &[(String, String)], width: usize) -> Vec<RenderedLine> {
+fn push_link_span(links: &mut Vec<LinkSpan>, start: usize, end: usize, uri: &str) {
+    if start >= end {
+        return;
+    }
+    if let Some(last) = links.last_mut()
+        && last.uri == uri
+        && last.end_col == start
+    {
+        last.end_col = end;
+        return;
+    }
+    if links
+        .last()
+        .is_some_and(|last| last.uri == uri && last.start_col <= start && last.end_col >= end)
+    {
+        return;
+    }
+    links.push(LinkSpan {
+        start_col: start,
+        end_col: end,
+        uri: uri.to_string(),
+    });
+}
+
+fn wrap_spans(spans: &[MarkdownSpan], width: usize) -> Vec<RenderedLine> {
     let width = width.max(4);
     let mut lines: Vec<RenderedLine> = Vec::new();
     let mut current: Vec<(String, String)> = Vec::new();
+    let mut links: Vec<LinkSpan> = Vec::new();
     let mut used = 0usize;
-    for (text, style) in spans {
+    for span in spans {
         let mut chunk = String::new();
-        for c in text.chars() {
+        let mut chunk_start_col = used;
+        for c in span.text.chars() {
             let w = char_display_width(c);
             if used > 0 && used + w > width {
-                push_rendered_span(&mut current, &chunk, style);
-                chunk.clear();
+                if !chunk.is_empty() {
+                    push_rendered_span(&mut current, &chunk, &span.style);
+                    if let Some(uri) = &span.link {
+                        push_link_span(&mut links, chunk_start_col, used, uri);
+                    }
+                    chunk.clear();
+                }
                 lines.push(RenderedLine {
                     segments: std::mem::take(&mut current),
+                    links: std::mem::take(&mut links),
                     copy_prefix_width: 0,
                     copy_join_previous: false,
                     activity_indicator: false,
                 });
                 used = 0;
+                chunk_start_col = 0;
+            }
+            if chunk.is_empty() {
+                chunk_start_col = used;
             }
             chunk.push(c);
             used += w;
         }
-        push_rendered_span(&mut current, &chunk, style);
+        if !chunk.is_empty() {
+            push_rendered_span(&mut current, &chunk, &span.style);
+            if let Some(uri) = &span.link {
+                push_link_span(&mut links, chunk_start_col, used, uri);
+            }
+        }
     }
     if !current.is_empty() || lines.is_empty() {
         lines.push(RenderedLine {
             segments: current,
+            links,
             copy_prefix_width: 0,
             copy_join_previous: false,
             activity_indicator: false,
@@ -7231,7 +7421,7 @@ fn wrap_spans(spans: &[(String, String)], width: usize) -> Vec<RenderedLine> {
 fn markdown_cell_plain(cell: &str) -> String {
     parse_inline_markdown(cell, "")
         .into_iter()
-        .map(|(text, _)| text)
+        .map(|span| span.text)
         .collect()
 }
 
@@ -7411,8 +7601,11 @@ fn render_markdown_lines(text: &str, width: usize, base_style: &str) -> Vec<Rend
                 .to_string();
             let style = format!("{base_style}{BOLD}");
             let mut spans = parse_inline_markdown(&content, &style);
-            let mut with_prefix = Vec::new();
-            push_rendered_span(&mut with_prefix, "  ", base_style);
+            let mut with_prefix = vec![MarkdownSpan {
+                text: "  ".into(),
+                style: base_style.into(),
+                link: None,
+            }];
             with_prefix.append(&mut spans);
             out.extend(wrap_spans(&with_prefix, width));
             idx += 1;
@@ -7450,8 +7643,11 @@ fn render_markdown_lines(text: &str, width: usize, base_style: &str) -> Vec<Rend
             )
         };
         let mut spans = parse_inline_markdown(&content, &style);
-        let mut with_prefix = Vec::new();
-        push_rendered_span(&mut with_prefix, &prefix, base_style);
+        let mut with_prefix = vec![MarkdownSpan {
+            text: prefix,
+            style: base_style.to_string(),
+            link: None,
+        }];
         with_prefix.append(&mut spans);
         out.extend(wrap_spans(&with_prefix, width));
         idx += 1;
@@ -8240,6 +8436,7 @@ fn push_child_fold_summary(
     }
     out.push(RenderedLine {
         segments,
+        links: Vec::new(),
         copy_prefix_width: 0,
         copy_join_previous: false,
         activity_indicator: false,
@@ -9852,6 +10049,89 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(text.contains("let x = **1**;"));
+    }
+
+    #[test]
+    fn markdown_links_render_osc8_with_copy_and_safety() {
+        let lines = render_markdown_lines("[OpenAI](https://openai.com)", 80, GREEN);
+        let line = lines
+            .iter()
+            .find(|line| line.plain_text().contains("OpenAI"))
+            .expect("link line");
+        assert_eq!(line.plain_text(), "  OpenAI (https://openai.com)");
+        assert!(!line.links.is_empty());
+        assert_eq!(line.links[0].uri, "https://openai.com");
+        let ansi = line.to_ansi_with_frame(80, 0);
+        assert!(
+            ansi.contains("\x1b]8;;https://openai.com\x1b\\"),
+            "missing OSC 8 open: {ansi:?}"
+        );
+        assert!(ansi.contains("\x1b]8;;\x1b\\"), "missing OSC 8 close");
+        assert_eq!(strip_ansi_sequences(&ansi), line.plain_text());
+        // Selection highlight preserves OSC 8 and copy text has only visible text.
+        let highlighted = highlight_ansi_range(&ansi, 3, 8);
+        assert!(highlighted.contains("\x1b]8;;https://openai.com\x1b\\"));
+        assert_eq!(
+            strip_ansi_sequences(&highlighted),
+            strip_ansi_sequences(&ansi)
+        );
+
+        // Links wrap across lines without losing width or hyperlink metadata.
+        let long = "[docs](https://example.com/a-very-long-link-path-that-wraps)";
+        let wrapped = render_markdown_lines(long, 24, GREEN);
+        assert!(wrapped.len() >= 2, "{wrapped:?}");
+        let joined: String = wrapped.iter().map(|l| l.plain_text()).collect();
+        assert!(joined.contains("https://example.com/a-very-long-link-path-that-wraps"));
+        for line in &wrapped {
+            assert!(display_width(&line.plain_text()) <= 24);
+            for link in &line.links {
+                assert_eq!(
+                    link.uri,
+                    "https://example.com/a-very-long-link-path-that-wraps"
+                );
+            }
+        }
+        assert!(wrapped.iter().any(|line| !line.links.is_empty()));
+
+        assert!(osc8_enabled_from(None));
+        assert!(!osc8_enabled_from(Some("0")));
+        assert!(!osc8_enabled_from(Some("false")));
+        assert!(osc8_enabled_from(Some("1")));
+
+        // Unsafe schemes and control-sequence injection never emit OSC 8.
+        for url in [
+            "javascript:alert(1)",
+            "data:text/html,<b>x</b>",
+            "file:///etc/passwd",
+        ] {
+            let lines = render_markdown_lines(&format!("[bad]({url})"), 80, GREEN);
+            let line = lines
+                .iter()
+                .find(|line| line.plain_text().contains("bad"))
+                .unwrap();
+            assert!(line.links.is_empty(), "unsafe URL produced link: {url}");
+            let ansi = line.to_ansi_with_frame(80, 0);
+            assert!(!ansi.contains("\x1b]8;"), "unsafe OSC 8 emitted: {ansi:?}");
+        }
+        let injected = "[click](https://ok.example/\x1b]8;;evil\x07)";
+        let lines = render_markdown_lines(injected, 80, GREEN);
+        let line = lines
+            .iter()
+            .find(|line| line.plain_text().contains("click"))
+            .unwrap();
+        assert!(line.links.is_empty());
+        let ansi = line.to_ansi_with_frame(80, 0);
+        assert!(!ansi.contains("\x1b]8;;evil"));
+        assert!(!ansi.contains('\x07'));
+        // Raw OSC/CSI control sequences in inline text are stripped, never executed.
+        let raw = render_markdown_lines("plain \x1b]8;;https://evil\x07text", 80, GREEN);
+        let raw_ansi: String = raw
+            .iter()
+            .map(|line| line.to_ansi_with_frame(80, 0))
+            .collect();
+        assert!(!raw_ansi.contains("\x1b]8;;"));
+        assert!(strip_ansi_sequences(&raw_ansi).contains("plain"));
+        assert!(strip_ansi_sequences(&raw_ansi).contains("text"));
     }
 
     #[test]

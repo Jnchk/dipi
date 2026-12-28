@@ -699,7 +699,13 @@ platforms. It provides:
   aligned box-drawing tables that shrink to terminal width and wrap cell content
   across multiple aligned row lines (display-width/CJK aware, preserving alignment
   and never truncating cells with `…`; extremely narrow tables fall back to wrapped
-  plain rows)
+  plain rows). Markdown links render with OSC 8 hyperlinks
+  (`ESC]8;;<safe-uri>ESC\` … `ESC]8;;ESC\`) while keeping the visible
+  `text (url)` plain-text fallback; only `http://`, `https://`, and `mailto:` URLs
+  without control/whitespace characters are emitted (unsafe schemes and injected
+  control sequences stay plain text), selection/copy strips OSC 8, and OSC 8 can be
+  disabled with `DIPI_OSC8=0` (or `false`/`off`/`no`) for terminals that do not
+  handle it
 - While the agent is streaming, `Enter` sends a **steer** message
   (`streamingBehavior: "steer"`; delivered after the current assistant turn and its
   tool calls, before the next model call), while `Ctrl+Enter` sends a **queue** message

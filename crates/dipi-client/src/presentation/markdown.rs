@@ -32,6 +32,30 @@ pub fn is_table_separator(line: &str) -> bool {
         })
 }
 
+/// Validate a markdown link target for OSC 8 hyperlink output. Only simple
+/// `http(s)`/`mailto` URLs without control/whitespace characters are allowed;
+/// other schemes (`javascript:`, `data:`, `file:`, ...) and injection attempts
+/// return `None` so the terminal only shows plain text fallback.
+pub fn sanitize_osc8_url(raw: &str) -> Option<String> {
+    let url = raw.trim();
+    if url.is_empty() || url.len() > 2048 {
+        return None;
+    }
+    if url
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || c == '\u{7f}')
+    {
+        return None;
+    }
+    let lower = url.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
+    {
+        Some(url.to_string())
+    } else {
+        None
+    }
+}
+
 pub fn table_aligns(separators: &[String], cols: usize) -> Vec<TableAlign> {
     (0..cols)
         .map(|i| {
@@ -155,6 +179,25 @@ mod tests {
             table_column_widths_with_min(&[10, 20], 20, 7, &[2, 2]),
             vec![7, 6]
         );
+    }
+
+    #[test]
+    fn osc8_url_sanitization() {
+        assert_eq!(
+            sanitize_osc8_url(" https://openai.com/a?b=c ").as_deref(),
+            Some("https://openai.com/a?b=c")
+        );
+        assert_eq!(
+            sanitize_osc8_url("mailto:user@example.com").as_deref(),
+            Some("mailto:user@example.com")
+        );
+        assert!(sanitize_osc8_url("http://localhost:8080").is_some());
+        assert!(sanitize_osc8_url("javascript:alert(1)").is_none());
+        assert!(sanitize_osc8_url("data:text/html,<h1>x</h1>").is_none());
+        assert!(sanitize_osc8_url("file:///etc/passwd").is_none());
+        assert!(sanitize_osc8_url("https://a.com/\x1b]8;;evil\x07").is_none());
+        assert!(sanitize_osc8_url("https://a.com/with space").is_none());
+        assert!(sanitize_osc8_url("").is_none());
     }
 
     #[test]

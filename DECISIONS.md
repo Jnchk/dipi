@@ -43,6 +43,13 @@
   `No API key found`. The remote TUI workspace-cwd local-path bug is deliberately
   left out of scope per user decision.
 
+- OSC 8 links: markdown links carry sanitized URLs in structured `RenderedLine`
+  link spans (display-column ranges) rather than embedding escape sequences in
+  text, so layout/width/copy logic stays plain; ANSI output wraps link spans with
+  OSC 8 open/close only when `DIPI_OSC8` is not disabled. Only `http`/`https`/
+  `mailto` targets with no control/whitespace chars are emitted; inline parsing
+  strips control chars from link labels/targets. Selection highlighting passes OSC
+  through and copy strips it.
 - Markdown table cells: columns shrink to terminal width and wrap cell content
   (`wrap_table_cell`) into aligned multi-line rows instead of truncating with `…`.
   Wrapping is display-width aware (CJK/combining), word-aware where spaces exist,

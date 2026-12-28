@@ -343,7 +343,15 @@ changes in this repository unless the user explicitly overrides them.
   and equal display width for every table row line; columns containing wide
   characters keep a minimum width of 2, and only genuinely too-narrow tables fall
   back to wrapped plain `a | b` rows. Inline/block markup must not leak raw markers
-  like `**`, backticks, or `|---|`.
+  like `**`, backticks, or `|---|`. Markdown links emit OSC 8 hyperlinks
+  (`OSC 8;;<uri> ST` visible text `OSC 8;; ST`) around the visible link spans on
+  supported terminals, preserving the plain `text (url)` fallback and keeping
+  `RenderedLine.links` display-column metadata independent of visible text so
+  copy/selection uses only plain text. Only sanitized `http`/`https`/`mailto` URLs
+  without control/whitespace chars generate OSC 8 (`sanitize_osc8_url`); unsafe
+  schemes and control sequences in link targets/labels stay plain text. OSC 8 can
+  be disabled with `DIPI_OSC8=0|false|off|no`; selection highlighting must pass OSC
+  sequences through without counting columns and copy strips them.
 - **Model questions (`ask_user`)**: provide a built-in `ask_user` tool (included in
   the default toolset) so the model can ask for confirmation or missing information.
   `question` is required and trimmed non-empty; optional `options` accepts at most the
