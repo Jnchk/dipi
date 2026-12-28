@@ -89,7 +89,7 @@ crates/
 - **21 个命令**：`/help /clear /new /cd /cwd /sessions /resume /delete /model /models /thinking /compact /context /name /attach /detach /session /skills /mcp /reload /quit`，提示/错误语义一致。
 - **约 25+ RPC**：`prompt`、`abort`、`answer_question`、`cancel_queue_item`、`compact`、`get_state`、`get_messages`、`get_session_stats`、`get_available_models`、`set_thinking_level`、`cycle_model`、`cycle_thinking_level`、`get_commands`、`get_skills`、`get_mcp`、`reload_resources`、`search_files`、`set_cwd`、`set_session_name`、`list_sessions`、`list_live_sessions`、`new_session`、`switch_session`、`resolve_session`、`delete_session`、`rename_session` 等。
 - **转写 entry 类型**：用户（含图片占位）、助手文本（markdown 子集）、thinking（可折叠）、工具调用（分类图标/摘要/参数折叠/状态/耗时）、工具结果（成功/错误/取消，默认折叠，展开最多 200 行 + `… N more lines`）、Info（error/success/dim）、工具 result 里的 image → `[image]`。
-- **输入交互**：多行编辑、历史、按会话草稿、`/` 命令与 `@` 文件模糊补全（`search_files`）、Enter 发送/steer、Alt+Enter 入队、Ctrl+J 换行、Esc 中止、Ctrl+O 展开详情、Ctrl+N 新会话、Ctrl+P 切模型、Ctrl+R 重命名、Shift+Tab 切 thinking、PgUp/PgDn 滚动、待发送队列上限 5 + 单条取消（完整键位表见 §11.2）。
+- **输入交互**：多行编辑、历史、按会话草稿、`/` 命令与 `@` 文件模糊补全（`search_files`）、Enter 发送/steer、Ctrl+Enter 入队（兼容 Alt+Enter 别名）、Ctrl+J 换行、Esc 中止、Ctrl+O 展开详情、Ctrl+N 新会话、Ctrl+P 切模型、Ctrl+R 重命名、Shift+Tab 切 thinking、PgUp/PgDn 滚动、待发送队列上限 5 + 单条取消（完整键位表见 §11.2）。
 - **GUI 习惯补充**：菜单栏/按钮/右键菜单与 TUI 键位并存（如新建会话按钮、侧栏右键重命名/删除、转写区右键复制/展开折叠、输入区附件按钮与发送/中止按钮）；**具体菜单项后续讨论**，不改变上述键位。
 - **跨块选择复制**：首版必须支持鼠标跨 entry 拖选 + 双击选词 + Ctrl+C 复制纯文本（两方案都要做选择模型，见 §4.1-9 / §5.1-2，约 3–5 人日）。
 - **侧栏**：会话列表/当前/未读/流式 spinner/新建/重命名/删除确认/续接，live session 多客户端同步。
@@ -328,7 +328,7 @@ crates/
 | 键 | TUI 行为（`tui.rs` 现状） | GUI 对齐 |
 |---|---|---|
 | Enter | 发送；流式时 steer（`submit_editor(false)`） | 同左；组合态期间不触发（IME 必须拦截） |
-| Alt+Enter | 流式时入队 followUp；空闲发送（`submit_editor(true)`） | 同左；队列上限 5，超限提示 `Cannot queue: pending limit reached (max 5)` |
+| Ctrl+Enter（Alt+Enter 兼容别名） | 流式时入队 followUp；空闲发送（`submit_editor(true)`） | 同左；队列上限 5，超限提示 `Cannot queue: pending limit reached (max 5)` |
 | Ctrl+J | 输入框换行 | 同左 |
 | Esc | 有补全先关补全；流式时 abort；关闭弹窗 | 同左（弹窗优先，其次补全，再 abort） |
 | Ctrl+C | 流式 abort；非流式清空输入；空输入/无会话退出 | 无选区时同左；**有文本选区时优先复制（待确认）** |
@@ -364,7 +364,7 @@ crates/
 
 - ☐ 会话：启动连接/自动起 serve、`init_client`、`attach_session`、新建/续接/切换/重命名/删除、live 多客户端同步。
 - ☐ 状态栏/footer：模型、thinking、上下文用量、cwd、连接状态、流式状态、通知。
-- ☐ 输入：多行编辑、按会话草稿、历史、`/` 与 `@` 补全、附件 chip、待发队列（上限 5、单条取消）、Enter/Alt+Enter。
+- ☐ 输入：多行编辑、按会话草稿、历史、`/` 与 `@` 补全、附件 chip、待发队列（上限 5、单条取消）、Enter/Ctrl+Enter。
 - ☐ 附件：`/attach` 路径解析修复、图片格式/大小校验（10 MB）、文本 512 KB、二进制拒绝、拖放/文件对话框/剪贴板图片、超总量报错。
 - ☐ 侧栏：未读标记、流式 spinner、当前高亮、宽度拖动、显隐。
 - ☐ 通知：copied 3s / info 4s / error 6s（TUI 同款 TTL）；可复制错误文本。

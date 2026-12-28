@@ -40,7 +40,7 @@ Status: 评估草案（2026-12-28）。基线：`~/jinchk/pi-work/dipi-cell-diff
 - **输入区**：多行编辑、选择删除、撤销?（无独立 undo 栈，文本控件自带更适合 GUI）、历史、按会话草稿、`/` 命令与 `@` 文件模糊补全（`fuzzy_score`、`filter_file_items`）、流式期间 pending prompt 队列/steer（上限 5）+ 单条取消；
 - **会话侧栏**：列表/当前会话/未读/流式 spinner/新建/重命名/删除确认/续接，多客户端共享 serve 时的 live session 同步；
 - **附件**：`/attach <path>` 图片 ≤10 MB（base64）或文本 ≤512 KB（`<file>` 块）、`/detach`、`PendingImage`/`PendingTextFile`；
-- **交互**：鼠标滚轮/拖动选择/分栏拖动/滚动条拖动/折叠点击/侧栏点击/通知 pill/问题模态框（question modal）/删除确认模态框/快捷键（Enter、Alt+Enter、Ctrl+J、Ctrl+N、Ctrl+O、Ctrl+P、Ctrl+R、Ctrl+Q、Ctrl+C、Ctrl+G、Shift+Tab、Esc、PgUp/PgDn 等）。
+- **交互**：鼠标滚轮/拖动选择/分栏拖动/滚动条拖动/折叠点击/侧栏点击/通知 pill/问题模态框（question modal）/删除确认模态框/快捷键（Enter、Ctrl+Enter（兼容 Alt+Enter）、Ctrl+J、Ctrl+N、Ctrl+O、Ctrl+P、Ctrl+R、Ctrl+Q、Ctrl+C、Ctrl+G、Shift+Tab、Esc、PgUp/PgDn 等）。
 
 ## 2. 功能映射与实现难度
 

@@ -115,7 +115,7 @@
 ### Phase 2：输入与命令
 
 - [ ] `P0` 多行编辑器 + 中文 IME 完整接入（预编辑、候选窗位置、提交/取消、组合态不触发发送）。
-- [ ] `P0` 键位语义：Enter（空闲 Normal/流式 Steer）、Alt+Enter（流式 Queue）、Ctrl+J 换行、Esc（补全→弹窗→abort）、Ctrl+C 语义按待确认细则实现。
+- [ ] `P0` 键位语义：Enter（空闲 Normal/流式 Steer）、Ctrl+Enter（流式 Queue，兼容 Alt+Enter 别名）、Ctrl+J 换行、Esc（补全→弹窗→abort）、Ctrl+C 语义按待确认细则实现。
 - [ ] `P0` 21 个斜杠命令全部接入并可 `/` 补全（见设计 §11.1）。
 - [ ] `P0` `@` 文件补全走 `search_files`，Tab 接受补全、Up/Down 选择、目录继续展开。
 - [ ] `P0` 发送/`abort`、`steer`/`follow_up`、待发队列上限 5、单条取消、超限文案 `Cannot queue: pending limit reached (max 5)`。

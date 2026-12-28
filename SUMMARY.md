@@ -424,6 +424,14 @@
 
 ---
 
+## 改进（#3 流式队列快捷键 `Alt+Enter` → `Ctrl+Enter`）
+
+- 流式 follow-up queue 快捷键改为 `Ctrl+Enter`，流式 footer 提示更新为 `Enter steer · Ctrl+Enter queue`，`/help` 提示同步更新；`Alt+Enter` 的 `ESC CR`/`ESC LF` 序列保留为兼容别名。
+- 新增 CSI 解析：CSI-u / kitty `13;5u`（含 Shift/Alt 组合位与 keypad `57414;5u`）、xterm modifyOtherKeys `27;5;13~`、变体 `13;5~`。
+- 文档记录 Windows Terminal 默认不区分 Ctrl+Enter / modifyOtherKeys，可添加 `sendInput` 键绑定发送 `\u001b[13;5u`（需 Windows 手工验证）；补充解析与 footer 单元测试。
+
+---
+
 ## 修复（#14 `/compact` 切换会话/重启后的完成状态恢复）
 
 - 服务端事件帧新增 `sessionId` 归属字段；`RemoteSession` 事件回调携带可选 session id，TUI 仅接收当前会话事件（无 sessionId 的本地/嵌入事件保持兼容），切换会话时保留属于新会话的排队事件、丢弃旧会话事件。

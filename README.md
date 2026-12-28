@@ -684,11 +684,18 @@ platforms. It provides:
   aligned box-drawing tables that shrink to terminal width
 - While the agent is streaming, `Enter` sends a **steer** message
   (`streamingBehavior: "steer"`; delivered after the current assistant turn and its
-  tool calls, before the next model call), while `Alt+Enter` sends a **queue** message
+  tool calls, before the next model call), while `Ctrl+Enter` sends a **queue** message
   (`streamingBehavior: "followUp"` wire name; delivered after the current task
   finishes). When idle both keys submit normally. The footer switches to
-  `Enter steer · Alt+Enter queue` while streaming; pending prompts appear as the
+  `Enter steer · Ctrl+Enter queue` while streaming; pending prompts appear as the
   orange strips described above (no `Pending: N steer · M queue` notification).
+  `Ctrl+Enter` is parsed in CSI-u/kitty (`ESC[13;5u`, keypad `57414;5u`), xterm
+  modifyOtherKeys (`ESC[27;5;13~`), and variant `ESC[13;5~` forms; legacy
+  `Alt+Enter` (`ESC CR`/`ESC LF`) remains as a compatibility alias on terminals that
+  send it. Windows Terminal does not emit a distinct Ctrl+Enter sequence by default
+  (nor modifyOtherKeys); add a keybinding such as
+  `{"command":{"action":"sendInput","input":"\u001b[13;5u"},"keys":"ctrl+enter"}`
+  if your Windows Terminal version does not forward the modified key natively.
 - Slash commands: `/help`, `/clear`, `/new [dir]`, `/cd [dir]` / `/cwd`, `/sessions`,
   `/resume [n|id|path]`, `/delete [n|id|path]`, `/model [pattern]`, `/models`,
   `/thinking [level]`, `/compact [instructions]`, `/context`, `/name` (`/rename`),

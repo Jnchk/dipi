@@ -323,7 +323,7 @@ enum Key {
     Char(char),
     Paste(String),
     Enter,
-    AltEnter,
+    CtrlEnter,
     Newline,
     Backspace,
     Delete,
@@ -757,7 +757,9 @@ fn parse_escape() -> Option<Key> {
         return Some(Key::Esc);
     };
     if next == b'\r' || next == b'\n' {
-        return Some(Key::AltEnter);
+        // Legacy Alt+Enter sequence kept as a compatibility alias for Ctrl+Enter
+        // (the Windows Terminal Alt+Enter shortcut is intercepted by the terminal).
+        return Some(Key::CtrlEnter);
     }
     if next != b'[' {
         return Some(Key::Esc);
@@ -800,6 +802,9 @@ fn parse_csi_sequence(seq: &str) -> Option<Key> {
     if seq == "1;5F" || seq == "1;5~" {
         return Some(Key::JumpBottom);
     }
+    if is_ctrl_enter_csi(seq) {
+        return Some(Key::CtrlEnter);
+    }
     match seq {
         "A" => Some(Key::Up),
         "B" => Some(Key::Down),
@@ -828,6 +833,48 @@ fn parse_csi_sequence(seq: &str) -> Option<Key> {
         }
         _ => None,
     }
+}
+
+fn csi_modifier_has_ctrl(modifier: u32) -> bool {
+    modifier >= 1 && (modifier - 1) & 4 != 0
+}
+
+/// Recognize Ctrl+Enter terminal encodings:
+/// - CSI-u / kitty keyboard: `13;5u` (with optional Shift/Alt bits; keypad 57414)
+/// - xterm modifyOtherKeys: `27;5;13~`
+/// - variant `13;5~`
+fn is_ctrl_enter_csi(seq: &str) -> bool {
+    if let Some(body) = seq.strip_suffix('u') {
+        let fields: Vec<&str> = body.split(';').collect();
+        let Some(code) = fields.first().and_then(|v| v.parse::<u32>().ok()) else {
+            return false;
+        };
+        if !matches!(code, 13 | 57414) {
+            return false;
+        }
+        if let Some(modifier) = fields.get(1).and_then(|v| v.parse::<u32>().ok())
+            && !csi_modifier_has_ctrl(modifier)
+        {
+            return false;
+        }
+        return true;
+    }
+    if let Some(body) = seq.strip_suffix('~') {
+        let fields: Vec<&str> = body.split(';').collect();
+        if fields.len() == 3 && fields[0] == "27" && fields[2] == "13" {
+            return fields[1]
+                .parse::<u32>()
+                .map(csi_modifier_has_ctrl)
+                .unwrap_or(false);
+        }
+        if fields.len() == 2 && fields[0] == "13" {
+            return fields[1]
+                .parse::<u32>()
+                .map(csi_modifier_has_ctrl)
+                .unwrap_or(false);
+        }
+    }
+    false
 }
 
 #[derive(Debug, Clone)]
@@ -2950,7 +2997,7 @@ impl TuiApp {
         match command {
             "/help" => {
                 self.info(
-                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /attach <path> /detach [n] /session /skills /mcp /reload /quit\nHints: Enter send/steer · Alt+Enter queue · Ctrl+J newline · Ctrl+N new session · Ctrl+R rename session · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
+                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /attach <path> /detach [n] /session /skills /mcp /reload /quit\nHints: Enter send/steer · Ctrl+Enter queue · Ctrl+J newline · Ctrl+N new session · Ctrl+R rename session · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
                     "info",
                 );
             }
@@ -4013,7 +4060,7 @@ impl TuiApp {
                 }
             }
             Key::Enter => self.submit_editor(false),
-            Key::AltEnter => self.submit_editor(true),
+            Key::CtrlEnter => self.submit_editor(true),
             Key::Newline => self.editor.newline(),
             Key::Char(c) => self.editor.insert_char(c),
             Key::Paste(text) => {
@@ -5913,7 +5960,7 @@ fn scroll_offset_for_pinned_top(
 
 fn footer_text(streaming: bool) -> String {
     let hints = if streaming {
-        FOOTER_HINTS.replacen("Enter send", "Enter steer · Alt+Enter queue", 1)
+        FOOTER_HINTS.replacen("Enter send", "Enter steer · Ctrl+Enter queue", 1)
     } else {
         FOOTER_HINTS.replacen("Esc abort · ", "", 1)
     };
@@ -9417,6 +9464,21 @@ mod tests {
         assert!(matches!(parse_csi_sequence("B"), Some(Key::Down)));
         assert!(matches!(parse_csi_sequence("Z"), Some(Key::ShiftTab)));
         assert!(matches!(parse_csi_sequence("5~"), Some(Key::PageUp)));
+        // Ctrl+Enter variants: CSI-u, kitty keypad, xterm modifyOtherKeys.
+        assert!(matches!(parse_csi_sequence("13;5u"), Some(Key::CtrlEnter)));
+        assert!(matches!(
+            parse_csi_sequence("57414;5u"),
+            Some(Key::CtrlEnter)
+        ));
+        assert!(matches!(parse_csi_sequence("13;6u"), Some(Key::CtrlEnter)));
+        assert!(matches!(parse_csi_sequence("13;8u"), Some(Key::CtrlEnter)));
+        assert!(matches!(
+            parse_csi_sequence("27;5;13~"),
+            Some(Key::CtrlEnter)
+        ));
+        assert!(matches!(parse_csi_sequence("13;5~"), Some(Key::CtrlEnter)));
+        assert!(parse_csi_sequence("13;1u").is_none());
+        assert!(parse_csi_sequence("13;2u").is_none());
         assert!(matches!(
             parse_csi_sequence("<64;10;5M"),
             Some(Key::WheelUp { x: 10, y: 5 })
@@ -10421,7 +10483,8 @@ mod tests {
         assert!(idle.contains("Ctrl+Q quit"));
         assert!(!idle.contains("Esc abort"));
         assert!(streaming.contains("Enter steer"));
-        assert!(streaming.contains("Alt+Enter queue"));
+        assert!(streaming.contains("Ctrl+Enter queue"));
+        assert!(!streaming.contains("Alt+Enter"));
         assert!(streaming.contains("Esc abort"));
         assert!(streaming.contains("Ctrl+C abort"));
         assert!(!streaming.contains("follow-up"));

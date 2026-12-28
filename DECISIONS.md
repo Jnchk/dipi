@@ -43,6 +43,12 @@
   `No API key found`. The remote TUI workspace-cwd local-path bug is deliberately
   left out of scope per user decision.
 
+- Streaming queue shortcut: changed from `Alt+Enter` to `Ctrl+Enter` because
+  Windows Terminal reserves Alt+Enter (fullscreen). The parser accepts CSI-u
+  (`13;5u`/`57414;5u` with Ctrl bit), xterm modifyOtherKeys (`27;5;13~`), and
+  `13;5~`; legacy `ESC CR`/`ESC LF` (Alt+Enter) remains a compatibility alias.
+  Windows Terminal may need a `sendInput` keybinding for Ctrl+Enter on versions
+  without native modified-Enter reporting (documented in README).
 - Compaction result ownership/recovery: server event frames include `sessionId`
   so clients can drop stale-session events. `AgentSession` records the latest
   compaction status in `LiveState.compaction` (unique id/status/tokens/error),

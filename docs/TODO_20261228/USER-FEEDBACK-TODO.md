@@ -27,7 +27,7 @@ Status: **待处理**（仅记录需求，未修改代码）。
 
 ## 3. 流式队列快捷键由 `Alt+Enter` 改为 `Ctrl+Enter`
 
-- [ ] `P0` 把 streaming 时的 follow-up queue 快捷键从 `Alt+Enter` 改为 `Ctrl+Enter`（Windows Terminal 占用 `Alt+Enter`，无法触发）。
+- [x] `P0` 把 streaming 时的 follow-up queue 快捷键从 `Alt+Enter` 改为 `Ctrl+Enter`（Windows Terminal 占用 `Alt+Enter`，无法触发）。
   - 需要新增 `Key` 变体并调整输入解析、`handle_key`、`FOOTER_HINTS`、`/help` 以及相关测试。
   - 兼容性验证：确认 Windows Terminal/常见终端实际发送的 Ctrl+Enter 序列（例如 CSI-u `\x1b[13;5u`、xterm modifyOtherKeys 等），补充解析；若终端无法区分需明确记录并提供可验证的替代候选。`Alt+Enter` 是否继续作为兼容别名需在实现时确定。
   - 文档同步：`README.md`、`AGENTS.md`、`GENERAL-TODO.md` 中旧快捷键描述。

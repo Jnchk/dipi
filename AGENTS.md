@@ -305,12 +305,18 @@ changes in this repository unless the user explicitly overrides them.
   numbering. `/models` prints at most 40 models plus a remaining count.
   **Steer/queue semantics**: while streaming, `Enter` submits with
   `streamingBehavior: "steer"` (delivered after the current assistant turn/tool calls
-  before the next LLM request) and `Alt+Enter` (`ESC CR`/`ESC LF`) submits the
+  before the next LLM request) and `Ctrl+Enter` submits the
   follow-up queue with `streamingBehavior: "followUp"` (delivered after the current task
-  finishes); when idle both submit a normal prompt. User-facing TUI terminology calls
+  finishes); when idle both submit a normal prompt. Ctrl+Enter parsing accepts CSI-u
+  (`ESC[13;5u` and keypad `ESC[57414;5u`, Ctrl bit set with optional Shift/Alt),
+  xterm modifyOtherKeys (`ESC[27;5;13~`), and `ESC[13;5~`; legacy `Alt+Enter`
+  (`ESC CR`/`ESC LF`) remains a compatibility alias. Windows Terminal requires a
+  `sendInput` keybinding for `ctrl+enter` on versions that do not emit a distinct
+  modified-Enter sequence (document in README; manual Windows verification noted).
+  User-facing TUI terminology calls
   the follow-up queue **queue**, never `follow-up`; pending prompts render as the
   strips described above (never as a `Pending: N steer · M queue` notification), and
-  streaming footer hints show `Enter steer · Alt+Enter queue`. Keep wire/RPC
+  streaming footer hints show `Enter steer · Ctrl+Enter queue`. Keep wire/RPC
   `followUp`/`follow_up` compatibility.
 - **Markdown support**: render headings, bold/italic/strike, inline code, fenced code
   blocks (verbatim content), links, lists, blockquotes, horizontal rules, and pipe

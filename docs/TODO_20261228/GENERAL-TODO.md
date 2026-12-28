@@ -71,7 +71,7 @@
 ### 2.3 输入与编辑
 
 - [ ] `P1` 补齐编辑器操作：撤销/重做、按词移动、行首/行尾、Shift 选区（确认现有能力后只补缺口）。
-- [ ] `P1` 终端键位兼容矩阵：SSH、tmux、Windows Terminal、常见 Linux 终端下 Alt+Enter、Ctrl+方向键、Home/End、PgUp/PgDn 行为。
+- [ ] `P1` 终端键位兼容矩阵：SSH、tmux、Windows Terminal、常见 Linux 终端下 Ctrl+Enter（兼容别名 Alt+Enter）、Ctrl+方向键、Home/End、PgUp/PgDn 行为。
 - [ ] `P1` 多行粘贴/中文/宽字符/emoji 的输入与换行回归测试。
 - [ ] `P1` 草稿、历史、队列状态在切换会话/断线重连后的恢复一致性检查。
 - [ ] `P2` 可配置键位（若频繁冲突再引入，避免首版配置膨胀）。
@@ -153,7 +153,7 @@
 
 - [ ] 1. `read` 工具调用/结果按 per-call 自动折叠（对齐 `write`/`edit`）。
 - [ ] 2. `+ New session` 改为 `Sessions` 标题右侧的 `+` 按钮，移除独立行。
-- [ ] 3. 流式队列快捷键由 `Alt+Enter` 改为 `Ctrl+Enter`（Windows Terminal 兼容）。
+- [x] 3. 流式队列快捷键由 `Alt+Enter` 改为 `Ctrl+Enter`（Windows Terminal 兼容）。
 - [ ] 4. 设计并加入 `pd` 字母组合的 dipi 图标。
 - [x] 5. 优化 `/attach` 路径解析与文件不存在等失败报错（含 Windows 路径/引号/空格）。
 - [ ] 6. 轻量支持工作目录命名，并在 session 旁显示名称。
