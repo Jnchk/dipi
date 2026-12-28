@@ -1946,6 +1946,7 @@ struct TuiApp {
     hover_right_panel_row: Option<usize>,
     connection_lost: bool,
     pending_reconnect: bool,
+    rename_target: Option<PathBuf>,
 }
 
 impl TuiApp {
@@ -2059,6 +2060,7 @@ impl TuiApp {
             hover_right_panel_row: None,
             connection_lost: false,
             pending_reconnect: false,
+            rename_target: None,
         }
     }
 
@@ -2894,6 +2896,7 @@ impl TuiApp {
                 self.pending_cancel_hit_rows.clear();
                 self.current_assistant = None;
                 self.streaming = false;
+                self.rename_target = None;
                 self.jump_to_bottom();
                 self.fold_overrides.clear();
                 self.tool_overrides.clear();
@@ -2926,6 +2929,7 @@ impl TuiApp {
         {
             Ok(_) => {
                 self.save_current_session_draft();
+                self.rename_target = None;
                 self.load_history().await;
                 self.sidebar_dirty = true;
             }
@@ -3485,6 +3489,12 @@ impl TuiApp {
         let mut parts = trimmed.splitn(2, char::is_whitespace);
         let command = parts.next().unwrap_or("");
         let arg = parts.next().unwrap_or("").trim();
+        let rename_target = if matches!(command, "/name" | "/rename") {
+            self.rename_target.take()
+        } else {
+            self.rename_target = None;
+            None
+        };
         match command {
             "/help" => {
                 self.info(
@@ -3923,23 +3933,44 @@ impl TuiApp {
             }
             "/name" | "/rename" => {
                 if arg.is_empty() {
-                    let name =
-                        self.request("get_state", Value::Null)
-                            .await
-                            .ok()
-                            .and_then(|state| {
-                                state
-                                    .get("sessionName")
-                                    .and_then(|v| v.as_str())
-                                    .map(|s| s.to_string())
-                            });
-                    self.notify_action(
-                        format!("Session name: {}", name.unwrap_or_else(|| "(none)".into())),
-                        "info",
-                    );
+                    if rename_target.is_some() {
+                        self.notify_action("Enter a session name", "warning");
+                    } else {
+                        let name =
+                            self.request("get_state", Value::Null)
+                                .await
+                                .ok()
+                                .and_then(|state| {
+                                    state
+                                        .get("sessionName")
+                                        .and_then(|v| v.as_str())
+                                        .map(|s| s.to_string())
+                                });
+                        self.notify_action(
+                            format!("Session name: {}", name.unwrap_or_else(|| "(none)".into())),
+                            "info",
+                        );
+                    }
+                } else if let Some(path) = rename_target {
+                    match self
+                        .request(
+                            "rename_session",
+                            json!({"sessionPath": path.to_string_lossy(), "name": arg}),
+                        )
+                        .await
+                    {
+                        Ok(_) => {
+                            self.sidebar_dirty = true;
+                            self.notify_action(format!("Session named: {arg}"), "success");
+                        }
+                        Err(e) => self.notify_action(e, "error"),
+                    }
                 } else {
                     match self.request("set_session_name", json!({"name": arg})).await {
-                        Ok(_) => self.notify_action(format!("Session named: {arg}"), "success"),
+                        Ok(_) => {
+                            self.sidebar_dirty = true;
+                            self.notify_action(format!("Session named: {arg}"), "success");
+                        }
                         Err(e) => self.notify_action(e, "error"),
                     }
                 }
@@ -4510,6 +4541,43 @@ impl TuiApp {
                     self.dirty = true;
                     return;
                 }
+                Key::CtrlR => {
+                    let target = self
+                        .sidebar_filtered()
+                        .get(self.sidebar_keyboard_index)
+                        .map(|session| (*session).clone());
+                    if let Some(session) = target {
+                        self.sidebar_focused = false;
+                        self.sidebar_filter.clear();
+                        self.clear_autocomplete();
+                        self.rename_target = Some(session.path.clone());
+                        self.editor.set_text("/name ");
+                        self.status_message = format!(
+                            "Rename {}: enter a name and press Enter",
+                            session_display_title(&session)
+                        );
+                    }
+                    self.dirty = true;
+                    return;
+                }
+                Key::Delete => {
+                    let target = self
+                        .sidebar_filtered()
+                        .get(self.sidebar_keyboard_index)
+                        .map(|session| (*session).clone());
+                    if let Some(session) = target {
+                        if !self.is_current_session(&session) && session.streaming {
+                            self.notify_action("Cannot delete a streaming session", "error");
+                        } else {
+                            let label = session_display_title(&session);
+                            self.sidebar_focused = false;
+                            self.sidebar_filter.clear();
+                            self.open_delete_confirmation_for(session.path.clone(), label);
+                        }
+                    }
+                    self.dirty = true;
+                    return;
+                }
                 Key::MouseDown { .. }
                 | Key::MouseDrag { .. }
                 | Key::MouseUp { .. }
@@ -4518,8 +4586,7 @@ impl TuiApp {
                 | Key::WheelDown { .. }
                 | Key::CtrlQ
                 | Key::CtrlC
-                | Key::CtrlN
-                | Key::CtrlR => {}
+                | Key::CtrlN => {}
                 _ => return,
             }
         }
@@ -4619,6 +4686,8 @@ impl TuiApp {
             }
             Key::CtrlB => {}
             Key::CtrlN => {
+                self.sidebar_focused = false;
+                self.sidebar_filter.clear();
                 self.pending_action = Some(SidebarAction::NewSession);
             }
             Key::CtrlU => {
@@ -4634,6 +4703,7 @@ impl TuiApp {
             }
             Key::CtrlR => {
                 self.clear_autocomplete();
+                self.rename_target = None;
                 self.editor.set_text("/name ");
                 self.status_message = "Enter a session name and press Enter".into();
             }
@@ -4890,10 +4960,6 @@ impl TuiApp {
             self.notify_action("Current session has no session file to delete", "error");
             return;
         }
-        if self.question_modal.is_some() {
-            self.notify_action("Answer or cancel the pending question first", "error");
-            return;
-        }
         let path = PathBuf::from(&self.current_session_file);
         let label = if self.current_session_label.trim().is_empty() {
             path.file_stem()
@@ -4902,6 +4968,14 @@ impl TuiApp {
         } else {
             self.current_session_label.clone()
         };
+        self.open_delete_confirmation_for(path, label);
+    }
+
+    fn open_delete_confirmation_for(&mut self, path: PathBuf, label: String) {
+        if self.question_modal.is_some() {
+            self.notify_action("Answer or cancel the pending question first", "error");
+            return;
+        }
         self.autocomplete_items.clear();
         self.selection = None;
         self.hover_divider = None;
@@ -4962,7 +5036,33 @@ impl TuiApp {
         }
     }
 
-    async fn run_delete_current_session(&mut self, path: PathBuf) {
+    async fn run_delete_selected_session(&mut self, path: PathBuf) {
+        let is_current = !self.current_session_file.is_empty()
+            && self.current_session_file == path.to_string_lossy();
+        if !is_current {
+            if self
+                .sidebar_sessions
+                .iter()
+                .any(|session| session.path == path && session.streaming)
+            {
+                self.notify_action("Cannot delete a streaming session", "error");
+                return;
+            }
+            match self
+                .request(
+                    "delete_session",
+                    json!({"sessionPath": path.to_string_lossy()}),
+                )
+                .await
+            {
+                Ok(_) => {
+                    self.sidebar_dirty = true;
+                    self.notify_action(format!("Deleted session {}", path.display()), "success");
+                }
+                Err(e) => self.notify_action(format!("Delete session failed: {e}"), "error"),
+            }
+            return;
+        }
         let old_key = self.current_session_key();
         if self.streaming {
             let _ = self.request("abort", Value::Null).await;
@@ -10604,7 +10704,7 @@ pub async fn run_tui(
         }
         if let Some(path) = app.pending_delete_session.take() {
             let previous_session_key = app.current_session_key();
-            app.run_delete_current_session(path).await;
+            app.run_delete_selected_session(path).await;
             app.refresh_cached_state().await;
             if app.current_session_key() != previous_session_key {
                 session_changed = true;
@@ -13843,6 +13943,79 @@ mod tests {
         app.render(&mut out2);
         assert_eq!(app.bottom_button_hit, None);
         assert!(!out2.contains('↓'), "{out2:?}");
+    }
+
+    #[test]
+    fn sidebar_operations_rename_delete_and_new_are_keyboard_reachable() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        let make = |id: &str, path: &str| SessionChoice {
+            path: PathBuf::from(path),
+            id: id.into(),
+            cwd: "/tmp".into(),
+            name: Some(id.into()),
+            workspace_name: None,
+            message_count: 1,
+            first_message: String::new(),
+            created: String::new(),
+            streaming: false,
+        };
+        app.current_session_id = "a".into();
+        app.current_session_file = "/tmp/a.jsonl".into();
+        app.sidebar_sessions = vec![make("a", "/tmp/a.jsonl"), make("b", "/tmp/b.jsonl")];
+
+        // Ctrl+N is reachable while the sidebar is focused.
+        app.handle_key(Key::CtrlB);
+        app.handle_key(Key::CtrlN);
+        assert!(matches!(
+            app.pending_action.take(),
+            Some(SidebarAction::NewSession)
+        ));
+
+        // Ctrl+R on the selected non-current session targets its path.
+        app.handle_key(Key::CtrlB);
+        app.handle_key(Key::Down);
+        app.handle_key(Key::CtrlR);
+        assert!(!app.sidebar_focused);
+        assert_eq!(app.rename_target, Some(PathBuf::from("/tmp/b.jsonl")));
+        assert_eq!(app.editor.text(), "/name ");
+
+        // Delete opens a confirmation modal for the selected session; cancel by default.
+        app.handle_key(Key::CtrlB);
+        app.handle_key(Key::Down);
+        app.handle_key(Key::Delete);
+        let modal = app
+            .delete_confirm_modal
+            .as_ref()
+            .expect("delete confirm modal");
+        assert_eq!(modal.path, PathBuf::from("/tmp/b.jsonl"));
+        assert_eq!(modal.selected, 0);
+        app.handle_key(Key::Enter);
+        assert!(app.delete_confirm_modal.is_none());
+        assert!(app.pending_delete_session.is_none());
+
+        // Confirming with 'y' queues deletion only after explicit confirmation.
+        app.handle_key(Key::CtrlB);
+        app.handle_key(Key::Down);
+        app.handle_key(Key::Delete);
+        app.handle_key(Key::Char('y'));
+        assert_eq!(
+            app.pending_delete_session,
+            Some(PathBuf::from("/tmp/b.jsonl"))
+        );
     }
 
     #[test]

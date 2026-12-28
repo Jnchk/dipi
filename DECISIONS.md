@@ -159,6 +159,11 @@
   display title/name/workspace label/cwd/path/id; `/sessions [query]` and
   `/resume <query>` reuse the same matcher, with `/resume` fetching the session list
   on demand before falling back to server-side id resolution.
+- Sidebar-focused operations use `Ctrl+N` (new), `Ctrl+R` (rename the highlighted
+  session via the `/name ` prompt backed by `rename_session` with `sessionPath`), and
+  `Delete` (delete confirmation modal); confirming a non-current deletion removes only
+  that file without switching sessions, while non-current streaming sessions are
+  refused.
 - `Ctrl+U` jumps to the next session marked unread or streaming, scanning
   newest-first order cyclically after the current session and skipping the current
   session itself; when none exists an info notification is shown.
