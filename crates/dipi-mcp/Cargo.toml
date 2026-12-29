@@ -16,10 +16,6 @@ sha2.workspace = true
 regex.workspace = true
 libc.workspace = true
 chrono.workspace = true
-tracing.workspace = true
-
-[dev-dependencies]
-tempfile = "3"
 
 [[bin]]
 name = "mock-mcp-stdio"

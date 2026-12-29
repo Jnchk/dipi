@@ -22,7 +22,6 @@ pub struct ToolResult {
     pub details: Option<Value>,
     pub structured_content: Option<Value>,
     pub is_error: bool,
-    pub terminate: bool,
 }
 
 impl ToolResult {

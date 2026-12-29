@@ -157,13 +157,6 @@ pub async fn send_request(
     Ok(result)
 }
 
-pub fn to_lower_headers(headers: &BTreeMap<String, String>) -> Vec<(String, String)> {
-    headers
-        .iter()
-        .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
-        .collect()
-}
-
 pub fn apply_headers(
     mut builder: reqwest::RequestBuilder,
     headers: &BTreeMap<String, String>,
@@ -172,14 +165,6 @@ pub fn apply_headers(
         builder = builder.header(k.as_str(), v.as_str());
     }
     builder
-}
-
-pub fn messages_contain_images(messages: &[LlmMessage]) -> bool {
-    messages.iter().any(|m| match m {
-        LlmMessage::User { content, .. } => !content.images().is_empty(),
-        LlmMessage::ToolResult(r) => r.content.iter().any(|b| b.is_image()),
-        _ => false,
-    })
 }
 
 fn url_host(url: &str) -> Option<String> {
@@ -211,27 +196,30 @@ fn merge_case_insensitive(base: &mut BTreeMap<String, String>, key: &str, value:
 pub fn identity_headers(model: &Model) -> BTreeMap<String, String> {
     let mut headers = BTreeMap::new();
     let user_agent = format!(
-        "pi/{} ({}; rust; {})",
+        "dipi/{} ({}; rust; {})",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::OS,
         std::env::consts::ARCH
     );
     headers.insert("User-Agent".into(), user_agent);
     if is_openrouter_target(model) {
-        headers.insert("HTTP-Referer".into(), "https://pi.dev".into());
-        headers.insert("X-OpenRouter-Title".into(), "pi".into());
+        headers.insert(
+            "HTTP-Referer".into(),
+            "https://github.com/Jnchk/dipi".into(),
+        );
+        headers.insert("X-OpenRouter-Title".into(), "dipi".into());
         headers.insert("X-OpenRouter-Categories".into(), "cli-agent".into());
     }
     if is_nvidia_target(model) {
-        headers.insert("X-BILLING-INVOKE-ORIGIN".into(), "Pi".into());
+        headers.insert("X-BILLING-INVOKE-ORIGIN".into(), "dipi".into());
     }
     if is_opencode_target(model) {
-        headers.insert("x-opencode-client".into(), "pi".into());
+        headers.insert("x-opencode-client".into(), "dipi".into());
     }
     headers
 }
 
-/// Assemble provider request headers in Pi's precedence order:
+/// Assemble provider request headers in precedence order:
 /// identity headers -> OpenCode session header -> API session affinity -> configured/caller headers.
 pub fn request_headers(
     model: &Model,
@@ -318,6 +306,34 @@ pub fn request_headers(
     headers
 }
 
+pub(crate) fn close_open_stream_blocks(
+    message: &crate::types::AssistantMessage,
+    open_text: &mut Option<usize>,
+    open_thinking: &mut Option<usize>,
+    sink: &EventSink,
+) {
+    if let Some(idx) = open_text.take()
+        && let Some(crate::types::ContentBlock::Text { text, .. }) =
+            message.content.get(idx).cloned()
+    {
+        sink.send(crate::types::AssistantStreamEvent::TextEnd {
+            content_index: idx,
+            content: text,
+            partial: message.clone(),
+        });
+    }
+    if let Some(idx) = open_thinking.take()
+        && let Some(crate::types::ContentBlock::Thinking { thinking, .. }) =
+            message.content.get(idx).cloned()
+    {
+        sink.send(crate::types::AssistantStreamEvent::ThinkingEnd {
+            content_index: idx,
+            content: thinking,
+            partial: message.clone(),
+        });
+    }
+}
+
 pub fn has_header_ci(headers: &BTreeMap<String, String>, name: &str) -> bool {
     headers.keys().any(|k| k.eq_ignore_ascii_case(name))
 }
@@ -364,12 +380,12 @@ mod tests {
         );
         assert_eq!(
             headers.get("x-opencode-client").map(String::as_str),
-            Some("pi")
+            Some("dipi")
         );
         assert!(
             headers
                 .get("User-Agent")
-                .is_some_and(|u| u.starts_with("pi/"))
+                .is_some_and(|u| u.starts_with("dipi/"))
         );
         // Custom configured header wins case-insensitively.
         let custom = BTreeMap::from([("X-OpenCode-Session".to_string(), "configured".to_string())]);
@@ -396,12 +412,12 @@ mod tests {
         assert_eq!(headers.get("x-session-id").map(String::as_str), Some("s1"));
         assert_eq!(
             headers.get("HTTP-Referer").map(String::as_str),
-            Some("https://pi.dev")
+            Some("https://github.com/Jnchk/dipi")
         );
     }
 
     #[test]
-    fn thinking_clamp_matches_pi() {
+    fn thinking_clamp_matches_expected() {
         let mut model = custom_model("mock", "http://localhost", "openai-completions");
         let mut map = BTreeMap::new();
         for level in ["off", "minimal", "medium", "xhigh"] {

@@ -302,25 +302,12 @@ impl OutputState {
     }
 
     fn close_open(&mut self, sink: &EventSink) {
-        if let Some(idx) = self.open_text.take()
-            && let Some(ContentBlock::Text { text, .. }) = self.message.content.get(idx).cloned()
-        {
-            sink.send(AssistantStreamEvent::TextEnd {
-                content_index: idx,
-                content: text,
-                partial: self.message.clone(),
-            });
-        }
-        if let Some(idx) = self.open_thinking.take()
-            && let Some(ContentBlock::Thinking { thinking, .. }) =
-                self.message.content.get(idx).cloned()
-        {
-            sink.send(AssistantStreamEvent::ThinkingEnd {
-                content_index: idx,
-                content: thinking,
-                partial: self.message.clone(),
-            });
-        }
+        crate::api::close_open_stream_blocks(
+            &self.message,
+            &mut self.open_text,
+            &mut self.open_thinking,
+            sink,
+        );
     }
 
     fn append_text(&mut self, delta: &str, sink: &EventSink) {

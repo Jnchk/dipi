@@ -16,6 +16,7 @@ pub mod errors;
 pub mod models;
 pub mod redact;
 pub mod types;
+pub mod util;
 
 pub use api::{EventSink, StreamRequest, stream_model};
 pub use errors::ProviderError;

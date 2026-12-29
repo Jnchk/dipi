@@ -8,7 +8,7 @@ use dipi_ai::types::{
     ThinkingLevel, Usage,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 pub const COMPACTION_SUMMARIZATION_SYSTEM_PROMPT: &str = "You are a context summarization assistant. Your task is to read a conversation between a user and an AI assistant, then produce a structured summary following the exact format specified.\n\nDo NOT continue the conversation. Do NOT respond to any questions in the conversation. ONLY output the structured summary.";
@@ -595,39 +595,6 @@ pub fn finalize_compaction(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn compact(
-    session: &mut SessionManager,
-    preparation: &CompactionPreparation,
-    model: &Model,
-    resolved: &ResolvedModel,
-    thinking_level: ThinkingLevel,
-    custom_instructions: Option<&str>,
-    cancel: dipi_ai::CancelToken,
-    session_id: Option<&str>,
-) -> Result<CompactionResult, String> {
-    let outcome = generate_summary(
-        preparation,
-        model,
-        resolved,
-        thinking_level,
-        custom_instructions,
-        cancel,
-        session_id,
-    )
-    .await?;
-    finalize_compaction(session, preparation, outcome)
-}
-
-pub fn compaction_meta_value(preparation: &CompactionPreparation) -> Value {
-    let mut map = Map::new();
-    map.insert("tokensBefore".into(), json!(preparation.tokens_before));
-    map.insert(
-        "messageCount".into(),
-        json!(preparation.messages_to_summarize.len()),
-    );
-    Value::Object(map)
-}
-
 #[cfg(test)]
 mod auto_compact_tests {
     use super::*;

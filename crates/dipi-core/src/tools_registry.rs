@@ -267,12 +267,3 @@ fn apply_mcp_entries(
         }
     }
 }
-
-pub fn parse_tool_arg_list(values: &[String]) -> Vec<String> {
-    values
-        .iter()
-        .flat_map(|s| s.split(','))
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect()
-}

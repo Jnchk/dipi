@@ -131,7 +131,6 @@ impl crate::Tool for ReadTool {
                 details,
                 structured_content: None,
                 is_error: false,
-                terminate: false,
             });
         }
         let raw = String::from_utf8_lossy(&bytes).into_owned();
@@ -213,7 +212,6 @@ impl crate::Tool for ReadTool {
             details,
             structured_content: Some(Value::String(String::new())),
             is_error: false,
-            terminate: false,
         })
     }
 }

@@ -38,21 +38,6 @@ pub fn read_piped_stdin() -> Option<String> {
     if buf.is_empty() { None } else { Some(buf) }
 }
 
-fn is_image_path(path: &Path) -> Option<&'static str> {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase());
-    match ext.as_deref() {
-        Some("png") => Some("image/png"),
-        Some("jpg") | Some("jpeg") => Some("image/jpeg"),
-        Some("gif") => Some("image/gif"),
-        Some("webp") => Some("image/webp"),
-        Some("bmp") => Some("image/bmp"),
-        _ => None,
-    }
-}
-
 pub fn process_file_args(
     file_args: &[String],
     cwd: &Path,
@@ -71,7 +56,7 @@ pub fn process_file_args(
         }
         let bytes = std::fs::read(&path)
             .map_err(|e| format!("Could not read file {}: {e}", path.display()))?;
-        let mime = is_image_path(&path);
+        let mime = crate::presentation::attachments::image_mime_for_path(&path);
         if let Some(mime) = mime {
             let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
             images.push(ContentBlock::Image {
@@ -193,7 +178,7 @@ pub async fn run_print_mode(session: Arc<AgentSession>, plan: PromptPlan) -> i32
 // RPC mode
 // ============================================================================
 
-fn response_success(id: Option<Value>, command: &str, data: Option<Value>) -> Value {
+pub fn response_success(id: Option<Value>, command: &str, data: Option<Value>) -> Value {
     let mut map = Map::new();
     if let Some(id) = id {
         map.insert("id".into(), id);
@@ -207,7 +192,7 @@ fn response_success(id: Option<Value>, command: &str, data: Option<Value>) -> Va
     Value::Object(map)
 }
 
-fn response_error(id: Option<Value>, command: &str, error: impl Into<String>) -> Value {
+pub fn response_error(id: Option<Value>, command: &str, error: impl Into<String>) -> Value {
     let mut map = Map::new();
     if let Some(id) = id {
         map.insert("id".into(), id);
@@ -255,7 +240,7 @@ const MAX_FILE_READ_BYTES: usize = 512 * 1024;
 fn is_skipped_dir_name(name: &str) -> bool {
     matches!(
         name,
-        ".git" | "node_modules" | "target" | ".pi" | "dist" | "build" | ".next" | "__pycache__"
+        ".git" | "node_modules" | "target" | ".dipi" | "dist" | "build" | ".next" | "__pycache__"
     )
 }
 
@@ -604,7 +589,12 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
                 Ok(i) => i,
                 Err(e) => return Err(err(e)),
             };
-            let expanded = session.expand_input(&message).await;
+            let (expanded, extra_images) = match session.resolve_input(&message).await {
+                Ok(v) => v,
+                Err(e) => return Err(err(e)),
+            };
+            let mut images = images;
+            images.extend(extra_images);
             session
                 .push_steering(dipi_core::agent::QueuedPrompt {
                     text: expanded,
@@ -625,7 +615,12 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
                 Ok(i) => i,
                 Err(e) => return Err(err(e)),
             };
-            let expanded = session.expand_input(&message).await;
+            let (expanded, extra_images) = match session.resolve_input(&message).await {
+                Ok(v) => v,
+                Err(e) => return Err(err(e)),
+            };
+            let mut images = images;
+            images.extend(extra_images);
             session
                 .push_follow_up(dipi_core::agent::QueuedPrompt {
                     text: expanded,
@@ -1017,8 +1012,8 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
             ))
         }
         "get_mcp" => {
-            let list: Vec<Value> = session
-                .mcp
+            let mcp = session.mcp_handle();
+            let list: Vec<Value> = mcp
                 .statuses
                 .values()
                 .map(|status| {
@@ -1034,19 +1029,35 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
             Ok(response_success(
                 id,
                 "get_mcp",
-                Some(json!({"servers": list})),
+                Some(json!({"servers": list, "prompts": mcp.prompts_json()})),
             ))
+        }
+        "get_mcp_prompt" => {
+            let Some(server) = as_string(&value, "server") else {
+                return Err(err("get_mcp_prompt requires server".into()));
+            };
+            let Some(name) = as_string(&value, "name") else {
+                return Err(err("get_mcp_prompt requires name".into()));
+            };
+            let args_text = as_string(&value, "arguments").unwrap_or_default();
+            match session.fetch_mcp_prompt(&server, &name, &args_text).await {
+                Ok(result) => {
+                    let (text, images) = dipi_mcp::prompt_result_parts(&result);
+                    let images: Vec<Value> = images
+                        .into_iter()
+                        .map(|(data, mime)| json!({"data": data, "mimeType": mime}))
+                        .collect();
+                    Ok(response_success(
+                        id,
+                        "get_mcp_prompt",
+                        Some(json!({"text": text, "images": images})),
+                    ))
+                }
+                Err(e) => Err(err(e)),
+            }
         }
         "reload_resources" => {
             session.reload_resources().await;
-            let mcp_names: Vec<String> = session
-                .mcp
-                .tools
-                .iter()
-                .map(|t| t.exposed_name.clone())
-                .collect();
-            let selection = session.recompute_selection(&mcp_names);
-            *session.selection.write().await = selection;
             Ok(response_success(id, "reload_resources", None))
         }
         "list_sessions" => {

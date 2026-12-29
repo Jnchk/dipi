@@ -25,6 +25,9 @@ use dipi_client::terminal_caps::{
     ColorDepth, TerminalCapabilities, clipboard_command_from_env, degrade_ansi_colors,
     strip_osc8_sequences,
 };
+use dipi_client::view_model::{
+    SessionPatch, SessionSnapshot, SessionViewModel, ViewEffect, ViewItemKind, ViewOp, ViewQuestion,
+};
 use dipi_core::agent::CompactionStatus;
 use dipi_core::events::SessionEvent;
 use serde_json::{Value, json};
@@ -72,7 +75,7 @@ const ACTIVITY_INACTIVE_STYLES: [&str; ACTIVITY_TRAIL_STEPS] = [
     "\x1b[38;5;239m",
     "\x1b[38;5;240m",
 ];
-const FOOTER_HINTS: &str = "Enter send · Shift+Enter newline · Ctrl+B sidebar · Ctrl+U unread/streaming · Ctrl+F find · Ctrl+T select · Ctrl+N new session · PgUp/PgDn scroll · Ctrl+O details · Esc abort · Ctrl+C cancel/quit · /help";
+const FOOTER_HINTS: &str = "Enter send · Ctrl+J newline · Ctrl+B sidebar · Ctrl+U unread/streaming · Ctrl+F find · Ctrl+T select · Ctrl+N new session · PgUp/PgDn scroll · Ctrl+O details · Esc abort · Ctrl+C cancel/quit · /help";
 const REVERSE: &str = "\x1b[7m";
 const SIDEBAR_HOVER_STYLE: &str = "\x1b[48;5;238m";
 const SIDEBAR_CURRENT_HOVER_STYLE: &str = "\x1b[7;48;5;238m";
@@ -349,6 +352,7 @@ enum Key {
     Paste(String),
     Enter,
     CtrlEnter,
+    CtrlE,
     Newline,
     Backspace,
     Delete,
@@ -399,6 +403,16 @@ enum TuiMsg {
     Event {
         session_id: Option<String>,
         event: SessionEvent,
+    },
+    View(crate::backend::ViewFrame),
+    Rpc {
+        tag: String,
+        result: Result<Value, String>,
+    },
+    Reconnected(Result<SessionBackend, String>),
+    AttachLoaded {
+        path: String,
+        result: Result<LoadedAttachment, String>,
     },
     ConnectionClosed(String),
 }
@@ -752,7 +766,7 @@ fn read_byte_blocking() -> Option<u8> {
 }
 
 fn esc_timeout_ms() -> i32 {
-    std::env::var("PI_TUI_ESC_TIMEOUT")
+    std::env::var("DIPI_TUI_ESC_TIMEOUT")
         .ok()
         .and_then(|v| v.trim().parse::<i32>().ok())
         .filter(|v| *v > 0)
@@ -791,6 +805,7 @@ fn spawn_input_thread(tx: mpsc::UnboundedSender<TuiMsg>) {
                 match first {
                     0x02 => Some(Key::CtrlB),
                     0x03 => Some(Key::CtrlC),
+                    0x05 => Some(Key::CtrlE),
                     0x06 => Some(Key::CtrlF),
                     0x0d => Some(Key::Enter),
                     0x0a => Some(Key::Newline),
@@ -2136,7 +2151,7 @@ impl PromptDelivery {
         match self {
             PromptDelivery::Normal => None,
             PromptDelivery::Steer => Some("steer"),
-            // Wire/pi-compatible name for the queue/follow-up behavior.
+            // Wire-compatible name for the queue/follow-up behavior.
             PromptDelivery::Queue => Some("followUp"),
         }
     }
@@ -2315,6 +2330,13 @@ struct TuiApp {
     transcript_screen_rows: (usize, usize),
     terminal_caps: TerminalCapabilities,
     clipboard_command: Option<String>,
+    view: SessionViewModel,
+    view_entry_indices: HashMap<String, usize>,
+    optimistic_pending: Vec<(String, String)>,
+    needs_snapshot: bool,
+    out_tx: Option<mpsc::UnboundedSender<TuiMsg>>,
+    bg_seq: u64,
+    bg_context: HashMap<String, String>,
 }
 
 impl TuiApp {
@@ -2439,6 +2461,13 @@ impl TuiApp {
             transcript_screen_rows: (2, 2),
             terminal_caps: TerminalCapabilities::full(),
             clipboard_command: None,
+            view: SessionViewModel::new(""),
+            view_entry_indices: HashMap::new(),
+            optimistic_pending: Vec::new(),
+            needs_snapshot: false,
+            out_tx: None,
+            bg_seq: 0,
+            bg_context: HashMap::new(),
         }
     }
 
@@ -2802,15 +2831,12 @@ impl TuiApp {
         self.dirty = true;
     }
 
+    #[cfg(test)]
     async fn request(&self, command: &str, args: Value) -> Result<Value, String> {
         self.backend.request(command, args).await
     }
 
-    async fn refresh_cached_state(&mut self) {
-        let state = self
-            .request("get_state", Value::Null)
-            .await
-            .unwrap_or(Value::Null);
+    fn apply_state_value(&mut self, state: &Value) {
         let provider = state
             .get("model")
             .and_then(|m| m.get("provider"))
@@ -2878,7 +2904,24 @@ impl TuiApp {
             self.right_panel_scroll = 0;
             self.dirty = true;
         }
-        self.refresh_context_usage().await;
+        if let Some(compaction) = state.get("compaction").cloned()
+            && let Ok(Some(status)) = serde_json::from_value::<Option<CompactionStatus>>(compaction)
+        {
+            self.apply_compaction_status(&status);
+        }
+    }
+
+    fn apply_context_stats(&mut self, stats: &Value) {
+        let Some(usage) = ContextUsage::from_stats(stats) else {
+            return;
+        };
+        if usage.tokens != self.context_usage.tokens
+            || usage.window != self.context_usage.window
+            || (usage.percent - self.context_usage.percent).abs() >= 0.5
+        {
+            self.context_usage = usage;
+            self.dirty = true;
+        }
     }
 
     fn accepts_session_event(&self, session_id: Option<&str>) -> bool {
@@ -2979,35 +3022,6 @@ impl TuiApp {
                     .unwrap_or_else(|| "Compaction failed".into()),
                 "error",
             ),
-        }
-    }
-
-    async fn refresh_compaction_status(&mut self) {
-        let state = self
-            .request("get_state", Value::Null)
-            .await
-            .unwrap_or(Value::Null);
-        let Some(status) = state.get("compaction").cloned() else {
-            return;
-        };
-        if let Ok(Some(status)) = serde_json::from_value::<Option<CompactionStatus>>(status) {
-            self.apply_compaction_status(&status);
-        }
-    }
-
-    async fn refresh_context_usage(&mut self) {
-        let Ok(stats) = self.request("get_session_stats", Value::Null).await else {
-            return;
-        };
-        let Some(usage) = ContextUsage::from_stats(&stats) else {
-            return;
-        };
-        if usage.tokens != self.context_usage.tokens
-            || usage.window != self.context_usage.window
-            || (usage.percent - self.context_usage.percent).abs() >= 0.5
-        {
-            self.context_usage = usage;
-            self.dirty = true;
         }
     }
 
@@ -3125,19 +3139,7 @@ impl TuiApp {
         }
     }
 
-    async fn refresh_sidebar_sessions(&mut self) {
-        if let Ok(data) = self.request("list_sessions", Value::Null).await
-            && let Some(list) = data.get("sessions").cloned()
-            && let Ok(parsed) = serde_json::from_value::<Vec<SessionChoice>>(list)
-        {
-            self.apply_sidebar_sessions(parsed);
-        }
-    }
-
-    async fn refresh_sidebar_live(&mut self) {
-        let Ok(data) = self.request("list_live_sessions", Value::Null).await else {
-            return;
-        };
+    fn apply_live_sessions_data(&mut self, data: &Value) {
         let Some(list) = data.get("sessions").and_then(|v| v.as_array()) else {
             return;
         };
@@ -3208,12 +3210,9 @@ impl TuiApp {
         }
     }
 
-    async fn refresh_sidebar(&mut self) {
-        self.refresh_sidebar_sessions().await;
+    fn apply_commands_data(&mut self, data: &Value) {
         let mut command_items = builtin_commands();
-        if let Ok(data) = self.request("get_commands", Value::Null).await
-            && let Some(list) = data.get("commands").and_then(|v| v.as_array())
-        {
+        if let Some(list) = data.get("commands").and_then(|v| v.as_array()) {
             for command in list {
                 let Some(name) = command.get("name").and_then(|v| v.as_str()) else {
                     continue;
@@ -3235,94 +3234,30 @@ impl TuiApp {
             }
         }
         self.command_items = command_items;
-        if let Ok(data) = self.request("search_files", Value::Null).await {
-            if let Some(cwd) = data.get("cwd").and_then(|v| v.as_str()) {
-                self.workspace_cwd = cwd.to_string();
-            }
-            self.workspace_dirs = data
-                .get("dirs")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
-            self.workspace_files = data
-                .get("files")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
-        }
-        self.update_autocomplete();
-        self.sidebar_dirty = false;
-        self.dirty = true;
     }
 
-    async fn start_new_session(&mut self, cwd: Option<&str>) {
-        let args = match cwd {
-            Some(cwd) if !cwd.trim().is_empty() => json!({"cwd": cwd.trim()}),
-            _ => Value::Null,
-        };
-        match self.request("new_session", args).await {
-            Ok(_) => {
-                self.save_current_session_draft();
-                self.entries.clear();
-                self.pending_prompts.clear();
-                self.pending_cancel_hit_rows.clear();
-                self.current_assistant = None;
-                self.streaming = false;
-                self.rename_target = None;
-                self.jump_to_bottom();
-                self.fold_overrides.clear();
-                self.tool_overrides.clear();
-                self.thinking_overrides.clear();
-                self.selection = None;
-                self.status_message = "Started a new session".into();
-                self.transcript_dirty = true;
-                self.sidebar_dirty = true;
-                self.refresh_cached_state().await;
-            }
-            Err(e) => {
-                let message = format!("New session failed: {e}");
-                if self.has_session() {
-                    self.notify_action(message, "error");
-                } else {
-                    self.status_message = message;
-                }
-                self.dirty = true;
-            }
+    fn apply_workspace_data(&mut self, data: &Value) {
+        if let Some(cwd) = data.get("cwd").and_then(|v| v.as_str()) {
+            self.workspace_cwd = cwd.to_string();
         }
-    }
-
-    async fn open_session_path(&mut self, path: &std::path::Path) {
-        match self
-            .request(
-                "switch_session",
-                json!({"sessionPath": path.to_string_lossy()}),
-            )
-            .await
-        {
-            Ok(_) => {
-                self.save_current_session_draft();
-                self.rename_target = None;
-                self.load_history().await;
-                self.sidebar_dirty = true;
-            }
-            Err(e) => {
-                let message = format!("Resume failed: {e}");
-                if self.has_session() {
-                    self.notify_action(message, "error");
-                } else {
-                    self.status_message = message;
-                }
-                self.dirty = true;
-            }
-        }
+        self.workspace_dirs = data
+            .get("dirs")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.workspace_files = data
+            .get("files")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
     }
 
     fn next_attention_session_path(&self) -> Option<PathBuf> {
@@ -3348,22 +3283,6 @@ impl TuiApp {
         None
     }
 
-    async fn run_sidebar_action(&mut self, action: SidebarAction) {
-        match action {
-            SidebarAction::SwitchSession(path) => self.open_session_path(&path).await,
-            SidebarAction::NewSession => self.start_new_session(None).await,
-            SidebarAction::ResumeRecent => {
-                self.refresh_sidebar_sessions().await;
-                if let Some(target) = self.sidebar_sessions.first().cloned() {
-                    self.open_session_path(&target.path).await;
-                } else {
-                    self.status_message = "No saved sessions to resume".into();
-                    self.dirty = true;
-                }
-            }
-        }
-    }
-
     fn info(&mut self, text: impl Into<String>, level: &'static str) {
         self.entries.push(Entry::Info {
             text: dipi_ai::redact::redact_sensitive(&text.into()),
@@ -3382,6 +3301,7 @@ impl TuiApp {
         self.notify_keyed(NotificationKey::Action, text, level);
     }
 
+    #[cfg(test)]
     async fn load_history(&mut self) {
         self.entries.clear();
         self.pending_prompts.clear();
@@ -3498,6 +3418,7 @@ impl TuiApp {
         self.dirty = true;
     }
 
+    #[cfg(test)]
     fn handle_message_history(&mut self, msg: AgentMessage) {
         match msg {
             AgentMessage::User(u) => {
@@ -3845,6 +3766,468 @@ impl TuiApp {
         }
     }
 
+    fn entry_from_view_kind(kind: &ViewItemKind) -> Entry {
+        match kind {
+            ViewItemKind::User { text, image_count } => Entry::User {
+                text: text.clone(),
+                image_count: *image_count,
+            },
+            ViewItemKind::Assistant {
+                blocks,
+                stop_reason,
+                error_message,
+                streaming,
+                tokens,
+            } => Entry::Assistant {
+                blocks: blocks.clone(),
+                stop_reason: *stop_reason,
+                error_message: error_message.clone(),
+                streaming: *streaming,
+                tokens: *tokens,
+            },
+            ViewItemKind::Tool {
+                tool_call_id,
+                name,
+                args,
+                status,
+                output,
+                duration_ms,
+            } => Entry::Tool {
+                id: tool_call_id.clone(),
+                name: name.clone(),
+                args: args.clone(),
+                status: status.clone(),
+                output: output.clone(),
+                duration_ms: *duration_ms,
+            },
+            ViewItemKind::ToolResult {
+                tool_call_id,
+                name,
+                content,
+                is_error,
+            } => Entry::ToolResult {
+                tool_call_id: tool_call_id.clone(),
+                name: name.clone(),
+                content: content.clone(),
+                is_error: *is_error,
+            },
+            ViewItemKind::Info { text } => Entry::Info {
+                text: text.clone(),
+                level: "info",
+            },
+        }
+    }
+
+    fn apply_question_meta(&mut self, meta_question: Option<ViewQuestion>) {
+        match meta_question {
+            Some(q) => {
+                let same = self
+                    .question_modal
+                    .as_ref()
+                    .is_some_and(|m| m.question_id == q.question_id);
+                if !same {
+                    self.autocomplete_items.clear();
+                    self.hover_divider = None;
+                    self.hover_scrollbar = false;
+                    self.question_modal = Some(QuestionModal {
+                        question_id: q.question_id,
+                        question: q.question,
+                        options: q.options,
+                        selected: 0,
+                        input_mode: false,
+                        input: String::new(),
+                    });
+                    self.status_message = "Waiting for your answer".into();
+                    self.dirty = true;
+                }
+            }
+            None => {
+                if self.question_modal.take().is_some() {
+                    self.question_hit_rows.clear();
+                    self.pending_question_answer = None;
+                    self.dirty = true;
+                }
+            }
+        }
+    }
+
+    fn apply_view_meta(
+        &mut self,
+        previous_streaming: bool,
+        previous_question: Option<ViewQuestion>,
+    ) {
+        let meta = self.view.meta.clone();
+        let stream_changed = self.streaming != meta.streaming;
+        self.streaming = meta.streaming;
+        if !meta.cwd.trim().is_empty() && self.workspace_cwd != meta.cwd {
+            self.workspace_cwd = meta.cwd.clone();
+        }
+        if !meta.session_file.is_empty() {
+            self.current_session_file = meta.session_file.clone();
+        }
+        if !meta.session_id.is_empty() && self.current_session_id != meta.session_id {
+            self.current_session_id = meta.session_id.clone();
+        }
+        if let Some(name) = &meta.session_name {
+            self.current_session_label = name.clone();
+        }
+        self.pending_prompts =
+            merge_pending_prompts(&self.pending_prompts, &meta.steering, &meta.follow_up);
+        if let Some(compaction) = &meta.compaction {
+            self.apply_compaction_status(compaction);
+        }
+        if previous_question != meta.question {
+            self.apply_question_meta(meta.question);
+        }
+        if stream_changed || previous_streaming != self.streaming {
+            self.sidebar_dirty = true;
+        }
+        self.dirty = true;
+    }
+
+    fn apply_view_effect(&mut self, effect: ViewEffect) {
+        match effect {
+            ViewEffect::AgentSettled { aborted } => {
+                self.streaming = false;
+                self.sidebar_dirty = true;
+                self.context_dirty = true;
+                if aborted {
+                    self.notify_action("Generation aborted", "info");
+                }
+            }
+            ViewEffect::CompactionChanged => {
+                self.compaction_status_dirty = true;
+                self.context_dirty = true;
+                self.sidebar_dirty = true;
+            }
+            ViewEffect::AutoRetryStart {
+                attempt,
+                max_attempts,
+                delay_ms,
+                error_message,
+            } => self.notify_keyed(
+                NotificationKey::Retry,
+                format!("Retrying {attempt}/{max_attempts} in {delay_ms}ms: {error_message}"),
+                "info",
+            ),
+            ViewEffect::AutoRetryEnd {
+                success,
+                attempt,
+                final_error,
+            } => {
+                if success {
+                    self.notify_keyed(
+                        NotificationKey::Retry,
+                        format!("Retry succeeded on attempt {attempt}"),
+                        "success",
+                    );
+                } else {
+                    self.notify_keyed(
+                        NotificationKey::Retry,
+                        format!(
+                            "Retry failed after attempt {attempt}: {}",
+                            final_error.unwrap_or_default()
+                        ),
+                        "error",
+                    );
+                }
+            }
+            ViewEffect::CwdChanged { cwd } => {
+                self.workspace_cwd = cwd.clone();
+                self.sidebar_dirty = true;
+                self.dirty = true;
+                self.status_message = format!("Working directory: {}", display_cwd(&cwd));
+            }
+            ViewEffect::SessionInfoChanged { name } => {
+                self.sidebar_dirty = true;
+                if let Some(name) = name {
+                    self.status_message = format!("Session renamed to {name}");
+                } else {
+                    self.status_message = "Session name cleared".into();
+                }
+            }
+            ViewEffect::ThinkingLevelChanged { level } => {
+                self.current_thinking = level;
+            }
+            ViewEffect::BashExecutionUpdate { delta } => {
+                if let Some(Entry::Info { text, .. }) = self.entries.last_mut() {
+                    text.push_str(&delta);
+                } else {
+                    self.info(delta, "info");
+                }
+            }
+            ViewEffect::QuestionAnswered { answer, cancelled } => {
+                self.question_modal = None;
+                self.question_hit_rows.clear();
+                self.pending_question_answer = None;
+                if cancelled {
+                    self.status_message = "Question cancelled".into();
+                } else if let Some(answer) = answer {
+                    self.status_message = format!("Answered: {answer}");
+                }
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn remove_entry_and_reindex(&mut self, idx: usize) {
+        if idx >= self.entries.len() {
+            return;
+        }
+        self.entries.remove(idx);
+        if let Some(current) = self.current_assistant {
+            if current == idx {
+                self.current_assistant = None;
+            } else if current > idx {
+                self.current_assistant = Some(current - 1);
+            }
+        }
+        let removed_key = self
+            .view_entry_indices
+            .iter()
+            .find_map(|(k, v)| (*v == idx).then(|| k.clone()));
+        if let Some(key) = removed_key {
+            self.view_entry_indices.remove(&key);
+        }
+        for value in self.view_entry_indices.values_mut() {
+            if *value > idx {
+                *value -= 1;
+            }
+        }
+    }
+
+    fn reconcile_optimistic_user(&mut self, text: &str) -> bool {
+        let Some(pos) = self
+            .optimistic_pending
+            .iter()
+            .position(|(_, pending_text)| pending_text == text)
+        else {
+            return false;
+        };
+        let op_id = self.optimistic_pending.remove(pos).0;
+        if let Some(idx) = self
+            .entries
+            .iter()
+            .rposition(|entry| matches!(entry, Entry::User { text: t, .. } if t == text))
+        {
+            self.remove_entry_and_reindex(idx);
+        }
+        let _ = op_id;
+        true
+    }
+
+    fn push_view_entry(&mut self, item: &dipi_client::view_model::ViewItem) {
+        let entry = Self::entry_from_view_kind(&item.kind);
+        let is_streaming_assistant = matches!(
+            &item.kind,
+            ViewItemKind::Assistant {
+                streaming: true,
+                ..
+            }
+        );
+        let idx = self.entries.len();
+        self.entries.push(entry);
+        self.view_entry_indices.insert(item.id.clone(), idx);
+        if is_streaming_assistant {
+            self.current_assistant = Some(idx);
+        }
+    }
+
+    fn sync_view_item(&mut self, id: &str) {
+        let Some(item) = self.view.item(id).cloned() else {
+            if let Some(&idx) = self.view_entry_indices.get(id) {
+                self.remove_entry_and_reindex(idx);
+            }
+            return;
+        };
+        let entry = Self::entry_from_view_kind(&item.kind);
+        let is_streaming_assistant = matches!(
+            &item.kind,
+            ViewItemKind::Assistant {
+                streaming: true,
+                ..
+            }
+        );
+        if let Some(&idx) = self.view_entry_indices.get(id)
+            && idx < self.entries.len()
+        {
+            self.entries[idx] = entry;
+            if is_streaming_assistant {
+                self.current_assistant = Some(idx);
+            } else if self.current_assistant == Some(idx)
+                && matches!(
+                    item.kind,
+                    ViewItemKind::Assistant {
+                        streaming: false,
+                        ..
+                    }
+                )
+            {
+                self.current_assistant = None;
+            }
+            return;
+        }
+        self.push_view_entry(&item);
+    }
+
+    fn apply_view_snapshot(&mut self, snapshot: SessionSnapshot) {
+        let old_key = self.current_session_key();
+        let new_id = snapshot.session_id.clone();
+        let new_file = snapshot.meta.session_file.clone();
+        let new_key = if !new_id.is_empty() {
+            format!("id:{new_id}")
+        } else if !new_file.is_empty() {
+            format!("file:{new_file}")
+        } else {
+            String::new()
+        };
+        let session_changed = !old_key.is_empty() && !new_key.is_empty() && old_key != new_key;
+        if session_changed {
+            self.save_current_session_draft();
+        }
+        let Ok(view) = SessionViewModel::from_snapshot(snapshot) else {
+            return;
+        };
+        self.view = view;
+        self.entries.clear();
+        self.view_entry_indices.clear();
+        self.current_assistant = None;
+        self.fold_overrides.clear();
+        self.tool_overrides.clear();
+        self.thinking_overrides.clear();
+        self.prompt_overrides.clear();
+        self.selection = None;
+        self.clear_search();
+        self.current_session_id = self.view.session_id.clone();
+        self.current_session_file = self.view.meta.session_file.clone();
+        self.workspace_cwd = if self.view.meta.cwd.trim().is_empty() {
+            self.workspace_cwd.clone()
+        } else {
+            self.view.meta.cwd.clone()
+        };
+        self.streaming = self.view.meta.streaming;
+        self.pending_prompts =
+            merge_pending_prompts(&[], &self.view.meta.steering, &self.view.meta.follow_up);
+        self.question_modal = None;
+        self.question_hit_rows.clear();
+        self.apply_question_meta(self.view.meta.question.clone());
+        let items = self.view.items.clone();
+        for item in &items {
+            self.push_view_entry(item);
+        }
+        if let Some(compaction) = self.view.meta.compaction.clone() {
+            self.apply_compaction_status(&compaction);
+        }
+        self.transcript_dirty = true;
+        self.dirty = true;
+        self.sidebar_dirty = true;
+        self.context_dirty = true;
+        self.needs_snapshot = false;
+        if session_changed {
+            self.restore_current_session_draft();
+        }
+    }
+
+    fn apply_view_patch(&mut self, patch: SessionPatch) {
+        if self.view.session_id.is_empty() {
+            self.needs_snapshot = true;
+            return;
+        }
+        if patch.session_id != self.view.session_id {
+            return;
+        }
+        let previous_streaming = self.streaming;
+        let previous_question = self.view.meta.question.clone();
+        let effects = patch.effects.clone();
+        let structural = patch.ops.iter().any(|op| {
+            matches!(
+                op,
+                ViewOp::Upsert { .. }
+                    | ViewOp::Remove { .. }
+                    | ViewOp::SetToolEnd { .. }
+                    | ViewOp::SetMeta { .. }
+            )
+        });
+        let dirty = match self.view.apply_patch(&patch) {
+            Ok(dirty) => dirty,
+            Err(_) => {
+                self.needs_snapshot = true;
+                return;
+            }
+        };
+        for id in dirty {
+            let existed = self.view_entry_indices.contains_key(&id);
+            let item = self.view.item(&id).cloned();
+            if let Some(item) = item {
+                if !existed && let ViewItemKind::User { text, .. } = &item.kind {
+                    self.reconcile_optimistic_user(text);
+                }
+                self.sync_view_item(&id);
+            } else if let Some(&idx) = self.view_entry_indices.get(&id) {
+                self.remove_entry_and_reindex(idx);
+            }
+        }
+        self.apply_view_meta(previous_streaming, previous_question);
+        for effect in effects {
+            self.apply_view_effect(effect);
+        }
+        if structural {
+            self.context_dirty = true;
+        }
+        // shortcut: dirty items are synced incrementally into entries, but transcript
+        // layout still rebuilds on render; add per-item layout caching if very large
+        // streaming histories regress.
+        self.transcript_dirty = true;
+        self.dirty = true;
+    }
+
+    fn handle_view_frame(&mut self, frame: crate::backend::ViewFrame) {
+        match frame {
+            crate::backend::ViewFrame::Snapshot(snapshot) => self.apply_view_snapshot(snapshot),
+            crate::backend::ViewFrame::Patch(patch) => self.apply_view_patch(patch),
+            crate::backend::ViewFrame::ResyncRequired { .. } => {
+                self.needs_snapshot = true;
+                self.dirty = true;
+            }
+        }
+    }
+
+    fn handle_tui_message(&mut self, msg: TuiMsg) {
+        match msg {
+            TuiMsg::Key(key) => self.handle_key(key),
+            TuiMsg::Event { session_id, event } => {
+                if self.accepts_session_event(session_id.as_deref()) {
+                    self.handle_event(event);
+                }
+            }
+            TuiMsg::View(frame) => self.handle_view_frame(frame),
+            TuiMsg::Rpc { tag, result } => self.handle_rpc_result(&tag, result),
+            TuiMsg::AttachLoaded { path, result } => {
+                let _ = path;
+                self.apply_attachment_result(result);
+            }
+            TuiMsg::Reconnected(result) => match result {
+                Ok(new_backend) => {
+                    self.backend = new_backend;
+                    self.connection_lost = false;
+                    self.notifications
+                        .retain(|n| n.key != NotificationKey::Connection);
+                    self.question_modal = None;
+                    self.pending_question_answer = None;
+                    self.streaming = false;
+                    crate::debug_log::log_event("tui", "reconnected", json!({}));
+                    self.notify_action("Reconnected", "success");
+                    self.sidebar_dirty = true;
+                    self.dirty = true;
+                    self.spawn_bg("state", "get_state", Value::Null, None);
+                    self.spawn_bg("stats", "get_session_stats", Value::Null, None);
+                }
+                Err(e) => self.notify_action(format!("Reconnect failed: {e}"), "error"),
+            },
+            TuiMsg::ConnectionClosed(message) => self.handle_connection_closed(message),
+        }
+    }
+
     fn update_tool_result(&mut self, r: &dipi_ai::types::ToolResultMessage) {
         let output_text = r.content_text();
         if let Some(Entry::Tool { status, output, .. }) =
@@ -3865,7 +4248,724 @@ impl TuiApp {
         });
     }
 
-    async fn handle_slash_command(&mut self, text: &str) {
+    fn new_bg_tag(&mut self, kind: &str, context: Option<String>) -> String {
+        self.bg_seq += 1;
+        let tag = format!("{kind}#{}", self.bg_seq);
+        if let Some(context) = context {
+            self.bg_context.insert(tag.clone(), context);
+        }
+        tag
+    }
+
+    fn spawn_bg(
+        &mut self,
+        kind: &str,
+        command: &str,
+        args: Value,
+        context: Option<String>,
+    ) -> bool {
+        let tag = self.new_bg_tag(kind, context);
+        let Some(tx) = self.out_tx.clone() else {
+            self.bg_context.remove(&tag);
+            return false;
+        };
+        spawn_backend_rpc(&tx, &self.backend, tag, command, args);
+        true
+    }
+
+    fn attach_file_async(&mut self, raw: &str) {
+        let Some(target) = parse_attach_path(raw) else {
+            self.notify_action("Attach failed: empty path", "error");
+            self.dirty = true;
+            return;
+        };
+        let cwd = if !self.workspace_cwd.is_empty() {
+            PathBuf::from(&self.workspace_cwd)
+        } else {
+            std::env::current_dir().unwrap_or_default()
+        };
+        let path = dipi_core::config::normalize_path(Path::new(&target), &cwd);
+        let Some(tx) = self.out_tx.clone() else {
+            let loaded = load_attachment(&path);
+            self.apply_attachment_result(loaded);
+            return;
+        };
+        let display_path = target.clone();
+        tokio::spawn(async move {
+            let result = tokio::task::spawn_blocking(move || load_attachment(&path))
+                .await
+                .unwrap_or_else(|e| Err(format!("attachment task failed: {e}")));
+            let _ = tx.send(TuiMsg::AttachLoaded {
+                path: display_path,
+                result,
+            });
+        });
+    }
+
+    fn handle_rpc_result(&mut self, tag: &str, result: Result<Value, String>) {
+        let kind = tag.split('#').next().unwrap_or(tag);
+        let context = self.bg_context.remove(tag);
+        match kind {
+            "state" => {
+                if let Ok(state) = result {
+                    self.apply_state_value(&state);
+                    self.dirty = true;
+                }
+            }
+            "stats" => {
+                if let Ok(stats) = result {
+                    self.apply_context_stats(&stats);
+                }
+            }
+            "commands" => {
+                if let Ok(data) = result {
+                    self.apply_commands_data(&data);
+                    self.update_autocomplete();
+                }
+            }
+            "files" => {
+                if let Ok(data) = result {
+                    self.apply_workspace_data(&data);
+                    self.update_autocomplete();
+                }
+            }
+            "sessions" => {
+                if let Ok(data) = result
+                    && let Some(list) = data.get("sessions").cloned()
+                    && let Ok(parsed) = serde_json::from_value::<Vec<SessionChoice>>(list)
+                {
+                    self.apply_sidebar_sessions(parsed);
+                }
+            }
+            "live" => {
+                if let Ok(data) = result {
+                    self.apply_live_sessions_data(&data);
+                }
+            }
+            "compaction" => {
+                if let Ok(state) = result
+                    && let Some(compaction) = state.get("compaction").cloned()
+                    && let Ok(Some(status)) =
+                        serde_json::from_value::<Option<CompactionStatus>>(compaction)
+                {
+                    self.apply_compaction_status(&status);
+                }
+            }
+            "context" => {
+                if let Ok(stats) = result {
+                    let _ = ContextUsage::from_stats(&stats).map(|u| {
+                        self.context_usage = u;
+                        self.dirty = true;
+                    });
+                }
+            }
+            "request_snapshot" => {}
+            "answer_question" => match result {
+                Ok(_) => {
+                    let cancelled = context.as_deref() == Some("cancelled");
+                    if cancelled {
+                        self.status_message = "Cancelling question …".into();
+                    } else {
+                        self.status_message = "Answer sent".into();
+                    }
+                }
+                Err(e) => {
+                    self.notify_action(format!("Answer failed: {e}"), "error");
+                }
+            },
+            "resume_recent" => match result {
+                Ok(data) => {
+                    let sessions: Vec<SessionChoice> = data
+                        .get("sessions")
+                        .cloned()
+                        .and_then(|v| serde_json::from_value(v).ok())
+                        .unwrap_or_default();
+                    self.sidebar_sessions = sessions.clone();
+                    if let Some(target) = sessions.first().cloned() {
+                        self.save_current_session_draft();
+                        self.spawn_bg(
+                            "slash_switch",
+                            "switch_session",
+                            json!({"sessionPath": target.path.to_string_lossy()}),
+                            None,
+                        );
+                    } else {
+                        self.status_message = "No saved sessions to resume".into();
+                        self.dirty = true;
+                    }
+                }
+                Err(e) => self.notify_action(format!("List sessions failed: {e}"), "error"),
+            },
+            "delete_flow" => match result {
+                Ok(_) => {
+                    let ctx: Value = context
+                        .as_deref()
+                        .and_then(|c| serde_json::from_str(c).ok())
+                        .unwrap_or(Value::Null);
+                    if let Some(old_key) = ctx.get("old_key").and_then(Value::as_str) {
+                        self.session_input_drafts.remove(old_key);
+                    }
+                    let path = ctx.get("path").and_then(Value::as_str).unwrap_or("");
+                    self.notify_action(format!("Deleted session {path}"), "success");
+                    self.sidebar_dirty = true;
+                }
+                Err(e) => self.notify_action(format!("Delete session failed: {e}"), "error"),
+            },
+            "prompt" => {
+                let context = context.unwrap_or_default();
+                let parsed: Value = serde_json::from_str(&context).unwrap_or(Value::Null);
+                let op_id = parsed
+                    .get("op_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let text = parsed
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if let Err(e) = result {
+                    if !op_id.is_empty() {
+                        self.optimistic_pending.retain(|(id, _)| id != &op_id);
+                        if let Some(idx) = self.entries.iter().rposition(
+                            |entry| matches!(entry, Entry::User { text: t, .. } if *t == text),
+                        ) {
+                            self.remove_entry_and_reindex(idx);
+                        }
+                    }
+                    self.notify_action(format!("Prompt failed: {e}"), "error");
+                    self.dirty = true;
+                }
+            }
+            "slash_new" => match result {
+                Ok(_) => {
+                    self.sidebar_dirty = true;
+                    self.status_message = "Started a new session".into();
+                    self.dirty = true;
+                }
+                Err(e) => {
+                    let message = format!("New session failed: {e}");
+                    if self.has_session() {
+                        self.notify_action(message, "error");
+                    } else {
+                        self.status_message = message;
+                    }
+                    self.dirty = true;
+                }
+            },
+            "slash_set_cwd" => match result {
+                Ok(data) => {
+                    if let Some(cwd) = data.get("cwd").and_then(|v| v.as_str()) {
+                        self.workspace_cwd = cwd.to_string();
+                    }
+                    self.sidebar_dirty = true;
+                    self.notify_action(
+                        format!("Working directory: {}", display_cwd(&self.workspace_cwd)),
+                        "success",
+                    );
+                }
+                Err(e) => self.notify_action(format!("Change directory failed: {e}"), "error"),
+            },
+            "slash_sessions" => match result {
+                Ok(data) => {
+                    let arg = context.unwrap_or_default();
+                    let list: Vec<SessionChoice> = data
+                        .get("sessions")
+                        .cloned()
+                        .and_then(|v| serde_json::from_value(v).ok())
+                        .unwrap_or_default();
+                    let list: Vec<SessionChoice> = if arg.is_empty() {
+                        list
+                    } else {
+                        list.into_iter()
+                            .filter(|session| session_matches_filter(session, &arg))
+                            .collect()
+                    };
+                    self.session_choices = list.clone();
+                    if list.is_empty() {
+                        if arg.is_empty() {
+                            self.info("No sessions found", "info");
+                        } else {
+                            self.info(format!("No sessions matching: {arg}"), "info");
+                        }
+                    } else {
+                        let mut msg = if arg.is_empty() {
+                            String::from("Sessions:\n")
+                        } else {
+                            format!("Sessions matching \"{arg}\":\n")
+                        };
+                        for (i, info) in list.iter().enumerate() {
+                            let key = session_choice_key(info);
+                            let mut tags = Vec::new();
+                            if info.streaming {
+                                tags.push("streaming");
+                            }
+                            if self.unread_sessions.contains(&key) {
+                                tags.push("unread");
+                            }
+                            let tag_text = if tags.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" [{}]", tags.join(", "))
+                            };
+                            msg.push_str(&format!(
+                                "  {}. {} [{}]{} {} ({} msgs) {}\n",
+                                i + 1,
+                                session_display_title(info),
+                                info.id,
+                                tag_text,
+                                info.cwd,
+                                info.message_count,
+                                info.path.display()
+                            ));
+                        }
+                        msg.push_str("Use /resume <number|id|path>");
+                        self.info(msg, "info");
+                    }
+                }
+                Err(e) => self.notify_action(format!("List sessions failed: {e}"), "error"),
+            },
+            "slash_resolve_resume" => match result {
+                Ok(data) => {
+                    if let Some(path) = data.get("path").and_then(|v| v.as_str()) {
+                        self.save_current_session_draft();
+                        let path = PathBuf::from(path);
+                        self.spawn_bg(
+                            "slash_switch",
+                            "switch_session",
+                            json!({"sessionPath": path.to_string_lossy()}),
+                            None,
+                        );
+                    } else {
+                        self.notify_action(
+                            "No matching session. Run /sessions to list sessions.",
+                            "error",
+                        );
+                    }
+                }
+                Err(e) => self.notify_action(format!("Resolve session failed: {e}"), "error"),
+            },
+            "slash_switch" => match result {
+                Ok(_) => {
+                    self.rename_target = None;
+                    self.sidebar_dirty = true;
+                }
+                Err(e) => self.notify_action(format!("Resume failed: {e}"), "error"),
+            },
+            "slash_resolve_delete" => match result {
+                Ok(data) => {
+                    if let Some(path) = data.get("path").and_then(|v| v.as_str()) {
+                        let path = path.to_string();
+                        self.spawn_bg(
+                            "slash_delete",
+                            "delete_session",
+                            json!({"sessionPath": path}),
+                            Some(path),
+                        );
+                    } else {
+                        let arg = context.unwrap_or_default();
+                        self.notify_action(format!("No session matching: {arg}"), "error");
+                    }
+                }
+                Err(e) => self.notify_action(format!("Resolve session failed: {e}"), "error"),
+            },
+            "slash_delete" => match result {
+                Ok(_) => {
+                    let path = context.unwrap_or_default();
+                    self.notify_action(format!("Deleted session {path}"), "success");
+                    self.sidebar_dirty = true;
+                }
+                Err(e) => self.notify_action(format!("Delete session failed: {e}"), "error"),
+            },
+            "slash_models" => match result {
+                Ok(data) => {
+                    let models = data
+                        .get("models")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut msg = String::from("Available models:\n");
+                    for m in models.iter().take(40) {
+                        let provider = m.get("provider").and_then(|v| v.as_str()).unwrap_or("?");
+                        let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("?");
+                        let name = m.get("name").and_then(|v| v.as_str()).unwrap_or(id);
+                        msg.push_str(&format!("  {provider}/{id}  ({name})\n"));
+                    }
+                    if models.len() > 40 {
+                        msg.push_str(&format!("  … {} more\n", models.len() - 40));
+                    }
+                    self.info(msg, "info");
+                }
+                Err(e) => self.notify_action(format!("List models failed: {e}"), "error"),
+            },
+            "slash_model_cycle" => match result {
+                Ok(data) if !data.is_null() => {
+                    let model = data
+                        .get("model")
+                        .and_then(|m| m.get("id"))
+                        .and_then(|v| v.as_str())
+                        .or_else(|| data.get("model").and_then(|v| v.as_str()))
+                        .unwrap_or("?");
+                    self.notify_action(format!("Switched model: {model}"), "success");
+                    self.context_dirty = true;
+                }
+                Ok(_) => self.notify_action("Only one model is available", "info"),
+                Err(e) => self.notify_action(format!("Cycle model failed: {e}"), "error"),
+            },
+            "slash_model_find" => match result {
+                Ok(data) => {
+                    let arg = context.unwrap_or_default();
+                    let models = data
+                        .get("models")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    let query = arg.to_lowercase();
+                    let found = models.iter().find(|m| {
+                        let provider = m.get("provider").and_then(|v| v.as_str()).unwrap_or("");
+                        let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                        let name = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                        format!("{provider}/{id}").to_lowercase() == query
+                            || id.to_lowercase() == query
+                            || id.to_lowercase().contains(&query)
+                            || name.to_lowercase().contains(&query)
+                    });
+                    match found {
+                        Some(model) => {
+                            let provider =
+                                model.get("provider").and_then(|v| v.as_str()).unwrap_or("");
+                            let model_id = model.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                            self.spawn_bg(
+                                "slash_set_model",
+                                "set_model",
+                                json!({"provider": provider, "modelId": model_id}),
+                                None,
+                            );
+                        }
+                        None => self.notify_action(format!("Model not found: {arg}"), "error"),
+                    }
+                }
+                Err(e) => self.notify_action(format!("List models failed: {e}"), "error"),
+            },
+            "slash_set_model" => match result {
+                Ok(data) => {
+                    let p = data.get("provider").and_then(|v| v.as_str()).unwrap_or("");
+                    let id = data.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    self.notify_action(format!("Model set to {p}/{id}"), "success");
+                    self.context_dirty = true;
+                }
+                Err(e) => self.notify_action(format!("Set model failed: {e}"), "error"),
+            },
+            "slash_thinking_cycle" => match result {
+                Ok(data) if !data.is_null() => {
+                    let level = data.get("level").and_then(|v| v.as_str()).unwrap_or("off");
+                    self.notify_action(format!("Thinking level: {level}"), "success");
+                }
+                Ok(_) => self.notify_action("This model does not support thinking levels", "info"),
+                Err(e) => self.notify_action(format!("Cycle thinking failed: {e}"), "error"),
+            },
+            "slash_set_thinking" => match result {
+                Ok(data) => {
+                    let arg = context.unwrap_or_default();
+                    let clamped = data.get("level").and_then(|v| v.as_str()).unwrap_or(&arg);
+                    self.notify_action(format!("Thinking level: {clamped}"), "success");
+                }
+                Err(e) => self.notify_action(format!("Set thinking failed: {e}"), "error"),
+            },
+            "slash_context" => match result {
+                Ok(stats) => {
+                    if let Some(usage) = ContextUsage::from_stats(&stats) {
+                        self.context_usage = usage;
+                        self.info(usage.detail_text(), "info");
+                    } else {
+                        self.info("Context usage unavailable", "info");
+                    }
+                }
+                Err(e) => self.notify_action(format!("Context stats failed: {e}"), "error"),
+            },
+            "slash_name_show" => match result {
+                Ok(state) => {
+                    let name = state
+                        .get("sessionName")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    self.notify_action(
+                        format!("Session name: {}", name.unwrap_or_else(|| "(none)".into())),
+                        "info",
+                    );
+                }
+                Err(e) => self.notify_action(format!("Session name failed: {e}"), "error"),
+            },
+            "slash_set_name" | "slash_rename" => match result {
+                Ok(_) => {
+                    let name = context.unwrap_or_default();
+                    self.sidebar_dirty = true;
+                    self.notify_action(format!("Session named: {name}"), "success");
+                }
+                Err(e) => self.notify_action(e, "error"),
+            },
+            "slash_workspace_show" => match result {
+                Ok(state) => {
+                    let name = state
+                        .get("workspaceName")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    self.notify_action(
+                        format!(
+                            "Workspace name: {}",
+                            name.unwrap_or_else(|| "(none)".into())
+                        ),
+                        "info",
+                    );
+                }
+                Err(e) => self.notify_action(format!("Workspace name failed: {e}"), "error"),
+            },
+            "slash_set_workspace" => match result {
+                Ok(data) => {
+                    let arg = context.unwrap_or_default();
+                    self.sidebar_dirty = true;
+                    if arg == "-" {
+                        self.notify_action("Workspace name cleared", "success");
+                    } else {
+                        let name = data
+                            .get("workspaceName")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(&arg);
+                        self.notify_action(format!("Workspace name set: {name}"), "success");
+                    }
+                }
+                Err(e) => self.notify_action(format!("Workspace name failed: {e}"), "error"),
+            },
+            "slash_session" => match result {
+                Ok(state) => {
+                    let id = state
+                        .get("sessionId")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let file = state
+                        .get("sessionFile")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("(in-memory)");
+                    let model = state
+                        .get("model")
+                        .and_then(|m| m.get("id"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("?");
+                    let provider = state
+                        .get("model")
+                        .and_then(|m| m.get("provider"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("?");
+                    let level = state
+                        .get("thinkingLevel")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("off");
+                    let count = state
+                        .get("messageCount")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    let cwd = state
+                        .get("cwd")
+                        .and_then(|v| v.as_str())
+                        .map(display_cwd)
+                        .unwrap_or_else(|| display_cwd(&self.workspace_cwd));
+                    let workspace_name = state
+                        .get("workspaceName")
+                        .and_then(|v| v.as_str())
+                        .filter(|v| !v.trim().is_empty())
+                        .unwrap_or("(none)");
+                    self.info(
+                        format!("Session {id}\nCwd: {cwd}\nWorkspace name: {workspace_name}\nFile: {file}\nModel: {provider}/{model} (thinking {level})\nMessages: {count}\n{}", self.context_usage.detail_text()),
+                        "info",
+                    );
+                }
+                Err(e) => self.notify_action(format!("Session info failed: {e}"), "error"),
+            },
+            "slash_skills" => match result {
+                Ok(data) => {
+                    let skills = data
+                        .get("skills")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    if skills.is_empty() {
+                        self.info("No skills loaded", "info");
+                    } else {
+                        let mut msg = String::from("Skills:\n");
+                        for skill in &skills {
+                            let name = skill.get("name").and_then(|v| v.as_str()).unwrap_or("?");
+                            let desc = skill
+                                .get("description")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            let path = skill.get("filePath").and_then(|v| v.as_str()).unwrap_or("");
+                            msg.push_str(&format!("  - {name}: {desc}\n    {path}\n"));
+                        }
+                        self.info(msg, "info");
+                    }
+                }
+                Err(e) => self.notify_action(format!("List skills failed: {e}"), "error"),
+            },
+            "slash_mcp" => match result {
+                Ok(data) => {
+                    let servers = data
+                        .get("servers")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    if servers.is_empty() {
+                        self.info("No MCP servers configured or connected", "info");
+                    } else {
+                        let mut msg = String::from("MCP servers:\n");
+                        for server in &servers {
+                            let name = server.get("name").and_then(|v| v.as_str()).unwrap_or("?");
+                            let transport = server
+                                .get("transport")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("?");
+                            let tool_count = server
+                                .get("toolCount")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0);
+                            let state = if server
+                                .get("connected")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false)
+                            {
+                                "connected".to_string()
+                            } else {
+                                format!(
+                                    "error: {}",
+                                    server.get("error").and_then(|v| v.as_str()).unwrap_or("")
+                                )
+                            };
+                            msg.push_str(&format!(
+                                "  - {name} [{transport}] {tool_count} tools ({state})\n"
+                            ));
+                        }
+                        self.info(msg, "info");
+                    }
+                    let prompts = data
+                        .get("prompts")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    if !prompts.is_empty() {
+                        let mut msg = String::from("MCP prompts:\n");
+                        for prompt in &prompts {
+                            let server =
+                                prompt.get("server").and_then(|v| v.as_str()).unwrap_or("?");
+                            let name = prompt.get("name").and_then(|v| v.as_str()).unwrap_or("?");
+                            let title = prompt
+                                .get("title")
+                                .or_else(|| prompt.get("description"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            msg.push_str(&format!("  - /mcp:{server}:{name}"));
+                            if !title.is_empty() {
+                                msg.push_str(&format!(" — {title}"));
+                            }
+                            let args = prompt
+                                .get("arguments")
+                                .and_then(|v| v.as_array())
+                                .cloned()
+                                .unwrap_or_default();
+                            if !args.is_empty() {
+                                msg.push_str(" [");
+                                for (i, a) in args.iter().enumerate() {
+                                    if i > 0 {
+                                        msg.push_str(", ");
+                                    }
+                                    let arg_name =
+                                        a.get("name").and_then(|v| v.as_str()).unwrap_or("?");
+                                    msg.push_str(arg_name);
+                                    if a.get("required").and_then(|v| v.as_bool()).unwrap_or(false)
+                                    {
+                                        msg.push_str(" (required)");
+                                    }
+                                }
+                                msg.push(']');
+                            }
+                            msg.push('\n');
+                        }
+                        self.info(msg, "info");
+                    }
+                }
+                Err(e) => self.notify_action(format!("List MCP failed: {e}"), "error"),
+            },
+            "slash_reload" => match result {
+                Ok(_) => self.notify_action("Reloaded configuration and resources", "success"),
+                Err(e) => self.notify_action(format!("Reload failed: {e}"), "error"),
+            },
+            "slash_mcp_prompt" => match result {
+                Ok(data) => {
+                    let context = context.unwrap_or_default();
+                    let parsed: Value = serde_json::from_str(&context).unwrap_or(Value::Null);
+                    let server = parsed.get("server").and_then(Value::as_str).unwrap_or("");
+                    let prompt_name = parsed.get("name").and_then(Value::as_str).unwrap_or("");
+                    let text = data
+                        .get("text")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let images = data
+                        .get("images")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    let mut added_images = 0usize;
+                    for (idx, image) in images.iter().enumerate() {
+                        let Some(data) = image.get("data").and_then(|v| v.as_str()) else {
+                            continue;
+                        };
+                        let mime_type = image
+                            .get("mimeType")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("image/png")
+                            .to_string();
+                        let size = (data.len() as u64).saturating_mul(3) / 4;
+                        if size > 10 * 1024 * 1024 {
+                            continue;
+                        }
+                        self.pending_images.push(PendingImage {
+                            name: format!("mcp-{server}-{prompt_name}-{}.png", idx + 1),
+                            mime_type,
+                            data: data.to_string(),
+                            size,
+                        });
+                        added_images += 1;
+                    }
+                    if !text.is_empty() {
+                        self.editor.set_text(&text);
+                        let image_note = if added_images > 0 {
+                            format!(" (+{added_images} image(s))")
+                        } else {
+                            String::new()
+                        };
+                        self.notify_action(
+                            format!(
+                                "Loaded MCP prompt {server}/{prompt_name}{image_note} into input"
+                            ),
+                            "success",
+                        );
+                    } else if added_images > 0 {
+                        self.notify_action(
+                            format!("Loaded {added_images} image attachment(s) from MCP prompt"),
+                            "success",
+                        );
+                    } else {
+                        self.notify_action("MCP prompt returned no content", "error");
+                    }
+                }
+                Err(e) => self.notify_action(format!("MCP prompt failed: {e}"), "error"),
+            },
+            "slash_models_for_cycle" => {}
+            _ => {}
+        }
+        self.dirty = true;
+    }
+
+    fn handle_slash_command(&mut self, text: &str) {
         let trimmed = text.trim();
         let mut parts = trimmed.splitn(2, char::is_whitespace);
         let command = parts.next().unwrap_or("");
@@ -3876,15 +4976,43 @@ impl TuiApp {
             self.rename_target = None;
             None
         };
+        if let Some(rest) = command.strip_prefix("/mcp:") {
+            let Some((server, prompt_name)) = rest.split_once(':') else {
+                self.notify_action(
+                    "Usage: /mcp:<server>:<prompt> [key=value ... | JSON object]",
+                    "error",
+                );
+                self.dirty = true;
+                return;
+            };
+            if server.trim().is_empty() || prompt_name.trim().is_empty() {
+                self.notify_action(
+                    "Usage: /mcp:<server>:<prompt> [key=value ... | JSON object]",
+                    "error",
+                );
+                self.dirty = true;
+                return;
+            }
+            let context = json!({"server": server, "name": prompt_name}).to_string();
+            self.spawn_bg(
+                "slash_mcp_prompt",
+                "get_mcp_prompt",
+                json!({"server": server, "name": prompt_name, "arguments": arg}),
+                Some(context),
+            );
+            self.dirty = true;
+            return;
+        }
         match command {
             "/help" => {
                 self.info(
-                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /workspace-name [name|-] /attach <path> /detach [n] /session /skills /mcp /copy /reload /reconnect /quit\nHints: Enter send/steer · Ctrl+Enter queue · Shift+Enter/Ctrl+J newline · Ctrl+B sidebar · Ctrl+U next unread/streaming · Ctrl+F find · Ctrl+T select · Ctrl+N new session · Ctrl+R rename session · Ctrl+Z undo · Ctrl+Y redo · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
+                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /workspace-name [name|-] /attach <path> /detach [n] /session /skills /mcp [prompts] /mcp:<server>:<prompt> [key=value ...] /copy /reload /reconnect /quit\nHints: Enter send/steer · Ctrl+E queue · Ctrl+J newline · Ctrl+B sidebar · Ctrl+U next unread/streaming · Ctrl+F find · Ctrl+T select · Ctrl+N new session · Ctrl+R rename session · Ctrl+Z undo · Ctrl+Y redo · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
                     "info",
                 );
             }
             "/clear" => {
                 self.entries.clear();
+                self.view_entry_indices.clear();
                 self.current_assistant = None;
                 self.jump_to_bottom();
                 self.fold_overrides.clear();
@@ -3897,39 +5025,20 @@ impl TuiApp {
                 self.clear_search();
             }
             "/new" => {
-                let dir = if arg.is_empty() { None } else { Some(arg) };
-                self.start_new_session(dir).await;
+                self.save_current_session_draft();
+                let args = if arg.is_empty() {
+                    Value::Null
+                } else {
+                    json!({"cwd": arg})
+                };
+                self.spawn_bg("slash_new", "new_session", args, None);
             }
             "/cd" | "/cwd" => {
                 if arg.is_empty() {
-                    let cwd = self
-                        .request("get_state", Value::Null)
-                        .await
-                        .ok()
-                        .and_then(|state| {
-                            state
-                                .get("cwd")
-                                .and_then(|v| v.as_str())
-                                .map(str::to_string)
-                        })
-                        .unwrap_or_else(|| self.workspace_cwd.clone());
+                    let cwd = self.workspace_cwd.clone();
                     self.notify_action(format!("cwd {}", display_cwd(&cwd)), "info");
                 } else {
-                    match self.request("set_cwd", json!({"cwd": arg})).await {
-                        Ok(data) => {
-                            if let Some(cwd) = data.get("cwd").and_then(|v| v.as_str()) {
-                                self.workspace_cwd = cwd.to_string();
-                            }
-                            self.sidebar_dirty = true;
-                            self.notify_action(
-                                format!("Working directory: {}", display_cwd(&self.workspace_cwd)),
-                                "success",
-                            );
-                        }
-                        Err(e) => {
-                            self.notify_action(format!("Change directory failed: {e}"), "error")
-                        }
-                    }
+                    self.spawn_bg("slash_set_cwd", "set_cwd", json!({"cwd": arg}), None);
                 }
             }
             "/copy" => {
@@ -4056,127 +5165,47 @@ impl TuiApp {
             "/quit" | "/exit" => {
                 self.should_quit = true;
             }
-            "/sessions" => match self.request("list_sessions", Value::Null).await {
-                Ok(data) => {
-                    let list: Vec<SessionChoice> = data
-                        .get("sessions")
-                        .cloned()
-                        .and_then(|v| serde_json::from_value(v).ok())
-                        .unwrap_or_default();
-                    let list: Vec<SessionChoice> = if arg.is_empty() {
-                        list
-                    } else {
-                        list.into_iter()
-                            .filter(|session| session_matches_filter(session, arg))
-                            .collect()
-                    };
-                    self.session_choices = list.clone();
-                    if list.is_empty() {
-                        if arg.is_empty() {
-                            self.info("No sessions found", "info");
-                        } else {
-                            self.info(format!("No sessions matching: {arg}"), "info");
-                        }
-                    } else {
-                        let mut msg = if arg.is_empty() {
-                            String::from("Sessions:\n")
-                        } else {
-                            format!("Sessions matching \"{arg}\":\n")
-                        };
-                        for (i, info) in list.iter().enumerate() {
-                            let key = session_choice_key(info);
-                            let mut tags = Vec::new();
-                            if info.streaming {
-                                tags.push("streaming");
-                            }
-                            if self.unread_sessions.contains(&key) {
-                                tags.push("unread");
-                            }
-                            let tag_text = if tags.is_empty() {
-                                String::new()
-                            } else {
-                                format!(" [{}]", tags.join(", "))
-                            };
-                            msg.push_str(&format!(
-                                "  {}. {} [{}]{} {} ({} msgs) {}\n",
-                                i + 1,
-                                session_display_title(info),
-                                info.id,
-                                tag_text,
-                                info.cwd,
-                                info.message_count,
-                                info.path.display()
-                            ));
-                        }
-                        msg.push_str("Use /resume <number|id|path>");
-                        self.info(msg, "info");
-                    }
-                }
-                Err(e) => self.notify_action(format!("List sessions failed: {e}"), "error"),
-            },
+            "/sessions" => {
+                self.spawn_bg(
+                    "slash_sessions",
+                    "list_sessions",
+                    Value::Null,
+                    Some(arg.to_string()),
+                );
+            }
             "/resume" => {
-                let target: Option<std::path::PathBuf> = if arg.is_empty() {
+                let target: Option<PathBuf> = if arg.is_empty() {
                     self.session_choices.first().map(|s| s.path.clone())
                 } else if let Ok(num) = arg.parse::<usize>() {
                     self.session_choices
                         .get(num.saturating_sub(1))
                         .map(|s| s.path.clone())
-                } else if std::path::Path::new(arg).is_file() {
-                    Some(std::path::PathBuf::from(arg))
+                } else if Path::new(arg).is_file() {
+                    Some(PathBuf::from(arg))
                 } else {
-                    let local = self
-                        .session_choices
+                    self.session_choices
                         .iter()
                         .find(|session| session_matches_filter(session, arg))
-                        .map(|session| session.path.clone());
-                    if local.is_some() {
-                        local
-                    } else {
-                        let refreshed: Vec<SessionChoice> =
-                            match self.request("list_sessions", Value::Null).await {
-                                Ok(data) => data
-                                    .get("sessions")
-                                    .cloned()
-                                    .and_then(|v| serde_json::from_value(v).ok())
-                                    .unwrap_or_default(),
-                                Err(_) => Vec::new(),
-                            };
-                        let found_path = refreshed
-                            .iter()
-                            .find(|session| session_matches_filter(session, arg))
-                            .map(|session| session.path.clone());
-                        if let Some(path) = found_path {
-                            self.session_choices = refreshed;
-                            Some(path)
-                        } else {
-                            match self.request("resolve_session", json!({"query": arg})).await {
-                                Ok(data) => data
-                                    .get("path")
-                                    .and_then(|v| v.as_str())
-                                    .map(std::path::PathBuf::from),
-                                Err(_) => None,
-                            }
-                        }
-                    }
+                        .map(|session| session.path.clone())
                 };
                 match target {
-                    Some(path) => match self
-                        .request(
+                    Some(path) => {
+                        self.save_current_session_draft();
+                        self.spawn_bg(
+                            "slash_switch",
                             "switch_session",
                             json!({"sessionPath": path.to_string_lossy()}),
-                        )
-                        .await
-                    {
-                        Ok(_) => {
-                            self.save_current_session_draft();
-                            self.load_history().await;
-                        }
-                        Err(e) => self.notify_action(format!("Resume failed: {e}"), "error"),
-                    },
-                    None => self.notify_action(
-                        "No matching session. Run /sessions to list sessions.",
-                        "error",
-                    ),
+                            None,
+                        );
+                    }
+                    None => {
+                        if self.spawn_bg(
+                            "slash_resolve_resume",
+                            "resolve_session",
+                            json!({"query": arg}),
+                            Some(arg.to_string()),
+                        ) {}
+                    }
                 }
             }
             "/attach" | "/file" => {
@@ -4206,6 +5235,8 @@ impl TuiApp {
                         );
                         self.info(msg, "info");
                     }
+                } else if self.out_tx.is_some() {
+                    self.attach_file_async(arg);
                 } else {
                     self.attach_file(arg);
                 }
@@ -4239,11 +5270,11 @@ impl TuiApp {
                 if arg.is_empty() {
                     self.open_delete_current_confirmation();
                 } else {
-                    let mut target: Option<PathBuf> = if let Ok(num) = arg.parse::<usize>() {
+                    let target: Option<PathBuf> = if let Ok(num) = arg.parse::<usize>() {
                         self.session_choices
                             .get(num.saturating_sub(1))
                             .map(|s| s.path.clone())
-                    } else if std::path::Path::new(arg).is_file() {
+                    } else if Path::new(arg).is_file() {
                         Some(PathBuf::from(arg))
                     } else {
                         self.sidebar_sessions
@@ -4256,175 +5287,65 @@ impl TuiApp {
                             })
                             .map(|s| s.path.clone())
                     };
-                    if target.is_none() {
-                        target = match self.request("resolve_session", json!({"query": arg})).await
-                        {
-                            Ok(data) => {
-                                data.get("path").and_then(|v| v.as_str()).map(PathBuf::from)
-                            }
-                            Err(_) => None,
-                        };
-                    }
                     match target {
-                        Some(path) => match self
-                            .request(
+                        Some(path) => {
+                            let path = path.to_string_lossy().into_owned();
+                            self.spawn_bg(
+                                "slash_delete",
                                 "delete_session",
-                                json!({"sessionPath": path.to_string_lossy()}),
-                            )
-                            .await
-                        {
-                            Ok(_) => {
-                                self.notify_action(
-                                    format!("Deleted session {}", path.display()),
-                                    "success",
-                                );
-                                self.sidebar_dirty = true;
-                            }
-                            Err(e) => {
-                                self.notify_action(format!("Delete session failed: {e}"), "error")
-                            }
-                        },
-                        None => self.notify_action(format!("No session matching: {arg}"), "error"),
+                                json!({"sessionPath": path}),
+                                Some(path),
+                            );
+                        }
+                        None => {
+                            self.spawn_bg(
+                                "slash_resolve_delete",
+                                "resolve_session",
+                                json!({"query": arg}),
+                                Some(arg.to_string()),
+                            );
+                        }
                     }
                 }
             }
-            "/models" => match self.request("get_available_models", Value::Null).await {
-                Ok(data) => {
-                    let models = data
-                        .get("models")
-                        .and_then(|v| v.as_array())
-                        .cloned()
-                        .unwrap_or_default();
-                    let mut msg = String::from("Available models:\n");
-                    for m in models.iter().take(40) {
-                        let provider = m.get("provider").and_then(|v| v.as_str()).unwrap_or("?");
-                        let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("?");
-                        let name = m.get("name").and_then(|v| v.as_str()).unwrap_or(id);
-                        msg.push_str(&format!("  {provider}/{id}  ({name})\n"));
-                    }
-                    if models.len() > 40 {
-                        msg.push_str(&format!("  … {} more\n", models.len() - 40));
-                    }
-                    self.info(msg, "info");
-                }
-                Err(e) => self.notify_action(format!("List models failed: {e}"), "error"),
-            },
+            "/models" => {
+                self.spawn_bg("slash_models", "get_available_models", Value::Null, None);
+            }
             "/model" => {
                 if arg.is_empty() {
-                    match self.request("cycle_model", Value::Null).await {
-                        Ok(data) if !data.is_null() => {
-                            let model = data
-                                .get("model")
-                                .and_then(|m| m.get("id"))
-                                .and_then(|v| v.as_str())
-                                .or_else(|| data.get("model").and_then(|v| v.as_str()))
-                                .unwrap_or("?");
-                            self.notify_action(format!("Switched model: {model}"), "success");
-                        }
-                        Ok(_) => self.notify_action("Only one model is available", "info"),
-                        Err(e) => self.notify_action(format!("Cycle model failed: {e}"), "error"),
-                    }
+                    self.spawn_bg("slash_model_cycle", "cycle_model", Value::Null, None);
                 } else {
-                    let models = match self.request("get_available_models", Value::Null).await {
-                        Ok(data) => data
-                            .get("models")
-                            .and_then(|v| v.as_array())
-                            .cloned()
-                            .unwrap_or_default(),
-                        Err(e) => {
-                            self.notify_action(format!("List models failed: {e}"), "error");
-                            Vec::new()
-                        }
-                    };
-                    let query = arg.to_lowercase();
-                    let found = models.iter().find(|m| {
-                        let provider = m.get("provider").and_then(|v| v.as_str()).unwrap_or("");
-                        let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                        let name = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                        format!("{provider}/{id}").to_lowercase() == query
-                            || id.to_lowercase() == query
-                            || id.to_lowercase().contains(&query)
-                            || name.to_lowercase().contains(&query)
-                    });
-                    match found {
-                        Some(model) => {
-                            let provider =
-                                model.get("provider").and_then(|v| v.as_str()).unwrap_or("");
-                            let model_id = model.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                            match self
-                                .request(
-                                    "set_model",
-                                    json!({"provider": provider, "modelId": model_id}),
-                                )
-                                .await
-                            {
-                                Ok(data) => {
-                                    let p = data
-                                        .get("provider")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or(provider);
-                                    let id =
-                                        data.get("id").and_then(|v| v.as_str()).unwrap_or(model_id);
-                                    self.notify_action(format!("Model set to {p}/{id}"), "success");
-                                }
-                                Err(e) => {
-                                    self.notify_action(format!("Set model failed: {e}"), "error")
-                                }
-                            }
-                        }
-                        None => self.notify_action(format!("Model not found: {arg}"), "error"),
-                    }
+                    self.spawn_bg(
+                        "slash_model_find",
+                        "get_available_models",
+                        Value::Null,
+                        Some(arg.to_string()),
+                    );
                 }
             }
             "/thinking" => {
                 if arg.is_empty() {
-                    match self.request("cycle_thinking_level", Value::Null).await {
-                        Ok(data) if !data.is_null() => {
-                            let level = data.get("level").and_then(|v| v.as_str()).unwrap_or("off");
-                            self.notify_action(format!("Thinking level: {level}"), "success");
-                        }
-                        Ok(_) => self
-                            .notify_action("This model does not support thinking levels", "info"),
-                        Err(e) => {
-                            self.notify_action(format!("Cycle thinking failed: {e}"), "error")
-                        }
-                    }
+                    self.spawn_bg(
+                        "slash_thinking_cycle",
+                        "cycle_thinking_level",
+                        Value::Null,
+                        None,
+                    );
+                } else if dipi_ai::ThinkingLevel::parse(arg).is_some() {
+                    self.spawn_bg(
+                        "slash_set_thinking",
+                        "set_thinking_level",
+                        json!({"level": arg}),
+                        Some(arg.to_string()),
+                    );
                 } else {
-                    match dipi_ai::ThinkingLevel::parse(arg) {
-                        Some(_) => match self
-                            .request("set_thinking_level", json!({"level": arg}))
-                            .await
-                        {
-                            Ok(data) => {
-                                let clamped =
-                                    data.get("level").and_then(|v| v.as_str()).unwrap_or(arg);
-                                self.notify_action(format!("Thinking level: {clamped}"), "success");
-                            }
-                            Err(e) => {
-                                self.notify_action(format!("Set thinking failed: {e}"), "error")
-                            }
-                        },
-                        None => {
-                            self.notify_action(format!("Invalid thinking level: {arg}"), "error")
-                        }
-                    }
+                    self.notify_action(format!("Invalid thinking level: {arg}"), "error");
                 }
             }
-            "/context" => match self.request("get_session_stats", Value::Null).await {
-                Ok(stats) => {
-                    if let Some(usage) = ContextUsage::from_stats(&stats) {
-                        self.context_usage = usage;
-                        self.info(usage.detail_text(), "info");
-                    } else {
-                        self.info("Context usage unavailable", "info");
-                    }
-                }
-                Err(e) => self.notify_action(format!("Context stats failed: {e}"), "error"),
-            },
+            "/context" => {
+                self.spawn_bg("slash_context", "get_session_stats", Value::Null, None);
+            }
             "/compact" => {
-                // Run compaction in the background: its progress/completion arrives
-                // via CompactionStart/CompactionEnd events, so the TUI keeps
-                // rendering and accepting input while the summary request is in flight.
                 let instructions = if arg.is_empty() { None } else { Some(arg) };
                 self.status_message = "Compacting conversation context …".into();
                 self.dirty = true;
@@ -4439,64 +5360,27 @@ impl TuiApp {
                     if rename_target.is_some() {
                         self.notify_action("Enter a session name", "warning");
                     } else {
-                        let name =
-                            self.request("get_state", Value::Null)
-                                .await
-                                .ok()
-                                .and_then(|state| {
-                                    state
-                                        .get("sessionName")
-                                        .and_then(|v| v.as_str())
-                                        .map(|s| s.to_string())
-                                });
-                        self.notify_action(
-                            format!("Session name: {}", name.unwrap_or_else(|| "(none)".into())),
-                            "info",
-                        );
+                        self.spawn_bg("slash_name_show", "get_state", Value::Null, None);
                     }
                 } else if let Some(path) = rename_target {
-                    match self
-                        .request(
-                            "rename_session",
-                            json!({"sessionPath": path.to_string_lossy(), "name": arg}),
-                        )
-                        .await
-                    {
-                        Ok(_) => {
-                            self.sidebar_dirty = true;
-                            self.notify_action(format!("Session named: {arg}"), "success");
-                        }
-                        Err(e) => self.notify_action(e, "error"),
-                    }
+                    self.spawn_bg(
+                        "slash_rename",
+                        "rename_session",
+                        json!({"sessionPath": path.to_string_lossy(), "name": arg}),
+                        Some(arg.to_string()),
+                    );
                 } else {
-                    match self.request("set_session_name", json!({"name": arg})).await {
-                        Ok(_) => {
-                            self.sidebar_dirty = true;
-                            self.notify_action(format!("Session named: {arg}"), "success");
-                        }
-                        Err(e) => self.notify_action(e, "error"),
-                    }
+                    self.spawn_bg(
+                        "slash_set_name",
+                        "set_session_name",
+                        json!({"name": arg}),
+                        Some(arg.to_string()),
+                    );
                 }
             }
             "/workspace-name" => {
                 if arg.is_empty() {
-                    let name =
-                        self.request("get_state", Value::Null)
-                            .await
-                            .ok()
-                            .and_then(|state| {
-                                state
-                                    .get("workspaceName")
-                                    .and_then(|v| v.as_str())
-                                    .map(|s| s.to_string())
-                            });
-                    self.notify_action(
-                        format!(
-                            "Workspace name: {}",
-                            name.unwrap_or_else(|| "(none)".into())
-                        ),
-                        "info",
-                    );
+                    self.spawn_bg("slash_workspace_show", "get_state", Value::Null, None);
                 } else {
                     let clear = arg == "-";
                     let payload = if clear {
@@ -4504,145 +5388,26 @@ impl TuiApp {
                     } else {
                         json!({"name": arg})
                     };
-                    match self.request("set_workspace_name", payload).await {
-                        Ok(data) => {
-                            self.sidebar_dirty = true;
-                            if clear {
-                                self.notify_action("Workspace name cleared", "success");
-                            } else {
-                                let name = data
-                                    .get("workspaceName")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or(arg);
-                                self.notify_action(
-                                    format!("Workspace name set: {name}"),
-                                    "success",
-                                );
-                            }
-                        }
-                        Err(e) => {
-                            self.notify_action(format!("Workspace name failed: {e}"), "error")
-                        }
-                    }
+                    self.spawn_bg(
+                        "slash_set_workspace",
+                        "set_workspace_name",
+                        payload,
+                        Some(arg.to_string()),
+                    );
                 }
             }
             "/session" => {
-                let state = self
-                    .request("get_state", Value::Null)
-                    .await
-                    .unwrap_or(Value::Null);
-                let id = state
-                    .get("sessionId")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let file = state
-                    .get("sessionFile")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("(in-memory)");
-                let model = state
-                    .get("model")
-                    .and_then(|m| m.get("id"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("?");
-                let provider = state
-                    .get("model")
-                    .and_then(|m| m.get("provider"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("?");
-                let level = state
-                    .get("thinkingLevel")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("off");
-                let count = state
-                    .get("messageCount")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
-                let cwd = state
-                    .get("cwd")
-                    .and_then(|v| v.as_str())
-                    .map(display_cwd)
-                    .unwrap_or_else(|| display_cwd(&self.workspace_cwd));
-                let workspace_name = state
-                    .get("workspaceName")
-                    .and_then(|v| v.as_str())
-                    .filter(|v| !v.trim().is_empty())
-                    .unwrap_or("(none)");
-                self.info(
-                    format!("Session {id}\nCwd: {cwd}\nWorkspace name: {workspace_name}\nFile: {file}\nModel: {provider}/{model} (thinking {level})\nMessages: {count}\n{}", self.context_usage.detail_text()),
-                    "info",
-                );
+                self.spawn_bg("slash_session", "get_state", Value::Null, None);
             }
-            "/skills" => match self.request("get_skills", Value::Null).await {
-                Ok(data) => {
-                    let skills = data
-                        .get("skills")
-                        .and_then(|v| v.as_array())
-                        .cloned()
-                        .unwrap_or_default();
-                    if skills.is_empty() {
-                        self.info("No skills loaded", "info");
-                    } else {
-                        let mut msg = String::from("Skills:\n");
-                        for skill in &skills {
-                            let name = skill.get("name").and_then(|v| v.as_str()).unwrap_or("?");
-                            let desc = skill
-                                .get("description")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("");
-                            let path = skill.get("filePath").and_then(|v| v.as_str()).unwrap_or("");
-                            msg.push_str(&format!("  - {name}: {desc}\n    {path}\n"));
-                        }
-                        self.info(msg, "info");
-                    }
-                }
-                Err(e) => self.notify_action(format!("List skills failed: {e}"), "error"),
-            },
-            "/mcp" => match self.request("get_mcp", Value::Null).await {
-                Ok(data) => {
-                    let servers = data
-                        .get("servers")
-                        .and_then(|v| v.as_array())
-                        .cloned()
-                        .unwrap_or_default();
-                    if servers.is_empty() {
-                        self.info("No MCP servers configured or connected", "info");
-                    } else {
-                        let mut msg = String::from("MCP servers:\n");
-                        for server in &servers {
-                            let name = server.get("name").and_then(|v| v.as_str()).unwrap_or("?");
-                            let transport = server
-                                .get("transport")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("?");
-                            let tool_count = server
-                                .get("toolCount")
-                                .and_then(|v| v.as_u64())
-                                .unwrap_or(0);
-                            let state = if server
-                                .get("connected")
-                                .and_then(|v| v.as_bool())
-                                .unwrap_or(false)
-                            {
-                                "connected".to_string()
-                            } else {
-                                format!(
-                                    "error: {}",
-                                    server.get("error").and_then(|v| v.as_str()).unwrap_or("")
-                                )
-                            };
-                            msg.push_str(&format!(
-                                "  - {name} [{transport}] {tool_count} tools ({state})\n"
-                            ));
-                        }
-                        self.info(msg, "info");
-                    }
-                }
-                Err(e) => self.notify_action(format!("List MCP failed: {e}"), "error"),
-            },
-            "/reload" => match self.request("reload_resources", Value::Null).await {
-                Ok(_) => self.notify_action("Reloaded configuration and resources", "success"),
-                Err(e) => self.notify_action(format!("Reload failed: {e}"), "error"),
-            },
+            "/skills" => {
+                self.spawn_bg("slash_skills", "get_skills", Value::Null, None);
+            }
+            "/mcp" => {
+                self.spawn_bg("slash_mcp", "get_mcp", Value::Null, None);
+            }
+            "/reload" => {
+                self.spawn_bg("slash_reload", "reload_resources", Value::Null, None);
+            }
             "/reconnect" => {
                 self.pending_reconnect = true;
                 self.notify_action("Reconnecting …", "info");
@@ -4776,7 +5541,12 @@ impl TuiApp {
             std::env::current_dir().unwrap_or_default()
         };
         let path = dipi_core::config::normalize_path(Path::new(&target), &cwd);
-        match load_attachment(&path) {
+        let loaded = load_attachment(&path);
+        self.apply_attachment_result(loaded);
+    }
+
+    fn apply_attachment_result(&mut self, loaded: Result<LoadedAttachment, String>) {
+        match loaded {
             Ok(LoadedAttachment::Image(image)) => {
                 let name = image.name.clone();
                 let replaced = self
@@ -4986,6 +5756,7 @@ impl TuiApp {
             ));
         }
         message.push_str(&text);
+        let image_count = self.pending_images.len();
         let images: Vec<Value> = self
             .pending_images
             .drain(..)
@@ -4996,12 +5767,28 @@ impl TuiApp {
                 })
             })
             .collect();
-        let payload = prompt_request_payload(message, images, delivery.streaming_behavior());
+        let mut payload = prompt_request_payload(message, images, delivery.streaming_behavior());
         // Show the initial "Waiting for model" placeholder immediately, before the
         // backend emits its first event.
         self.streaming = true;
         self.dirty = true;
         self.transcript_dirty = true;
+        if self.out_tx.is_some() {
+            let op_id = uuid::Uuid::new_v4().simple().to_string();
+            if delivery == PromptDelivery::Normal && has_text {
+                self.entries.push(Entry::User {
+                    text: text.clone(),
+                    image_count,
+                });
+                self.optimistic_pending.push((op_id.clone(), text.clone()));
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert("clientOpId".into(), json!(op_id));
+                }
+            }
+            let context = json!({"op_id": op_id, "text": text}).to_string();
+            self.spawn_bg("prompt", "prompt", payload, Some(context));
+            return;
+        }
         let backend = self.backend.clone();
         tokio::spawn(async move {
             let _ = backend.request("prompt", payload).await;
@@ -5615,7 +6402,7 @@ impl TuiApp {
                 self.editor.shift_end();
             }
             Key::Enter => self.submit_editor(false),
-            Key::CtrlEnter => self.submit_editor(true),
+            Key::CtrlEnter | Key::CtrlE => self.submit_editor(true),
             Key::Newline => self.editor.newline(),
             Key::Char(c) => self.editor.insert_char(c),
             Key::Paste(text) => {
@@ -5783,95 +6570,6 @@ impl TuiApp {
         }
     }
 
-    async fn run_delete_selected_session(&mut self, path: PathBuf) {
-        let is_current = !self.current_session_file.is_empty()
-            && self.current_session_file == path.to_string_lossy();
-        if !is_current {
-            if self
-                .sidebar_sessions
-                .iter()
-                .any(|session| session.path == path && session.streaming)
-            {
-                self.notify_action("Cannot delete a streaming session", "error");
-                return;
-            }
-            match self
-                .request(
-                    "delete_session",
-                    json!({"sessionPath": path.to_string_lossy()}),
-                )
-                .await
-            {
-                Ok(_) => {
-                    self.sidebar_dirty = true;
-                    self.notify_action(format!("Deleted session {}", path.display()), "success");
-                }
-                Err(e) => self.notify_action(format!("Delete session failed: {e}"), "error"),
-            }
-            return;
-        }
-        let old_key = self.current_session_key();
-        if self.streaming {
-            let _ = self.request("abort", Value::Null).await;
-        }
-        // Refresh so newest-first ordering matches the latest activity.
-        self.refresh_sidebar_sessions().await;
-        let current_id = self.current_session_id.clone();
-        let current_file = self.current_session_file.clone();
-        let fallback =
-            next_active_session_after_delete(&self.sidebar_sessions, &current_id, &current_file);
-        if let Some(target) = fallback {
-            match self
-                .request(
-                    "switch_session",
-                    json!({"sessionPath": target.path.to_string_lossy()}),
-                )
-                .await
-            {
-                Ok(_) => {
-                    self.session_input_drafts.remove(&old_key);
-                    self.load_history().await;
-                }
-                Err(e) => {
-                    self.notify_action(
-                        format!("Delete cancelled: could not switch session: {e}"),
-                        "error",
-                    );
-                    return;
-                }
-            }
-        } else {
-            match self.request("new_session", Value::Null).await {
-                Ok(_) => {
-                    self.session_input_drafts.remove(&old_key);
-                    self.load_history().await;
-                }
-                Err(e) => {
-                    self.notify_action(
-                        format!("Delete cancelled: could not start a new session: {e}"),
-                        "error",
-                    );
-                    return;
-                }
-            }
-        }
-        self.sidebar_dirty = true;
-        match self
-            .request(
-                "delete_session",
-                json!({"sessionPath": path.to_string_lossy()}),
-            )
-            .await
-        {
-            Ok(_) => {
-                self.notify_action(format!("Deleted session {}", path.display()), "success");
-            }
-            Err(e) => {
-                self.notify_action(format!("Delete session failed: {e}"), "error");
-            }
-        }
-    }
-
     fn handle_question_key(&mut self, key: Key) {
         if self.pending_question_answer.is_some() {
             return;
@@ -5936,30 +6634,6 @@ impl TuiApp {
         if let Some((answer, cancelled)) = submit {
             self.queue_question_answer(answer, cancelled);
         }
-    }
-
-    async fn send_question_answer(&mut self, action: QuestionAction) {
-        let mut args = json!({
-            "questionId": action.question_id,
-            "cancelled": action.cancelled,
-        });
-        if let Some(answer) = action.answer {
-            args["answer"] = json!(answer);
-        }
-        match self.request("answer_question", args).await {
-            Ok(_) => {
-                if !action.cancelled {
-                    self.status_message = "Answer sent".into();
-                } else {
-                    self.status_message = "Cancelling question …".into();
-                }
-            }
-            Err(e) => {
-                self.pending_question_answer = None;
-                self.notify_action(format!("Answer failed: {e}"), "error");
-            }
-        }
-        self.dirty = true;
     }
 
     fn toggle_visible_folds(&mut self) {
@@ -6868,7 +7542,11 @@ impl TuiApp {
                         put_transcript(
                             &mut frame,
                             sticky_row,
-                            line.to_ansi_with_frame(transcript_w, self.animation_frame),
+                            line.to_ansi_with_frame(
+                                transcript_w,
+                                self.animation_frame,
+                                self.terminal_caps.osc8,
+                            ),
                             scrollbar_cell(sticky_row),
                         );
                         let y = sticky_row + 1;
@@ -6902,10 +7580,17 @@ impl TuiApp {
                             self.search_ranges_for_line(view_start + i)
                         };
                         let rendered_line = if ranges.is_empty() {
-                            line.to_ansi_with_frame(transcript_w, self.animation_frame)
+                            line.to_ansi_with_frame(
+                                transcript_w,
+                                self.animation_frame,
+                                self.terminal_caps.osc8,
+                            )
                         } else {
-                            line.with_search_highlights(&ranges)
-                                .to_ansi_with_frame(transcript_w, self.animation_frame)
+                            line.with_search_highlights(&ranges).to_ansi_with_frame(
+                                transcript_w,
+                                self.animation_frame,
+                                self.terminal_caps.osc8,
+                            )
                         };
                         put_transcript(&mut frame, row, rendered_line, scrollbar_cell(row));
                         if line.copy_prefix_width > 0 {
@@ -7479,16 +8164,6 @@ fn tui_state_path_in(agent_dir: &Path) -> PathBuf {
     agent_dir.join("tui-state.json")
 }
 
-fn legacy_tui_layout_prefs_path_in(agent_dir: &Path) -> PathBuf {
-    agent_dir.join("tui-layout.json")
-}
-
-fn read_layout_prefs_file(path: &Path) -> Option<TuiLayoutPrefs> {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-}
-
 fn load_tui_state_from(path: &Path) -> TuiState {
     std::fs::read_to_string(path)
         .ok()
@@ -7519,30 +8194,8 @@ fn save_tui_state_to(path: &Path, state: &TuiState) -> Result<(), String> {
     }
 }
 
-/// Load the unified TUI state file and migrate the legacy separate
-/// `tui-layout.json` into its `layout` object when present.
-fn load_tui_state_with_migration(state_path: &Path, legacy_layout_path: &Path) -> TuiState {
-    let mut state = load_tui_state_from(state_path);
-    if let Some(legacy_layout) = read_layout_prefs_file(legacy_layout_path) {
-        if state.layout == TuiLayoutPrefs::default() {
-            state.layout = legacy_layout;
-            if save_tui_state_to(state_path, &state).is_ok() {
-                let _ = std::fs::remove_file(legacy_layout_path);
-            }
-        } else {
-            // The unified state already carries layout prefs; drop the stale
-            // legacy file so only one state file remains authoritative.
-            let _ = std::fs::remove_file(legacy_layout_path);
-        }
-    }
-    state
-}
-
 fn load_tui_state_in(agent_dir: &Path) -> TuiState {
-    load_tui_state_with_migration(
-        &tui_state_path_in(agent_dir),
-        &legacy_tui_layout_prefs_path_in(agent_dir),
-    )
+    load_tui_state_from(&tui_state_path_in(agent_dir))
 }
 
 fn save_tui_state_in(agent_dir: &Path, state: &TuiState) -> Result<(), String> {
@@ -8152,7 +8805,7 @@ fn scroll_offset_for_pinned_top(
 
 fn footer_text(streaming: bool) -> String {
     let hints = if streaming {
-        FOOTER_HINTS.replacen("Enter send", "Enter steer · Ctrl+Enter queue", 1)
+        FOOTER_HINTS.replacen("Enter send", "Enter steer · Ctrl+E queue", 1)
     } else {
         FOOTER_HINTS.replacen("Esc abort · ", "", 1)
     };
@@ -8210,7 +8863,7 @@ fn activity_status_ansi(kind: ActivityKind, frame: usize, include_scanner: bool)
     let style = activity_status_style(kind);
     if kind.is_active() && include_scanner {
         let width = activity_status_text_width(kind) + 1 + ACTIVITY_SCANNER_WIDTH;
-        RenderedLine::activity(text, style).to_ansi_with_frame(width, frame)
+        RenderedLine::activity(text, style).to_ansi_with_frame(width, frame, true)
     } else {
         format!("{style}{text}{RESET}")
     }
@@ -9184,11 +9837,11 @@ impl RenderedLine {
     fn is_blank(&self) -> bool {
         self.segments.iter().all(|(t, _)| t.trim().is_empty())
     }
-    fn to_ansi_with_frame(&self, width: usize, animation_frame: usize) -> String {
+    fn to_ansi_with_frame(&self, width: usize, animation_frame: usize, osc8: bool) -> String {
         let mut out = String::new();
         let mut used = 0usize;
         let mut clipped = false;
-        if self.links.is_empty() || !osc8_enabled() {
+        if self.links.is_empty() || !osc8 {
             'segments: for (raw_text, style) in &self.segments {
                 let text = sanitize_rendered_segment(raw_text);
                 let mut chunk = String::new();
@@ -9258,19 +9911,6 @@ impl RenderedLine {
         }
         out
     }
-}
-
-fn osc8_enabled_from(setting: Option<&str>) -> bool {
-    if let Some(value) = setting {
-        let value = value.trim().to_ascii_lowercase();
-        return !matches!(value.as_str(), "0" | "false" | "off" | "no");
-    }
-    true
-}
-
-fn osc8_enabled() -> bool {
-    let setting = std::env::var("DIPI_OSC8").ok();
-    osc8_enabled_from(setting.as_deref())
 }
 
 fn compute_search_matches(
@@ -10640,6 +11280,7 @@ fn tool_status_icon_color(status: &str, name: &str) -> (&'static str, &'static s
     }
 }
 
+#[cfg(test)]
 fn has_unfinished_tool_call(blocks: &[ContentBlock], completed: &BTreeSet<String>) -> bool {
     blocks.iter().any(|block| match block {
         ContentBlock::ToolCall { id, .. } => !completed.contains(id),
@@ -11805,35 +12446,6 @@ fn session_event_matches(current_session_id: &str, event_session_id: Option<&str
     }
 }
 
-/// Events emitted while a session is being aborted/replaced belong to the old
-/// session and must not be replayed into the newly created/resumed transcript.
-fn discard_queued_session_events(rx: &mut mpsc::UnboundedReceiver<TuiMsg>, app: &mut TuiApp) {
-    enum Queued {
-        Key(Key),
-        Event(Box<SessionEvent>),
-        Closed(String),
-    }
-    let mut queued = Vec::new();
-    while let Ok(msg) = rx.try_recv() {
-        match msg {
-            TuiMsg::Event { session_id, event } => {
-                if app.accepts_session_event(session_id.as_deref()) {
-                    queued.push(Queued::Event(Box::new(event)));
-                }
-            }
-            TuiMsg::Key(key) => queued.push(Queued::Key(key)),
-            TuiMsg::ConnectionClosed(message) => queued.push(Queued::Closed(message)),
-        }
-    }
-    for item in queued {
-        match item {
-            Queued::Event(event) => app.handle_event(*event),
-            Queued::Key(key) => app.handle_key(key),
-            Queued::Closed(message) => app.handle_connection_closed(message),
-        }
-    }
-}
-
 #[derive(Clone)]
 pub struct TuiReconnect {
     pub args: crate::cli::CliArgs,
@@ -11893,6 +12505,10 @@ async fn reconnect_backend(
             )
             .await?;
     }
+    let view_tx = tx.clone();
+    backend.set_view_callback(Arc::new(move |frame| {
+        let _ = view_tx.send(TuiMsg::View(frame));
+    }));
     let event_tx = tx.clone();
     backend.set_event_callback(Arc::new(move |session_id, event| {
         let _ = event_tx.send(TuiMsg::Event { session_id, event });
@@ -11902,6 +12518,56 @@ async fn reconnect_backend(
         let _ = close_tx.send(TuiMsg::ConnectionClosed(message));
     }));
     Ok(backend)
+}
+
+async fn run_delete_current_session_flow(
+    backend: SessionBackend,
+    path: String,
+    was_streaming: bool,
+) -> Result<Value, String> {
+    if was_streaming {
+        let _ = backend.request("abort", Value::Null).await;
+    }
+    let list = backend.request("list_sessions", Value::Null).await?;
+    let sessions: Vec<SessionChoice> = list
+        .get("sessions")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let current_id = String::new();
+    let current_file = path.clone();
+    let fallback = next_active_session_after_delete(&sessions, &current_id, &current_file);
+    if let Some(target) = fallback {
+        backend
+            .request(
+                "switch_session",
+                json!({"sessionPath": target.path.to_string_lossy()}),
+            )
+            .await?;
+    } else {
+        backend.request("new_session", Value::Null).await?;
+    }
+    backend
+        .request("delete_session", json!({"sessionPath": path}))
+        .await?;
+    Ok(Value::Null)
+}
+
+fn spawn_backend_rpc(
+    tx: &mpsc::UnboundedSender<TuiMsg>,
+    backend: &SessionBackend,
+    tag: String,
+    command: &str,
+    args: Value,
+) {
+    let tx = tx.clone();
+    let backend = backend.clone();
+    let tag = tag.to_string();
+    let command = command.to_string();
+    tokio::spawn(async move {
+        let result = backend.request(&command, args).await;
+        let _ = tx.send(TuiMsg::Rpc { tag, result });
+    });
 }
 
 pub async fn run_tui(
@@ -11923,6 +12589,10 @@ pub async fn run_tui(
     let (tx, mut rx) = mpsc::unbounded_channel::<TuiMsg>();
     let input_tx = tx.clone();
     spawn_input_thread(input_tx);
+    let view_tx = tx.clone();
+    backend.set_view_callback(Arc::new(move |frame| {
+        let _ = view_tx.send(TuiMsg::View(frame));
+    }));
     let event_tx = tx.clone();
     backend.set_event_callback(Arc::new(move |session_id, event| {
         let _ = event_tx.send(TuiMsg::Event { session_id, event });
@@ -11934,26 +12604,45 @@ pub async fn run_tui(
     let mut app = TuiApp::new(backend.clone(), startup_cwd, agent_dir);
     app.terminal_caps = terminal_caps;
     app.clipboard_command = clipboard_command_from_env();
+    app.out_tx = Some(tx.clone());
+    // Kick off initial loads as background requests; the render loop keeps
+    // processing input while responses/snapshots arrive.
+    spawn_backend_rpc(&tx, &backend, "state".into(), "get_state", Value::Null);
+    spawn_backend_rpc(
+        &tx,
+        &backend,
+        "stats".into(),
+        "get_session_stats",
+        Value::Null,
+    );
+    spawn_backend_rpc(
+        &tx,
+        &backend,
+        "commands".into(),
+        "get_commands",
+        Value::Null,
+    );
+    spawn_backend_rpc(&tx, &backend, "files".into(), "search_files", Value::Null);
+    spawn_backend_rpc(
+        &tx,
+        &backend,
+        "sessions".into(),
+        "list_sessions",
+        Value::Null,
+    );
     if attached {
-        app.load_history().await;
-        // Populate cached status fields before first render.
-        app.refresh_cached_state().await;
-        app.refresh_sidebar().await;
+        let tag = app.new_bg_tag("request_snapshot", None);
+        spawn_backend_rpc(&tx, &backend, tag, "request_snapshot", Value::Null);
     } else {
-        app.refresh_sidebar_sessions().await;
         app.sidebar_dirty = false;
         app.dirty = true;
     }
     if let Some(initial) = plan.initial_message {
         app.streaming = true;
         app.dirty = true;
-        let backend_clone = backend.clone();
         let images = serde_json::to_value(&plan.initial_images).unwrap_or_else(|_| json!([]));
-        tokio::spawn(async move {
-            let _ = backend_clone
-                .request("prompt", json!({"message": initial, "images": images}))
-                .await;
-        });
+        let payload = json!({"message": initial, "images": images});
+        app.spawn_bg("prompt", "prompt", payload, None);
     }
     let mut next_render = std::time::Instant::now();
     let mut next_sidebar_live = std::time::Instant::now() + std::time::Duration::from_millis(800);
@@ -11965,19 +12654,10 @@ pub async fn run_tui(
             break;
         }
         app.prune_expired_notifications();
-        // Drain all queued input/events and coalesce them into one frame when possible.
         let mut disconnected = false;
-        loop {
+        for _ in 0..256 {
             match rx.try_recv() {
-                Ok(TuiMsg::Key(key)) => app.handle_key(key),
-                Ok(TuiMsg::Event { session_id, event }) => {
-                    if app.accepts_session_event(session_id.as_deref()) {
-                        app.handle_event(event);
-                    }
-                }
-                Ok(TuiMsg::ConnectionClosed(message)) => {
-                    app.handle_connection_closed(message);
-                }
+                Ok(msg) => app.handle_tui_message(msg),
                 Err(mpsc::error::TryRecvError::Empty) => break,
                 Err(mpsc::error::TryRecvError::Disconnected) => {
                     disconnected = true;
@@ -11988,96 +12668,145 @@ pub async fn run_tui(
         if app.should_quit {
             break;
         }
+        if app.needs_snapshot && !app.connection_lost {
+            app.needs_snapshot = false;
+            app.spawn_bg("request_snapshot", "request_snapshot", Value::Null, None);
+        }
         if app.compaction_status_dirty && app.has_session() && !app.connection_lost {
             app.compaction_status_dirty = false;
-            app.refresh_compaction_status().await;
+            spawn_backend_rpc(
+                &tx,
+                &app.backend,
+                "compaction".into(),
+                "get_state",
+                Value::Null,
+            );
         }
         if app.context_dirty && app.has_session() && !app.connection_lost {
             app.context_dirty = false;
-            app.refresh_context_usage().await;
+            spawn_backend_rpc(
+                &tx,
+                &app.backend,
+                "stats".into(),
+                "get_session_stats",
+                Value::Null,
+            );
         }
-        let mut session_changed = false;
-        let mut force_history_reload = false;
         if let Some(slash) = app.pending_slash.take() {
-            let previous_session_key = app.current_session_key();
-            app.handle_slash_command(&slash).await;
+            app.handle_slash_command(&slash);
             app.transcript_dirty = true;
-            if !app.pending_reconnect {
-                app.refresh_cached_state().await;
-            }
-            if app.current_session_key() != previous_session_key {
-                session_changed = true;
-            }
             app.sidebar_dirty = true;
+            spawn_backend_rpc(&tx, &app.backend, "state".into(), "get_state", Value::Null);
         }
         if app.pending_reconnect {
             app.pending_reconnect = false;
-            if let Some(config) = &reconnect {
+            let tx2 = tx.clone();
+            if let Some(config) = reconnect.clone() {
                 let session_id = app.current_session_id.clone();
                 let session_file = app.current_session_file.clone();
-                match reconnect_backend(config, &session_id, &session_file, &tx).await {
-                    Ok(new_backend) => {
-                        app.save_current_session_draft();
-                        app.backend = new_backend;
-                        app.connection_lost = false;
-                        app.notifications
-                            .retain(|n| n.key != NotificationKey::Connection);
-                        app.entries.clear();
-                        app.question_modal = None;
-                        app.pending_question_answer = None;
-                        app.pending_prompts.clear();
-                        app.streaming = false;
-                        session_changed = true;
-                        force_history_reload = true;
-                        crate::debug_log::log_event("tui", "reconnected", json!({}));
-                        app.notify_action("Reconnected", "success");
-                    }
-                    Err(e) => {
-                        app.notify_action(format!("Reconnect failed: {e}"), "error");
-                    }
-                }
+                tokio::spawn(async move {
+                    let result = reconnect_backend(&config, &session_id, &session_file, &tx2).await;
+                    let _ = tx2.send(TuiMsg::Reconnected(result));
+                });
             } else {
                 app.notify_action("Reconnect is not available", "error");
             }
         }
         if let Some(action) = app.pending_action.take() {
-            let previous_session_key = app.current_session_key();
-            app.run_sidebar_action(action).await;
-            app.refresh_cached_state().await;
-            if app.current_session_key() != previous_session_key {
-                session_changed = true;
+            match action {
+                SidebarAction::SwitchSession(path) => {
+                    app.save_current_session_draft();
+                    app.spawn_bg(
+                        "slash_switch",
+                        "switch_session",
+                        json!({"sessionPath": path.to_string_lossy()}),
+                        None,
+                    );
+                }
+                SidebarAction::NewSession => {
+                    app.save_current_session_draft();
+                    app.spawn_bg("slash_new", "new_session", Value::Null, None);
+                }
+                SidebarAction::ResumeRecent => {
+                    app.spawn_bg("resume_recent", "list_sessions", Value::Null, None);
+                }
             }
             app.sidebar_dirty = true;
         }
         if let Some(path) = app.pending_delete_session.take() {
-            let previous_session_key = app.current_session_key();
-            app.run_delete_selected_session(path).await;
-            app.refresh_cached_state().await;
-            if app.current_session_key() != previous_session_key {
-                session_changed = true;
+            let path_str = path.to_string_lossy().into_owned();
+            let is_current =
+                !app.current_session_file.is_empty() && app.current_session_file == path_str;
+            if is_current {
+                let old_key = app.current_session_key();
+                let ctx = json!({"path": path_str, "old_key": old_key}).to_string();
+                let tag = app.new_bg_tag("delete_flow", Some(ctx));
+                let backend = app.backend.clone();
+                let tx2 = tx.clone();
+                let streaming = app.streaming;
+                let path_for_flow = path_str.clone();
+                tokio::spawn(async move {
+                    let result =
+                        run_delete_current_session_flow(backend, path_for_flow, streaming).await;
+                    let _ = tx2.send(TuiMsg::Rpc { tag, result });
+                });
+            } else if app
+                .sidebar_sessions
+                .iter()
+                .any(|session| session.path == path && session.streaming)
+            {
+                app.notify_action("Cannot delete a streaming session", "error");
+            } else {
+                app.spawn_bg(
+                    "slash_delete",
+                    "delete_session",
+                    json!({"sessionPath": path_str}),
+                    Some(path_str),
+                );
             }
             app.sidebar_dirty = true;
         }
         if let Some(action) = app.pending_question_answer.take() {
-            app.send_question_answer(action).await;
-        }
-        if session_changed {
-            app.compaction_status_dirty = false;
-            app.context_dirty = false;
-            discard_queued_session_events(&mut rx, &mut app);
-            if app.has_session() && (app.entries.is_empty() || force_history_reload) {
-                app.load_history().await;
+            let mut args = json!({
+                "questionId": action.question_id,
+                "cancelled": action.cancelled,
+            });
+            if let Some(answer) = action.answer {
+                args["answer"] = json!(answer);
             }
-            app.refresh_cached_state().await;
-            app.restore_current_session_draft();
+            let ctx = if action.cancelled {
+                "cancelled".to_string()
+            } else {
+                "answered".to_string()
+            };
+            app.spawn_bg("answer_question", "answer_question", args, Some(ctx));
+            app.dirty = true;
         }
         let now = std::time::Instant::now();
         if !app.connection_lost && now >= next_sidebar_live {
             next_sidebar_live = now + std::time::Duration::from_millis(800);
-            app.refresh_sidebar_live().await;
+            spawn_backend_rpc(
+                &tx,
+                &app.backend,
+                "live".into(),
+                "list_live_sessions",
+                Value::Null,
+            );
         }
         if app.sidebar_dirty && !app.connection_lost {
-            app.refresh_sidebar().await;
+            app.sidebar_dirty = false;
+            let commands_tag = app.new_bg_tag("commands", None);
+            spawn_backend_rpc(&tx, &app.backend, commands_tag, "get_commands", Value::Null);
+            let files_tag = app.new_bg_tag("files", None);
+            spawn_backend_rpc(&tx, &app.backend, files_tag, "search_files", Value::Null);
+            let sessions_tag = app.new_bg_tag("sessions", None);
+            spawn_backend_rpc(
+                &tx,
+                &app.backend,
+                sessions_tag,
+                "list_sessions",
+                Value::Null,
+            );
         }
         let animate_spinner = app.streaming || app.any_sidebar_streaming();
         let now = std::time::Instant::now();
@@ -12132,15 +12861,7 @@ pub async fn run_tui(
         }
         let wait = wait.max(std::time::Duration::from_millis(1));
         match tokio::time::timeout(wait, rx.recv()).await {
-            Ok(Some(TuiMsg::Key(key))) => app.handle_key(key),
-            Ok(Some(TuiMsg::Event { session_id, event })) => {
-                if app.accepts_session_event(session_id.as_deref()) {
-                    app.handle_event(event);
-                }
-            }
-            Ok(Some(TuiMsg::ConnectionClosed(message))) => {
-                app.handle_connection_closed(message);
-            }
+            Ok(Some(msg)) => app.handle_tui_message(msg),
             Ok(None) => break,
             Err(_) => {
                 if terminal_size() != app.last_size {
@@ -12438,7 +13159,7 @@ mod tests {
         let lines = render_markdown_lines(malicious, 120, GREEN);
         let ansi: String = lines
             .iter()
-            .map(|line| line.to_ansi_with_frame(120, 0))
+            .map(|line| line.to_ansi_with_frame(120, 0, true))
             .collect();
         assert!(!ansi.contains("\x1b[2J"), "{ansi:?}");
         assert!(!ansi.contains("\x1b]0;"), "{ansi:?}");
@@ -12478,7 +13199,7 @@ mod tests {
         render_entry(&entry, 80, true, &mut rendered);
         let rendered_ansi: String = rendered
             .iter()
-            .map(|line| line.to_ansi_with_frame(80, 0))
+            .map(|line| line.to_ansi_with_frame(80, 0, true))
             .collect();
         assert!(!rendered_ansi.contains("\x1b[2J"), "{rendered_ansi:?}");
         assert!(!rendered_ansi.contains("\x1b]0;x"), "{rendered_ansi:?}");
@@ -12498,7 +13219,7 @@ mod tests {
         assert_eq!(line.plain_text(), "  OpenAI (https://openai.com)");
         assert!(!line.links.is_empty());
         assert_eq!(line.links[0].uri, "https://openai.com");
-        let ansi = line.to_ansi_with_frame(80, 0);
+        let ansi = line.to_ansi_with_frame(80, 0, true);
         assert!(
             ansi.contains("\x1b]8;;https://openai.com\x1b\\"),
             "missing OSC 8 open: {ansi:?}"
@@ -12530,11 +13251,6 @@ mod tests {
         }
         assert!(wrapped.iter().any(|line| !line.links.is_empty()));
 
-        assert!(osc8_enabled_from(None));
-        assert!(!osc8_enabled_from(Some("0")));
-        assert!(!osc8_enabled_from(Some("false")));
-        assert!(osc8_enabled_from(Some("1")));
-
         // Unsafe schemes and control-sequence injection never emit OSC 8.
         for url in [
             "javascript:alert(1)",
@@ -12547,7 +13263,7 @@ mod tests {
                 .find(|line| line.plain_text().contains("bad"))
                 .unwrap();
             assert!(line.links.is_empty(), "unsafe URL produced link: {url}");
-            let ansi = line.to_ansi_with_frame(80, 0);
+            let ansi = line.to_ansi_with_frame(80, 0, true);
             assert!(!ansi.contains("\x1b]8;"), "unsafe OSC 8 emitted: {ansi:?}");
         }
         let injected = "[click](https://ok.example/\x1b]8;;evil\x07)";
@@ -12557,14 +13273,14 @@ mod tests {
             .find(|line| line.plain_text().contains("click"))
             .unwrap();
         assert!(line.links.is_empty());
-        let ansi = line.to_ansi_with_frame(80, 0);
+        let ansi = line.to_ansi_with_frame(80, 0, true);
         assert!(!ansi.contains("\x1b]8;;evil"));
         assert!(!ansi.contains('\x07'));
         // Raw OSC/CSI control sequences in inline text are stripped, never executed.
         let raw = render_markdown_lines("plain \x1b]8;;https://evil\x07text", 80, GREEN);
         let raw_ansi: String = raw
             .iter()
-            .map(|line| line.to_ansi_with_frame(80, 0))
+            .map(|line| line.to_ansi_with_frame(80, 0, true))
             .collect();
         assert!(!raw_ansi.contains("\x1b]8;;"));
         assert!(strip_ansi_sequences(&raw_ansi).contains("plain"));
@@ -13797,13 +14513,14 @@ mod tests {
         let idle = footer_text(false);
         let streaming = footer_text(true);
         assert!(idle.contains("Enter send"));
-        assert!(idle.contains("Shift+Enter newline"));
-        assert!(streaming.contains("Shift+Enter newline"));
+        assert!(idle.contains("Ctrl+J newline"));
+        assert!(streaming.contains("Ctrl+J newline"));
         assert!(idle.contains("Ctrl+O details"));
         assert!(idle.contains("Ctrl+Q quit"));
         assert!(!idle.contains("Esc abort"));
         assert!(streaming.contains("Enter steer"));
-        assert!(streaming.contains("Ctrl+Enter queue"));
+        assert!(streaming.contains("Ctrl+E queue"));
+        assert!(!streaming.contains("Ctrl+Enter queue"));
         assert!(!streaming.contains("Alt+Enter"));
         assert!(streaming.contains("Esc abort"));
         assert!(streaming.contains("Ctrl+C abort"));
@@ -15504,7 +16221,7 @@ mod tests {
             tokens: 0,
         });
         app.notifications.clear();
-        rt.block_on(app.handle_slash_command("/copy message"));
+        app.handle_slash_command("/copy message");
         assert!(app.pending_clipboard_escape.is_none());
         assert!(
             app.notifications.iter().any(|n| n
@@ -15544,7 +16261,7 @@ mod tests {
         app.terminal_caps.osc52 = false;
         let out_file = dir.path().join("clipboard.txt");
         app.clipboard_command = Some(format!("cat > \"{}\"", out_file.display()));
-        rt.block_on(app.handle_slash_command("/copy message"));
+        app.handle_slash_command("/copy message");
         assert!(app.pending_clipboard_escape.is_none());
         assert_eq!(
             std::fs::read_to_string(&out_file).unwrap(),
@@ -15555,7 +16272,7 @@ mod tests {
 
         app.notifications.clear();
         app.clipboard_command = Some("exit 7".into());
-        rt.block_on(app.handle_slash_command("/copy message"));
+        app.handle_slash_command("/copy message");
         assert!(
             app.notifications
                 .iter()
@@ -15693,7 +16410,7 @@ mod tests {
         assert!(frame_plain.contains("note.txt"), "{frame_plain}");
 
         // The command list gives a numbered preview and the same details.
-        rt.block_on(app.handle_slash_command("/attach"));
+        app.handle_slash_command("/attach");
         let info_text = app
             .entries
             .iter()
@@ -15708,7 +16425,7 @@ mod tests {
         assert!(info_text.contains("2. [file] note.txt"), "{info_text}");
 
         // Removing one updates state and reports the remaining count.
-        rt.block_on(app.handle_slash_command("/detach 1"));
+        app.handle_slash_command("/detach 1");
         assert_eq!(app.attachment_count(), 1);
         assert_eq!(app.pending_images.len(), 0);
         assert_eq!(app.pending_text_files.len(), 1);
@@ -15719,7 +16436,7 @@ mod tests {
             "{:?}",
             app.notifications
         );
-        rt.block_on(app.handle_slash_command("/detach"));
+        app.handle_slash_command("/detach");
         assert_eq!(app.attachment_count(), 0);
         assert!(app.attachment_preview_block(60).is_empty());
         assert!(
@@ -15732,11 +16449,11 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         std::fs::write(work.path().join("note.txt"), "first body").unwrap();
         app.workspace_cwd = work.path().to_string_lossy().to_string();
-        rt.block_on(app.handle_slash_command("/attach note.txt"));
+        app.handle_slash_command("/attach note.txt");
         assert_eq!(app.pending_text_files.len(), 1);
         assert_eq!(app.pending_text_files[0].content, "first body");
         std::fs::write(work.path().join("note.txt"), "updated body").unwrap();
-        rt.block_on(app.handle_slash_command("/attach note.txt"));
+        app.handle_slash_command("/attach note.txt");
         assert_eq!(app.pending_text_files.len(), 1);
         assert_eq!(app.pending_text_files[0].content, "updated body");
         assert!(
@@ -15747,7 +16464,7 @@ mod tests {
             app.notifications
         );
         std::fs::write(work.path().join("other.txt"), "other").unwrap();
-        rt.block_on(app.handle_slash_command("/attach other.txt"));
+        app.handle_slash_command("/attach other.txt");
         assert_eq!(app.pending_text_files.len(), 2);
         assert!(
             app.notifications
@@ -16111,7 +16828,7 @@ mod tests {
         let plain = strip_ansi_sequences(&app.prev_frame.join("\n"));
         assert!(plain.contains("你好abc"), "{plain}");
 
-        rt.block_on(app.handle_slash_command("/copy selection"));
+        app.handle_slash_command("/copy selection");
         assert_eq!(
             app.pending_clipboard_escape.take(),
             Some(osc52_clipboard_sequence("bc"))
@@ -16255,7 +16972,7 @@ mod tests {
         let frame: Vec<String> = built
             .lines
             .iter()
-            .map(|line| line.to_ansi_with_frame(width, 0))
+            .map(|line| line.to_ansi_with_frame(width, 0, true))
             .collect();
         let mut prefix_ends = vec![0usize; frame.len()];
         let mut content_ends = vec![0usize; frame.len()];
@@ -16363,7 +17080,7 @@ mod tests {
             },
         ];
 
-        rt.block_on(app.handle_slash_command("/copy"));
+        app.handle_slash_command("/copy");
         assert_eq!(
             app.pending_clipboard_escape.take(),
             Some(osc52_clipboard_sequence(
@@ -16372,30 +17089,30 @@ mod tests {
         );
         assert_eq!(app.notifications[0].key, NotificationKey::Copied);
 
-        rt.block_on(app.handle_slash_command("/copy message 2"));
+        app.handle_slash_command("/copy message 2");
         assert_eq!(
             app.pending_clipboard_escape.take(),
             Some(osc52_clipboard_sequence("Hello **world**"))
         );
 
-        rt.block_on(app.handle_slash_command("/copy prompt"));
+        app.handle_slash_command("/copy prompt");
         assert_eq!(
             app.pending_clipboard_escape.take(),
             Some(osc52_clipboard_sequence("first question"))
         );
 
-        rt.block_on(app.handle_slash_command("/copy code"));
+        app.handle_slash_command("/copy code");
         assert_eq!(
             app.pending_clipboard_escape.take(),
             Some(osc52_clipboard_sequence("echo hi"))
         );
-        rt.block_on(app.handle_slash_command("/copy code 2"));
+        app.handle_slash_command("/copy code 2");
         assert_eq!(
             app.pending_clipboard_escape.take(),
             Some(osc52_clipboard_sequence("let x = 1;"))
         );
 
-        rt.block_on(app.handle_slash_command("/copy tool"));
+        app.handle_slash_command("/copy tool");
         assert_eq!(
             app.pending_clipboard_escape.take(),
             Some(osc52_clipboard_sequence("stdout-42"))
@@ -16414,14 +17131,14 @@ mod tests {
             finished: true,
         });
         app.notifications.clear();
-        rt.block_on(app.handle_slash_command("/copy selection"));
+        app.handle_slash_command("/copy selection");
         assert_eq!(
             app.pending_clipboard_escape.take(),
             Some(osc52_clipboard_sequence("Hello"))
         );
         assert_eq!(app.notifications[0].text, COPIED_NOTICE);
 
-        rt.block_on(app.handle_slash_command("/copy nonsense"));
+        app.handle_slash_command("/copy nonsense");
         assert!(app.pending_clipboard_escape.is_none());
         assert!(
             app.notifications[0].text.contains("Unknown copy target"),
@@ -16484,7 +17201,7 @@ mod tests {
         app.handle_key(Key::CtrlF);
         assert_eq!(app.editor.text(), "/find ");
 
-        rt.block_on(app.handle_slash_command("/find hello"));
+        app.handle_slash_command("/find hello");
         assert_eq!(app.search_matches.len(), 2);
         assert_eq!(app.search_current, Some(0));
         assert!(
@@ -16502,14 +17219,14 @@ mod tests {
         );
         assert!(out.contains(SEARCH_MATCH_STYLE), "expected other highlight");
 
-        rt.block_on(app.handle_slash_command("/find-next"));
+        app.handle_slash_command("/find-next");
         assert_eq!(app.search_current, Some(1));
-        rt.block_on(app.handle_slash_command("/find-prev"));
+        app.handle_slash_command("/find-prev");
         assert_eq!(app.search_current, Some(0));
 
-        rt.block_on(app.handle_slash_command("/find --case hello"));
+        app.handle_slash_command("/find --case hello");
         assert_eq!(app.search_matches.len(), 1);
-        rt.block_on(app.handle_slash_command("/find --case HELLO"));
+        app.handle_slash_command("/find --case HELLO");
         assert_eq!(app.search_matches.len(), 0);
         assert!(
             app.notifications
@@ -16519,7 +17236,7 @@ mod tests {
             app.notifications
         );
 
-        rt.block_on(app.handle_slash_command("/find"));
+        app.handle_slash_command("/find");
         assert!(app.search_query.is_empty());
         assert!(app.search_matches.is_empty());
     }
@@ -16824,7 +17541,7 @@ mod tests {
             PathBuf::from("/tmp"),
             dir.path().to_path_buf(),
         );
-        rt.block_on(app.handle_slash_command("/help"));
+        app.handle_slash_command("/help");
         let help = format!("{:?}", app.entries);
         assert!(help.contains("/reconnect"), "{help}");
         assert!(
@@ -16833,7 +17550,7 @@ mod tests {
                 .any(|c| c.value == "reconnect"),
             "command list missing reconnect"
         );
-        rt.block_on(app.handle_slash_command("/reconnect"));
+        app.handle_slash_command("/reconnect");
         assert!(app.pending_reconnect);
         assert!(
             app.notifications
@@ -17885,7 +18602,7 @@ mod tests {
         let ansi = built
             .lines
             .iter()
-            .map(|l| l.to_ansi_with_frame(30, 0))
+            .map(|l| l.to_ansi_with_frame(30, 0, true))
             .collect::<String>();
         assert!(ansi.contains("48;5;215"), "light orange background missing");
         assert!(ansi.contains(">>> hello prompt"));
@@ -18995,69 +19712,6 @@ mod tests {
             &mut seen_streaming
         ));
         assert!(unread.contains("id:b"), "unread={unread:?}");
-    }
-
-    #[test]
-    fn legacy_tui_layout_file_migrates_into_unified_tui_state() {
-        let dir = std::env::temp_dir().join(format!(
-            "dipi-tui-state-migrate-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let state_path = dir.join("tui-state.json");
-        let legacy_path = dir.join("tui-layout.json");
-        let mut initial = TuiState::default();
-        initial.sessions.insert(
-            "id:a".into(),
-            TuiSessionState {
-                seen_messages: 3,
-                unread: true,
-            },
-        );
-        save_tui_state_to(&state_path, &initial).unwrap();
-        std::fs::write(
-            &legacy_path,
-            r#"{"sidebarWidth":36,"rightWidth":64,"inputRows":5}"#,
-        )
-        .unwrap();
-        let merged = load_tui_state_with_migration(&state_path, &legacy_path);
-        assert_eq!(
-            merged.sessions.get("id:a"),
-            Some(&TuiSessionState {
-                seen_messages: 3,
-                unread: true,
-            })
-        );
-        assert_eq!(
-            merged.layout,
-            TuiLayoutPrefs {
-                sidebar_width: Some(36),
-                right_width: Some(64),
-                input_rows: Some(5),
-            }
-        );
-        assert!(
-            !legacy_path.exists(),
-            "legacy layout file should be removed"
-        );
-        let persisted = load_tui_state_from(&state_path);
-        assert_eq!(persisted, merged);
-
-        // If the unified state already has layout prefs, it wins and the stale
-        // legacy file is still removed.
-        std::fs::write(
-            &legacy_path,
-            r#"{"sidebarWidth":20,"rightWidth":30,"inputRows":2}"#,
-        )
-        .unwrap();
-        let kept = load_tui_state_with_migration(&state_path, &legacy_path);
-        assert_eq!(kept.layout.sidebar_width, Some(36));
-        assert!(!legacy_path.exists());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -20534,5 +21188,182 @@ mod tests {
             rss_delta < 768 * 1024 * 1024,
             "rss delta too large: {rss_delta}"
         );
+    }
+    #[test]
+    fn ctrl_e_queues_follow_up_while_streaming() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (client, server) = tokio::io::duplex(4096);
+            let remote = crate::backend::RemoteSession::from_stream(client);
+            let dir = tempfile::tempdir().unwrap();
+            let mut app = TuiApp::new(
+                SessionBackend::Remote(remote),
+                PathBuf::from("/tmp"),
+                dir.path().to_path_buf(),
+            );
+            let (tx, _rx) = mpsc::unbounded_channel();
+            app.out_tx = Some(tx);
+            app.current_session_id = "s".into();
+            app.streaming = true;
+            app.editor.set_text("queued prompt");
+            app.handle_key(Key::CtrlE);
+            assert_eq!(app.editor.text(), "");
+            let (read_half, _write_half) = tokio::io::split(server);
+            let mut reader = tokio::io::BufReader::new(read_half);
+            let mut line = String::new();
+            tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line),
+            )
+            .await
+            .expect("request written")
+            .unwrap();
+            let frame: Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(frame["type"], "prompt");
+            assert_eq!(frame["message"], "queued prompt");
+            assert_eq!(frame["streamingBehavior"], "followUp");
+        });
+    }
+
+    #[test]
+    fn view_snapshot_patch_streaming_and_optimistic_reconciliation() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        let snapshot = SessionSnapshot {
+            protocol_version: dipi_client::view_model::VIEW_PROTOCOL_VERSION,
+            session_id: "s1".into(),
+            revision: 0,
+            items: vec![dipi_client::view_model::ViewItem {
+                id: "m:1".into(),
+                version: 1,
+                kind: ViewItemKind::User {
+                    text: "existing".into(),
+                    image_count: 0,
+                },
+            }],
+            meta: dipi_client::view_model::ViewMeta {
+                session_id: "s1".into(),
+                cwd: "/tmp".into(),
+                streaming: false,
+                ..Default::default()
+            },
+        };
+        app.apply_view_snapshot(snapshot);
+        assert_eq!(app.entries.len(), 1);
+        assert_eq!(app.current_session_id, "s1");
+
+        // Local optimistic entry is reconciled with the authoritative patch.
+        app.optimistic_pending
+            .push(("op-1".into(), "new prompt".into()));
+        app.entries.push(Entry::User {
+            text: "new prompt".into(),
+            image_count: 0,
+        });
+        let patch = SessionPatch {
+            protocol_version: dipi_client::view_model::VIEW_PROTOCOL_VERSION,
+            session_id: "s1".into(),
+            base_revision: 0,
+            revision: 1,
+            ops: vec![
+                ViewOp::Upsert {
+                    item: dipi_client::view_model::ViewItem {
+                        id: "m:2".into(),
+                        version: 1,
+                        kind: ViewItemKind::User {
+                            text: "new prompt".into(),
+                            image_count: 0,
+                        },
+                    },
+                },
+                ViewOp::Upsert {
+                    item: dipi_client::view_model::ViewItem {
+                        id: "m:3".into(),
+                        version: 1,
+                        kind: ViewItemKind::Assistant {
+                            blocks: vec![ContentBlock::text("")],
+                            stop_reason: StopReason::Pending,
+                            error_message: None,
+                            streaming: true,
+                            tokens: 0,
+                        },
+                    },
+                },
+            ],
+            effects: vec![],
+        };
+        app.apply_view_patch(patch);
+        assert!(app.optimistic_pending.is_empty());
+        assert_eq!(
+            app.entries
+                .iter()
+                .filter(|e| matches!(e, Entry::User { text, .. } if text == "new prompt"))
+                .count(),
+            1
+        );
+        assert_eq!(app.entries.len(), 3);
+
+        let patch2 = SessionPatch {
+            protocol_version: dipi_client::view_model::VIEW_PROTOCOL_VERSION,
+            session_id: "s1".into(),
+            base_revision: 1,
+            revision: 2,
+            ops: vec![ViewOp::AppendText {
+                item_id: "m:3".into(),
+                content_index: 0,
+                text: "hello".into(),
+            }],
+            effects: vec![],
+        };
+        app.apply_view_patch(patch2);
+        assert!(matches!(
+            &app.entries[2],
+            Entry::Assistant { blocks, streaming: true, .. }
+                if blocks[0].as_text() == Some("hello")
+        ));
+        assert_eq!(app.view.item("m:3").unwrap().version, 2);
+
+        // Revision gap requests a fresh snapshot rather than applying.
+        let gap = SessionPatch {
+            protocol_version: dipi_client::view_model::VIEW_PROTOCOL_VERSION,
+            session_id: "s1".into(),
+            base_revision: 1,
+            revision: 5,
+            ops: vec![],
+            effects: vec![],
+        };
+        app.apply_view_patch(gap);
+        assert!(app.needs_snapshot);
+
+        // Patches for another session are ignored.
+        app.needs_snapshot = false;
+        let stale = SessionPatch {
+            protocol_version: dipi_client::view_model::VIEW_PROTOCOL_VERSION,
+            session_id: "other".into(),
+            base_revision: 2,
+            revision: 3,
+            ops: vec![ViewOp::Remove {
+                item_id: "m:1".into(),
+            }],
+            effects: vec![],
+        };
+        app.apply_view_patch(stale);
+        assert_eq!(app.view.items.len(), 3);
+        assert!(!app.needs_snapshot);
     }
 }

@@ -1,9 +1,7 @@
-# dipi — Rust reimplementation of Pi coding agent
+# dipi — AI coding assistant
 
-`dipi` is a standalone, Node.js-free Rust reimplementation of the non-extension
-capabilities of the Pi coding agent. Behavior, session JSONL formats, JSON/RPC
-event streams, tool schemas, skills, and MCP behavior were extracted from the
-local reference repository (`../pi`) and its docs/tests.
+`dipi` is a standalone, Node.js-free Rust coding agent harness with a terminal
+TUI, shared `dipi serve` daemon, local/remote clients, tools, skills, and MCP.
 
 Supported desktop platforms: **Linux, macOS, and Windows**. The interactive TUI,
 `dipi serve`, local IPC, and remote `--host` WebSocket client are available on all
@@ -76,7 +74,7 @@ Common options (see `dipi --help`):
 - Sessions: `-c/--continue`, `-r/--resume`, `--session <path|id>`,
   `--session-id <id>`, `--fork <path|id>`, `--session-dir`, `--no-session`,
   `-n/--name`
-- Config: `--agent-dir <dir>` (or `PI_CODING_AGENT_DIR`), `--approve/--no-approve`
+- Config: `--agent-dir <dir>` (or `DIPI_AGENT_DIR`), `--no-approve`
 - TUI connection: `--host <host[:port]>` (or `ws://`/`wss://`/`http://`/`https://`),
   `--token <token>` (also `DIPI_SERVE_TOKEN` or `tui.json` token; an `@path` value reads a persisted token file)
 - Tools/resources: `-t/--tools`, `-xt/--exclude-tools`, `-nbt/--no-builtin-tools`,
@@ -91,8 +89,8 @@ Piped stdin is prepended to the first prompt. RPC mode rejects `@file` arguments
 
 ## Configuration
 
-The agent directory defaults to `~/.dipi` (`PI_CODING_AGENT_DIR` or
-`--agent-dir` overrides). Project configuration lives in `<cwd>/.pi/` and is
+The agent directory defaults to `~/.dipi` (`DIPI_AGENT_DIR` or
+`--agent-dir` overrides). Project configuration lives in `<cwd>/.dipi/` and is
 loaded unless `--no-approve` is passed.
 
 | File | Purpose |
@@ -106,7 +104,7 @@ loaded unless `--no-approve` is passed.
 | `skills/` | Agent Skills directories containing `SKILL.md` (symlinks followed) |
 | `prompts/` | Markdown prompt templates with optional frontmatter |
 | `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md` | Context instructions loaded for the agent dir, cwd, and ancestors |
-| `SYSTEM.md`, `APPEND_SYSTEM.md` | Default system prompt replacement/append (project `.pi/` takes precedence) |
+| `SYSTEM.md`, `APPEND_SYSTEM.md` | Default system prompt replacement/append (project `.dipi/` takes precedence) |
 
 `maxTurns` is optional and has no default cap — conversations end naturally unless a
 limit is explicitly configured. `defaultTools` defaults to `read`, `bash`, `edit`,
@@ -220,7 +218,7 @@ provider environment variables (e.g. `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
 `${VAR}`, `$$`/`$!` escaping, leading `~`, and `!command` shell resolution.
 Model/auth config resolution always uses the **server-owned** context: the
 resolved agent/config directory (default `~/.dipi`, `--agent-dir`, or
-`PI_CODING_AGENT_DIR`) and the server process environment/home. `$HOME`/`~`
+`DIPI_AGENT_DIR`) and the server process environment/home. `$HOME`/`~`
 expand against the server home and `!command` starts in the agent directory, so a
 session workspace cwd (including a remote client path) never affects credential
 resolution. `!command` failures keep a sanitized diagnostic (exit status and
@@ -258,10 +256,10 @@ custom endpoints and model metadata are defined in `models.json`.
 Provider requests use `retry.provider.timeoutMs` when set, otherwise
 `httpIdleTimeoutMs` (default 300000ms; the string `"disabled"` disables timeouts;
 the timeout covers initial sends and SSE idle waits). Generated headers include the
-Pi identity `User-Agent`; OpenRouter targets also receive `HTTP-Referer`,
+dipi identity `User-Agent`; OpenRouter targets also receive `HTTP-Referer`,
 `X-OpenRouter-Title`, and `X-OpenRouter-Categories`; NVIDIA targets receive
 `X-BILLING-INVOKE-ORIGIN`; OpenCode targets (provider or `opencode.ai` host) receive
-`x-opencode-client: pi` and `x-opencode-session: <sessionId>`. Session-affinity
+`x-opencode-client: dipi` and `x-opencode-session: <sessionId>`. Session-affinity
 headers depend on the API and model `compat` settings (`sendSessionAffinityHeaders`,
 `sessionAffinityFormat`), and configured/caller headers override generated values
 case-insensitively. Anthropic defaults `anthropic-version: 2023-06-01`, and SSE
@@ -287,19 +285,28 @@ supported level, then lower, then `off`.
 ```
 
 Supported: stdio and Streamable HTTP transports, `initialize` /
-`notifications/initialized`, `tools/list` pagination, `tools/call`, resources
-(`resources/list`, `resources/templates/list`, `resources/read`), prompts
-(`prompts/list`, `prompts/get`), per-request timeout, header/env/command
-expansion, stderr logging, process cleanup, and isolation of failed servers.
-Tools are named `mcp__<server>__<tool>` (sanitized to ASCII alphanumerics/underscore,
-max 64 chars; longer or colliding names get an 8-hex SHA-256 suffix). Large text
-results (>20 KB) keep half head/half tail, append a truncation marker, and save the
-full output to a temp file. Default server timeout is 60s; stdio lines are capped at
-16 MiB, stderr tail at 64 KiB, and logs rotate to `.log.1` past 5 MiB.
+`notifications/initialized`, `tools/list` pagination, `tools/call`, and prompts
+(`prompts/list` pagination + cache, `prompts/get`), per-request timeout,
+header/env/command expansion, process cleanup, and isolation of failed servers.
+MCP resources are not exposed. Tools are named `mcp__<server>__<tool>` (sanitized to
+ASCII alphanumerics/underscore, max 64 chars; longer or colliding names get an
+8-hex SHA-256 suffix). Large text results (>20 KB) keep half head/half tail, append
+a truncation marker, and save the full output to a temp file. Default server timeout
+is 60s; stdio lines are capped at 16 MiB; stdio stderr is discarded (no MCP log
+files). HTTP requests receiving `404` (lost session) clear the session id and
+reinitialize at most once before retrying the request once. Server `instructions`
+are injected bounded/redacted/sanitized into the MCP system prompt.
+
+MCP prompts:
+- `/mcp` lists servers and available prompts with argument names/required markers.
+- `/mcp:<server>:<prompt> key=value ...` or `/mcp:<server>:<prompt> {"key":"value"}` fetches and renders a prompt; missing/wrong required arguments error, text is placed in the editor for confirmation, and image blocks become pending attachments.
+- Connected prompts are listed in the MCP system prompt and callable by the model through the default built-in `mcp_get_prompt` tool (arguments validated, output redacted/control-sanitized, 20 KB truncation with temp file).
+- `get_state.mcpPrompts` exposes the cached catalog; `/reload` reconnects/refreshes MCP servers.
+- `--no-approve` disables project `.dipi/` settings, MCP config, skills, prompt templates, `SYSTEM.md`, `APPEND_SYSTEM.md`, and project context files (user-level resources still load).
 
 ### Tools and attachments
 
-Default tools are `read`, `bash`, `edit`, `write`, `cd`, and `ask_user`. Built-in
+Default tools are `read`, `bash`, `edit`, `write`, `cd`, `ask_user`, and `mcp_get_prompt`. Built-in
 output limits: `read` head and `bash` tail 2000 lines or 50KB; `grep` 100 matches or
 50KB (long lines cut at 500 chars); `find` 1000 results or 50KB; `ls` 500 entries or
 50KB (includes dotfiles, directories end in `/`). Truncated `bash` output writes the
@@ -309,8 +316,8 @@ offset-continuation hints and supports `~`, `offset`, `limit`, and image detecti
 parent directories; `edit` supports multiple disjoint replacements, rejects empty,
 overlapping, ambiguous, or no-op edits, and preserves BOM/CRLF/CR line endings. `bash`
 uses `shellPath` if it exists else `/bin/bash` then `sh`, prepends
-`shellCommandPrefix` on its own line, provides `PI_SESSION_ID`/`PI_SESSION_FILE`/
-`PI_PROVIDER`/`PI_MODEL`/`PI_REASONING_LEVEL`, accepts a finite positive timeout up
+`shellCommandPrefix` on its own line, provides `DIPI_SESSION_ID`/`DIPI_SESSION_FILE`/
+`DIPI_PROVIDER`/`DIPI_MODEL`/`DIPI_REASONING_LEVEL`, accepts a finite positive timeout up
 to 2147483.647 seconds (no default), kills the process group on timeout/abort, and
 returns an error result for nonzero exits. `grep` supports regex/literal/ignoreCase/
 glob/context/limit and respects the gitignore approximation; `find` respects
@@ -346,7 +353,7 @@ questions persist in `LiveState` across reload/attach via the
 
 Skills follow the Agent Skills `SKILL.md` frontmatter format (`name`,
 `description`, optional `disable-model-invocation`). Discovery covers
-`<agent-dir>/skills`, `<cwd>/.pi/skills`, `~/.agents/skills`, ancestor
+`<agent-dir>/skills`, `<cwd>/.dipi/skills`, `~/.agents/skills`, ancestor
 `.agents/skills`, and explicit `--skill` paths. Available skills are injected as
 XML `<available_skills>` into the system prompt; `/skill:<name> [args]` loads the
 full instructions as a user message. Prompt templates expand `/name args` with
@@ -367,7 +374,7 @@ session in the launch cwd, `Ctrl+R` resume latest, or click a session in the sid
 and the editor is disabled until a session is selected. New sessions default to the
 launch cwd; existing sessions keep their persisted cwd. Explicit session flags
 (`--session`, `--session-id`, `--fork`, `-c/--continue`, `-r/--resume`, `--no-session`,
-`--name`) or an initial prompt still attach/create immediately. Compatible with Pi session v3 entries:
+`--name`) or an initial prompt still attach/create immediately. Compatible with dipi session v3 entries:
 `session` header, `message`, `model_change`, `thinking_level_change`,
 `compaction`, `branch_summary`, `custom`, `custom_message`, `context_edit`,
 `label`, `session_info`, `usage`. v1/v2 sessions are migrated on load. Supported
@@ -389,7 +396,7 @@ records omit cumulative partial messages and carry
 ### RPC mode
 
 JSONL commands on stdin, responses and events on stdout (see
-`../pi/packages/coding-agent/docs/rpc.md` and `rpc-commands.md`). Commands include
+`../dipi/crates/docs/rpc.md` and `rpc-commands.md`). Commands include
 `prompt`, `steer`, `follow_up`, `abort`, `clear_queue`, `cancel_queue_item`,
 `answer_question`, `new_session`, `switch_session`, `fork`, `clone`, `delete_session`,
 `rename_session`, `resolve_session`, `list_sessions`, `list_live_sessions`,
@@ -407,16 +414,24 @@ stdin EOF triggers orderly shutdown.
 
 ### TUI
 
-Session event frames carry `sessionId` and a monotonic per-session `seq`; clients
-filter stale-session events and ignore duplicate/out-of-order sequences. Stream
-attach/reconnect uses a full snapshot (`get_messages` messages + `liveState` with
-partial assistant, active tools, pending question, compaction status, and pending
-`steering`/`follow_up` queues); if incremental replay is unavailable this full reload
-is the fallback. On connection loss pending requests fail with `dipi serve connection
-closed`, the TUI shows a `Connection lost` error notification and stops polling rather
-than looping. Aborting a run stops the current assistant turn/tool, then continues
-queued steering (first) and follow-up prompts with fresh cancel tokens; the final
-settled event still reports `aborted: true` if any abort occurred.
+Serve/TUI sync uses an authoritative semantic `SessionViewModel` per live session:
+`snapshot` frames (`sessionId`, `revision`, `items[]`, `meta`) on attach/create/switch
+and revisioned `patch` frames (`base_revision`, `revision`, `ops[]`, `effects[]`) for
+updates. Streaming assistant/tool text travels as linear delta ops (never a full
+message per token); each client has a bounded publisher queue with 16ms coalescing
+(30–60Hz) and slow clients degrade to a fresh snapshot without blocking the agent.
+Clients reject stale-session patches and request a fresh snapshot on revision gaps;
+`request_snapshot` triggers resync. The client main loop never inline-awaits network,
+disk, or large parsing (commands/refreshes/prompts run as background tasks), session
+switches replace state from snapshots without duplicate `get_messages`, and idle
+prompt submissions show a local optimistic user entry reconciled when the
+authoritative item arrives (failed prompts remove it and notify). On connection loss
+pending requests fail with `dipi serve connection closed`, the TUI shows a persistent
+`Connection lost` notification and stops polling rather than looping; `/reconnect`
+reattaches and reloads a snapshot. Aborting a run stops the current assistant
+turn/tool, then continues queued steering (first) and follow-up prompts with fresh
+cancel tokens; the final settled state still reports `aborted: true` if any abort
+occurred.
 
 Compaction completion is session-scoped: event frames include `sessionId`, the
 latest compaction status (`status`, `reason`, `tokensBefore`, `tokensAfter`,
@@ -434,7 +449,7 @@ from session entries without cloning/parsing the whole conversation, JSONL loadi
 streams lines with owned conversion, and glibc freed heap pages are trimmed after
 settle/compaction/prune. HTTP request headers are capped at 64 KiB and WebSocket
 payloads at 32 MiB; file RPCs cap `list_files`/`search_files` at 2000 entries
-(skipping `.git`, `node_modules`, `target`, `.pi`, `dist`, `build`, `.next`, and
+(skipping `.git`, `node_modules`, `target`, `.dipi`, `dist`, `build`, `.next`, and
 `__pycache__`) and `read_file` at 512 KiB while rejecting cwd escapes and binary files.
 
 The interactive terminal UI is implemented directly with ANSI escapes and raw input
@@ -470,10 +485,8 @@ platforms. It provides:
   `<agent_dir>/tui-state.json` and restore on the next launch. Default sidebar width is
   28 cols at >=100 cols, 24 at >=78, 20 at >=62, and hidden below 62; persisted widths
   clamp to 8–60 (and at most columns-3), right reserve is at least 1, and input height
-  is 1..rows-4 (further capped by footer/pending rows). A legacy
-  `<agent_dir>/tui-layout.json` migrates only when the unified layout is default and
-  is removed; otherwise the stale legacy file is dropped without overwriting the
-  unified layout. Hovering a draggable line shows the horizontal (`↔`) / vertical
+  is 1..rows-4 (further capped by footer/pending rows). Only `tui-state.json` is
+  read; legacy layout files are not migrated. Hovering a draggable line shows the horizontal (`↔`) / vertical
   (`↕`) resize glyph on that row (no Notification Center hint). The transcript reserves
   the rightmost main-content column as a 1-cell scrollbar gutter inside the right `│`
   border; when the rendered chat exceeds the viewport, a dim `│` track and bright `█`
@@ -511,9 +524,9 @@ platforms. It provides:
   near the sidebar's right edge with 2 columns of trailing padding (reduced only on
   very narrow sidebars), never appended directly to the session title. Unread is
   tracked client-locally in `<agent_dir>/tui-state.json` (never in server state or
-  session JSONL; this unified TUI state object also stores the draggable layout as
-  `layout: { sidebarWidth, rightWidth, inputRows }`, replacing the former separate
-  `tui-layout.json`): each session entry stores `seenMessages` and `unread` keyed by
+  session JSONL; this TUI state object also stores the draggable layout as
+  `layout: { sidebarWidth, rightWidth, inputRows }`): each session entry stores
+  `seenMessages` and `unread` keyed by
   the session id/path. A non-current session is marked unread only after streaming ends/turn
   completion or idle message growth, never from message-count growth during
   streaming/state transitions, and is cleared when viewed. Reopening the TUI restores
@@ -740,33 +753,26 @@ platforms. It provides:
   control sequences stay plain text), selection/copy strips OSC 8, and OSC 8 can be
   disabled with `DIPI_OSC8=0` (or `false`/`off`/`no`) for terminals that do not
   handle it
+- `Ctrl+J` inserts a newline in the input editor.
 - While the agent is streaming, `Enter` sends a **steer** message
   (`streamingBehavior: "steer"`; delivered after the current assistant turn and its
-  tool calls, before the next model call), while `Ctrl+Enter` sends a **queue** message
+  tool calls, before the next model call), while `Ctrl+E` (`0x05`, legacy single byte
+  safe over SSH; never `Ctrl+S`) sends a **queue** message
   (`streamingBehavior: "followUp"` wire name; delivered after the current task
-  finishes). When idle both keys submit normally. The footer switches to
-  `Enter steer · Ctrl+Enter queue` while streaming; pending prompts appear as the
+  finishes). When idle both submit normally. The footer switches to
+  `Enter steer · Ctrl+E queue` while streaming; pending prompts appear as the
   orange strips described above (no `Pending: N steer · M queue` notification).
-  `Ctrl+Enter` is parsed in CSI-u/kitty (`ESC[13;5u`, keypad `57414;5u`), xterm
-  modifyOtherKeys (`ESC[27;5;13~`), and variant `ESC[13;5~` forms; legacy
-  `Alt+Enter` (`ESC CR`/`ESC LF`) remains as a compatibility alias on terminals that
-  send it. Windows Terminal does not emit a distinct Ctrl+Enter sequence by default
-  (nor modifyOtherKeys); add a keybinding such as
-  `{"command":{"action":"sendInput","input":"\u001b[13;5u"},"keys":"ctrl+enter"}`
-  if your Windows Terminal version does not forward the modified key natively.
-- `Shift+Enter` inserts a newline in the input editor (equivalent to `Ctrl+J`; Enter
-  still submits, streaming Enter steers, Ctrl+Enter queues). Parsed forms are CSI-u
-  `ESC[13;2u` (keypad `57414;2u`), xterm modifyOtherKeys `ESC[27;2;13~`, and
-  `ESC[13;2~`. Windows Terminal can bind
-  `{"command":{"action":"sendInput","input":"\u001b[13;2u"},"keys":"shift+enter"}`
-  on versions that do not send a distinct Shift+Enter sequence.
+  Compatible `Ctrl+Enter` CSI-u/kitty (`ESC[13;5u`, keypad `57414;5u`), xterm
+  modifyOtherKeys (`ESC[27;5;13~`), `ESC[13;5~`, and legacy `Alt+Enter`
+  (`ESC CR`/`ESC LF`) sequences remain parsed opportunistically; no enhanced
+  keyboard protocol is enabled and other extended newline forms are not advertised.
 - Slash commands: `/help`, `/clear`, `/new [dir]`, `/cd [dir]` / `/cwd`, `/sessions [query]`,
   `/resume [n|id|path|query]` (query matches session name, workspace label, cwd, path,
   or id; newest-first), `/delete [n|id|path]`, `/model [pattern]`, `/models`,
   `/thinking [level]`, `/compact [instructions]`, `/context`, `/name` (`/rename`),
   `/workspace-name [name|-]`,
   `/attach` (`/file`), `/detach [n]`, `/session`, `/skills`, `/mcp`,
-  `/copy [selection|message|prompt|code|tool] [n]`, `/reload`, `/reconnect`,
+  `/mcp:<server>:<prompt> [key=value ...|JSON]`, `/copy [selection|message|prompt|code|tool] [n]`, `/reload`, `/reconnect`,
   `/quit` (`/exit`), plus `/skill:<name>` and prompt templates. `/copy` copies the
   current selection if present or the latest assistant message by default; `n` picks
   the nth item from the latest (assistant messages, user prompts, fenced code blocks
@@ -787,7 +793,7 @@ platforms. It provides:
   workspace label, cwd, path, or id; Backspace edits; Enter opens the highlighted
   session; Esc clears the filter then leaves focus without aborting or clearing input),
   and
-  `Ctrl+Q` quits/detaches; `PI_TUI_ESC_TIMEOUT` sets the positive Esc disambiguation
+  `Ctrl+Q` quits/detaches; `DIPI_TUI_ESC_TIMEOUT` sets the positive Esc disambiguation
   timeout (default 60ms), and bracketed paste accepts up to 10 MiB.
   `/delete` with no argument asks for confirmation (`Cancel` is selected by default;
   `←→/↑↓/Tab` or mouse picks `Delete session`, `Enter` confirms, `Esc`/`Ctrl+C`/`n`
@@ -952,7 +958,7 @@ session creation, streaming prompt + tool call/response, fold expand/collapse vi
 Ctrl+O, PgUp/PgDn/Ctrl+G scrolling, `/find` search/clear, `/copy message` OSC 52
 sequence, terminal resize redraw, serve disconnect (`Connection lost` / `/reconnect`
 after restart), and clean Ctrl+Q exit. It runs as part of
-`cargo test --workspace -- --skip load_pi_fixture_session` on Unix
+`cargo test --workspace` on Unix
 (`pty_smoke_tui_startup_stream_scroll_fold_search_copy_resize_reconnect`) and can be
 invoked manually with `--bin`, `--agent-dir`, `--home`, `--cwd`, and `--socket`.
 Performance benchmark test `performance_benchmarks_long_sessions_first_frame_scroll_stream_folds_and_memory`
@@ -995,10 +1001,10 @@ sequences are normalized in the parser (see the key compatibility matrix).
 |---|---|---|---|---|---|
 | Linux: xterm, foot, kitty, alacritty, wezterm, gnome-terminal, konsole | 256/true-color | supported by modern versions; ignored if unsupported | yes | OSC 8 yes; OSC 52 if terminal policy allows clipboard | Primary supported Linux targets; modified arrows/Home/End/PgUp/PgDn and CSI-u/modifyOtherKeys Enter variants parsed |
 | macOS: iTerm2 / WezTerm / kitty | 256/true-color | yes (modern) | yes | OSC 8 yes; OSC 52 must be enabled in profile if disabled | Full modifier-key support |
-| macOS: Terminal.app | 256 colors | ignored if unsupported | paste/mouse yes; bracketed paste depends version | OSC 8 okay; OSC 52 not supported | Map Ctrl+Enter/Shift+Enter via terminal keybindings if needed; use `DIPI_OSC52=0` to suppress copy warning |
+| macOS: Terminal.app | 256 colors | ignored if unsupported | paste/mouse yes; bracketed paste depends version | OSC 8 okay; OSC 52 not supported | Use `Ctrl+E` for queueing and `Ctrl+J` for newline; use `DIPI_OSC52=0` to suppress copy warning |
 | Windows Terminal (Windows 10+) | 256/true-color | yes (modern) | yes | OSC 8 yes; OSC 52 policy/version dependent | Bind `ctrl+enter`/`shift+enter` to `sendInput` (`ESC[13;5u`/`ESC[13;2u`) when not forwarded natively; native Windows Console without VT is rejected with a clear error |
 | SSH / remote `--host` | server terminal's capabilities; set `TERM=xterm-256color` | depends on local terminal | depends on local terminal | OSC 52 must be allowed locally (ssh forwards output) | Use `--host` WebSocket with token or tunnel; tmux/screen inside SSH should enable extended keys |
-| tmux | 256/true-color with `terminal-features`/`terminal-overrides` | recent tmux honors it; older tmux ignores | enable `set -g mouse on`; bracketed paste supported | OSC 52 requires `set -g set-clipboard on` (and local terminal support) | Enable `extended-keys` for Ctrl+Enter/Shift+Enter; otherwise use terminal keybinding `sendInput` |
+| tmux | 256/true-color with `terminal-features`/`terminal-overrides` | recent tmux honors it; older tmux ignores | enable `set -g mouse on`; bracketed paste supported | OSC 52 requires `set -g set-clipboard on` (and local terminal support) | `Ctrl+E`/`Ctrl+J` work without extended keys; extended sequences for Ctrl+Enter are optional compatibility aliases |
 | Dumb / `NO_COLOR` | mono (SGR colors stripped) | off | off when `TERM=dumb` | off when `TERM=dumb`; override with `DIPI_*` flags | Useful overrides: `DIPI_COLOR_DEPTH=16`, `DIPI_MOUSE=0`, `DIPI_BRACKETED_PASTE=0`, `DIPI_OSC52=1` |
 
 ## Logging and secret redaction
@@ -1033,14 +1039,17 @@ original control bytes, preserving original content.
   cross-build); macOS shares the POSIX code path.
 - `dipi-tools`: truncation, read/write/edit roundtrip, bash, grep/find/ls, and
   session `cd` working-directory tool schema.
-- `dipi-core`: Pi session fixtures (`before-compaction.jsonl`,
-  `large-session.jsonl`), roundtrip/context edits, compaction persistence,
-  context files/system prompt/skills injection.
+- `dipi-core`: self-contained compatibility session fixture
+  (`tests/fixtures/compat-session.jsonl`), roundtrip/context edits, compaction
+  persistence, context files/system prompt/skills injection, and zero legacy-brand
+  residue check (`tests/legacy_brand.rs`).
 - `dipi-skills`: frontmatter validation, symlink discovery/collisions, prompt
   templates, read-only load of the machine's `~/.dipi/skills` setup.
 - `dipi-mcp`: mock stdio server + mock Streamable HTTP server covering
-  initialize, tools/list, tools/call, non-ASCII/big results, headers/env,
-  timeouts, SSE responses, JSON-RPC errors, crashes, server isolation.
+  initialize, tools/list, tools/call, prompts list pagination/get/arguments/rich
+  content/truncation/errors, 404 session reinitialize-once retry/failure, non-ASCII/big
+  results, headers/env, timeouts, SSE responses, JSON-RPC errors, crashes, server
+  isolation, bounded/redacted instructions prompt lines, and default prompt arg parsing.
 - `dipi-client`: protocol response matching/error propagation, connection-close
   pending-request failure, event callback forwarding, host URL parsing/masking,
   `tui.json` defaults/auto-start/token precedence, and pure presentation helpers.
@@ -1056,5 +1065,6 @@ original control bytes, preserving original content.
   smoke tests cover streaming, waiting placeholders, scrolling, clicks, and
   sticky-summary collapse. Integration also covers `dipi serve` UDS protocol,
   shared-session broadcast, TUI smoke/layout flows. In this environment
-  `load_pi_fixture_session` needs an unavailable local Pi fixture, so run tests with
-  `cargo test --workspace -- --skip load_pi_fixture_session` and keep that test intact.
+  the compatibility session fixture is self-contained under
+  `crates/dipi-core/tests/fixtures/compat-session.jsonl`; run `cargo test --workspace`
+  and `scripts/check_legacy_brand.sh` (also covered by the `legacy_brand` test).

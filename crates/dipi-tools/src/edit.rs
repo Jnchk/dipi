@@ -275,7 +275,7 @@ fn generate_details(path: &str, old: &str, new: &str) -> (String, String, Option
     let width = max_line.to_string().len();
     let mut diff_out = Vec::new();
     let mut first_changed: Option<usize> = None;
-    // Show all context for simplicity (Pi trims to 4 lines around changes; this is still informative).
+    // Show all context for simplicity (trims context around changes).
     for (kind, old_n, new_n, line) in &rows {
         match kind {
             '+' => {

@@ -7,15 +7,15 @@
   - native Rust glob/gitignore/walk logic instead of `ignore`/`globset`,
   - ANSI/termios TUI implementation instead of `ratatui`/`crossterm` (still full alternate-screen interactive UI with raw input, resize, cleanup).
 - Provider dispatch is by `Model.api`. Supported streaming APIs: `openai-completions`, `anthropic-messages`, `google-generative-ai`, `openai-responses` (basic). Other provider IDs map to these through the built-in catalog or `models.json`.
-- Session files use Pi v3 JSONL shapes; v1/v2 inputs are migrated in memory and rewritten when appended. Unknown message fields are tolerated/normalized (`system.content` null -> `""`, content arrays for user/assistant/toolResult).
+- Session files use dipi v3 JSONL shapes; v1/v2 inputs are migrated in memory and rewritten when appended. Unknown message fields are tolerated/normalized (`system.content` null -> `""`, content arrays for user/assistant/toolResult).
 - MCP tools are declared directly to the model (effective exposure direct) because the built-in `codemode` extension is out of scope; `enabled: false`, `exposure: "hidden"`, `toolExposure` and `--tools`/`--exclude-tools` are honored. `exposure` metadata is still parsed/recorded.
-- Project-local `.pi/settings.json`, `.pi/mcp.json`, project skills, and `.pi/SYSTEM.md` are loaded by default (not just with `--approve`); `--no-approve` disables them. Since no executable extensions or shell hooks from config are loaded, this keeps tests/use simple while keeping the trust boundary explicit in code structure. (Documented deviation from Pi's interactive trust prompt.)
-- Compaction on short conversations (`/compact`/RPC `compact`) summarizes all visible messages and uses retain-none (`firstKeptEntryId` = compaction's own ID) rather than erroring "Nothing to compact", so manual compaction is always usable and produces a valid Pi-compatible checkpoint.
+- Project-local `.dipi/settings.json`, `.dipi/mcp.json`, project skills, prompt templates, `SYSTEM.md`, `APPEND_SYSTEM.md`, and project context files are loaded by default; `--no-approve` (`ResourceLoaderOptions.include_project=false`) disables all of those project resources while user-level resources still load. No executable extensions or shell hooks are loaded from config.
+- Compaction on short conversations (`/compact`/RPC `compact`) summarizes all visible messages and uses retain-none (`firstKeptEntryId` = compaction's own ID) rather than erroring "Nothing to compact", so manual compaction is always usable and produces a valid dipi-compatible checkpoint.
 - Retry: agent-level exponential backoff (`retry.enabled/maxRetries/baseDelayMs/maxAgentDelayMs`), abortable via `abort_retry`/cancel; context-overflow errors trigger one compaction-and-retry when auto-compaction is enabled.
-- Tool selection follows Pi's `defaultTools` `+name`/`-name` semantics; MCP tools remain declared unless `--tools` contains `mcp__` entries or excludes them, and `--no-tools` disables all.
-- OpenCode routing headers follow Pi source (`identity.ts`, `opencode-headers.ts`, `model-runtime.ts`): requests targeting provider `opencode`/`opencode-go` or any endpoint on host `opencode.ai` (including custom models.json providers) send `x-opencode-session: <sessionId>` and `x-opencode-client: pi`; identity User-Agent and OpenRouter/NVIDIA attribution headers are also emitted. Provider/model/session-affinity headers are generated in `dipi-ai::api::request_headers`, with configured/caller headers overriding them case-insensitively.
-- Thinking-level clamping matches Pi (`getSupportedThinkingLevels`/`clampThinkingLevel`): hidden levels (`thinkingLevelMap` null) are skipped and unsupported levels move to the nearest higher supported level, then lower, rather than falling back to the highest level.
-- Skills and MCP results follow Pi's XML prompt formatting and 20KB middle-truncation + temp file pattern. The current machine's symlinked `~/.dipi/skills` entries are discovered (read-only test).
+- Tool selection follows dipi's `defaultTools` `+name`/`-name` semantics; MCP tools remain declared unless `--tools` contains `mcp__` entries or excludes them, and `--no-tools` disables all.
+- OpenCode routing headers follow dipi source (`identity.ts`, `opencode-headers.ts`, `model-runtime.ts`): requests targeting provider `opencode`/`opencode-go` or any endpoint on host `opencode.ai` (including custom models.json providers) send `x-opencode-session: <sessionId>` and `x-opencode-client: dipi`; identity User-Agent and OpenRouter/NVIDIA attribution headers are also emitted. Provider/model/session-affinity headers are generated in `dipi-ai::api::request_headers`, with configured/caller headers overriding them case-insensitively.
+- Thinking-level clamping matches dipi (`getSupportedThinkingLevels`/`clampThinkingLevel`): hidden levels (`thinkingLevelMap` null) are skipped and unsupported levels move to the nearest higher supported level, then lower, rather than falling back to the highest level.
+- Skills and MCP results follow dipi's XML prompt formatting and 20KB middle-truncation + temp file pattern. The current machine's symlinked `~/.dipi/skills` entries are discovered (read-only test).
 - Process split: `dipi serve` is the long-lived daemon owning AgentSession/SessionManager/MCP/config per live session; `dipi` TUI is a thin client shell only (connects to the local Unix socket/Windows named pipe or remote `--host` WebSocket endpoint; auto-start is configurable via `tui.json` as documented in the latest cross-platform entry below; never falls back to embedded mode) and exits with a clear error when the daemon is unavailable. `-p`, `--mode json`, `--mode rpc` remain embedded for compatibility/scripts. Local daemon deployment is a `systemd --user` unit (`packaging/dipi-serve.service`) running `dipi serve --socket %t/dipi/serve.sock` with UDS only and no `--http`/TCP listener.
 - Serve protocol/transport: newline-delimited JSON over UDS locally; same request/response/session-event frames over WebSocket when `--http <addr>` is explicitly enabled. `SessionEvent` derives serde for typed event transport; TUI helper commands extend the existing RPC command set. Transport is kept separate from session semantics so future WS native clients/adapters reuse it. UDS dir/socket are user-private (0700/0600); manual HTTP requires token auth (`--token`, env, or persisted `0600` token file), supports `/`, `/health`, `/ws` with token validation (query or `Authorization: Bearer`); remote TLS is delegated to SSH tunnels or reverse proxies. Origin allowlist/CSRF hardening and built-in TLS remain future work.
 - Serve sessions: hub keeps one live `Arc<AgentSession>` per session id/file and broadcasts events to all subscribed clients; session JSONL writing remains serialized inside the daemon. TUI exit detaches from remote shared sessions (does not auto-abort) while explicit Esc/Ctrl+C aborts; embedded mode still aborts on exit. The browser Web UI was later removed; native Windows TUI/serve, Windows named-pipe IPC, and remote `--host` WebSocket TUI are implemented (see latest cross-platform entry).
@@ -31,7 +31,7 @@
 - Web UI fold rendering mirrors the TUI phase model in JS: process since last user-facing assistant text folds into fixed-order summaries, historical parallel tool calls pair with results by `tool_call_id`, assistant text renders below its fold, details follow chronological `PhaseItem` order, and open state is tracked per phase with an Expand/Collapse all header control. Web composer uses the same horizontal content column as the transcript with model/thinking selectors below the prompt; model options show the model name when available (falling back to `provider/id`, full `provider/id` kept in value/tooltip) and the select width is measured dynamically.
 - Session management and file navigation: Web UI session rows expose inline rename and delete actions; rename uses `rename_session` (live hub session via `set_session_name`, otherwise appends a `session_info` entry to the target JSONL under validated session-storage roots), delete uses `delete_session` (rejects active session, validates `.jsonl` under session storage, removes file, and `SessionHub` drops matching live entry). Deleting the active session first rolls over to a new session. Files panels browse one directory at a time with parent (`../`) and directory entries, while `read_file` still resolves relative to session cwd and rejects escapes. TUI exposes rename via `/name`/`/rename` and deletion via `/delete <n|id|path>`.
 - Attachments use provider-neutral prompt inputs: Web UI reads pasted/dropped/picked files in-browser; images (png/jpeg/gif/webp/bmp, max 10MB) become base64 `prompt.images` blocks while text files are truncated at 512KB and inlined as `<file name="...">` context (binary files rejected). TUI offers explicit `/attach <path>` / `/detach [n]` with the same image/text handling and sends remaining attachments with the next prompt. State clears after send, session switches, and `/clear`. No server-side upload endpoint is added; attachments travel through the existing authenticated prompt protocol.
-- Prompt `/`/`@` completion: backend exposes `search_files` (workspace directories/files, capped and skipping build/VCS/dependency dirs) and `get_commands`; clients filter locally with case-insensitive fuzzy scoring. Typing `/` at line start shows slash commands (built-ins + templates/skills), Up/Down moves selection, Tab inserts `/name `, Enter confirms (TUI and Web UI execute the slash command directly). `@` opens fuzzy file/dir completion and inserts plain relative paths without `@` (matching Pi docs), keeping completion active when entering a directory; plain path tokens containing `/` or starting with `.` complete by prefix. TUI renders a popup above the editor and accepts clicks; Web UI renders a composer menu and supports slash commands client-side (`/help`, `/clear`, `/new`, `/sessions`, `/compact`, `/name`, `/session`, `/model`, `/thinking`, `/attach`, `/detach`, `/files`, `/reload`); unknown slash commands/templates pass through to backend prompt expansion. Standalone ESC with no following byte is now mapped to Esc instead of being dropped.
+- Prompt `/`/`@` completion: backend exposes `search_files` (workspace directories/files, capped and skipping build/VCS/dependency dirs) and `get_commands`; clients filter locally with case-insensitive fuzzy scoring. Typing `/` at line start shows slash commands (built-ins + templates/skills), Up/Down moves selection, Tab inserts `/name `, Enter confirms (TUI and Web UI execute the slash command directly). `@` opens fuzzy file/dir completion and inserts plain relative paths without `@` (matching dipi docs), keeping completion active when entering a directory; plain path tokens containing `/` or starting with `.` complete by prefix. TUI renders a popup above the editor and accepts clicks; Web UI renders a composer menu and supports slash commands client-side (`/help`, `/clear`, `/new`, `/sessions`, `/compact`, `/name`, `/session`, `/model`, `/thinking`, `/attach`, `/detach`, `/files`, `/reload`); unknown slash commands/templates pass through to backend prompt expansion. Standalone ESC with no following byte is now mapped to Esc instead of being dropped.
 
 - Server-owned config resolution: model/credential config is a property of the
   server process, not of a session workspace. `ModelRegistry::load(agent_dir,
@@ -63,11 +63,16 @@
   existing `list_live_sessions`/`shutdown` RPCs. Structured debug logging is a global
   opt-in JSONL sink (`DIPI_DEBUG_LOG`/`--verbose`) with per-line redaction and a
   documented default path (`<agent_dir>/logs/debug.jsonl`).
-- Event sequencing/connection close: per-session event frames include a monotonic
-  `seq`; clients dedupe by `(sessionId, seq)`. Full attach snapshots (messages +
-  liveState including queues) are the recovery fallback when incremental replay is
-  unavailable. Remote connections fire a one-shot close callback, fail pending
-  requests, and notify the TUI (`Connection lost`), stopping periodic polling.
+- Serve/TUI I/O (2026-12-29 rewrite): serve owns a `SessionViewModel` store with
+  monotonic `revision`; clients receive atomic `snapshot` frames on attach/switch and
+  linear `patch` frames (`base_revision`/`revision`/ops/effects) for updates. Each
+  subscriber has a bounded publisher coalescing streaming deltas at 60Hz and degrading
+  slow clients to fresh snapshots. The TUI main loop is nonblocking (background
+  request tasks), applies snapshot/patch to a local `SessionViewModel`, ignores stale
+  session patches, requests a snapshot on revision gaps, and optimistically shows
+  idle user prompts until reconciled. Remote connections fire a one-shot close
+  callback, fail pending requests, and notify the TUI (`Connection lost`), stopping
+  periodic polling.
 - Remote auth tokens support CLI `--token`, `DIPI_SERVE_TOKEN`, and `tui.json`
   `token` with `$VAR`/`!command`/`@path` (persisted token file) forms; connection loss
   leaves a persistent Connection notification until `/reconnect` succeeds.
@@ -123,23 +128,14 @@
 - `read` shares the per-call file-tool fold presentation with `write`/`edit`
   (`is_file_tool`), using `Read file <path> [reading]` active headers while keeping
   read in the other-tool phase count rather than modified files.
-- Shift+Enter newline: parsed in the same CSI-u/modifyOtherKeys forms with exact
-  Shift-only modifier (`13;2u`, `57414;2u`, `27;2;13~`, `13;2~`) and mapped to the
-  same newline action as Ctrl+J; footer/help hint updated. Windows Terminal may
-  require a `sendInput` keybinding on versions without native modified-Enter.
-- Streaming queue shortcut: changed from `Alt+Enter` to `Ctrl+Enter` because
-  Windows Terminal reserves Alt+Enter (fullscreen). The parser accepts CSI-u
-  (`13;5u`/`57414;5u` with Ctrl bit), xterm modifyOtherKeys (`27;5;13~`), and
-  `13;5~`; legacy `ESC CR`/`ESC LF` (Alt+Enter) remains a compatibility alias.
-  Windows Terminal may need a `sendInput` keybinding for Ctrl+Enter on versions
-  without native modified-Enter reporting (documented in README).
+- Input keybindings (2026-12-29): enhanced keyboard protocols are intentionally not enabled and `Shift+Enter` is no longer advertised; newline is `Ctrl+J`. Streaming queue is **`Ctrl+E` (`0x05`)** (single legacy byte, unaffected by XOFF/SSH flow control; `Ctrl+S` never bound), with `Enter` steering while streaming and normal submit when idle. `Ctrl+Enter`/`Alt+Enter` extended sequences remain opportunistic compatibility aliases. Footer/help show `Enter steer · Ctrl+E queue` while streaming and `Ctrl+J newline` when idle.
 - Compaction result ownership/recovery: server event frames include `sessionId`
   so clients can drop stale-session events. `AgentSession` records the latest
   compaction status in `LiveState.compaction` (unique id/status/tokens/error),
   surfaced by `get_state`/`get_messages`, and appends a `compaction_result` JSONL
   entry after completion (ignored by context building) so switching sessions or
   restarting serve recovers the outcome. Compaction summaries continue to use the
-  existing Pi-compatible `compaction` entry.
+  existing dipi-compatible `compaction` entry.
 - `/attach` parsing: single path per invocation. Quoted input (`"..."`/`'...'`)
   extracts the quoted segment (supporting spaces); unquoted input takes the first
   whitespace token and ignores trailing message text. Multi-attachment uses repeated
@@ -251,13 +247,13 @@
   the same token/config), attaches the current session, clears stale transcript/live
   state, and reloads the full `get_messages` + `liveState` snapshot; connection-loss
   state clears on success.
-- `abort` stops the current assistant turn/tool, then continues queued steering and follow-up prompts (steering first) in the same run with a fresh cancel token, matching Pi; the final settled event reports aborted if any abort occurred.
-- Built-in model catalog is a curated offline subset, not Pi's full generated catalog or network catalog refresh.
+- `abort` stops the current assistant turn/tool, then continues queued steering and follow-up prompts (steering first) in the same run with a fresh cancel token, matching dipi; the final settled event reports aborted if any abort occurred.
+- Built-in model catalog is a curated offline subset, not dipi's full generated catalog or network catalog refresh.
 - TUI markdown covers headings, emphasis/strikethrough, inline code, links, lists, blockquotes, horizontal rules, fenced code blocks, and aligned pipe tables, but does not render images, LaTeX, or syntax highlighting inside code blocks.
 
 - Session replacement isolation: `new_session`, `switch_session`, `fork`, and
   `clone_session` abort active generation/compaction and clear queue state before
-  replacing the session manager (matching Pi's teardown-before-replace behavior). The
+  replacing the session manager (matching dipi's teardown-before-replace behavior). The
   TUI drops stale queued events when the session id changes during slash/action
   handling; server `EventBroadcaster` deduplicates/unsubscribes and `ConnHandler`
   switches subscriptions on `create_session`/`attach_session` so old-session events
@@ -535,7 +531,7 @@
 
 - While streaming, `Enter` maps to `PromptDelivery::Steer`
   (`streamingBehavior: "steer"`) and `Alt+Enter` maps to `PromptDelivery::Queue`
-  (`streamingBehavior: "followUp"` to preserve pi/RPC compatibility); idle both map to
+  (`streamingBehavior: "followUp"` to preserve dipi/RPC compatibility); idle both map to
   normal prompt submission. User-facing TUI terminology is `queue` (no `follow-up`
   strings); pending counts render as `Pending: N steer · M queue`, and streaming footer
   hints show `Enter steer · Alt+Enter queue`.
@@ -567,8 +563,8 @@
   `lto = "thin"`, `codegen-units = 1`, and symbol stripping, yielding a fully static
   `static-pie` binary that does not depend on system OpenSSL/libc.
 
-- Default agent data moves to `~/.dipi` (not `~/.pi/agent`) so dipi is independent
-  from Pi's own config; `PI_CODING_AGENT_DIR`/`--agent-dir` remain overrides.
+- Default agent data moves to `~/.dipi` (not `~/.dipi/agent`) so dipi is independent
+  from dipi's own config; `DIPI_AGENT_DIR`/`--agent-dir` remain overrides.
   Long-lived API keys should not be written as plaintext in `auth.json`/
   `models.json`; provider `apiKey` already supports `!command` and `$VAR`, so config
   can call `systemd-creds decrypt --user` on an encrypted credential file while the
@@ -695,8 +691,9 @@
 
 - Unified TUI state files: layout preferences (`sidebarWidth`, `rightWidth`,
   `inputRows`) now live in the `layout` object of `<agent_dir>/tui-state.json` alongside
-  `sessions` unread/seen state, superseding the earlier separate `tui-layout.json`.
-  Startup migrates a valid legacy `tui-layout.json` into `layout` (preserving existing
+  `sessions` unread/seen state, superseding the earlier separate layout file.
+  The old separate layout file is no longer read or migrated (only `tui-state.json` is
+  authoritative), preserving existing
   session state) before atomically saving the unified file and removing the legacy
   file; if the unified state already carries layout prefs those win and the stale
   legacy file is removed. Resize commits and exit save the unified state atomically.
@@ -750,7 +747,7 @@
   attachment MIME/10 MiB/512 KiB/binary rules, MCP naming/hash/output/log/stdio
   caps, serve HTTP 64 KiB header / 32 MiB WebSocket caps and session eviction env
   defaults, and RPC command coverage. Also noted the known local test-skip rule for
-  `load_pi_fixture_session`. These are implementation facts, not new scope; future
+  `load_compat_fixture_session`. These are implementation facts, not new scope; future
   changes must treat AGENTS/README as normative and sync them in the same commit.
 
 - Cross-platform TUI/serve (Linux, macOS, Windows) and `tui.json`:
@@ -799,3 +796,18 @@
     so all targets compile; Unix symlink tests remain `cfg(unix)`; integration tests add
     coverage for the remote WebSocket client (including wrong-token rejection) and the
     detached auto-start path. Linux verification includes Windows cross-compile check.
+
+
+- 2026-12-29 brand/cleanup/MCP updates: the working tree uses dipi-only identity and
+  configuration (`DIPI_AGENT_DIR`, `DIPI_SESSION_DIR`, `DIPI_TUI_ESC_TIMEOUT`,
+  `DIPI_*` bash env vars, `.dipi/` project config, `dipi/` User-Agent, dipi
+  OpenRouter/OpenCode/NVIDIA headers); legacy sessions still load read-only. MCP
+  resources and MCP log/stderr-tail plumbing were removed; MCP prompts are fully
+  supported (`/mcp`, `/mcp:<server>:<prompt>`, `prompts/list` cache, `get_state.mcpPrompts`,
+  prompt catalog, `mcp_get_prompt` tool), server `instructions` are bounded/redacted
+  in the system prompt, HTTP 404 session loss reinitializes once and retries, and MCP
+  error/result safety remains (20 KiB truncation, redaction, control sanitization).
+  Dead code/fields/flags (`--offline`, `--approve`, `--tui-mode`), unused MCP
+  resources/log code, and duplicate helpers were removed; shared path/shell utilities
+  live in `dipi_ai::util`; zero-residue checks run via `scripts/check_legacy_brand.sh`
+  and `dipi-core/tests/legacy_brand.rs`.

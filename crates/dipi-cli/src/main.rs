@@ -324,7 +324,7 @@ async fn async_main() -> i32 {
 fn resolve_agent_dir(args: &CliArgs, cwd: &std::path::Path) -> PathBuf {
     if let Some(dir) = &args.agent_dir {
         dipi_core::config::normalize_path(dir, cwd)
-    } else if let Some(env) = std::env::var_os("PI_CODING_AGENT_DIR") {
+    } else if let Some(env) = std::env::var_os("DIPI_AGENT_DIR") {
         dipi_core::config::normalize_path(std::path::Path::new(&env), cwd)
     } else {
         dipi_core::config::default_agent_dir()

@@ -3,12 +3,11 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, oneshot};
 
@@ -30,6 +29,40 @@ pub struct McpTool {
     pub annotations: Option<Value>,
     #[serde(default)]
     pub execution: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct McpPromptArgument {
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub required: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct McpPrompt {
+    #[serde(default)]
+    pub server: String,
+    pub name: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub arguments: Vec<McpPromptArgument>,
+}
+
+#[derive(Debug, Clone)]
+pub struct McpPromptMessage {
+    pub role: String,
+    pub content: Value,
+}
+
+#[derive(Debug, Clone)]
+pub struct McpPromptResult {
+    pub description: Option<String>,
+    pub messages: Vec<McpPromptMessage>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -82,9 +115,7 @@ struct StdioTransport {
     pid: Option<u32>,
     pending: PendingMap,
     closed: Arc<StdMutex<Option<String>>>,
-    stderr_tail: Arc<StdMutex<String>>,
     reader_task: tokio::task::JoinHandle<()>,
-    stderr_task: tokio::task::JoinHandle<()>,
 }
 
 struct HttpTransport {
@@ -95,6 +126,7 @@ struct HttpTransport {
     protocol_version: Arc<StdMutex<String>>,
 }
 
+#[allow(clippy::large_enum_variant)]
 enum Transport {
     Stdio(StdioTransport),
     Http(HttpTransport),
@@ -108,43 +140,11 @@ pub struct McpClient {
     info: ServerInfo,
 }
 
-fn format_log_line(server: &str, level: &str, message: &str) -> String {
-    let now = chrono::Utc::now().to_rfc3339();
-    let message = dipi_ai::redact::redact_sensitive(message);
-    format!("{now} [{server}] {level} {message}\n")
-}
-
-fn append_log(path: &Option<PathBuf>, line: &str) {
-    let Some(path) = path else { return };
-    let line = dipi_ai::redact::redact_sensitive(line);
-    let line = line.as_str();
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    // Rotate when the file grows past 5 MB.
-    if let Ok(meta) = std::fs::metadata(path)
-        && meta.len() > 5 * 1024 * 1024
-    {
-        let backup = path.with_extension("log.1");
-        let _ = std::fs::remove_file(&backup);
-        let _ = std::fs::rename(path, backup);
-    }
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        use std::io::Write;
-        let _ = file.write_all(line.as_bytes());
-    }
-}
-
 impl McpClient {
     pub async fn connect(
         name: &str,
         transport: &ResolvedTransport,
         timeout_ms: u64,
-        log_path: Option<PathBuf>,
     ) -> Result<Self, RpcFailure> {
         let (transport_impl, protocol_hint) = match transport {
             ResolvedTransport::Stdio {
@@ -153,15 +153,7 @@ impl McpClient {
                 env,
                 cwd,
             } => {
-                let stdio = spawn_stdio(
-                    name,
-                    command,
-                    args,
-                    env,
-                    cwd.as_deref(),
-                    timeout_ms,
-                    log_path.clone(),
-                )?;
+                let stdio = spawn_stdio(name, command, args, env, cwd.as_deref())?;
                 (Transport::Stdio(stdio), LATEST_PROTOCOL_VERSION.to_string())
             }
             ResolvedTransport::Http { url, headers } => {
@@ -269,12 +261,6 @@ impl McpClient {
     pub fn timeout_ms(&self) -> u64 {
         self.timeout_ms
     }
-    pub fn stderr_tail(&self) -> String {
-        match &self.transport {
-            Transport::Stdio(s) => s.stderr_tail.lock().unwrap().clone(),
-            _ => String::new(),
-        }
-    }
     pub fn is_connected(&self) -> bool {
         match &self.transport {
             Transport::Stdio(s) => s.closed.lock().unwrap().is_none(),
@@ -299,17 +285,19 @@ impl McpClient {
                     message["params"] = p;
                 }
                 let line = format!("{}\n", message);
+                let (tx, rx) = oneshot::channel();
+                s.pending.lock().unwrap().insert(id, tx);
                 {
                     let mut stdin = s.stdin.lock().await;
                     if let Err(e) = stdin.write_all(line.as_bytes()).await {
+                        s.pending.lock().unwrap().remove(&id);
                         return Err(RpcFailure::Closed(format!("MCP stdio write failed: {e}")));
                     }
                     if let Err(e) = stdin.flush().await {
+                        s.pending.lock().unwrap().remove(&id);
                         return Err(RpcFailure::Closed(format!("MCP stdio flush failed: {e}")));
                     }
                 }
-                let (tx, rx) = oneshot::channel();
-                s.pending.lock().unwrap().insert(id, tx);
                 let wait = rx;
                 match tokio::time::timeout(Duration::from_millis(timeout_ms), wait).await {
                     Ok(Ok(result)) => result,
@@ -336,30 +324,185 @@ impl McpClient {
         if let Some(p) = params {
             message["params"] = p;
         }
-        let mut last_error = None;
-        for attempt in 0..3 {
-            let mut builder = h
-                .client
-                .post(&h.url)
-                .header("content-type", "application/json")
-                .header("accept", "application/json, text/event-stream")
-                .header(
-                    "mcp-protocol-version",
-                    h.protocol_version.lock().unwrap().clone(),
-                )
-                .json(&message);
-            if let Some(session) = h.session_id.lock().unwrap().clone() {
-                builder = builder.header("mcp-session-id", session);
-            }
-            for (k, v) in &h.headers {
-                builder = builder.header(k.as_str(), v.as_str());
-            }
-            let response =
-                match tokio::time::timeout(Duration::from_millis(timeout_ms), builder.send()).await
+        let mut reinitialized = false;
+        'request: loop {
+            let mut last_error = None;
+            for attempt in 0..3 {
+                let mut builder = h
+                    .client
+                    .post(&h.url)
+                    .header("content-type", "application/json")
+                    .header("accept", "application/json, text/event-stream")
+                    .header(
+                        "mcp-protocol-version",
+                        h.protocol_version.lock().unwrap().clone(),
+                    )
+                    .json(&message);
+                if let Some(session) = h.session_id.lock().unwrap().clone() {
+                    builder = builder.header("mcp-session-id", session);
+                }
+                for (k, v) in &h.headers {
+                    builder = builder.header(k.as_str(), v.as_str());
+                }
+                let response =
+                    match tokio::time::timeout(Duration::from_millis(timeout_ms), builder.send())
+                        .await
+                    {
+                        Ok(Ok(resp)) => resp,
+                        Ok(Err(e)) => {
+                            let err =
+                                RpcFailure::Transport(format!("MCP HTTP request failed: {e}"));
+                            last_error = Some(err);
+                            if attempt < 2 {
+                                tokio::time::sleep(Duration::from_millis(100)).await;
+                                continue;
+                            }
+                            break;
+                        }
+                        Err(_) => return Err(RpcFailure::Timeout),
+                    };
+                if let Some(session) = response
+                    .headers()
+                    .get("mcp-session-id")
+                    .and_then(|v| v.to_str().ok())
                 {
-                    Ok(Ok(resp)) => resp,
-                    Ok(Err(e)) => {
-                        let err = RpcFailure::Transport(format!("MCP HTTP request failed: {e}"));
+                    *h.session_id.lock().unwrap() = Some(session.to_string());
+                }
+                let status = response.status();
+                if status.as_u16() == 404 && method != "initialize" && !reinitialized {
+                    reinitialized = true;
+                    let _ = response.bytes().await;
+                    self.http_reinitialize(h, timeout_ms).await?;
+                    continue 'request;
+                }
+                if status.as_u16() == 408 || status.as_u16() == 429 || status.as_u16() >= 500 {
+                    let text = response.text().await.unwrap_or_default();
+                    last_error = Some(RpcFailure::Transport(format!(
+                        "MCP HTTP request failed with status {}: {}",
+                        status.as_u16(),
+                        truncate_text(&text, 500)
+                    )));
+                    if attempt < 2 {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
+                    break;
+                }
+                if status.as_u16() == 202 || status.as_u16() == 204 {
+                    return Ok(Value::Null);
+                }
+                if !status.is_success() {
+                    let text = response.text().await.unwrap_or_default();
+                    // Error bodies may carry JSON-RPC error details.
+                    if let Ok(v) = serde_json::from_str::<Value>(&text)
+                        && let Some(err) = v.get("error")
+                        && let Some(msg) = err.get("message").and_then(|m| m.as_str())
+                    {
+                        return Err(RpcFailure::Server {
+                            code: err.get("code").and_then(|c| c.as_i64()).unwrap_or(-1),
+                            message: msg.to_string(),
+                            data: err.get("data").cloned(),
+                        });
+                    }
+                    return Err(RpcFailure::Transport(format!(
+                        "MCP HTTP request failed with status {}: {}",
+                        status.as_u16(),
+                        truncate_text(&text, 500)
+                    )));
+                }
+                let content_type = response
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if content_type.contains("text/event-stream") {
+                    let cancel = dipi_ai::CancelToken::new();
+                    let mut values = Vec::new();
+                    let result = dipi_ai::api::sse::consume_sse(
+                        response,
+                        &cancel,
+                        Some(timeout_ms),
+                        |event| {
+                            let data = event.data.trim();
+                            if !data.is_empty()
+                                && data != "[DONE]"
+                                && let Ok(v) = serde_json::from_str::<Value>(data)
+                            {
+                                values.push(v);
+                            }
+                            Ok(())
+                        },
+                    )
+                    .await;
+                    if let Err(e) = result {
+                        last_error = Some(RpcFailure::Transport(format!(
+                            "MCP SSE read failed: {}",
+                            e.message
+                        )));
+                        if attempt < 2 {
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                            continue;
+                        }
+                        break;
+                    }
+                    let found = values.into_iter().find_map(|v| {
+                        if v.get("id").and_then(|i| i.as_u64()) == Some(id) {
+                            if let Some(error) = v.get("error") {
+                                return Some(Err(error_from_value(error)));
+                            }
+                            return Some(Ok(v.get("result").cloned().unwrap_or(Value::Null)));
+                        }
+                        None
+                    });
+                    return match found {
+                        Some(res) => res,
+                        None => {
+                            last_error = Some(RpcFailure::Transport(
+                                "MCP SSE response did not contain a response for the request"
+                                    .into(),
+                            ));
+                            if attempt < 2 {
+                                tokio::time::sleep(Duration::from_millis(100)).await;
+                                continue;
+                            }
+                            break;
+                        }
+                    };
+                }
+                let text = match response.text().await {
+                    Ok(text) => text,
+                    Err(e) => {
+                        last_error = Some(RpcFailure::Transport(format!(
+                            "MCP HTTP body read failed: {e}"
+                        )));
+                        if attempt < 2 {
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                            continue;
+                        }
+                        break;
+                    }
+                };
+                if text.trim().is_empty() {
+                    return Ok(Value::Null);
+                }
+                let value: Value = match serde_json::from_str(&text) {
+                    Ok(value) => value,
+                    Err(e) => {
+                        last_error = Some(RpcFailure::Transport(format!(
+                            "Invalid MCP HTTP response JSON: {e}: {}",
+                            truncate_text(&text, 200)
+                        )));
+                        if attempt < 2 {
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                            continue;
+                        }
+                        break;
+                    }
+                };
+                let value = match normalize_batch_response(value, id) {
+                    Ok(value) => value,
+                    Err(err) => {
                         last_error = Some(err);
                         if attempt < 2 {
                             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -367,153 +510,35 @@ impl McpClient {
                         }
                         break;
                     }
-                    Err(_) => return Err(RpcFailure::Timeout),
                 };
-            if let Some(session) = response
-                .headers()
-                .get("mcp-session-id")
-                .and_then(|v| v.to_str().ok())
-            {
-                *h.session_id.lock().unwrap() = Some(session.to_string());
-            }
-            let status = response.status();
-            if status.as_u16() == 408 || status.as_u16() == 429 || status.as_u16() >= 500 {
-                let text = response.text().await.unwrap_or_default();
-                last_error = Some(RpcFailure::Transport(format!(
-                    "MCP HTTP request failed with status {}: {}",
-                    status.as_u16(),
-                    truncate_text(&text, 500)
-                )));
-                if attempt < 2 {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    continue;
+                if let Some(error) = value.get("error") {
+                    return Err(error_from_value(error));
                 }
-                break;
+                return Ok(value.get("result").cloned().unwrap_or(Value::Null));
             }
-            if status.as_u16() == 202 || status.as_u16() == 204 {
-                return Ok(Value::Null);
-            }
-            if !status.is_success() {
-                let text = response.text().await.unwrap_or_default();
-                // Error bodies may carry JSON-RPC error details.
-                if let Ok(v) = serde_json::from_str::<Value>(&text)
-                    && let Some(err) = v.get("error")
-                    && let Some(msg) = err.get("message").and_then(|m| m.as_str())
-                {
-                    return Err(RpcFailure::Server {
-                        code: err.get("code").and_then(|c| c.as_i64()).unwrap_or(-1),
-                        message: msg.to_string(),
-                        data: err.get("data").cloned(),
-                    });
-                }
-                return Err(RpcFailure::Transport(format!(
-                    "MCP HTTP request failed with status {}: {}",
-                    status.as_u16(),
-                    truncate_text(&text, 500)
-                )));
-            }
-            let content_type = response
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if content_type.contains("text/event-stream") {
-                let cancel = dipi_ai::CancelToken::new();
-                let mut values = Vec::new();
-                let result =
-                    dipi_ai::api::sse::consume_sse(response, &cancel, Some(timeout_ms), |event| {
-                        let data = event.data.trim();
-                        if !data.is_empty()
-                            && data != "[DONE]"
-                            && let Ok(v) = serde_json::from_str::<Value>(data)
-                        {
-                            values.push(v);
-                        }
-                        Ok(())
-                    })
-                    .await;
-                if let Err(e) = result {
-                    last_error = Some(RpcFailure::Transport(format!(
-                        "MCP SSE read failed: {}",
-                        e.message
-                    )));
-                    if attempt < 2 {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                        continue;
-                    }
-                    break;
-                }
-                let found = values.into_iter().find_map(|v| {
-                    if v.get("id").and_then(|i| i.as_u64()) == Some(id) {
-                        if let Some(error) = v.get("error") {
-                            return Some(Err(error_from_value(error)));
-                        }
-                        return Some(Ok(v.get("result").cloned().unwrap_or(Value::Null)));
-                    }
-                    None
-                });
-                return match found {
-                    Some(res) => res,
-                    None => {
-                        last_error = Some(RpcFailure::Transport(
-                            "MCP SSE response did not contain a response for the request".into(),
-                        ));
-                        if attempt < 2 {
-                            tokio::time::sleep(Duration::from_millis(100)).await;
-                            continue;
-                        }
-                        break;
-                    }
-                };
-            }
-            let text = match response.text().await {
-                Ok(text) => text,
-                Err(e) => {
-                    last_error = Some(RpcFailure::Transport(format!(
-                        "MCP HTTP body read failed: {e}"
-                    )));
-                    if attempt < 2 {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                        continue;
-                    }
-                    break;
-                }
-            };
-            if text.trim().is_empty() {
-                return Ok(Value::Null);
-            }
-            let value: Value = match serde_json::from_str(&text) {
-                Ok(value) => value,
-                Err(e) => {
-                    last_error = Some(RpcFailure::Transport(format!(
-                        "Invalid MCP HTTP response JSON: {e}: {}",
-                        truncate_text(&text, 200)
-                    )));
-                    if attempt < 2 {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                        continue;
-                    }
-                    break;
-                }
-            };
-            let value = match normalize_batch_response(value, id) {
-                Ok(value) => value,
-                Err(err) => {
-                    last_error = Some(err);
-                    if attempt < 2 {
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                        continue;
-                    }
-                    break;
-                }
-            };
-            if let Some(error) = value.get("error") {
-                return Err(error_from_value(error));
-            }
-            return Ok(value.get("result").cloned().unwrap_or(Value::Null));
+            return Err(last_error
+                .unwrap_or_else(|| RpcFailure::Transport("MCP HTTP request failed".into())));
         }
-        Err(last_error.unwrap_or_else(|| RpcFailure::Transport("MCP HTTP request failed".into())))
+    }
+
+    async fn http_reinitialize(
+        &self,
+        h: &HttpTransport,
+        timeout_ms: u64,
+    ) -> Result<(), RpcFailure> {
+        *h.session_id.lock().unwrap() = None;
+        let _ = Box::pin(self.http_request(
+            h,
+            "initialize",
+            Some(json!({
+                "protocolVersion": LATEST_PROTOCOL_VERSION,
+                "capabilities": {"roots": {"listChanged": false}},
+                "clientInfo": {"name": "dipi", "version": env!("CARGO_PKG_VERSION")}
+            })),
+            timeout_ms,
+        ))
+        .await?;
+        self.notify_http(h, "notifications/initialized", None).await
     }
 
     async fn notify_http(
@@ -576,16 +601,6 @@ impl McpClient {
             }
             Transport::Http(h) => self.notify_http(h, method, params).await,
         }
-    }
-
-    pub async fn request(
-        &self,
-        method: &str,
-        params: Option<Value>,
-        timeout_ms: Option<u64>,
-    ) -> Result<Value, RpcFailure> {
-        self.request_value(method, params, timeout_ms.unwrap_or(self.timeout_ms))
-            .await
     }
 
     pub async fn list_tools(&self) -> Result<Vec<McpTool>, RpcFailure> {
@@ -663,76 +678,130 @@ impl McpClient {
         })
     }
 
-    pub async fn list_resources(&self) -> Result<Vec<Value>, RpcFailure> {
-        self.list_paginated("resources/list", "resources").await
-    }
-
-    pub async fn list_resource_templates(&self) -> Result<Vec<Value>, RpcFailure> {
-        self.list_paginated("resources/templates/list", "resourceTemplates")
-            .await
-    }
-
-    pub async fn read_resource(&self, uri: &str) -> Result<Value, RpcFailure> {
-        let result = self
-            .request_value("resources/read", Some(json!({"uri": uri})), self.timeout_ms)
-            .await?;
-        if result.get("contents").and_then(|v| v.as_array()).is_none() {
-            return Err(RpcFailure::Transport(
-                "Invalid MCP resources/read result".into(),
-            ));
-        }
-        Ok(result)
-    }
-
-    pub async fn list_prompts(&self) -> Result<Vec<Value>, RpcFailure> {
-        self.list_paginated("prompts/list", "prompts").await
-    }
-
-    pub async fn get_prompt(
-        &self,
-        name: &str,
-        arguments: Option<Value>,
-    ) -> Result<Value, RpcFailure> {
-        let mut params = json!({"name": name});
-        if let Some(args) = arguments {
-            params["arguments"] = args;
-        }
-        self.request_value("prompts/get", Some(params), self.timeout_ms)
-            .await
-    }
-
-    async fn list_paginated(&self, method: &str, key: &str) -> Result<Vec<Value>, RpcFailure> {
-        let mut items = Vec::new();
+    pub async fn list_prompts(&self) -> Result<Vec<McpPrompt>, RpcFailure> {
+        let mut prompts = Vec::new();
         let mut cursor: Option<String> = None;
         let mut seen = std::collections::HashSet::new();
         for _ in 0..1000 {
             let params = cursor.as_ref().map(|c| json!({"cursor": c}));
-            let result = self.request_value(method, params, self.timeout_ms).await?;
+            let result = self
+                .request_value("prompts/list", params, self.timeout_ms)
+                .await?;
             let page = result
-                .get(key)
+                .get("prompts")
                 .and_then(|v| v.as_array())
-                .ok_or_else(|| RpcFailure::Transport(format!("Invalid MCP {method} result")))?;
-            items.extend(page.iter().cloned());
+                .ok_or_else(|| RpcFailure::Transport("Invalid MCP prompts/list result".into()))?;
+            for item in page {
+                let name = item
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .ok_or_else(|| {
+                        RpcFailure::Transport("Invalid MCP prompt entry: missing name".into())
+                    })?
+                    .to_string();
+                let mut arguments = Vec::new();
+                if let Some(args) = item.get("arguments") {
+                    let arr = args.as_array().ok_or_else(|| {
+                        RpcFailure::Transport("Invalid MCP prompt entry: arguments".into())
+                    })?;
+                    for arg in arr {
+                        let arg_name = arg
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|n| !n.is_empty())
+                            .ok_or_else(|| {
+                                RpcFailure::Transport(
+                                    "Invalid MCP prompt argument: missing name".into(),
+                                )
+                            })?
+                            .to_string();
+                        arguments.push(McpPromptArgument {
+                            name: arg_name,
+                            description: arg
+                                .get("description")
+                                .and_then(|v| v.as_str())
+                                .map(str::to_string),
+                            required: arg
+                                .get("required")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(false),
+                        });
+                    }
+                }
+                prompts.push(McpPrompt {
+                    server: String::new(),
+                    name,
+                    title: item
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
+                    description: item
+                        .get("description")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
+                    arguments,
+                });
+            }
             let next_cursor = result
                 .get("nextCursor")
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
                 .map(|s| s.to_string());
             match next_cursor {
-                None => return Ok(items),
+                None => return Ok(prompts),
                 Some(c) => {
                     if !seen.insert(c.clone()) {
                         return Err(RpcFailure::Transport(format!(
-                            "MCP {method} returned duplicate cursor: {c}"
+                            "MCP prompts/list returned duplicate cursor: {c}"
                         )));
                     }
                     cursor = Some(c);
                 }
             }
         }
-        Err(RpcFailure::Transport(format!(
-            "MCP {method} exceeded 1000 pages"
-        )))
+        Err(RpcFailure::Transport(
+            "MCP prompts/list exceeded 1000 pages".into(),
+        ))
+    }
+
+    pub async fn get_prompt(
+        &self,
+        name: &str,
+        arguments: Option<Value>,
+    ) -> Result<McpPromptResult, RpcFailure> {
+        let mut params = json!({"name": name});
+        if let Some(args) = arguments {
+            params["arguments"] = args;
+        }
+        let result = self
+            .request_value("prompts/get", Some(params), self.timeout_ms)
+            .await?;
+        let messages = result
+            .get("messages")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| RpcFailure::Transport("Invalid MCP prompts/get result".into()))?;
+        let mut parsed = Vec::new();
+        for msg in messages {
+            let role = msg
+                .get("role")
+                .and_then(|v| v.as_str())
+                .unwrap_or("user")
+                .to_string();
+            let content = msg.get("content").cloned().ok_or_else(|| {
+                RpcFailure::Transport("Invalid MCP prompt message: missing content".into())
+            })?;
+            parsed.push(McpPromptMessage { role, content });
+        }
+        Ok(McpPromptResult {
+            description: result
+                .get("description")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
+            messages: parsed,
+        })
     }
 
     pub async fn close(&mut self) -> Result<(), RpcFailure> {
@@ -755,7 +824,6 @@ impl McpClient {
                     let _ = s.child.kill().await;
                 }
                 s.reader_task.abort();
-                s.stderr_task.abort();
                 Ok(())
             }
             Transport::Http(_) => Ok(()),
@@ -835,14 +903,12 @@ fn spawn_stdio(
     args: &[String],
     env: &std::collections::BTreeMap<String, String>,
     cwd: Option<&std::path::Path>,
-    _timeout_ms: u64,
-    log_path: Option<PathBuf>,
 ) -> Result<StdioTransport, RpcFailure> {
     let mut cmd = Command::new(command);
     cmd.args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .kill_on_drop(true);
     if let Some(cwd) = cwd {
         cmd.current_dir(cwd);
@@ -870,15 +936,11 @@ fn spawn_stdio(
         .stdout
         .take()
         .ok_or_else(|| RpcFailure::Transport("MCP stdio stdout unavailable".into()))?;
-    let stderr = child.stderr.take();
     let pending: PendingMap = Arc::new(StdMutex::new(HashMap::new()));
     let closed: Arc<StdMutex<Option<String>>> = Arc::new(StdMutex::new(None));
-    let stderr_tail: Arc<StdMutex<String>> = Arc::new(StdMutex::new(String::new()));
 
-    let server_name = name.to_string();
     let pending_reader = pending.clone();
     let closed_reader = closed.clone();
-    let log_path_reader = log_path.clone();
     let reader_task = tokio::spawn(async move {
         let mut reader = BufReader::new(stdout);
         let mut buf = Vec::new();
@@ -888,10 +950,6 @@ fn spawn_stdio(
                 Ok(0) => break,
                 Ok(_) => {
                     if buf.len() > 16 * 1024 * 1024 {
-                        append_log(
-                            &log_path_reader,
-                            &format_log_line(&server_name, "error", "message exceeds 16MB"),
-                        );
                         continue;
                     }
                     let line = String::from_utf8_lossy(&buf);
@@ -900,14 +958,6 @@ fn spawn_stdio(
                         continue;
                     }
                     let Ok(value) = serde_json::from_str::<Value>(line) else {
-                        append_log(
-                            &log_path_reader,
-                            &format_log_line(
-                                &server_name,
-                                "warning",
-                                &format!("invalid JSON-RPC line: {}", truncate_text(line, 200)),
-                            ),
-                        );
                         continue;
                     };
                     let Some(id) = value.get("id").and_then(|v| v.as_u64()) else {
@@ -943,55 +993,13 @@ fn spawn_stdio(
         }
     });
 
-    let stderr_task = if let Some(mut err) = stderr {
-        let stderr_tail_w = stderr_tail.clone();
-        let name_w = name.to_string();
-        tokio::spawn(async move {
-            let mut buf = [0u8; 4096];
-            let mut carry = String::new();
-            loop {
-                match err.read(&mut buf).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        let text = String::from_utf8_lossy(&buf[..n]);
-                        carry.push_str(&text);
-                        while let Some(idx) = carry.find('\n') {
-                            let line = carry[..idx].trim_end_matches('\r').to_string();
-                            carry.drain(..=idx);
-                            if !line.is_empty() {
-                                append_log(&log_path, &format_log_line(&name_w, "info", &line));
-                                let mut tail = stderr_tail_w.lock().unwrap();
-                                tail.push_str(&line);
-                                tail.push('\n');
-                                if tail.len() > 64 * 1024 {
-                                    let mut start = tail.len() - 64 * 1024;
-                                    while start < tail.len() && !tail.is_char_boundary(start) {
-                                        start += 1;
-                                    }
-                                    *tail = tail[start..].to_string();
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if !carry.trim().is_empty() {
-                append_log(&log_path, &format_log_line(&name_w, "info", carry.trim()));
-            }
-        })
-    } else {
-        tokio::spawn(async {})
-    };
-
     Ok(StdioTransport {
         child,
         stdin: Arc::new(Mutex::new(stdin)),
         pid,
         pending,
         closed,
-        stderr_tail,
         reader_task,
-        stderr_task,
     })
 }
 
@@ -1076,7 +1084,136 @@ fn block_to_content(block: &Value) -> Vec<dipi_ai::ContentBlock> {
     }
 }
 
-/// Convert an MCP tools/call result into dipi-ai content with Pi's 20KB middle truncation.
+fn sanitize_prompt_field(text: &str) -> String {
+    let redacted = dipi_ai::redact::redact_sensitive(text);
+    let mut out = String::new();
+    for c in redacted.chars() {
+        match c {
+            '\n' => out.push('\n'),
+            '\t' => out.push_str("    "),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn sanitize_prompt_content(value: &Value) -> Value {
+    let Some(obj) = value.as_object() else {
+        return value.clone();
+    };
+    let mut out = obj.clone();
+    if let Some(text) = out.get("text").and_then(|v| v.as_str()) {
+        let clean = sanitize_prompt_field(text);
+        out.insert("text".into(), Value::String(clean));
+    }
+    if let Some(resource) = out.get_mut("resource").and_then(|v| v.as_object_mut()) {
+        if let Some(text) = resource.get("text").and_then(|v| v.as_str()) {
+            let clean = sanitize_prompt_field(text);
+            resource.insert("text".into(), Value::String(clean));
+        }
+        if let Some(uri) = resource.get("uri").and_then(|v| v.as_str()) {
+            let clean = sanitize_prompt_field(uri);
+            resource.insert("uri".into(), Value::String(clean));
+        }
+    }
+    if let Some(uri) = out.get("uri").and_then(|v| v.as_str()) {
+        let clean = sanitize_prompt_field(uri);
+        out.insert("uri".into(), Value::String(clean));
+    }
+    if let Some(name) = out.get("name").and_then(|v| v.as_str()) {
+        let clean = sanitize_prompt_field(name);
+        out.insert("name".into(), Value::String(clean));
+    }
+    if let Some(desc) = out.get("description").and_then(|v| v.as_str()) {
+        let clean = sanitize_prompt_field(desc);
+        out.insert("description".into(), Value::String(clean));
+    }
+    Value::Object(out)
+}
+
+fn prompt_result_blocks(result: &McpPromptResult) -> Vec<(String, dipi_ai::ContentBlock)> {
+    let mut blocks = Vec::new();
+    for msg in &result.messages {
+        let role = if msg.role.trim().is_empty() {
+            "user".to_string()
+        } else {
+            msg.role.trim().to_string()
+        };
+        let content = sanitize_prompt_content(&msg.content);
+        for block in block_to_content(&content) {
+            blocks.push((role.clone(), block));
+        }
+    }
+    blocks
+}
+
+/// Convert an MCP prompts/get result into model-facing content with 20KB middle truncation.
+pub fn prompt_result_to_content(
+    result: &McpPromptResult,
+) -> (Vec<dipi_ai::ContentBlock>, Option<String>) {
+    let mut content_values = Vec::new();
+    for (role, block) in prompt_result_blocks(result) {
+        match block {
+            dipi_ai::ContentBlock::Text { text, .. } => {
+                content_values.push(json!({"type": "text", "text": format!("[{role}] {text}")}));
+            }
+            dipi_ai::ContentBlock::Image { data, mime_type } => {
+                content_values.push(json!({"type": "image", "data": data, "mimeType": mime_type}));
+            }
+            _ => {}
+        }
+    }
+    let raw = CallToolResult {
+        content: content_values,
+        structured_content: None,
+        is_error: false,
+        raw: Value::Null,
+    };
+    call_result_to_content("prompt", &raw)
+}
+
+/// Render an MCP prompt result as bounded plain text plus any image attachments.
+pub fn prompt_result_parts(result: &McpPromptResult) -> (String, Vec<(String, String)>) {
+    let mut text_parts = Vec::new();
+    let mut images = Vec::new();
+    for (role, block) in prompt_result_blocks(result) {
+        match block {
+            dipi_ai::ContentBlock::Text { text, .. } => {
+                if result.messages.len() > 1 {
+                    text_parts.push(format!("[{role}] {text}"));
+                } else {
+                    text_parts.push(text);
+                }
+            }
+            dipi_ai::ContentBlock::Image { data, mime_type } => {
+                images.push((data, mime_type));
+            }
+            _ => {}
+        }
+    }
+    let mut joined = text_parts.join("\n\n");
+    if joined.len() > MAX_MCP_OUTPUT_BYTES {
+        let half = MAX_MCP_OUTPUT_BYTES / 2;
+        let mut head_end = half;
+        while head_end > 0 && !joined.is_char_boundary(head_end) {
+            head_end -= 1;
+        }
+        let mut tail_start = joined.len() - (MAX_MCP_OUTPUT_BYTES - half);
+        while tail_start < joined.len() && !joined.is_char_boundary(tail_start) {
+            tail_start += 1;
+        }
+        let removed = joined[head_end..tail_start].chars().count();
+        joined = format!(
+            "{}…{removed} chars truncated…{}",
+            &joined[..head_end],
+            &joined[tail_start..]
+        );
+    }
+    (joined, images)
+}
+
+/// Convert an MCP tools/call result into dipi-ai content with 20KB middle truncation.
 pub fn call_result_to_content(
     server: &str,
     result: &CallToolResult,
@@ -1146,22 +1283,4 @@ pub fn call_result_to_content(
         None
     };
     (new_content, full_path)
-}
-
-#[cfg(test)]
-mod redaction_tests {
-    use super::*;
-
-    #[test]
-    fn mcp_log_lines_redact_secrets() {
-        let line = format_log_line(
-            "srv",
-            "info",
-            "Authorization: Bearer secret-token {\"apiKey\":\"sk-1234567890abcdef\",\"data\":\"QUJDREVGR0g=\"}",
-        );
-        assert!(!line.contains("secret-token"), "{line}");
-        assert!(!line.contains("sk-1234567890abcdef"), "{line}");
-        assert!(!line.contains("QUJDREVGR0g="), "{line}");
-        assert!(line.contains("<redacted>"), "{line}");
-    }
 }

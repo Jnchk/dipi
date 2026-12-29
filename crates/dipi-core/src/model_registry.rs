@@ -1,9 +1,9 @@
-use crate::config::{Settings, expand_tilde_with_home, home_dir, normalize_path};
+use crate::config::{Settings, expand_tilde_with_home, home_dir};
 use dipi_ai::models::provider_env_vars;
 use dipi_ai::types::{Model, ModelCost, ThinkingLevel};
 use dipi_ai::{ProviderError, builtin_models};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Default)]
@@ -28,7 +28,6 @@ pub struct ProviderSettings {
     pub api_key: Option<String>,
     pub headers: BTreeMap<String, String>,
     pub compat: Option<Value>,
-    pub auth_header: bool,
 }
 
 pub struct ModelRegistry {
@@ -86,22 +85,6 @@ fn redact_diagnostic(input: &str) -> String {
         truncated.push_str(" …");
     }
     truncated
-}
-
-fn config_shell_command(command: &str) -> std::process::Command {
-    #[cfg(windows)]
-    {
-        let shell = std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into());
-        let mut cmd = std::process::Command::new(shell);
-        cmd.arg("/C").arg(command);
-        cmd
-    }
-    #[cfg(not(windows))]
-    {
-        let mut cmd = std::process::Command::new("sh");
-        cmd.arg("-c").arg(command);
-        cmd
-    }
 }
 
 impl ModelRegistry {
@@ -257,17 +240,12 @@ impl ModelRegistry {
                 }
             }
             let compat = provider_obj.get("compat").cloned();
-            let auth_header = provider_obj
-                .get("authHeader")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
             let ps = ProviderSettings {
                 api: api.clone(),
                 base_url: base_url.clone(),
                 api_key: api_key.clone(),
                 headers: headers.clone(),
                 compat: compat.clone(),
-                auth_header,
             };
             self.provider_settings.insert(provider.clone(), ps);
 
@@ -370,7 +348,7 @@ impl ModelRegistry {
                             for (k, v) in obj {
                                 if k == "cost" || k == "headers" || k == "compat" {
                                     if let Some(existing) = base_obj.get_mut(k) {
-                                        deep_merge_value(existing, v);
+                                        crate::config::deep_merge(existing, v);
                                     } else {
                                         base_obj.insert(k.clone(), v.clone());
                                     }
@@ -467,7 +445,7 @@ impl ModelRegistry {
             match (provider_compat, obj.contains_key("compat")) {
                 (Some(base), _) => {
                     let mut merged = base.clone();
-                    deep_merge_value(&mut merged, compat);
+                    crate::config::deep_merge(&mut merged, compat);
                     model.compat = Some(merged);
                 }
                 (None, _) => model.compat = Some(compat.clone()),
@@ -505,7 +483,7 @@ impl ModelRegistry {
                     cwd.display()
                 ));
             }
-            let mut cmd = config_shell_command(command);
+            let mut cmd = dipi_ai::util::shell_command(command);
             cmd.current_dir(cwd);
             cmd.env("HOME", &home);
             #[cfg(windows)]
@@ -578,7 +556,7 @@ impl ModelRegistry {
                 if let Some(v) = lookup_config_env(&name) {
                     out.push_str(&v);
                 } else {
-                    // Preserve unresolved reference like Pi's config resolver (undefined causes failure).
+                    // Preserve unresolved reference like the config resolver (undefined causes failure).
                     let literal: String = chars[i..end].iter().collect();
                     out.push_str(&literal);
                 }
@@ -809,28 +787,6 @@ impl ModelRegistry {
     pub fn all_models(&self) -> Vec<Model> {
         self.models.clone()
     }
-
-    pub fn validate_models_file_schema(raw: &Value) -> Result<(), Vec<String>> {
-        let mut errors = Vec::new();
-        let Some(providers) = raw.get("providers").and_then(|v| v.as_object()) else {
-            errors.push("providers object is required".into());
-            return Err(errors);
-        };
-        let mut seen_providers = HashSet::new();
-        for (name, provider) in providers {
-            if !seen_providers.insert(name.clone()) {
-                errors.push(format!("duplicate provider {name}"));
-            }
-            if !provider.is_object() {
-                errors.push(format!("provider \"{name}\" must be an object"));
-            }
-        }
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            Err(errors)
-        }
-    }
 }
 
 fn parse_headers(
@@ -846,21 +802,6 @@ fn parse_headers(
         }
     }
     out
-}
-
-fn deep_merge_value(base: &mut Value, over: &Value) {
-    match (base, over) {
-        (Value::Object(b), Value::Object(o)) => {
-            for (k, v) in o {
-                if let Some(existing) = b.get_mut(k) {
-                    deep_merge_value(existing, v);
-                } else {
-                    b.insert(k.clone(), v.clone());
-                }
-            }
-        }
-        (b, o) => *b = o.clone(),
-    }
 }
 
 fn split_thinking_suffix(pattern: &str) -> (&str, Option<ThinkingLevel>) {
@@ -905,15 +846,6 @@ pub fn resolve_session_model_settings(settings: &Settings, model: &Model) -> Thi
         return model.clamp_thinking(l);
     }
     model.clamp_thinking(ThinkingLevel::Medium)
-}
-
-pub fn resolve_relative(path: &str, base: &Path) -> std::path::PathBuf {
-    let expanded = crate::config::expand_tilde(Path::new(path));
-    normalize_path(&expanded, base)
-}
-
-pub fn default_agent_dir() -> std::path::PathBuf {
-    crate::config::default_agent_dir()
 }
 
 #[cfg(test)]

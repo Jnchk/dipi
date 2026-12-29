@@ -1,7 +1,6 @@
 //! Built-in provider catalog and environment credential mapping.
 
 use crate::types::{Model, ModelCost};
-use std::collections::BTreeMap;
 
 #[allow(clippy::too_many_arguments)]
 fn m(
@@ -43,7 +42,7 @@ fn m(
     }
 }
 
-/// Stable offline subset of Pi's generated catalog. Custom `models.json` entries and overrides apply on top.
+/// Stable offline built-in model catalog. Custom `models.json` entries and overrides apply on top.
 pub fn builtin_models() -> Vec<Model> {
     vec![
         m(
@@ -361,7 +360,7 @@ pub fn builtin_models() -> Vec<Model> {
     ]
 }
 
-/// Environment variables recognized for API keys, matching Pi's provider docs.
+/// Environment variables recognized for API keys.
 pub fn provider_env_vars(provider: &str) -> &'static [&'static str] {
     match provider {
         "anthropic" => &[
@@ -398,39 +397,4 @@ pub fn provider_env_vars(provider: &str) -> &'static [&'static str] {
         "azure" => &["AZURE_OPENAI_API_KEY", "OPENAI_API_KEY"],
         _ => &[],
     }
-}
-
-pub fn builtin_provider_defaults() -> BTreeMap<&'static str, (&'static str, &'static str)> {
-    // provider -> (api, baseUrl)
-    let mut map = BTreeMap::new();
-    for model in builtin_models() {
-        map.entry(match model.provider.as_str() {
-            "anthropic" => "anthropic",
-            "openai" => "openai",
-            "google" => "google",
-            "deepseek" => "deepseek",
-            "openrouter" => "openrouter",
-            "groq" => "groq",
-            "xai" => "xai",
-            "mistral" => "mistral",
-            "zai" => "zai",
-            "cerebras" => "cerebras",
-            "github-copilot" => "github-copilot",
-            "opencode" => "opencode",
-            "opencode-go" => "opencode-go",
-            "nvidia" => "nvidia",
-            "fireworks" => "fireworks",
-            "together" => "together",
-            "moonshotai" => "moonshotai",
-            "minimax" => "minimax",
-            "openai-compatible" => "openai-compatible",
-            _ => continue,
-        })
-        .or_insert((leak(model.api.clone()), leak(model.base_url.clone())));
-    }
-    map
-}
-
-fn leak(s: String) -> &'static str {
-    Box::leak(s.into_boxed_str())
 }

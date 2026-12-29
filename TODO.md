@@ -24,7 +24,7 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 4. **Custom tool registration**: wrap host-provided JSON Schema tool descriptors
    into the same `Tool` trait used by built-ins/MCP.
 5. **Custom TUI components**: extension UI request/response records over JSONL
-   (see Pi's RPC extension UI protocol) rendered by `dipi-cli::tui`.
+   (see dipi's RPC extension UI protocol) rendered by `dipi-cli::tui`.
 
 ## Serve / cross-platform follow-ups
 
@@ -55,14 +55,14 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 
 - Implement the structured compaction summary v2 (9-section prompt, `<analysis>` /
   `<summary>` extraction, previous-checkpoint merge rules, trusted tool-result
-  handling) with legacy `compaction.summaryFormat: "pi"` rollback per
+  handling) with legacy `compaction.summaryFormat: "dipi"` rollback per
   [`docs/design_compaction_prompt_improvements.md`](docs/design_compaction_prompt_improvements.md).
 
 ## Parity improvements
 
-- Implement Pi's `codemode` (QuickJS sandbox) and `tool_search` deferred tool
+- Implement dipi's `codemode` (QuickJS sandbox) and `tool_search` deferred tool
   loading; expose MCP `codemode`/`deferred` exposure natively.
-- Full provider parity: OAuth login flows (`/login`, `pi auth login`), model
+- Full provider parity: OAuth login flows (`/login`, `dipi auth login`), model
   catalog refresh, OpenRouter `/models/user`, Bedrock/Vertex ambient credentials,
   image resizing via model `inputLimits.images.resize`, more OpenAI-compat
   thinking formats.
@@ -84,4 +84,4 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - Provider request timeout configuration (`retry.provider.timeoutMs`/
   `httpIdleTimeoutMs`) and abort continuation of queued steering/follow-up prompts are
   implemented; provider-specific streaming quirks remain in provider parity work.
-- Add `pi mcp add/remove/list/login/logout` and `pi auth` CLI subcommands.
+- Add `dipi mcp add/remove/list/login/logout` and `dipi auth` CLI subcommands.

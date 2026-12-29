@@ -2,6 +2,7 @@ use crate::cli::CliArgs;
 pub use crate::local_ipc::LocalStream;
 use crate::local_ipc::{self, LocalListener};
 use crate::modes;
+use crate::view_model::{SessionPatch, SessionSnapshot};
 use crate::ws;
 use dipi_ai::types::AgentMessage;
 use dipi_core::agent::{AgentSession, EventBus};
@@ -20,6 +21,21 @@ use tokio::sync::{mpsc, oneshot};
 /// remote event frames (server-owned session attribution); embedded events
 /// pass `None`.
 pub type EventCallback = Arc<dyn Fn(Option<String>, SessionEvent) + Send + Sync>;
+
+#[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
+pub enum ViewFrame {
+    Snapshot(SessionSnapshot),
+    Patch(SessionPatch),
+    ResyncRequired { session_id: String },
+}
+pub type ViewCallback = Arc<dyn Fn(ViewFrame) + Send + Sync>;
+#[derive(Default)]
+struct PendingView {
+    snapshot: Option<SessionSnapshot>,
+    frames: Vec<ViewFrame>,
+    needs_resync: bool,
+}
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
 type CloseCallback = Arc<dyn Fn(String) + Send + Sync>;
 type SharedCloseCallback = Arc<RwLock<Option<CloseCallback>>>;
@@ -28,8 +44,8 @@ pub struct RemoteSession {
     pub tx: mpsc::UnboundedSender<Value>,
     pending: PendingMap,
     next_id: AtomicU64,
-    callback: Arc<RwLock<Option<EventCallback>>>,
-    last_event_seq: Arc<Mutex<HashMap<String, u64>>>,
+    view_callback: Arc<RwLock<Option<ViewCallback>>>,
+    pending_view: Arc<Mutex<PendingView>>,
     closed: Arc<AtomicBool>,
     close_callback: SharedCloseCallback,
 }
@@ -40,8 +56,8 @@ impl RemoteSession {
             tx,
             pending: Arc::new(Mutex::new(HashMap::new())),
             next_id: AtomicU64::new(1),
-            callback: Arc::new(RwLock::new(None)),
-            last_event_seq: Arc::new(Mutex::new(HashMap::new())),
+            view_callback: Arc::new(RwLock::new(None)),
+            pending_view: Arc::new(Mutex::new(PendingView::default())),
             closed: Arc::new(AtomicBool::new(false)),
             close_callback: Arc::new(RwLock::new(None)),
         })
@@ -59,8 +75,8 @@ impl RemoteSession {
     fn dispatch_frame(
         frame: Value,
         pending: &PendingMap,
-        callback: &Arc<RwLock<Option<EventCallback>>>,
-        last_event_seq: &Arc<Mutex<HashMap<String, u64>>>,
+        view_callback: &Arc<RwLock<Option<ViewCallback>>>,
+        pending_view: &Arc<Mutex<PendingView>>,
     ) {
         match frame.get("type").and_then(|v| v.as_str()) {
             Some("response") => {
@@ -85,32 +101,71 @@ impl RemoteSession {
                     let _ = sender.send(result);
                 }
             }
-            Some("event") => {
-                let Some(event_value) = frame.get("event") else {
+            Some("snapshot") => {
+                let Some(snapshot_value) = frame.get("snapshot") else {
                     return;
                 };
-                let Ok(event) = serde_json::from_value::<SessionEvent>(event_value.clone()) else {
+                let Ok(snapshot) =
+                    serde_json::from_value::<SessionSnapshot>(snapshot_value.clone())
+                else {
                     return;
                 };
+                Self::deliver_view(view_callback, pending_view, ViewFrame::Snapshot(snapshot));
+            }
+            Some("patch") => {
+                let Some(patch_value) = frame.get("patch") else {
+                    return;
+                };
+                let Ok(patch) = serde_json::from_value::<SessionPatch>(patch_value.clone()) else {
+                    return;
+                };
+                Self::deliver_view(view_callback, pending_view, ViewFrame::Patch(patch));
+            }
+            Some("resync_required") => {
                 let session_id = frame
                     .get("sessionId")
                     .and_then(|v| v.as_str())
-                    .map(str::to_string);
-                if let Some(seq) = frame.get("seq").and_then(|v| v.as_u64()) {
-                    let key = session_id.clone().unwrap_or_default();
-                    let mut last = last_event_seq.lock().unwrap();
-                    let seen = last.entry(key).or_insert(0);
-                    if seq <= *seen {
-                        return;
-                    }
-                    *seen = seq;
-                }
-                let callback = callback.read().unwrap().clone();
-                if let Some(callback) = callback {
-                    callback(session_id, event);
-                }
+                    .unwrap_or("")
+                    .to_string();
+                Self::deliver_view(
+                    view_callback,
+                    pending_view,
+                    ViewFrame::ResyncRequired { session_id },
+                );
             }
             _ => {}
+        }
+    }
+
+    fn deliver_view(
+        view_callback: &Arc<RwLock<Option<ViewCallback>>>,
+        pending_view: &Arc<Mutex<PendingView>>,
+        frame: ViewFrame,
+    ) {
+        let callback = view_callback.read().unwrap().clone();
+        if let Some(callback) = callback {
+            callback(frame);
+            return;
+        }
+        let mut pending = pending_view.lock().unwrap();
+        match frame {
+            ViewFrame::Snapshot(snapshot) => {
+                pending.snapshot = Some(snapshot);
+                pending.frames.clear();
+                pending.needs_resync = false;
+            }
+            ViewFrame::Patch(patch) => {
+                if pending.frames.len() >= 512 {
+                    pending.frames.clear();
+                    pending.needs_resync = true;
+                } else {
+                    pending.frames.push(ViewFrame::Patch(patch));
+                }
+            }
+            ViewFrame::ResyncRequired { .. } => {
+                pending.frames.clear();
+                pending.needs_resync = true;
+            }
         }
     }
 
@@ -152,8 +207,8 @@ impl RemoteSession {
         });
 
         let pending_reader = session.pending.clone();
-        let callback_reader = session.callback.clone();
-        let last_seq_reader = session.last_event_seq.clone();
+        let view_callback_reader = session.view_callback.clone();
+        let pending_view_reader = session.pending_view.clone();
         let closed_reader = session.closed.clone();
         let close_cb_reader = session.close_callback.clone();
         tokio::spawn(async move {
@@ -172,7 +227,12 @@ impl RemoteSession {
                 let Ok(frame) = serde_json::from_str::<Value>(trimmed) else {
                     continue;
                 };
-                Self::dispatch_frame(frame, &pending_reader, &callback_reader, &last_seq_reader);
+                Self::dispatch_frame(
+                    frame,
+                    &pending_reader,
+                    &view_callback_reader,
+                    &pending_view_reader,
+                );
             }
             Self::fail_pending(&pending_reader, "dipi serve connection closed");
             Self::notify_closed(&closed_reader, &close_cb_reader);
@@ -180,8 +240,26 @@ impl RemoteSession {
         session
     }
 
-    pub fn set_event_callback(&self, callback: EventCallback) {
-        *self.callback.write().unwrap() = Some(callback);
+    pub fn set_view_callback(&self, callback: ViewCallback) {
+        *self.view_callback.write().unwrap() = Some(callback.clone());
+        let pending = {
+            let mut pending = self.pending_view.lock().unwrap();
+            let mut frames = Vec::new();
+            if let Some(snapshot) = pending.snapshot.take() {
+                frames.push(ViewFrame::Snapshot(snapshot));
+            }
+            if pending.needs_resync {
+                frames.push(ViewFrame::ResyncRequired {
+                    session_id: String::new(),
+                });
+            }
+            frames.append(&mut pending.frames);
+            pending.needs_resync = false;
+            frames
+        };
+        for frame in pending {
+            callback(frame);
+        }
     }
 
     pub fn set_close_callback(&self, callback: CloseCallback) {
@@ -228,14 +306,17 @@ impl SessionBackend {
     }
 
     pub fn set_event_callback(&self, callback: EventCallback) {
-        match self {
-            SessionBackend::Embedded(session) => {
-                let callback = callback.clone();
-                session.set_events(EventBus::callback(Arc::new(move |event| {
-                    callback(None, event);
-                })));
-            }
-            SessionBackend::Remote(remote) => remote.set_event_callback(callback),
+        if let SessionBackend::Embedded(session) = self {
+            let callback = callback.clone();
+            session.set_events(EventBus::callback(Arc::new(move |event| {
+                callback(None, event);
+            })));
+        }
+    }
+
+    pub fn set_view_callback(&self, callback: ViewCallback) {
+        if let SessionBackend::Remote(remote) = self {
+            remote.set_view_callback(callback);
         }
     }
 
@@ -528,11 +609,32 @@ mod tests {
         block_on(async {
             let (client, server) = tokio::io::duplex(4096);
             let session = RemoteSession::from_stream(client);
-            let events: Arc<Mutex<Vec<SessionEvent>>> = Arc::new(Mutex::new(Vec::new()));
-            let events_cb = events.clone();
-            session.set_event_callback(Arc::new(move |_sid, event| {
-                events_cb.lock().unwrap().push(event);
+            let views: Arc<Mutex<Vec<ViewFrame>>> = Arc::new(Mutex::new(Vec::new()));
+            let views_cb = views.clone();
+            session.set_view_callback(Arc::new(move |frame| {
+                views_cb.lock().unwrap().push(frame);
             }));
+            let snapshot = crate::view_model::SessionSnapshot {
+                protocol_version: crate::view_model::VIEW_PROTOCOL_VERSION,
+                session_id: "session-42".into(),
+                revision: 1,
+                items: Vec::new(),
+                meta: crate::view_model::ViewMeta {
+                    session_id: "session-42".into(),
+                    cwd: "/server/cwd".into(),
+                    ..Default::default()
+                },
+            };
+            let patch = crate::view_model::SessionPatch {
+                protocol_version: crate::view_model::VIEW_PROTOCOL_VERSION,
+                session_id: "session-42".into(),
+                base_revision: 1,
+                revision: 2,
+                ops: Vec::new(),
+                effects: vec![crate::view_model::ViewEffect::CwdChanged {
+                    cwd: "/server/cwd".into(),
+                }],
+            };
             let closed_messages: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
             let closed_cb = closed_messages.clone();
             session.set_close_callback(Arc::new(move |message| {
@@ -554,20 +656,17 @@ mod tests {
                     let id = frame.get("id").and_then(Value::as_u64).unwrap_or(0);
                     match frame.get("type").and_then(Value::as_str) {
                         Some("ok") => {
-                            let event = json!({
-                                "type": "event",
-                                "seq": 1,
-                                "sessionId": "session-42",
-                                "event": {"CwdChanged": {"cwd": "/server/cwd"}}
+                            let snapshot_frame = json!({
+                                "type": "snapshot",
+                                "snapshot": snapshot
                             });
-                            let event_line = serde_json::to_string(&event).unwrap() + "\n";
-                            let duplicate = json!({
-                                "type": "event",
-                                "seq": 1,
-                                "sessionId": "session-42",
-                                "event": {"CwdChanged": {"cwd": "/duplicate"}}
+                            let patch_frame = json!({
+                                "type": "patch",
+                                "patch": patch
                             });
-                            let duplicate_line = serde_json::to_string(&duplicate).unwrap() + "\n";
+                            let snapshot_line =
+                                serde_json::to_string(&snapshot_frame).unwrap() + "\n";
+                            let patch_line = serde_json::to_string(&patch_frame).unwrap() + "\n";
                             let response = json!({
                                 "type": "response",
                                 "id": id,
@@ -575,8 +674,8 @@ mod tests {
                                 "data": {"value": 42}
                             });
                             let response_line = serde_json::to_string(&response).unwrap() + "\n";
-                            let _ = write_half.write_all(event_line.as_bytes()).await;
-                            let _ = write_half.write_all(duplicate_line.as_bytes()).await;
+                            let _ = write_half.write_all(snapshot_line.as_bytes()).await;
+                            let _ = write_half.write_all(patch_line.as_bytes()).await;
                             let _ = write_half.write_all(response_line.as_bytes()).await;
                             let _ = write_half.flush().await;
                         }
@@ -614,8 +713,9 @@ mod tests {
             let data = session.request("ok", json!({})).await.unwrap();
             assert_eq!(data, json!({"value": 42}));
             assert!(matches!(
-                events.lock().unwrap().as_slice(),
-                [SessionEvent::CwdChanged { cwd }] if cwd == "/server/cwd"
+                views.lock().unwrap().as_slice(),
+                [ViewFrame::Snapshot(snapshot), ViewFrame::Patch(patch)]
+                    if snapshot.session_id == "session-42" && patch.revision == 2
             ));
             let err = session.request("fail", json!({})).await.unwrap_err();
             assert_eq!(err, "boom");

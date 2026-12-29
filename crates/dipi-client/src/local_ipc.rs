@@ -132,7 +132,6 @@ pub async fn connect_local(path: &Path) -> io::Result<LocalStream> {
 
 /// Local server listener: Unix domain socket on Unix, named pipe on Windows.
 pub struct LocalListener {
-    path: PathBuf,
     #[cfg(unix)]
     listener: tokio::net::UnixListener,
     #[cfg(windows)]
@@ -146,10 +145,7 @@ impl LocalListener {
         #[cfg(unix)]
         {
             let listener = tokio::net::UnixListener::bind(path)?;
-            Ok(Self {
-                path: path.to_path_buf(),
-                listener,
-            })
+            Ok(Self { listener })
         }
         #[cfg(windows)]
         {
@@ -158,7 +154,6 @@ impl LocalListener {
                 .first_pipe_instance(true)
                 .create(&pipe_name)?;
             Ok(Self {
-                path: path.to_path_buf(),
                 pipe_name,
                 next: Some(server),
             })
@@ -168,7 +163,6 @@ impl LocalListener {
     pub async fn accept(&mut self) -> io::Result<LocalServerStream> {
         #[cfg(unix)]
         {
-            let _ = &self.path;
             let (stream, _) = self.listener.accept().await?;
             Ok(stream)
         }
@@ -186,9 +180,5 @@ impl LocalListener {
                 .ok();
             Ok(server)
         }
-    }
-
-    pub fn endpoint_path(&self) -> &Path {
-        &self.path
     }
 }

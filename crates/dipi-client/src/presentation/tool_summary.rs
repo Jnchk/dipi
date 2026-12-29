@@ -13,10 +13,6 @@ pub fn is_command_or_mcp_name(name: &str) -> bool {
         )
 }
 
-pub fn is_file_edit_tool(name: &str) -> bool {
-    name == "write" || name == "edit"
-}
-
 /// File-edit tools (`write`/`edit`) and `read` use per-call fold rows.
 pub fn is_file_tool(name: &str) -> bool {
     name == "write" || name == "edit" || name == "read"

@@ -529,8 +529,8 @@ impl TestEnv {
         let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_dipi"));
         cmd.current_dir(&self.cwd)
             .env("HOME", &self.home)
-            .env_remove("PI_CODING_AGENT_DIR")
-            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .env_remove("DIPI_AGENT_DIR")
+            .env_remove("DIPI_SESSION_DIR")
             .env("NO_COLOR", "1");
         // Keep tests hermetic: never inherit real provider credentials.
         for var in [
@@ -956,7 +956,7 @@ fn skills_prompt_injection_and_commands_and_mcp_agent_flow() {
             std::fs::copy(skill_target.join("SKILL.md"), copied.join("SKILL.md")).unwrap();
         }
         // Project skill
-        let project_skill_dir = env.cwd.join(".pi").join("skills").join("project-skill");
+        let project_skill_dir = env.cwd.join(".dipi").join("skills").join("project-skill");
         std::fs::create_dir_all(&project_skill_dir).unwrap();
         std::fs::write(
             project_skill_dir.join("SKILL.md"),
@@ -1014,6 +1014,10 @@ fn skills_prompt_injection_and_commands_and_mcp_agent_flow() {
         assert!(system.contains("<available_skills>"));
         assert!(system.contains("<name>test-skill</name>"));
         assert!(system.contains("<name>project-skill</name>"));
+        assert!(system.contains("Second instruction line"), "{system}");
+        assert!(system.contains("Available MCP prompts"), "{system}");
+        assert!(system.contains("remote/greet"), "{system}");
+        assert!(system.contains("name (required)"), "{system}");
         let user_content = first["messages"]
             .as_array()
             .unwrap()
@@ -1029,6 +1033,11 @@ fn skills_prompt_injection_and_commands_and_mcp_agent_flow() {
             tools
                 .iter()
                 .any(|t| t["function"]["name"] == "mcp__remote__echo")
+        );
+        assert!(
+            tools
+                .iter()
+                .any(|t| t["function"]["name"] == "mcp_get_prompt")
         );
         // MCP server received initialize, tools/list, tools/call with header
         let mcp_state = mcp.state.lock().unwrap();
@@ -1048,6 +1057,71 @@ fn skills_prompt_injection_and_commands_and_mcp_agent_flow() {
                     .as_str()
                     .unwrap_or("")
                     .contains("mcp-echo:via mcp")
+        }));
+    });
+}
+
+#[test]
+fn mcp_prompt_user_command_and_model_tool() {
+    run_async(async {
+        let env = TestEnv::new("mcp_prompt");
+        let mcp = start_mock_mcp_http().await;
+        std::fs::write(
+            env.agent_dir.join("mcp.json"),
+            json!({
+                "mcpServers": {
+                    "remote": {
+                        "url": mcp.url,
+                        "headers": {"Authorization": "Bearer secret-token"},
+                        "exposure": "direct",
+                        "timeout": 5
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        // User-facing /mcp:server:prompt command expansion in print mode.
+        let mock = MockLlm::start(vec![Scenario::text("prompt command done")]).await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let (code, stdout, stderr) = env
+            .run_cli(&["-p", "/mcp:remote:greet name=Cli"], None)
+            .await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("prompt command done"));
+        let reqs = mock.requests();
+        let messages = reqs[0].1["messages"].as_array().unwrap();
+        let user = messages.iter().find(|m| m["role"] == "user").unwrap();
+        let content = serde_json::to_string(user).unwrap();
+        assert!(content.contains("Hello from MCP prompt: Cli"), "{content}");
+        // Missing required argument fails before calling the model.
+        let (code, _stdout, stderr) = env.run_cli(&["-p", "/mcp:remote:greet"], None).await;
+        assert_ne!(code, 0);
+        assert!(stderr.contains("Missing required argument"), "{stderr}");
+
+        // Model-facing mcp_get_prompt tool.
+        let mock2 = MockLlm::start(vec![
+            Scenario::tool_calls(vec![MockToolCall {
+                id: "call_prompt".into(),
+                name: "mcp_get_prompt".into(),
+                args: json!({"server": "remote", "name": "greet", "arguments": {"name": "Ada"}}),
+            }]),
+            Scenario::text("tool prompt done"),
+        ])
+        .await;
+        env.write_models(&mock2.addr, "openai-completions");
+        let (code, stdout, stderr) = env.run_cli(&["-p", "use the prompt"], None).await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("tool prompt done"));
+        let reqs = mock2.requests();
+        let second_msgs = reqs[1].1["messages"].as_array().unwrap();
+        assert!(second_msgs.iter().any(|m| {
+            m["role"] == "tool"
+                && m["content"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("Hello from MCP prompt: Ada")
         }));
     });
 }
@@ -1145,13 +1219,24 @@ async fn handle_mcp_conn(
         let result = match method.as_str() {
             "initialize" => json!({
                 "protocolVersion": "2025-11-25",
-                "capabilities": {"tools": {}},
+                "capabilities": {"tools": {}, "prompts": {}},
                 "serverInfo": {"name": "mock-mcp", "version": "1.0"},
-                "instructions": "Mock MCP for CLI tests"
+                "instructions": "Mock MCP for CLI tests\nSecond instruction line"
             }),
             "tools/list" => json!({"tools": [
                 {"name": "echo", "description": "Echo message", "inputSchema": {"type": "object", "properties": {"message": {"type": "string"}}}}
             ]}),
+            "prompts/list" => json!({"prompts": [
+                {"name": "greet", "description": "Greet someone",
+                 "arguments": [{"name": "name", "description": "Who to greet", "required": true}]}
+            ]}),
+            "prompts/get" => {
+                let name = message
+                    .pointer("/params/arguments/name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                json!({"messages": [{"role": "user", "content": {"type": "text", "text": format!("Hello from MCP prompt: {name}")}}]})
+            }
             "tools/call" => {
                 let args = message
                     .pointer("/params/arguments")
@@ -1531,8 +1616,8 @@ fn serve_switches_connection_to_new_session_without_old_events() {
             .arg(&env.agent_dir)
             .current_dir(&env.cwd)
             .env("HOME", &env.home)
-            .env_remove("PI_CODING_AGENT_DIR")
-            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .env_remove("DIPI_AGENT_DIR")
+            .env_remove("DIPI_SESSION_DIR")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -1642,8 +1727,8 @@ fn serve_unattached_client_lists_new_and_switches_sessions() {
             .arg(&env.agent_dir)
             .current_dir(&env.cwd)
             .env("HOME", &env.home)
-            .env_remove("PI_CODING_AGENT_DIR")
-            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .env_remove("DIPI_AGENT_DIR")
+            .env_remove("DIPI_SESSION_DIR")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -1794,8 +1879,8 @@ fn serve_list_sessions_reports_streaming_state() {
             .arg(&env.agent_dir)
             .current_dir(&env.cwd)
             .env("HOME", &env.home)
-            .env_remove("PI_CODING_AGENT_DIR")
-            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .env_remove("DIPI_AGENT_DIR")
+            .env_remove("DIPI_SESSION_DIR")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -1876,7 +1961,7 @@ fn serve_list_sessions_reports_streaming_state() {
         let mut settled = false;
         for _ in 0..120 {
             let frame = read_json_line(&mut reader).await;
-            if frame.to_string().contains("AgentSettled") {
+            if patch_has_effect(&frame, "agent_settled") {
                 settled = true;
                 break;
             }
@@ -1933,8 +2018,8 @@ fn serve_switch_and_new_session_keep_running_session_alive() {
             .arg(&env.agent_dir)
             .current_dir(&env.cwd)
             .env("HOME", &env.home)
-            .env_remove("PI_CODING_AGENT_DIR")
-            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .env_remove("DIPI_AGENT_DIR")
+            .env_remove("DIPI_SESSION_DIR")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -2691,8 +2776,8 @@ fn serve_prunes_idle_unattached_sessions() {
             .env("HOME", &env.home)
             .env("DIPI_IDLE_SESSION_TTL_SECS", "1")
             .env("DIPI_PRUNE_INTERVAL_MS", "50")
-            .env_remove("PI_CODING_AGENT_DIR")
-            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .env_remove("DIPI_AGENT_DIR")
+            .env_remove("DIPI_SESSION_DIR")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -3101,8 +3186,8 @@ fn opencode_go_session_header_compaction_and_thinking_clamp() {
                 h.get("x-opencode-session").map(String::as_str),
                 Some(session_id)
             );
-            assert_eq!(h.get("x-opencode-client").map(String::as_str), Some("pi"));
-            assert!(h.get("user-agent").is_some_and(|u| u.starts_with("pi/")));
+            assert_eq!(h.get("x-opencode-client").map(String::as_str), Some("dipi"));
+            assert!(h.get("user-agent").is_some_and(|u| u.starts_with("dipi/")));
         }
         // Main request thinking effort maps through high, not max
         let requests = mock.requests();
@@ -3138,8 +3223,8 @@ fn serve_uds_http_websocket_and_shared_sessions() {
             .arg(&env.agent_dir)
             .current_dir(&env.cwd)
             .env("HOME", &env.home)
-            .env_remove("PI_CODING_AGENT_DIR")
-            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .env_remove("DIPI_AGENT_DIR")
+            .env_remove("DIPI_SESSION_DIR")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -3218,9 +3303,7 @@ fn serve_uds_http_websocket_and_shared_sessions() {
         let mut settled = false;
         for _ in 0..80 {
             let frame = read_json_line(&mut reader).await;
-            if frame.get("type").and_then(|v| v.as_str()) == Some("event")
-                && frame.to_string().contains("AgentSettled")
-            {
+            if patch_has_effect(&frame, "agent_settled") {
                 settled = true;
                 break;
             }
@@ -3470,7 +3553,7 @@ fn serve_uds_http_websocket_and_shared_sessions() {
                     read_json_line(&mut reader),
                 )
                 .await
-                && frame.to_string().contains("MessageEnd")
+                && frame.to_string().contains("serve reply two")
             {
                 first_saw_broadcast = true;
             }
@@ -3516,8 +3599,8 @@ fn tui_remote_host_websocket_client_and_auto_start_serve() {
             .arg(&env.agent_dir)
             .current_dir(&env.cwd)
             .env("HOME", &env.home)
-            .env_remove("PI_CODING_AGENT_DIR")
-            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .env_remove("DIPI_AGENT_DIR")
+            .env_remove("DIPI_SESSION_DIR")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -3652,8 +3735,8 @@ fn serve_compaction_result_survives_session_switch_and_restart() {
                 .arg(&env.agent_dir)
                 .current_dir(&env.cwd)
                 .env("HOME", &env.home)
-                .env("PI_CODING_AGENT_DIR", &env.agent_dir)
-                .env_remove("PI_CODING_AGENT_SESSION_DIR")
+                .env("DIPI_AGENT_DIR", &env.agent_dir)
+                .env_remove("DIPI_SESSION_DIR")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -3703,9 +3786,7 @@ fn serve_compaction_result_survives_session_switch_and_restart() {
         let mut settled = false;
         for _ in 0..100 {
             let frame = read_json_line(&mut reader).await;
-            if frame.get("type").and_then(|v| v.as_str()) == Some("event")
-                && frame.to_string().contains("AgentSettled")
-            {
+            if patch_has_effect(&frame, "agent_settled") {
                 settled = true;
                 break;
             }
@@ -3730,22 +3811,17 @@ fn serve_compaction_result_survives_session_switch_and_restart() {
         let mut saw_start = false;
         for _ in 0..100 {
             let frame = read_json_line(&mut reader).await;
-            if frame.get("type").and_then(|v| v.as_str()) == Some("event")
-                && frame
-                    .get("event")
-                    .and_then(|e| e.get("CompactionStart"))
-                    .is_some()
-            {
+            if patch_has_effect(&frame, "compaction_changed") {
                 assert_eq!(
                     frame.get("sessionId").and_then(|v| v.as_str()),
                     Some(session_a_id.as_str()),
-                    "event frame must carry sessionId: {frame}"
+                    "patch frame must carry sessionId: {frame}"
                 );
                 saw_start = true;
                 break;
             }
         }
-        assert!(saw_start, "compaction_start event not received");
+        assert!(saw_start, "compaction patch effect not received");
 
         // Concurrent compaction is rejected immediately without corrupting state.
         let concurrent = uds_rpc(&mut reader, &mut writer, 11, json!({"type": "compact"})).await;
@@ -3897,8 +3973,8 @@ fn workspace_name_rpc_state_list_and_persistence() {
             .arg(&env.agent_dir)
             .current_dir(&env.cwd)
             .env("HOME", &env.home)
-            .env("PI_CODING_AGENT_DIR", &env.agent_dir)
-            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .env("DIPI_AGENT_DIR", &env.agent_dir)
+            .env_remove("DIPI_SESSION_DIR")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -4253,6 +4329,18 @@ async fn read_json_line<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> V
     serde_json::from_str(line.trim()).unwrap_or(Value::Null)
 }
 
+fn patch_has_effect(frame: &Value, effect: &str) -> bool {
+    frame.get("type").and_then(|v| v.as_str()) == Some("patch")
+        && frame
+            .pointer("/patch/effects")
+            .and_then(|v| v.as_array())
+            .is_some_and(|effects| {
+                effects
+                    .iter()
+                    .any(|e| e.get("type").and_then(|v| v.as_str()) == Some(effect))
+            })
+}
+
 async fn uds_rpc<R, W>(reader: &mut R, writer: &mut W, id: u64, mut frame: Value) -> Value
 where
     R: AsyncBufRead + Unpin,
@@ -4364,8 +4452,8 @@ fn pty_smoke_tui_startup_stream_scroll_fold_search_copy_resize_reconnect() {
             .arg(&socket)
             .current_dir(&env.cwd)
             .env("HOME", &env.home)
-            .env_remove("PI_CODING_AGENT_DIR")
-            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .env_remove("DIPI_AGENT_DIR")
+            .env_remove("DIPI_SESSION_DIR")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -4405,8 +4493,8 @@ fn doctor_subcommand_checks_config_provider_mcp_terminal_and_debug_log() {
             .arg(&socket)
             .env("HOME", &env.home)
             .env("DIPI_DEBUG_LOG", &debug_path)
-            .env_remove("PI_CODING_AGENT_DIR")
-            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .env_remove("DIPI_AGENT_DIR")
+            .env_remove("DIPI_SESSION_DIR")
             .stdin(Stdio::null());
         let output = cmd.output().await.unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -4451,7 +4539,7 @@ fn doctor_subcommand_checks_config_provider_mcp_terminal_and_debug_log() {
             .arg("--socket")
             .arg(&socket)
             .env("HOME", &env.home)
-            .env_remove("PI_CODING_AGENT_DIR")
+            .env_remove("DIPI_AGENT_DIR")
             .stdin(Stdio::null());
         let output = cmd.output().await.unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -4475,8 +4563,8 @@ fn serve_status_stop_control_commands_and_debug_log_file() {
             .arg(&socket)
             .env("HOME", &env.home)
             .env("DIPI_DEBUG_LOG", &debug_path)
-            .env_remove("PI_CODING_AGENT_DIR")
-            .env_remove("PI_CODING_AGENT_SESSION_DIR")
+            .env_remove("DIPI_AGENT_DIR")
+            .env_remove("DIPI_SESSION_DIR")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -4500,7 +4588,7 @@ fn serve_status_stop_control_commands_and_debug_log_file() {
             .args(["serve", "status", "--socket"])
             .arg(&socket)
             .env("HOME", &env.home)
-            .env_remove("PI_CODING_AGENT_DIR")
+            .env_remove("DIPI_AGENT_DIR")
             .stdin(Stdio::null())
             .output()
             .await
@@ -4517,7 +4605,7 @@ fn serve_status_stop_control_commands_and_debug_log_file() {
             .args(["serve", "stop", "--socket"])
             .arg(&socket)
             .env("HOME", &env.home)
-            .env_remove("PI_CODING_AGENT_DIR")
+            .env_remove("DIPI_AGENT_DIR")
             .stdin(Stdio::null())
             .output()
             .await
@@ -4568,5 +4656,48 @@ fn serve_status_stop_control_commands_and_debug_log_file() {
                 .any(|v| v["component"] == "serve" && v["event"] == "shutdown_requested"),
             "{log}"
         );
+    });
+}
+
+#[test]
+fn no_approve_excludes_project_context_files_and_system_overrides() {
+    run_async(async {
+        let env = TestEnv::new("no_approve");
+        std::fs::create_dir_all(env.agent_dir.join("skills/user-skill")).unwrap();
+        std::fs::write(
+            env.agent_dir.join("skills/user-skill/SKILL.md"),
+            "---\nname: user-skill\ndescription: User skill description\n---\nUser skill body",
+        )
+        .unwrap();
+        std::fs::write(env.agent_dir.join("AGENTS.md"), "AGENT CONTEXT MARKER").unwrap();
+        std::fs::write(
+            env.agent_dir.join("APPEND_SYSTEM.md"),
+            "AGENT APPEND MARKER",
+        )
+        .unwrap();
+        let project_cfg = env.cwd.join(".dipi");
+        std::fs::create_dir_all(project_cfg.join("skills/project-skill")).unwrap();
+        std::fs::write(project_cfg.join("skills/project-skill/SKILL.md"), "---\nname: project-skill\ndescription: Project skill description\n---\nProject skill body").unwrap();
+        std::fs::write(project_cfg.join("SYSTEM.md"), "PROJECT SYSTEM MARKER").unwrap();
+        std::fs::write(
+            project_cfg.join("APPEND_SYSTEM.md"),
+            "PROJECT APPEND MARKER",
+        )
+        .unwrap();
+        std::fs::write(env.cwd.join("AGENTS.md"), "PROJECT CONTEXT MARKER").unwrap();
+        let mock = MockLlm::start(vec![Scenario::text("ok")]).await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let (code, _stdout, stderr) = env.run_cli(&["--no-approve", "-p", "hi"], None).await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        let reqs = mock.requests();
+        let system = reqs[0].1["messages"][0]["content"].as_str().unwrap_or("");
+        assert!(system.contains("AGENT CONTEXT MARKER"), "{system}");
+        assert!(system.contains("AGENT APPEND MARKER"), "{system}");
+        assert!(system.contains("user-skill"), "{system}");
+        assert!(!system.contains("PROJECT SYSTEM MARKER"), "{system}");
+        assert!(!system.contains("PROJECT APPEND MARKER"), "{system}");
+        assert!(!system.contains("PROJECT CONTEXT MARKER"), "{system}");
+        assert!(!system.contains("project-skill"), "{system}");
     });
 }

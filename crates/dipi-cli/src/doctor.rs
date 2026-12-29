@@ -67,7 +67,7 @@ pub async fn run_doctor(args: &[String]) -> i32 {
     }
     let agent_dir = agent_dir
         .or_else(|| {
-            std::env::var_os("PI_CODING_AGENT_DIR")
+            std::env::var_os("DIPI_AGENT_DIR")
                 .filter(|v| !v.is_empty())
                 .map(|raw| dipi_core::config::normalize_path(std::path::Path::new(&raw), &cwd))
         })

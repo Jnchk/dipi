@@ -1,11 +1,12 @@
-use crate::client::{CallToolResult, McpClient, McpTool, call_result_to_content};
-use crate::config::{ResolvedServer, ResolvedTransport, VALID_EXPOSURES};
+use crate::client::{
+    CallToolResult, McpClient, McpPrompt, McpPromptResult, McpTool, call_result_to_content,
+};
+use crate::config::{ResolvedServer, ResolvedTransport};
 use crate::naming::{create_mcp_tool_name, mcp_server_summary};
 use dipi_ai::ContentBlock;
 use futures_util::future::join_all;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]
@@ -14,29 +15,95 @@ pub struct McpServerStatus {
     pub connected: bool,
     pub error: Option<String>,
     pub tool_count: usize,
-    pub exposure: String,
     pub description: Option<String>,
     pub instructions: Option<String>,
-    pub source_path: PathBuf,
-    pub scope: String,
     pub transport: String,
-    pub server_info: Option<String>,
-    pub stderr_tail: String,
+}
+
+const MAX_PROMPT_INSTRUCTIONS_CHARS: usize = 4000;
+const MAX_PROMPT_INSTRUCTIONS_LINES: usize = 80;
+
+fn clean_prompt_text(text: &str, max_chars: usize, max_lines: usize) -> String {
+    let redacted = dipi_ai::redact::redact_sensitive(text);
+    let mut out = Vec::new();
+    let mut truncated = false;
+    for (idx, raw) in redacted.lines().enumerate() {
+        if idx >= max_lines {
+            truncated = true;
+            break;
+        }
+        let line: String = raw
+            .chars()
+            .map(|c| if c == '\t' || c.is_control() { ' ' } else { c })
+            .collect();
+        out.push(line.trim().to_string());
+    }
+    let mut joined = out.join("\n");
+    if joined.chars().count() > max_chars {
+        joined = joined.chars().take(max_chars).collect();
+        truncated = true;
+    }
+    if truncated {
+        joined.push_str("\n… [truncated]");
+    }
+    joined
 }
 
 impl McpServerStatus {
-    pub fn to_json(&self) -> Value {
-        json!({
-            "name": self.name,
-            "connected": self.connected,
-            "error": self.error,
-            "toolCount": self.tool_count,
-            "exposure": self.exposure,
-            "description": self.description,
-            "source": self.scope,
-            "transport": self.transport,
-            "serverInfo": self.server_info,
-        })
+    pub fn prompt_lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        let desc = self
+            .description
+            .as_deref()
+            .map(|d| clean_prompt_text(d, 500, 3))
+            .filter(|d| !d.trim().is_empty());
+        let state = if self.connected {
+            ""
+        } else {
+            " (disconnected)"
+        };
+        match &desc {
+            Some(desc) => {
+                let first = desc.lines().next().unwrap_or("").trim();
+                if first.is_empty() {
+                    lines.push(format!("- {}{}", self.name, state));
+                } else {
+                    lines.push(format!("- {}: {}{}", self.name, first, state));
+                }
+            }
+            None if self.connected => lines.push(format!("- {}", self.name)),
+            None => {}
+        }
+        if self.connected
+            && let Some(instructions) = self.instructions.as_deref()
+        {
+            let cleaned = clean_prompt_text(
+                instructions,
+                MAX_PROMPT_INSTRUCTIONS_CHARS,
+                MAX_PROMPT_INSTRUCTIONS_LINES,
+            );
+            let desc_first = desc
+                .as_deref()
+                .and_then(|d| d.lines().next())
+                .map(str::trim);
+            let remaining: Vec<&str> = cleaned
+                .lines()
+                .enumerate()
+                .filter(|(i, line)| !(*i == 0 && desc_first == Some(line.trim())))
+                .map(|(_, line)| line)
+                .collect();
+            if remaining.iter().any(|l| !l.trim().is_empty()) {
+                lines.push(format!("  {} instructions:", self.name));
+                for line in remaining {
+                    if line.trim().is_empty() {
+                        lines.push(String::new());
+                    } else {
+                        lines.push(format!("    {line}"));
+                    }
+                }
+            }
+        }
+        lines
     }
 }
 
@@ -47,9 +114,6 @@ pub struct McpToolBinding {
     pub exposed_name: String,
     pub description: String,
     pub input_schema: Value,
-    pub output_schema: Option<Value>,
-    pub annotations: Value,
-    pub exposure: String,
 }
 
 fn exposure_matches(pattern: &str, name: &str) -> bool {
@@ -85,21 +149,14 @@ pub struct McpManager {
     pub clients: BTreeMap<String, Arc<McpClient>>,
     pub statuses: BTreeMap<String, McpServerStatus>,
     pub tools: Vec<McpToolBinding>,
+    pub prompts: Vec<McpPrompt>,
     pub diagnostics: Vec<String>,
-    pub log_path: Option<PathBuf>,
 }
 
 impl McpManager {
-    pub async fn connect_all(servers: &[ResolvedServer], log_path: Option<PathBuf>) -> Self {
-        let mut manager = Self {
-            log_path: log_path.clone(),
-            ..Default::default()
-        };
-        let futures = servers.iter().map(|server| {
-            let server = server.clone();
-            let log_path = log_path.clone();
-            async move { connect_one(server, log_path).await }
-        });
+    pub async fn connect_all(servers: &[ResolvedServer]) -> Self {
+        let mut manager = Self::default();
+        let futures = servers.iter().map(|server| connect_one(server.clone()));
         let outcomes = join_all(futures).await;
         let mut used_names: HashSet<String> = HashSet::new();
         for outcome in outcomes {
@@ -110,7 +167,11 @@ impl McpManager {
                         client,
                         status,
                         tools,
+                        prompts,
+                        diagnostics,
                     } = connected;
+                    manager.diagnostics.extend(diagnostics);
+                    manager.prompts.extend(prompts);
                     for tool in tools {
                         let exposure = effective_tool_exposure(&server, &tool.name);
                         if exposure == "hidden" {
@@ -133,9 +194,6 @@ impl McpManager {
                             exposed_name,
                             description,
                             input_schema: normalize_input_schema(tool.input_schema),
-                            output_schema: tool.output_schema,
-                            annotations: tool.annotations.unwrap_or(Value::Null),
-                            exposure,
                         });
                     }
                     manager.statuses.insert(server.name.clone(), status);
@@ -208,97 +266,110 @@ impl McpManager {
         }
     }
 
-    pub fn has_resource_capability(&self) -> bool {
-        self.clients.values().any(|c| {
-            c.info()
-                .capabilities
-                .get("resources")
-                .is_some_and(|v| v.is_object())
-        })
+    pub fn prompts_json(&self) -> Vec<Value> {
+        self.prompts
+            .iter()
+            .map(|prompt| {
+                json!({
+                    "server": prompt.server,
+                    "name": prompt.name,
+                    "title": prompt.title,
+                    "description": prompt.description,
+                    "arguments": prompt.arguments.iter().map(|arg| json!({
+                        "name": arg.name,
+                        "description": arg.description,
+                        "required": arg.required,
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect()
     }
 
-    pub async fn list_all_resources(&self, server_filter: Option<&str>) -> Vec<Value> {
-        let mut out = Vec::new();
-        for (name, client) in &self.clients {
-            if let Some(filter) = server_filter
-                && filter != name
+    pub fn prompt_catalog_lines(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        for prompt in &self.prompts {
+            let title = prompt
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .or_else(|| {
+                    prompt
+                        .description
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|d| !d.is_empty())
+                })
+                .unwrap_or("");
+            let mut line = format!("- {}/{}", prompt.server, prompt.name);
+            if !title.is_empty() {
+                let clean = clean_prompt_text(title, 300, 2);
+                let first = clean.lines().next().unwrap_or("").trim();
+                if !first.is_empty() {
+                    line.push_str(&format!(": {first}"));
+                }
+            }
+            if !prompt.arguments.is_empty() {
+                let args: Vec<String> = prompt
+                    .arguments
+                    .iter()
+                    .map(|arg| {
+                        if arg.required {
+                            format!("{} (required)", arg.name)
+                        } else {
+                            arg.name.clone()
+                        }
+                    })
+                    .collect();
+                line.push_str(&format!(" [args: {}]", args.join(", ")));
+            }
+            lines.push(line);
+        }
+        lines
+    }
+
+    pub async fn get_prompt(
+        &self,
+        server: &str,
+        name: &str,
+        arguments: Option<BTreeMap<String, String>>,
+    ) -> Result<McpPromptResult, String> {
+        let prompt = self
+            .prompts
+            .iter()
+            .find(|p| p.server == server && p.name == name)
+            .ok_or_else(|| format!("MCP prompt not found: {server}/{name}"))?;
+        let args = arguments.unwrap_or_default();
+        for arg in &prompt.arguments {
+            if arg.required
+                && args
+                    .get(&arg.name)
+                    .map(|v| v.trim().is_empty())
+                    .unwrap_or(true)
             {
-                continue;
-            }
-            if client.info().capabilities.get("resources").is_none() {
-                continue;
-            }
-            if let Ok(resources) = client.list_resources().await {
-                for mut r in resources {
-                    let uri = r.get("uri").and_then(|v| v.as_str()).unwrap_or("");
-                    if uri.starts_with("ui://") {
-                        continue;
-                    }
-                    if let Some(obj) = r.as_object_mut() {
-                        obj.insert("server".into(), json!(name));
-                    }
-                    out.push(r);
-                }
+                return Err(format!(
+                    "Missing required argument \"{}\" for MCP prompt {}/{}",
+                    arg.name, server, name
+                ));
             }
         }
-        out
-    }
-
-    pub async fn list_all_resource_templates(&self) -> Vec<Value> {
-        let mut out = Vec::new();
-        for (name, client) in &self.clients {
-            if client.info().capabilities.get("resources").is_none() {
-                continue;
-            }
-            if let Ok(templates) = client.list_resource_templates().await {
-                for mut t in templates {
-                    if let Some(obj) = t.as_object_mut() {
-                        obj.insert("server".into(), json!(name));
-                    }
-                    out.push(t);
-                }
-            }
-        }
-        out
-    }
-
-    pub async fn read_resource(&self, server: &str, uri: &str) -> Result<Value, String> {
         let client = self
             .clients
             .get(server)
             .ok_or_else(|| format!("MCP server not connected: {server}"))?;
+        let value = if args.is_empty() {
+            None
+        } else {
+            Some(Value::Object(
+                args.into_iter()
+                    .map(|(k, v)| (k, Value::String(v)))
+                    .collect(),
+            ))
+        };
         client
-            .read_resource(uri)
+            .get_prompt(name, value)
             .await
             .map_err(|e| format!("MCP server \"{server}\": {e}"))
-    }
-
-    pub async fn list_all_prompts(&self) -> Vec<Value> {
-        let mut out = Vec::new();
-        for (name, client) in &self.clients {
-            if client.info().capabilities.get("prompts").is_none() {
-                continue;
-            }
-            if let Ok(prompts) = client.list_prompts().await {
-                for mut p in prompts {
-                    if let Some(obj) = p.as_object_mut() {
-                        obj.insert("server".into(), json!(name));
-                    }
-                    out.push(p);
-                }
-            }
-        }
-        out
-    }
-
-    pub async fn shutdown(&mut self) {
-        let clients: Vec<Arc<McpClient>> = self.clients.values().cloned().collect();
-        for client in clients {
-            // Clients are shared behind Arc; terminating the child happens on drop. Spawn a
-            // best-effort SIGTERM by dropping our references when possible.
-            let _ = client.info();
-        }
-        self.clients.clear();
     }
 }
 
@@ -307,6 +378,8 @@ struct ConnectedServer {
     client: McpClient,
     status: McpServerStatus,
     tools: Vec<McpTool>,
+    prompts: Vec<McpPrompt>,
+    diagnostics: Vec<String>,
 }
 
 struct FailedServer {
@@ -315,16 +388,12 @@ struct FailedServer {
     status: McpServerStatus,
 }
 
-async fn connect_one(
-    server: ResolvedServer,
-    log_path: Option<PathBuf>,
-) -> Result<ConnectedServer, Box<FailedServer>> {
+async fn connect_one(server: ResolvedServer) -> Result<ConnectedServer, Box<FailedServer>> {
     let transport_kind = match &server.transport {
         ResolvedTransport::Stdio { .. } => "stdio",
         ResolvedTransport::Http { .. } => "http",
     };
-    let attempted =
-        McpClient::connect(&server.name, &server.transport, server.timeout_ms, log_path).await;
+    let attempted = McpClient::connect(&server.name, &server.transport, server.timeout_ms).await;
     let client = match attempted {
         Ok(c) => c,
         Err(e) => {
@@ -335,14 +404,9 @@ async fn connect_one(
                     connected: false,
                     error: Some(error.clone()),
                     tool_count: 0,
-                    exposure: server.exposure.clone(),
                     description: server.description.clone(),
                     instructions: None,
-                    source_path: server.source_path.clone(),
-                    scope: server.scope.clone(),
                     transport: transport_kind.to_string(),
-                    server_info: None,
-                    stderr_tail: String::new(),
                 },
                 server,
                 error,
@@ -351,6 +415,27 @@ async fn connect_one(
     };
     match client.list_tools().await {
         Ok(tools) => {
+            let mut prompts = Vec::new();
+            let mut diagnostics = Vec::new();
+            if client
+                .info()
+                .capabilities
+                .get("prompts")
+                .is_some_and(|v| v.is_object())
+            {
+                match client.list_prompts().await {
+                    Ok(list) => {
+                        for mut prompt in list {
+                            prompt.server = server.name.clone();
+                            prompts.push(prompt);
+                        }
+                    }
+                    Err(e) => diagnostics.push(format!(
+                        "MCP server \"{}\": prompts/list failed: {e}",
+                        server.name
+                    )),
+                }
+            }
             let summary_desc = server.description.clone().or_else(|| {
                 let s = mcp_server_summary(None, client.info().instructions.as_deref());
                 if s.is_empty() { None } else { Some(s) }
@@ -360,20 +445,17 @@ async fn connect_one(
                 connected: true,
                 error: None,
                 tool_count: tools.len(),
-                exposure: server.exposure.clone(),
                 description: summary_desc,
                 instructions: client.info().instructions.clone(),
-                source_path: server.source_path.clone(),
-                scope: server.scope.clone(),
                 transport: transport_kind.to_string(),
-                server_info: Some(format!("{} {}", client.info().name, client.info().version)),
-                stderr_tail: client.stderr_tail(),
             };
             Ok(ConnectedServer {
                 server,
                 client,
                 status,
                 tools,
+                prompts,
+                diagnostics,
             })
         }
         Err(e) => {
@@ -384,20 +466,95 @@ async fn connect_one(
                     connected: false,
                     error: Some(error.clone()),
                     tool_count: 0,
-                    exposure: server.exposure.clone(),
                     description: server.description.clone(),
                     instructions: None,
-                    source_path: server.source_path.clone(),
-                    scope: server.scope.clone(),
                     transport: transport_kind.to_string(),
-                    server_info: None,
-                    stderr_tail: String::new(),
                 },
                 server,
                 error,
             }))
         }
     }
+}
+
+pub fn parse_prompt_arguments(input: &str) -> Result<BTreeMap<String, String>, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    if trimmed.starts_with('{') {
+        let value: Value = serde_json::from_str(trimmed)
+            .map_err(|e| format!("Invalid JSON prompt arguments: {e}"))?;
+        let obj = value
+            .as_object()
+            .ok_or_else(|| "Prompt arguments JSON must be an object".to_string())?;
+        let mut out = BTreeMap::new();
+        for (key, value) in obj {
+            if key.trim().is_empty() {
+                return Err("Prompt argument name cannot be empty".into());
+            }
+            let text = match value {
+                Value::String(s) => s.clone(),
+                Value::Number(n) => n.to_string(),
+                Value::Bool(b) => b.to_string(),
+                _ => {
+                    return Err(format!(
+                        "Prompt argument \"{key}\" must be a string, number, or boolean"
+                    ));
+                }
+            };
+            out.insert(key.trim().to_string(), text);
+        }
+        return Ok(out);
+    }
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut has_token = false;
+    let mut quote: Option<char> = None;
+    let chars: Vec<char> = trimmed.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            if c == '\\' && i + 1 < chars.len() && chars[i + 1] == q {
+                current.push(q);
+                i += 1;
+            } else if c == q {
+                quote = None;
+            } else {
+                current.push(c);
+            }
+        } else if c == '"' || c == '\'' {
+            quote = Some(c);
+            has_token = true;
+        } else if c.is_whitespace() {
+            if has_token {
+                tokens.push(std::mem::take(&mut current));
+                has_token = false;
+            }
+        } else {
+            current.push(c);
+            has_token = true;
+        }
+        i += 1;
+    }
+    if has_token {
+        tokens.push(current);
+    }
+    let mut out = BTreeMap::new();
+    for token in tokens {
+        let Some((key, value)) = token.split_once('=') else {
+            return Err(format!(
+                "Invalid prompt argument \"{token}\": use key=value or a JSON object"
+            ));
+        };
+        let key = key.trim();
+        if key.is_empty() {
+            return Err("Prompt argument name cannot be empty".into());
+        }
+        out.insert(key.to_string(), value.to_string());
+    }
+    Ok(out)
 }
 
 pub fn normalize_input_schema(mut schema: Value) -> Value {
@@ -415,6 +572,46 @@ pub fn normalize_input_schema(mut schema: Value) -> Value {
     schema
 }
 
-pub fn validate_exposure_name(value: &str) -> bool {
-    VALID_EXPOSURES.contains(&value)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(description: Option<&str>, instructions: Option<&str>) -> McpServerStatus {
+        McpServerStatus {
+            name: "gateway".into(),
+            connected: true,
+            error: None,
+            tool_count: 0,
+            description: description.map(str::to_string),
+            instructions: instructions.map(str::to_string),
+            transport: "http".into(),
+        }
+    }
+
+    #[test]
+    fn prompt_lines_include_full_bounded_instructions() {
+        let s = status(
+            Some("Upstream MCP servers behind one endpoint."),
+            Some(
+                "Upstream MCP servers behind one endpoint.\n- list_servers: list them\n- call_tool: call\nAuthorization: Bearer secret",
+            ),
+        );
+        let lines = s.prompt_lines().join("\n");
+        assert!(lines.contains("- gateway: Upstream MCP servers behind one endpoint."));
+        assert!(lines.contains("gateway instructions:"));
+        assert!(lines.contains("list_servers: list them"));
+        assert!(lines.contains("call_tool: call"));
+        assert!(!lines.contains("secret"));
+        assert!(!lines.contains("Bearer"));
+
+        let long = "x".repeat(10_000);
+        let lines = status(None, Some(&long)).prompt_lines().join("\n");
+        assert!(lines.contains("[truncated]"));
+        assert!(lines.len() < 6000);
+        let control = status(None, Some("line\u{1b}[31mred\nnext"))
+            .prompt_lines()
+            .join("\n");
+        assert!(!control.contains('\u{1b}'));
+        assert!(control.contains("line [31mred"));
+    }
 }

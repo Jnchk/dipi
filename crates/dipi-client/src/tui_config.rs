@@ -69,10 +69,6 @@ pub fn load_tui_config_from(path: &Path) -> (TuiConfig, Vec<String>) {
     }
 }
 
-pub fn load_tui_config(agent_dir: &Path) -> (TuiConfig, Vec<String>) {
-    load_tui_config_from(&tui_config_path(agent_dir))
-}
-
 /// Load `tui.json`, creating a default file when it does not exist so the
 /// auto-start switches are discoverable/editable.
 pub fn load_or_create_tui_config(agent_dir: &Path) -> (TuiConfig, Vec<String>) {

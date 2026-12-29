@@ -73,7 +73,6 @@ pub struct SessionHeader {
     pub cwd: String,
     pub parent_session: Option<String>,
     pub extra: Map<String, Value>,
-    pub raw_version_missing: bool,
 }
 
 impl SessionHeader {
@@ -102,7 +101,6 @@ impl SessionHeader {
         }
         let id = obj.get("id").and_then(|v| v.as_str())?.to_string();
         let version = obj.get("version").and_then(|v| v.as_u64());
-        let raw_version_missing = version.is_none();
         let version = version.unwrap_or(1) as u32;
         let timestamp = obj
             .get("timestamp")
@@ -135,7 +133,6 @@ impl SessionHeader {
             cwd,
             parent_session,
             extra,
-            raw_version_missing,
         })
     }
 }
@@ -513,7 +510,7 @@ pub fn load_raw_entries(path: &Path) -> Result<Vec<Value>, String> {
     }
     if values.is_empty() {
         return Err(format!(
-            "Session file is not a valid pi session: {}",
+            "Session file is not a valid dipi session: {}",
             path.display()
         ));
     }
@@ -521,7 +518,7 @@ pub fn load_raw_entries(path: &Path) -> Result<Vec<Value>, String> {
         || values[0].get("id").and_then(|v| v.as_str()).is_none()
     {
         return Err(format!(
-            "Session file is not a valid pi session: {}",
+            "Session file is not a valid dipi session: {}",
             path.display()
         ));
     }
@@ -619,12 +616,10 @@ pub struct SessionInfo {
     pub cwd: String,
     pub name: Option<String>,
     pub workspace_name: Option<String>,
-    pub parent_session_path: Option<String>,
     pub created: String,
     pub modified_ms: i64,
     pub message_count: usize,
     pub first_message: String,
-    pub all_messages_text: String,
 }
 
 pub struct SessionManager {
@@ -673,7 +668,6 @@ impl SessionManager {
             cwd: cwd.to_string_lossy().into_owned(),
             parent_session: parent_session.map(|s| s.to_string()),
             extra: Map::new(),
-            raw_version_missing: false,
         };
         let mut manager = Self {
             cwd,
@@ -712,7 +706,7 @@ impl SessionManager {
         let migrated = migrate_entries_to_current(&mut values);
         let header = SessionHeader::from_value(&values[0]).ok_or_else(|| {
             format!(
-                "Session file is not a valid pi session: {}",
+                "Session file is not a valid dipi session: {}",
                 resolved.display()
             )
         })?;
@@ -886,12 +880,6 @@ impl SessionManager {
         self.append_raw("message", fields)
     }
 
-    pub fn append_message_value(&mut self, message: Value) -> Result<SessionEntry, String> {
-        let mut fields = Map::new();
-        fields.insert("message".into(), normalize_message_value(&message));
-        self.append_raw("message", fields)
-    }
-
     pub fn append_model_change(
         &mut self,
         provider: &str,
@@ -988,45 +976,6 @@ impl SessionManager {
         Ok(entry)
     }
 
-    pub fn append_custom_message(
-        &mut self,
-        custom_type: &str,
-        content: MessageContent,
-        display: bool,
-        details: Option<Value>,
-    ) -> Result<SessionEntry, String> {
-        let mut fields = Map::new();
-        fields.insert("customType".into(), json!(custom_type));
-        fields.insert(
-            "content".into(),
-            serde_json::to_value(content).unwrap_or(json!("")),
-        );
-        fields.insert("display".into(), json!(display));
-        if let Some(d) = details {
-            fields.insert("details".into(), d);
-        }
-        let entry = self.append_raw("custom_message", fields)?;
-        let _ = entry;
-        Ok(self.entries.last().cloned().unwrap())
-    }
-
-    pub fn append_context_edit(
-        &mut self,
-        target_id: &str,
-        replacement: Option<Value>,
-    ) -> Result<SessionEntry, String> {
-        let mut fields = Map::new();
-        fields.insert("targetId".into(), json!(target_id));
-        fields.insert(
-            "replacement".into(),
-            match replacement {
-                Some(r) => r,
-                None => Value::Null,
-            },
-        );
-        self.append_raw("context_edit", fields)
-    }
-
     pub fn new_session(
         &mut self,
         id: Option<&str>,
@@ -1054,7 +1003,6 @@ impl SessionManager {
             cwd: self.cwd.to_string_lossy().into_owned(),
             parent_session: parent_session.map(|s| s.to_string()),
             extra: Map::new(),
-            raw_version_missing: false,
         };
         self.entries.clear();
         self.leaf_id = None;
@@ -1062,10 +1010,6 @@ impl SessionManager {
         self.migrated = false;
         self.persist_new_header()?;
         Ok(())
-    }
-
-    pub fn by_id(&self) -> HashMap<String, &SessionEntry> {
-        self.entries.iter().map(|e| (e.id.clone(), e)).collect()
     }
 
     fn build_path_refs(&self, leaf_id: Option<&str>) -> Vec<&SessionEntry> {
@@ -1354,10 +1298,6 @@ impl SessionManager {
 
     pub fn get_leaf_id(&self) -> Option<&str> {
         self.leaf_id.as_deref()
-    }
-
-    pub fn set_leaf_id(&mut self, leaf_id: Option<String>) {
-        self.leaf_id = leaf_id;
     }
 
     pub fn get_tree_value(&self) -> Value {
@@ -1652,7 +1592,6 @@ impl SessionManager {
                 None
             },
             extra: Map::new(),
-            raw_version_missing: false,
         };
         let entries: Vec<SessionEntry> =
             path.iter().filter(|e| e.kind != "label").cloned().collect();
@@ -1699,7 +1638,6 @@ impl SessionManager {
             cwd: target_cwd.to_string_lossy().into_owned(),
             parent_session: Some(resolved_source.to_string_lossy().into_owned()),
             extra: Map::new(),
-            raw_version_missing: false,
         };
         let entries: Vec<SessionEntry> = values
             .into_iter()
@@ -1835,7 +1773,6 @@ pub fn parse_session_info(path: &Path) -> Option<SessionInfo> {
         cwd: header.cwd,
         name,
         workspace_name,
-        parent_session_path: header.parent_session,
         created: header.timestamp,
         modified_ms,
         message_count,
@@ -1844,7 +1781,6 @@ pub fn parse_session_info(path: &Path) -> Option<SessionInfo> {
         } else {
             first_message
         },
-        all_messages_text: all_messages.join(" "),
     })
 }
 
@@ -1868,20 +1804,6 @@ pub fn default_session_title(created: &str) -> String {
                 .to_string()
         })
         .unwrap_or_else(|_| "Session".into())
-}
-
-pub fn list_all_session_files(
-    agent_dir: &Path,
-    custom_session_dir: Option<&Path>,
-    _cwd: &Path,
-) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    if let Some(custom) = custom_session_dir {
-        files.extend(list_jsonl_files(custom, true));
-    } else {
-        files.extend(list_jsonl_files(&agent_dir.join("sessions"), true));
-    }
-    files
 }
 
 fn list_jsonl_files(dir: &Path, recursive: bool) -> Vec<PathBuf> {
@@ -2004,7 +1926,7 @@ pub fn export_session_html(
         }
     }
     let html = format!(
-        "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Pi Session {}</title><style>body{{font-family:sans-serif;max-width:960px;margin:2rem auto;padding:0 1rem}}pre{{white-space:pre-wrap;word-wrap:break-word}}.user{{background:#eef}}.assistant{{background:#f8f8f8}}.tool-call,.tool-result{{background:#fafafa;border-left:3px solid #ccc;padding-left:8px}}</style></head><body><h1>Session {}</h1>{}</body></html>",
+        "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>dipi Session {}</title><style>body{{font-family:sans-serif;max-width:960px;margin:2rem auto;padding:0 1rem}}pre{{white-space:pre-wrap;word-wrap:break-word}}.user{{background:#eef}}.assistant{{background:#f8f8f8}}.tool-call,.tool-result{{background:#fafafa;border-left:3px solid #ccc;padding-left:8px}}</style></head><body><h1>Session {}</h1>{}</body></html>",
         html_escape(&session.session_id),
         html_escape(&session.session_id),
         body
@@ -2066,36 +1988,21 @@ mod tests {
     }
 
     #[test]
-    fn load_pi_fixture_session() {
+    fn load_compat_fixture_session() {
         let fixture =
-            Path::new("../../../pi/packages/coding-agent/test/fixtures/before-compaction.jsonl");
-        if !fixture.exists() {
-            // workspace-relative from crate dir
-        }
-        let candidates = [
-            PathBuf::from(
-                "/home/jinchk/jinchk/pi-work/pi/packages/coding-agent/test/fixtures/before-compaction.jsonl",
-            ),
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../pi/packages/coding-agent/test/fixtures/before-compaction.jsonl"),
-        ];
-        let path = candidates
-            .into_iter()
-            .find(|p| p.exists())
-            .expect("fixture exists");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/compat-session.jsonl");
         let manager =
-            SessionManager::open(&path, Path::new("/tmp"), None, false).expect("load fixture");
+            SessionManager::open(&fixture, Path::new("/tmp"), None, false).expect("load fixture");
         assert!(!manager.entries.is_empty());
         let ctx = manager.build_session_context(None);
         assert!(!ctx.messages.is_empty());
         assert!(ctx.messages.iter().any(|m| m.role() == "user"));
-        let large = PathBuf::from(
-            "/home/jinchk/jinchk/pi-work/pi/packages/coding-agent/test/fixtures/large-session.jsonl",
-        );
-        if large.exists() {
-            let manager = SessionManager::open(&large, Path::new("/tmp"), None, false).unwrap();
-            assert!(manager.entries.len() > 2);
-        }
+        assert!(ctx.messages.iter().any(|m| {
+            m.role() == "user"
+                && serde_json::to_string(m)
+                    .unwrap_or_default()
+                    .contains("after compaction")
+        }));
     }
 
     #[test]
@@ -2240,7 +2147,14 @@ mod tests {
         let path = mgr.path_string().unwrap();
         assert!(Path::new(&path).exists());
         // context edit omits user message
-        mgr.append_context_edit(&user_entry.id, None).unwrap();
+        mgr.append_raw(
+            "context_edit",
+            serde_json::Map::from_iter([
+                ("targetId".to_string(), serde_json::json!(user_entry.id)),
+                ("replacement".to_string(), serde_json::Value::Null),
+            ]),
+        )
+        .unwrap();
         let ctx = mgr.build_session_context(None);
         assert!(!ctx.messages.iter().any(|m| m.role() == "user"));
         let loaded = SessionManager::open(Path::new(&path), &agent_dir, None, false).unwrap();

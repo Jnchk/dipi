@@ -211,31 +211,31 @@ impl crate::Tool for BashTool {
         // Environment with session metadata.
         let mut env_map: std::collections::HashMap<String, String> = std::env::vars().collect();
         for key in [
-            "PI_SESSION_ID",
-            "PI_SESSION_FILE",
-            "PI_PROVIDER",
-            "PI_MODEL",
-            "PI_REASONING_LEVEL",
+            "DIPI_SESSION_ID",
+            "DIPI_SESSION_FILE",
+            "DIPI_PROVIDER",
+            "DIPI_MODEL",
+            "DIPI_REASONING_LEVEL",
         ] {
             env_map.remove(key);
         }
         if let Some(id) = &ctx.session_id {
-            env_map.insert("PI_SESSION_ID".into(), id.clone());
+            env_map.insert("DIPI_SESSION_ID".into(), id.clone());
         }
         if let Some(file) = &ctx.session_file {
             env_map.insert(
-                "PI_SESSION_FILE".into(),
+                "DIPI_SESSION_FILE".into(),
                 file.to_string_lossy().into_owned(),
             );
         }
         if let Some(provider) = &ctx.provider {
-            env_map.insert("PI_PROVIDER".into(), provider.clone());
+            env_map.insert("DIPI_PROVIDER".into(), provider.clone());
         }
         if let Some(model) = &ctx.model {
-            env_map.insert("PI_MODEL".into(), model.clone());
+            env_map.insert("DIPI_MODEL".into(), model.clone());
         }
         if let Some(level) = &ctx.thinking_level {
-            env_map.insert("PI_REASONING_LEVEL".into(), level.clone());
+            env_map.insert("DIPI_REASONING_LEVEL".into(), level.clone());
         }
         cmd.env_clear();
         cmd.envs(env_map);
@@ -478,7 +478,6 @@ impl crate::Tool for BashTool {
                 details,
                 structured_content: Some(structured),
                 is_error: true,
-                terminate: false,
             })
         } else {
             Ok(ToolResult {
@@ -490,7 +489,6 @@ impl crate::Tool for BashTool {
                 details,
                 structured_content: Some(structured),
                 is_error: false,
-                terminate: false,
             })
         }
     }

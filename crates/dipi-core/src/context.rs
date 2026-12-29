@@ -1,4 +1,4 @@
-use crate::config::{AppPaths, Settings, expand_tilde};
+use crate::config::expand_tilde;
 use dipi_ai::types::{Model, SystemMessage, now_ms};
 use dipi_skills::{
     LoadSkillsOptions, LoadSkillsResult, PromptTemplate, Skill, expand_prompt_template,
@@ -56,8 +56,11 @@ impl ResourceLoader {
     pub fn reload(&mut self) {
         let mut resources = LoadedResources::default();
         if self.options.include_context_files {
-            resources.context_files =
-                load_context_files(&self.options.agent_dir, &self.options.cwd);
+            resources.context_files = load_context_files(
+                &self.options.agent_dir,
+                &self.options.cwd,
+                self.options.include_project,
+            );
         }
         if self.options.include_skills {
             let result: LoadSkillsResult = load_skills(&LoadSkillsOptions {
@@ -65,6 +68,7 @@ impl ResourceLoader {
                 agent_dir: self.options.agent_dir.clone(),
                 skill_paths: self.options.skill_paths.clone(),
                 include_defaults: true,
+                include_project: self.options.include_project,
             });
             resources.skills = result.skills;
             resources.skill_diagnostics = result.diagnostics;
@@ -75,29 +79,25 @@ impl ResourceLoader {
                 &self.options.agent_dir,
                 &self.options.prompt_paths,
                 true,
+                self.options.include_project,
             );
         }
         // SYSTEM.md / APPEND_SYSTEM.md: project file takes precedence over agent-dir file.
-        let mut system = read_first_nonempty(&[
-            self.options.cwd.join(".pi").join("SYSTEM.md"),
-            self.options.agent_dir.join("SYSTEM.md"),
-        ]);
+        let mut system_paths = Vec::new();
+        if self.options.include_project {
+            system_paths.push(self.options.cwd.join(".dipi").join("SYSTEM.md"));
+        }
+        system_paths.push(self.options.agent_dir.join("SYSTEM.md"));
+        let mut system = read_first_nonempty(&system_paths);
         if let Some(override_prompt) = &self.options.system_prompt_override {
-            system = Some(resolve_text_or_file(override_prompt, &self.options.cwd));
+            system = Some(resolve_prompt_arg(override_prompt, &self.options.cwd));
         }
         resources.system_prompt_override = system;
         let mut append_parts = Vec::new();
-        if let Some(project_append) = self
-            .options
-            .cwd
-            .join(".pi")
-            .join("APPEND_SYSTEM.md")
-            .exists()
-            .then(|| {
-                std::fs::read_to_string(self.options.cwd.join(".pi").join("APPEND_SYSTEM.md")).ok()
-            })
-            .flatten()
-        {
+        let project_append = self.options.include_project.then(|| {
+            std::fs::read_to_string(self.options.cwd.join(".dipi").join("APPEND_SYSTEM.md")).ok()
+        });
+        if let Some(Some(project_append)) = project_append {
             append_parts.push(project_append);
         } else if let Ok(agent_append) =
             std::fs::read_to_string(self.options.agent_dir.join("APPEND_SYSTEM.md"))
@@ -185,20 +185,6 @@ impl ResourceLoader {
     }
 }
 
-fn resolve_text_or_file(value: &str, cwd: &Path) -> String {
-    let path = if Path::new(value).is_absolute() {
-        PathBuf::from(value)
-    } else {
-        cwd.join(value)
-    };
-    if path.is_file()
-        && let Ok(content) = std::fs::read_to_string(&path)
-    {
-        return content;
-    }
-    value.to_string()
-}
-
 fn read_first_nonempty(paths: &[PathBuf]) -> Option<String> {
     for path in paths {
         if let Ok(content) = std::fs::read_to_string(path)
@@ -226,13 +212,16 @@ fn find_in_dir(dir: &Path) -> Option<PathBuf> {
     None
 }
 
-pub fn load_context_files(agent_dir: &Path, cwd: &Path) -> Vec<ContextFile> {
+pub fn load_context_files(agent_dir: &Path, cwd: &Path, include_project: bool) -> Vec<ContextFile> {
     let mut files = Vec::new();
     if let Some(path) = find_in_dir(agent_dir)
         && let Ok(content) = std::fs::read_to_string(&path)
         && !content.trim().is_empty()
     {
         files.push(ContextFile { path, content });
+    }
+    if !include_project {
+        return files;
     }
     // Working directory and ancestors, root first so more specific files come later.
     let mut dirs: Vec<PathBuf> = Vec::new();
@@ -325,7 +314,7 @@ pub struct SystemPromptInput<'a> {
     pub mcp_section: Option<String>,
 }
 
-/// Build SystemMessage sections in the same ordered shape as Pi.
+/// Build SystemMessage sections in the standard ordered shape.
 pub fn build_system_prompt(input: &SystemPromptInput<'_>) -> SystemMessage {
     let mut raw: Vec<(String, String)> = Vec::new();
     let custom = input.resources.system_prompt_override.clone();
@@ -334,7 +323,7 @@ pub fn build_system_prompt(input: &SystemPromptInput<'_>) -> SystemMessage {
     } else {
         raw.push((
             "preamble".into(),
-            "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.".into(),
+            "You are a coding assistant running inside dipi, a coding agent harness. Help users inspect files, run commands, and modify code.".into(),
         ));
         let visible_tools: Vec<&String> = input
             .selected_tools
@@ -360,7 +349,7 @@ pub fn build_system_prompt(input: &SystemPromptInput<'_>) -> SystemMessage {
         ));
         raw.push((
             "docs".into(),
-            "Pi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Use the local project documentation if present; this is a Rust reimplementation of Pi coding agent.".into(),
+            "dipi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Use the local project documentation if present; this is the dipi coding agent.".into(),
         ));
     }
     if let Some(append) = &input.resources.append_system_prompt {
@@ -465,10 +454,6 @@ pub fn make_system_message(
     }
 }
 
-pub fn load_settings_for_paths(paths: &AppPaths, include_project: bool) -> (Settings, Vec<String>) {
-    crate::config::load_settings(&paths.agent_dir, &paths.cwd, include_project)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -483,7 +468,7 @@ mod tests {
         let agent_dir = root.join("agent");
         let cwd = root.join("project");
         std::fs::create_dir_all(agent_dir.join("skills/user-skill")).unwrap();
-        std::fs::create_dir_all(cwd.join(".pi/skills/proj-skill")).unwrap();
+        std::fs::create_dir_all(cwd.join(".dipi/skills/proj-skill")).unwrap();
         std::fs::create_dir_all(cwd.join("sub")).unwrap();
         std::fs::write(agent_dir.join("AGENTS.md"), "AGENT INSTRUCTIONS").unwrap();
         std::fs::write(cwd.join("AGENTS.md"), "PROJECT AGENTS").unwrap();
@@ -496,7 +481,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            cwd.join(".pi/skills/proj-skill/SKILL.md"),
+            cwd.join(".dipi/skills/proj-skill/SKILL.md"),
             "---\nname: proj-skill\ndescription: Project skill description\ndisable-model-invocation: false\n---\nProject skill body",
         )
         .unwrap();
@@ -567,5 +552,85 @@ mod tests {
         assert!(text2.contains("<name>proj-skill</name>"));
         let _ = std::fs::remove_dir_all(root);
         let _ = &mut loader;
+    }
+
+    #[test]
+    fn include_project_false_excludes_project_resources() {
+        let root = std::env::temp_dir().join(format!(
+            "dipi-context-no-project-{}-{}",
+            std::process::id(),
+            dipi_ai::now_ms()
+        ));
+        let agent_dir = root.join("agent");
+        let cwd = root.join("project");
+        std::fs::create_dir_all(agent_dir.join("skills/user-skill")).unwrap();
+        std::fs::create_dir_all(agent_dir.join("prompts")).unwrap();
+        std::fs::create_dir_all(cwd.join(".dipi/skills/proj-skill")).unwrap();
+        std::fs::create_dir_all(cwd.join(".dipi/prompts")).unwrap();
+        std::fs::write(agent_dir.join("AGENTS.md"), "AGENT CONTEXT").unwrap();
+        std::fs::write(cwd.join("AGENTS.md"), "PROJECT CONTEXT").unwrap();
+        std::fs::write(agent_dir.join("SYSTEM.md"), "AGENT SYSTEM").unwrap();
+        std::fs::write(agent_dir.join("APPEND_SYSTEM.md"), "AGENT APPEND").unwrap();
+        std::fs::write(cwd.join(".dipi/SYSTEM.md"), "PROJECT SYSTEM").unwrap();
+        std::fs::write(cwd.join(".dipi/APPEND_SYSTEM.md"), "PROJECT APPEND").unwrap();
+        std::fs::write(
+            agent_dir.join("skills/user-skill/SKILL.md"),
+            "---\nname: user-skill\ndescription: User skill\n---\nUser body",
+        )
+        .unwrap();
+        std::fs::write(
+            cwd.join(".dipi/skills/proj-skill/SKILL.md"),
+            "---\nname: proj-skill\ndescription: Project skill\n---\nProject body",
+        )
+        .unwrap();
+        std::fs::write(
+            agent_dir.join("prompts/user.md"),
+            "---\ndescription: User prompt\n---\nuser",
+        )
+        .unwrap();
+        std::fs::write(
+            cwd.join(".dipi/prompts/proj.md"),
+            "---\ndescription: Project prompt\n---\nproj",
+        )
+        .unwrap();
+        let loader = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: cwd.clone(),
+            agent_dir: agent_dir.clone(),
+            include_context_files: true,
+            include_skills: true,
+            include_prompt_templates: true,
+            include_project: false,
+            ..Default::default()
+        });
+        let r = &loader.resources;
+        assert!(r.skills.iter().any(|s| s.name == "user-skill"));
+        assert!(!r.skills.iter().any(|s| s.name == "proj-skill"));
+        assert!(r.prompt_templates.iter().any(|t| t.name == "user"));
+        assert!(!r.prompt_templates.iter().any(|t| t.name == "proj"));
+        assert_eq!(r.system_prompt_override.as_deref(), Some("AGENT SYSTEM"));
+        assert_eq!(r.append_system_prompt.as_deref(), Some("AGENT APPEND"));
+        assert_eq!(r.context_files.len(), 1);
+        assert_eq!(r.context_files[0].content, "AGENT CONTEXT");
+
+        let loader_with_project = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: cwd.clone(),
+            agent_dir: agent_dir.clone(),
+            include_context_files: true,
+            include_skills: true,
+            include_prompt_templates: true,
+            include_project: true,
+            ..Default::default()
+        });
+        let rp = &loader_with_project.resources;
+        assert!(rp.skills.iter().any(|s| s.name == "proj-skill"));
+        assert!(rp.prompt_templates.iter().any(|t| t.name == "proj"));
+        assert_eq!(rp.system_prompt_override.as_deref(), Some("PROJECT SYSTEM"));
+        assert_eq!(rp.append_system_prompt.as_deref(), Some("PROJECT APPEND"));
+        assert!(
+            rp.context_files
+                .iter()
+                .any(|f| f.content == "PROJECT CONTEXT")
+        );
+        let _ = std::fs::remove_dir_all(root);
     }
 }

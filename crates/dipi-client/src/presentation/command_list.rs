@@ -38,7 +38,7 @@ pub fn builtin_commands() -> Vec<AutocompleteItem> {
         ("detach", "Remove pending attachments"),
         ("session", "Show current session info"),
         ("skills", "List loaded skills"),
-        ("mcp", "Show MCP server status"),
+        ("mcp", "Show MCP servers, prompts, and usage"),
         ("reload", "Reload config, skills, and MCP resources"),
         (
             "reconnect",

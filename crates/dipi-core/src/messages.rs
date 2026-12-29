@@ -1,6 +1,5 @@
 use dipi_ai::types::{
-    AgentMessage, AssistantMessage, ContentBlock, LlmMessage, MessageContent, SystemMessage,
-    ToolResultMessage, Usage, UserMessage, now_ms,
+    AgentMessage, ContentBlock, LlmMessage, MessageContent, SystemMessage, Usage, UserMessage,
 };
 
 pub const COMPACTION_SUMMARY_PREFIX: &str = "The conversation history before this point was compacted into the following summary:\n\n<summary>\n";
@@ -66,7 +65,7 @@ pub fn bash_execution_to_text(msg: &dipi_ai::types::BashExecutionMessage) -> Str
     text
 }
 
-/// Mirrors Pi coding-agent `convertToLlm`.
+/// Convert agent messages to provider LLM messages.
 pub fn convert_to_llm(messages: &[AgentMessage]) -> Vec<LlmMessage> {
     let mut out = Vec::new();
     for message in messages {
@@ -131,34 +130,6 @@ pub fn usage_total(usage: &Usage) -> u64 {
     usage.total()
 }
 
-pub fn assistant_with_text(model: &dipi_ai::types::Model, text: &str) -> AssistantMessage {
-    let mut m = AssistantMessage::empty(model);
-    m.content.push(ContentBlock::text(text));
-    m.stop_reason = dipi_ai::types::StopReason::Stop;
-    m.timestamp = now_ms();
-    m
-}
-
-pub fn tool_result_message(
-    tool_call_id: &str,
-    tool_name: &str,
-    content: Vec<ContentBlock>,
-    details: Option<serde_json::Value>,
-    is_error: bool,
-) -> ToolResultMessage {
-    ToolResultMessage {
-        tool_call_id: tool_call_id.to_string(),
-        tool_name: tool_name.to_string(),
-        content,
-        details,
-        usage: None,
-        nested_calls: None,
-        is_error,
-        duration_ms: None,
-        timestamp: now_ms(),
-    }
-}
-
 pub fn user_message_from_prompt(text: &str, images: &[ContentBlock]) -> UserMessage {
     if images.is_empty() {
         UserMessage::text(text)
@@ -170,10 +141,6 @@ pub fn user_message_from_prompt(text: &str, images: &[ContentBlock]) -> UserMess
         blocks.extend(images.iter().cloned());
         UserMessage::with_blocks(blocks)
     }
-}
-
-pub fn text_blocks(text: &str) -> Vec<ContentBlock> {
-    vec![ContentBlock::text(text)]
 }
 
 pub fn serialize_conversation(messages: &[LlmMessage]) -> String {

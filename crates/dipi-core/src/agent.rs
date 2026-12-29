@@ -5,9 +5,9 @@ use crate::compaction::{
 use crate::config::{AppPaths, Settings};
 use crate::context::{ResourceLoader, SystemPromptInput, build_system_prompt};
 use crate::events::{SessionEvent, tool_result_to_event_json};
-use crate::extensions::{ExtensionHost, NoopExtensionHost};
+use crate::extensions::ExtensionHost;
 use crate::messages::{convert_to_llm, user_message_from_prompt};
-use crate::model_registry::{ModelRegistry, resolve_session_model_settings};
+use crate::model_registry::ModelRegistry;
 use crate::session::{SessionManager, export_session_html};
 use crate::tools_registry::{ToolRegistry, ToolSelection, resolve_tool_selection};
 use dipi_ai::api::{EventSink, StreamRequest, stream_model};
@@ -16,14 +16,17 @@ use dipi_ai::types::{
     LlmMessage, Model, StopReason, SystemMessage, ThinkingLevel, ToolDefinition, UserMessage,
     now_ms,
 };
-use dipi_mcp::McpManager;
+use dipi_mcp::{
+    McpManager, McpPromptResult, parse_prompt_arguments, prompt_result_parts,
+    prompt_result_to_content,
+};
 use dipi_tools::{ToolContext, ToolResult, UpdateCallback};
 use futures_util::future::join_all;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 use tokio::sync::{Mutex, Notify, RwLock, mpsc};
 
 #[derive(Clone, Default)]
@@ -190,7 +193,7 @@ pub struct AgentSession {
     pub thinking_level: RwLock<ThinkingLevel>,
     pub tool_registry: ToolRegistry,
     pub selection: RwLock<ToolSelection>,
-    pub mcp: Arc<McpManager>,
+    pub mcp: StdRwLock<Arc<McpManager>>,
     pub events: StdMutex<EventBus>,
     pub live: StdMutex<LiveState>,
     pending_question: StdMutex<Option<PendingQuestion>>,
@@ -237,7 +240,7 @@ impl AgentSession {
             thinking_level: RwLock::new(thinking_level),
             tool_registry: ToolRegistry::new(),
             selection: RwLock::new(config.selection),
-            mcp: config.mcp,
+            mcp: StdRwLock::new(config.mcp),
             events: StdMutex::new(config.events),
             live: StdMutex::new(initial_live),
             pending_question: StdMutex::new(None),
@@ -587,17 +590,71 @@ impl AgentSession {
         removed
     }
 
+    pub fn mcp_handle(&self) -> Arc<McpManager> {
+        self.mcp.read().unwrap().clone()
+    }
+
+    pub async fn fetch_mcp_prompt(
+        &self,
+        server: &str,
+        name: &str,
+        args_text: &str,
+    ) -> Result<McpPromptResult, String> {
+        let arguments = parse_prompt_arguments(args_text)?;
+        self.mcp_handle()
+            .get_prompt(server, name, Some(arguments))
+            .await
+    }
+
+    pub async fn resolve_input(
+        &self,
+        raw_text: &str,
+    ) -> Result<(String, Vec<ContentBlock>), String> {
+        if let Some(rest) = raw_text.trim_start().strip_prefix("/mcp:") {
+            let (target, args) = match rest.find(char::is_whitespace) {
+                Some(idx) => (&rest[..idx], rest[idx..].trim()),
+                None => (rest, ""),
+            };
+            let (server, name) = target
+                .split_once(':')
+                .filter(|(s, n)| !s.trim().is_empty() && !n.trim().is_empty())
+                .ok_or_else(|| {
+                    "Usage: /mcp:<server>:<prompt> [key=value ... | JSON object]".to_string()
+                })?;
+            let result = self
+                .fetch_mcp_prompt(server.trim(), name.trim(), args)
+                .await?;
+            let (mut text, images) = prompt_result_parts(&result);
+            if text.trim().is_empty() && images.is_empty() {
+                text = "[MCP prompt returned no content]".into();
+            }
+            let image_blocks = images
+                .into_iter()
+                .map(|(data, mime)| ContentBlock::image(data, mime))
+                .collect();
+            return Ok((text, image_blocks));
+        }
+        Ok((
+            self.resources.lock().await.expand_input(raw_text),
+            Vec::new(),
+        ))
+    }
+
     pub async fn expand_input(&self, text: &str) -> String {
-        self.resources.lock().await.expand_input(text)
+        match self.resolve_input(text).await {
+            Ok((resolved, _)) => resolved,
+            Err(e) => format!("MCP prompt error: {e}"),
+        }
     }
 
     pub async fn submit(
         self: &Arc<Self>,
         raw_text: String,
-        images: Vec<ContentBlock>,
+        mut images: Vec<ContentBlock>,
         behavior: Option<StreamingBehavior>,
     ) -> Result<String, String> {
-        let text = self.expand_input(&raw_text).await;
+        let (text, extra_images) = self.resolve_input(&raw_text).await?;
+        images.extend(extra_images);
         let prompt = QueuedPrompt { text, images };
         if self.is_streaming.load(Ordering::SeqCst) {
             return match behavior {
@@ -645,7 +702,23 @@ impl AgentSession {
         raw_text: String,
         images: Vec<ContentBlock>,
     ) -> PromptRunResult {
-        let text = self.expand_input(&raw_text).await;
+        let (text, extra_images) = match self.resolve_input(&raw_text).await {
+            Ok(v) => v,
+            Err(e) => {
+                let model = self.model.read().await.clone();
+                return PromptRunResult {
+                    messages: Vec::new(),
+                    last_assistant: Some(dipi_ai::types::AssistantMessage::error(
+                        &model,
+                        e.clone(),
+                    )),
+                    aborted: false,
+                    error: Some(e),
+                };
+            }
+        };
+        let mut images = images;
+        images.extend(extra_images);
         let prompt = QueuedPrompt { text, images };
         if self
             .is_streaming
@@ -685,8 +758,8 @@ impl AgentSession {
         let resources = self.resources.lock().await;
         let model = self.model.read().await.clone();
         let selection = self.selection.read().await.clone();
-        let mcp_descriptions: BTreeMap<String, String> = self
-            .mcp
+        let mcp = self.mcp_handle();
+        let mcp_descriptions: BTreeMap<String, String> = mcp
             .tools
             .iter()
             .map(|t| (t.exposed_name.clone(), t.description.clone()))
@@ -917,22 +990,63 @@ impl AgentSession {
         }
     }
 
+    async fn execute_mcp_get_prompt_tool(&self, args: Value) -> ToolResult {
+        let server = args
+            .get("server")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let Some(server) = server else {
+            return ToolResult::error("Validation failed: server is required");
+        };
+        let name = args
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let Some(name) = name else {
+            return ToolResult::error("Validation failed: name is required");
+        };
+        let args_text = match args.get("arguments") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Object(map)) => match serde_json::to_string(map) {
+                Ok(s) => s,
+                Err(e) => return ToolResult::error(format!("Invalid arguments: {e}")),
+            },
+            Some(_) => {
+                return ToolResult::error(
+                    "Validation failed: arguments must be a string or object",
+                );
+            }
+        };
+        match self.fetch_mcp_prompt(server, name, &args_text).await {
+            Ok(result) => {
+                let (content, _path) = prompt_result_to_content(&result);
+                ToolResult {
+                    content,
+                    details: Some(json!({})),
+                    structured_content: None,
+                    is_error: false,
+                }
+            }
+            Err(e) => ToolResult::error(e),
+        }
+    }
+
     fn mcp_section(&self) -> Option<String> {
-        if self.mcp.statuses.is_empty() {
+        let mcp = self.mcp_handle();
+        if mcp.statuses.is_empty() {
             return None;
         }
         let mut lines = Vec::new();
-        for status in self.mcp.statuses.values() {
-            if let Some(desc) = &status.description {
-                let state = if status.connected {
-                    ""
-                } else {
-                    " (disconnected)"
-                };
-                lines.push(format!("- {}: {}{}", status.name, desc, state));
-            } else if status.connected {
-                lines.push(format!("- {}", status.name));
-            }
+        for status in mcp.statuses.values() {
+            lines.extend(status.prompt_lines());
+        }
+        let prompt_lines = mcp.prompt_catalog_lines();
+        if !prompt_lines.is_empty() {
+            lines.push("Available MCP prompts (call mcp_get_prompt with server and name):".into());
+            lines.extend(prompt_lines.into_iter().map(|line| format!("  {line}")));
         }
         if lines.is_empty() {
             None
@@ -943,6 +1057,7 @@ impl AgentSession {
 
     async fn build_tool_definitions(&self) -> Vec<ToolDefinition> {
         let selection = self.selection.read().await.clone();
+        let mcp = self.mcp_handle();
         let mut tools = Vec::new();
         for name in &selection.builtin_active {
             if let Some(def) = self.tool_registry.tool_definition(name) {
@@ -950,12 +1065,7 @@ impl AgentSession {
             }
         }
         for name in &selection.mcp_active {
-            if let Some(def) = self
-                .mcp
-                .tool_definitions()
-                .into_iter()
-                .find(|d| &d.name == name)
-            {
+            if let Some(def) = mcp.tool_definitions().into_iter().find(|d| &d.name == name) {
                 tools.push(def);
             }
         }
@@ -1138,7 +1248,7 @@ impl AgentSession {
                 if aborted {
                     let continuation = self.drain_continuation_queue().await;
                     if !continuation.is_empty() {
-                        // Pi-compatible abort semantics: queued steering/follow-up
+                        // Compatibility abort semantics: queued steering/follow-up
                         // prompts continue after aborting the current turn.
                         cancel = dipi_ai::CancelToken::new();
                         *self.abort_slot.lock().unwrap() = Some(cancel.clone());
@@ -1375,7 +1485,7 @@ impl AgentSession {
                 let name = name.clone();
                 let args = args.clone();
                 let tool_registry = &self.tool_registry;
-                let mcp = self.mcp.clone();
+                let mcp = self.mcp_handle();
                 let cancel = cancel.clone();
                 let ctx = ctx.clone();
                 let event_bus = event_bus.clone();
@@ -1414,6 +1524,12 @@ impl AgentSession {
                         } else {
                             this.execute_cd_tool(args).await
                         }
+                    } else if name == "mcp_get_prompt" {
+                        if cancel.is_cancelled() {
+                            ToolResult::error("Operation aborted")
+                        } else {
+                            this.execute_mcp_get_prompt_tool(args).await
+                        }
                     } else if mcp.tool(&name).is_some() {
                         if cancel.is_cancelled() {
                             ToolResult::error("Operation aborted")
@@ -1424,7 +1540,6 @@ impl AgentSession {
                                 details: Some(json!({})),
                                 structured_content: None,
                                 is_error,
-                                terminate: false,
                             }
                         }
                     } else if cancel.is_cancelled() {
@@ -2037,11 +2152,11 @@ impl AgentSession {
         } else {
             Vec::new()
         };
+        let mcp = self.mcp_handle();
         let mut mcp_counts: BTreeMap<String, usize> = BTreeMap::new();
-        for tool in &self.mcp.tools {
+        for tool in &mcp.tools {
             if selection.mcp_active.contains(&tool.exposed_name)
-                && self
-                    .mcp
+                && mcp
                     .statuses
                     .get(&tool.server)
                     .is_some_and(|status| status.connected)
@@ -2055,6 +2170,7 @@ impl AgentSession {
             .collect();
         map.insert("activeSkills".into(), json!(active_skills));
         map.insert("activeMcp".into(), json!(active_mcp));
+        map.insert("mcpPrompts".into(), json!(mcp.prompts_json()));
         let live_compaction = self.live.lock().ok().and_then(|l| l.compaction.clone());
         map.insert(
             "compaction".into(),
@@ -2093,7 +2209,39 @@ impl AgentSession {
     }
 
     pub async fn get_commands(&self) -> Vec<Value> {
-        self.resources.lock().await.commands_json()
+        let mut commands = self.resources.lock().await.commands_json();
+        let mcp = self.mcp_handle();
+        for prompt in &mcp.prompts {
+            let args: Vec<String> = prompt
+                .arguments
+                .iter()
+                .map(|arg| {
+                    if arg.required {
+                        format!("{} (required)", arg.name)
+                    } else {
+                        arg.name.clone()
+                    }
+                })
+                .collect();
+            let mut description = prompt
+                .description
+                .clone()
+                .or_else(|| prompt.title.clone())
+                .unwrap_or_default();
+            if !args.is_empty() {
+                if !description.is_empty() {
+                    description.push(' ');
+                }
+                description.push_str(&format!("[args: {}]", args.join(", ")));
+            }
+            commands.push(json!({
+                "name": format!("mcp:{}:{}", prompt.server, prompt.name),
+                "description": description,
+                "source": "mcp",
+                "sourceInfo": {"server": prompt.server, "prompt": prompt.name}
+            }));
+        }
+        commands
     }
 
     pub async fn get_entries(&self, since: Option<&str>) -> Result<Value, String> {
@@ -2169,7 +2317,7 @@ impl AgentSession {
     }
 
     pub async fn new_session(&self) -> Result<(), String> {
-        // Match Pi's session replacement semantics: stop the active response and
+        // Match session replacement semantics: stop the active response and
         // discard queued prompts before replacing the session, otherwise old
         // streaming events/messages can leak into the brand-new session.
         self.abort().await;
@@ -2390,8 +2538,25 @@ impl AgentSession {
     }
 
     pub async fn reload_resources(&self) {
-        let mut resources = self.resources.lock().await;
-        resources.reload();
+        {
+            let mut resources = self.resources.lock().await;
+            resources.reload();
+        }
+        let include_project = self.resources.lock().await.options.include_project;
+        let cwd = self.cwd.read().await.clone();
+        let agent_dir = self.paths.agent_dir.clone();
+        let loaded = dipi_mcp::load_mcp_config(&agent_dir, &cwd, include_project);
+        let (servers, _) = dipi_mcp::resolve_servers(&loaded, &cwd, &BTreeMap::new());
+        let manager = McpManager::connect_all(&servers).await;
+        *self.mcp.write().unwrap() = Arc::new(manager);
+        let mcp_names: Vec<String> = self
+            .mcp_handle()
+            .tools
+            .iter()
+            .map(|t| t.exposed_name.clone())
+            .collect();
+        let selection = self.recompute_selection(&mcp_names);
+        *self.selection.write().await = selection;
     }
 
     pub fn recompute_selection(&self, mcp_tools: &[String]) -> ToolSelection {
@@ -2427,63 +2592,7 @@ fn is_context_overflow(message: &str) -> bool {
 }
 
 /// Build system message for a fresh session (useful for tests and CLI startup header).
-pub async fn build_initial_system_message(
-    resources: &ResourceLoader,
-    selected_tools: &[String],
-    snippets: &BTreeMap<String, String>,
-    guidelines: &BTreeMap<String, Vec<String>>,
-    cwd: &std::path::Path,
-    model: &Model,
-    mcp_section: Option<String>,
-) -> SystemMessage {
-    build_system_prompt(&SystemPromptInput {
-        cwd,
-        selected_tools,
-        tool_snippets: snippets,
-        tool_guidelines: guidelines,
-        resources: &resources.resources,
-        model: Some(model),
-        mcp_section,
-    })
-}
-
-pub fn default_thinking_for(settings: &Settings, model: &Model) -> ThinkingLevel {
-    resolve_session_model_settings(settings, model)
-}
-
 #[allow(clippy::too_many_arguments)]
-pub async fn make_session_bundle(
-    paths: AppPaths,
-    settings: Settings,
-    registry: Arc<ModelRegistry>,
-    resources: ResourceLoader,
-    session: SessionManager,
-    model: Model,
-    thinking_level: ThinkingLevel,
-    mcp: Arc<McpManager>,
-    selection: ToolSelection,
-    events: EventBus,
-) -> Arc<AgentSession> {
-    AgentSession::new(AgentSessionConfig {
-        paths,
-        settings,
-        registry,
-        resources,
-        session,
-        model,
-        thinking_level,
-        mcp,
-        selection,
-        events,
-        extensions: Arc::new(NoopExtensionHost),
-        cli_tools: None,
-        exclude_tools: None,
-        no_builtin_tools: false,
-        no_tools: false,
-    })
-    .await
-}
-
 // Silence unused import warnings for types retained for boundary documentation.
 #[allow(dead_code)]
 fn _unused(_: LlmMessage, _: SystemMessage, _: UserMessage) {}

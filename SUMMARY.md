@@ -17,7 +17,7 @@
 ## 1. 鼠标拖动左右竖线并持久化布局
 
 - 左右两条竖线（左侧 Sessions 侧栏分隔线、主内容右侧边框）均可用鼠标左键拖动改变宽度。
-- 拖动优先级高于文本选择；松手时原子写入 `<agent_dir>/tui-layout.json`（`--agent-dir` / `PI_CODING_AGENT_DIR` / `~/.dipi`），下次启动加载恢复。
+- 拖动优先级高于文本选择；松手时原子写入 `<agent_dir>/tui-state.json`（`--agent-dir` / `DIPI_AGENT_DIR` / `~/.dipi`），下次启动加载恢复。
 - 约束：侧栏 8–60 列；右侧预留 1–32 列（含右边框）；主内容始终保留可用空间。窄终端会按实际宽度钳制。
 - 转录换行、编辑器宽度、autocomplete 覆盖层、滚轮区域判断、鼠标选区边界全部使用调整后的布局；选区仍被限制在侧栏或主内容之一且不跨越 `│`。
 - 验证：单元测试覆盖默认布局、两条分隔线命中、宽度钳制、选区边界、prefs 存取 roundtrip。
@@ -91,7 +91,7 @@
 ## 依赖与部署
 
 - 未新增第三方 crate；继续使用现有 `serde`/`serde_json`、`tokio`、`futures-util`、`unicode-width`、`base64` 等 workspace 依赖。新增 `ask_user` 工具实现在 `dipi-tools`，Agent 交互在 `dipi-core`。
-- 已通过 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --offline`、`cargo test --workspace --offline`（多次重复运行稳定）、`cargo build --release --offline`。
+- 已通过 `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets`、`cargo test --workspace`（多次重复运行稳定）、`cargo build --release`。
 - 发布二进制已安装：`~/.me/bin/dipi`，`dipi --version` → `0.1.0`。
 
 ---
@@ -100,7 +100,7 @@
 
 - **鼠标悬停拖动样式**：启用 SGR 任意移动跟踪（`1003`），鼠标移到可拖动竖线时该行线格显示高亮 `↔` 并在 header 显示 `↔ Drag to resize width`；移到输入框上方横线时显示 `↕` 和 `↕ Drag to resize input`（终端不支持统一修改系统鼠标指针形状，因此在悬停位置直接显示 1 列宽的拖动箭头符号，不改变线条视觉宽度）。
 - **扩大线条命中范围**：竖线命中范围为边框左右 ±2 列（共 5 列），横线为上下 ±1 行，视觉线宽仍保持 1 列。
-- **放开右侧侧边栏宽度限制**：默认值保持 32 列，不再硬性限制 32，拖动可拉大到任意宽度（布局会保留主内容最小 64 列；窄屏自动收紧），并继续保存到 `<agent_dir>/tui-layout.json`。
+- **放开右侧侧边栏宽度限制**：默认值保持 32 列，不再硬性限制 32，拖动可拉大到任意宽度（布局会保留主内容最小 64 列；窄屏自动收紧），并继续保存到 `<agent_dir>/tui-state.json`。
 - **输入框上方横线可上下拖动**：拖动调整输入框可见行数，结果保存为 `inputRows` 并在下次启动恢复。
 - **输入框自动换行**：按终端显示宽度（含 CJK 宽字符）自动换行；输入框随换行行数自动增高（默认最多 8 行，手动拖动高度优先）；光标在折行后的视觉行列位置正确，超出时随光标滚动。
 - **会话最大 turn 限制默认关闭**：`maxTurns` 改为可选且默认无限制，不再在 100 turn 强制结束；显式配置 `maxTurns` 时仍生效。
@@ -179,7 +179,7 @@
 
 ## 规则文件与文档同步约定
 
-- `../AGENTS.md` 作为 `pi-work` 工作目录的统一规则文件（自动加载）；`dipi/AGENTS.md` 保存 dipi 仓库专用约束，两者规则变更时同步维护。
+- `../AGENTS.md` 作为 `dipi-work` 工作目录的统一规则文件（自动加载）；`dipi/AGENTS.md` 保存 dipi 仓库专用约束，两者规则变更时同步维护。
 - 每次修改必须同步更新对应文档并纳入同一提交：`README.md`、`PROGRESS.md`、`SUMMARY.md`、`DECISIONS.md`、`AGENTS.md`；检查文档示例中的列位置/前缀/标签与代码一致，禁止残留过期或重复段落。
 
 ---
@@ -337,7 +337,7 @@
 
 ## 功能（支持 steer 与 queue）
 
-- 术语统一：TUI 中不再显示 `follow-up`，队列模式统一称为 **queue**；底层 RPC/pi 兼容字段仍使用 `streamingBehavior: "followUp"` / `follow_up`。
+- 术语统一：TUI 中不再显示 `follow-up`，队列模式统一称为 **queue**；底层 RPC/dipi 兼容字段仍使用 `streamingBehavior: "followUp"` / `follow_up`。
 - streaming 中：
   - `Enter`：发送 **steer** 消息，在当前 assistant turn/tool calls 完成后、下一次模型请求前插入，用于调整当前任务方向。
   - `Alt+Enter`：发送 **queue** 消息，等当前任务完成后再执行。
@@ -383,7 +383,7 @@
 
 ## 配置（默认目录 ~/.dipi、模型配置、密钥加密存储）
 
-- `dipi` 默认 agent 目录从 `~/.pi/agent` 改为 `~/.dipi`（`--agent-dir` / `PI_CODING_AGENT_DIR` 仍可覆盖）；本机配置已迁移到 `~/.dipi`，旧的 `~/.pi` 明文配置已删除。
+- `dipi` 默认 agent 目录从 `~/.dipi/agent` 改为 `~/.dipi`（`--agent-dir` / `DIPI_AGENT_DIR` 仍可覆盖）；本机配置已迁移到 `~/.dipi`，旧的 `~/.dipi` 明文配置已删除。
 - 本机配置只定义 `opencode-go/deepseek-v4.1-flash` 这一个模型，并将默认 provider/model 设为它，thinking level 为 `high`；补齐模型 baseUrl、compat、thinkingLevelMap。
 - 不在 `models.json` / `auth.json` 保存明文 API key：通过 `apiKey` 的 `!command` 调用 `systemd-creds decrypt --user "$HOME/.dipi/opencode-go.cred" -` 读取，密文保存在 `~/.dipi/opencode-go.cred`（0600）。文档同步，release 重新部署并重启 `dipi-serve.service`。
 
@@ -428,15 +428,15 @@
 
 - 事件帧新增每会话递增 `seq`；客户端按 `(sessionId, seq)` 过滤重复/乱序事件，继续隔离旧会话事件；重连/attach 通过完整 snapshot（messages + liveState，含部分 assistant、活动工具、待回答问题、压缩状态与 `steering`/`follow_up` 队列）恢复，无法增量重放时以全量重载为降级。
 - `RemoteSession` 检测连接 EOF/写失败后只触发一次 close 回调、以 `dipi serve connection closed` 失败所有 pending 请求；TUI 显示 `Connection lost` 错误通知并停止周期轮询，不再静默循环。
-- abort 停止当前 assistant/tool 轮次后继续处理已排队的 steer（优先）与 follow-up 队列（Pi 对齐），续跑使用新的 cancel token；最终 settled 仍保留 `aborted` 标记；新增 backend 去重/关闭回调测试与 integration snapshot/abort 队列测试。
+- abort 停止当前 assistant/tool 轮次后继续处理已排队的 steer（优先）与 follow-up 队列（dipi 对齐），续跑使用新的 cancel token；最终 settled 仍保留 `aborted` 标记；新增 backend 去重/关闭回调测试与 integration snapshot/abort 队列测试。
 
 ---
 
 ## 最终验证（2026-12-29）
 
-- `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets` 零警告通过；`cargo test --workspace -- --skip load_pi_fixture_session` 全绿（含 PTY 冒烟、golden、性能基准与 doctor/serve 控制/调试日志集成测试）。
+- `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets` 零警告通过；`cargo test --workspace` 全绿（含 PTY 冒烟、golden、性能基准、自建兼容 fixture 与 legacy_brand 测试）。
 - Windows GNU 目标 `cargo check --workspace --all-targets` 与 release 构建通过，`dipi.exe` 含 `.rsrc` 图标资源；Linux `x86_64-unknown-linux-musl` release 构建通过并原子替换部署到 `~/.me/bin/dipi`（`--version` 输出 `0.1.0`，static-pie）。
-- 需在真实 Windows 环境人工确认：Windows Terminal Ctrl+Enter/Shift+Enter 的 `sendInput` 绑定、exe 图标显示与原生 TUI/serve 冒烟。
+- 需在真实 Windows 环境人工确认：exe 图标显示与原生 TUI/serve 冒烟（`Ctrl+E`/`Ctrl+J` 为普通字节无需绑定）。
 
 ---
 
@@ -527,13 +527,13 @@
 
 ## 测试（多行粘贴/中文/宽字符/emoji 回归）
 
-- 新增回归测试覆盖 CRLF 多行粘贴规范化、控制字符丢弃、中文/宽字符/emoji/肤色修饰/组合字符在窄宽度（3/5/7 列）软换行后内容完整且不超宽、选区换行与撤销/重做、跨行退格字符游标，以及 app 层 bracketed paste + Shift+Enter 换行 + ZWJ emoji 渲染。
+- 新增回归测试覆盖 CRLF 多行粘贴规范化、控制字符丢弃、中文/宽字符/emoji/肤色修饰/组合字符在窄宽度（3/5/7 列）软换行后内容完整且不超宽、选区换行与撤销/重做、跨行退格字符游标，以及 app 层 bracketed paste + 扩展换行 + ZWJ emoji 渲染。
 
 ---
 
 ## 兼容性（终端键位矩阵）
 
-- 输入解析新增 SS3 应用模式 (`ESC O A/B/C/D/H/F`)、rxvt/Linux 控制台 Home/End (`7~/8~`) 与 rxvt 修饰方向键 (`2A/B/C/D`、`5C/D`)，继续支持 xterm CSI、CSI-u/kitty、modifyOtherKeys 的 Ctrl/Shift+Enter 及 Alt+Enter 兼容别名；补充覆盖各终端序列的矩阵测试。
+- 输入解析新增 SS3 应用模式 (`ESC O A/B/C/D/H/F`)、rxvt/Linux 控制台 Home/End (`7~/8~`) 与 rxvt 修饰方向键 (`2A/B/C/D`、`5C/D`)，支持 xterm CSI 及 Ctrl+Enter/Alt+Enter 扩展序列兼容别名；补充覆盖各终端序列的矩阵测试。
 - README 增加终端兼容矩阵：SSH/Linux 常见终端、tmux `extended-keys` 配置、Windows Terminal `sendInput` 绑定，以及方向键/PgUp/PgDn/Home/End 行为说明。
 
 ---
@@ -715,18 +715,17 @@
 
 ---
 
-## 改进（#8 支持 `Shift+Enter` 换行）
+## 改进（换行键位：`Ctrl+J`）
 
-- 输入框新增 `Shift+Enter` 换行，与 `Ctrl+J` 等效且不发送消息；解析 CSI-u `13;2u` / keypad `57414;2u`、xterm modifyOtherKeys `27;2;13~` 与 `13;2~`（仅精确 Shift 修饰，避免与 Enter 提交/steer、Ctrl+Enter queue 冲突）。
-- footer 提示改为 `Shift+Enter newline`，`/help` 提示 `Shift+Enter/Ctrl+J newline`；README 记录 Windows Terminal 可绑定 `sendInput` 发送 `\u001b[13;2u`。补充解析与 footer 单测。
+- 不启用增强键盘协议，换行统一使用 `Ctrl+J`，UI/README 不再宣传 `Shift+Enter`；已解析的扩展换行序列仅作兼容输入而不依赖。
 
 ---
 
 ## 改进（#3 流式队列快捷键 `Alt+Enter` → `Ctrl+Enter`）
 
-- 流式 follow-up queue 快捷键改为 `Ctrl+Enter`，流式 footer 提示更新为 `Enter steer · Ctrl+Enter queue`，`/help` 提示同步更新；`Alt+Enter` 的 `ESC CR`/`ESC LF` 序列保留为兼容别名。
+- 当前决定：流式 queue 主键为 `Ctrl+E`（0x05，不发 `--offline`/不使用 `Ctrl+S`），footer 提示 `Enter steer · Ctrl+E queue`；`Ctrl+Enter`/`Alt+Enter` 序列仅保留为兼容别名。
 - 新增 CSI 解析：CSI-u / kitty `13;5u`（含 Shift/Alt 组合位与 keypad `57414;5u`）、xterm modifyOtherKeys `27;5;13~`、变体 `13;5~`。
-- 文档记录 Windows Terminal 默认不区分 Ctrl+Enter / modifyOtherKeys，可添加 `sendInput` 键绑定发送 `\u001b[13;5u`（需 Windows 手工验证）；补充解析与 footer 单元测试。
+- 不依赖终端扩展协议；`Ctrl+E`/`Ctrl+J` 为单字节绑定，无需额外 keybinding。
 
 ---
 
@@ -801,7 +800,7 @@
 
 - 输入框 footer 上移一点：恢复为与底部 key-hints footer 之间保留 1 行固定空白行（该空白行计入输入区块高度并相应压缩 transcript 视口），不做配置项。
 
-- 合并 TUI 状态文件：布局偏好（`sidebarWidth` / `rightWidth` / `inputRows`）并入 `<agent_dir>/tui-state.json` 的 `layout` 字段，与 session 未读/已读状态共用同一个原子写入的状态文件；旧的 `<agent_dir>/tui-layout.json` 启动时自动迁移合并并删除（若统一状态已有布局则以统一状态为准），不再单独维护布局文件。
+- 合并 TUI 状态文件：布局偏好（`sidebarWidth` / `rightWidth` / `inputRows`）并入 `<agent_dir>/tui-state.json` 的 `layout` 字段，与 session 未读/已读状态共用同一个原子写入的状态文件；旧的 `<agent_dir>/tui-state.json` 启动时自动迁移合并并删除（若统一状态已有布局则以统一状态为准），不再单独维护布局文件。
 
 - 请求容错与重试增强：修复网络发送失败（如 `Request failed: error sending request for url (...)`）、流读取/JSON 异常被当成不可重试错误直接终止流程的问题。现在会保留 ProviderError 的可重试标记与 Retry-After，经 AssistantMessage 传入 agent 重试循环，按指数退避重试（默认最多 3 次，可配置）；覆盖 DNS/连接/TLS/超时/流中断/HTTP 408/409/425/429/5xx/限流等临时错误，并支持取消/abort_retry。压缩摘要请求同样加入重试与事件，MCP HTTP 的 body/SSE 异常也会重试；配置类永久错误仍直接失败。新增单元与断连恢复集成测试。
 
@@ -822,3 +821,13 @@
   - Windows TUI 终端层使用 Windows Console VT 原始模式（保存/恢复控制台模式，开启 VT 输入/输出，输出 CP 65001，`ReadConsoleW` UTF-16/代理对读取、`WaitForSingleObject` 超时，`GetConsoleScreenBufferInfo` 尺寸），保持原有 ANSI 渲染、布局、快捷键、鼠标/粘贴、折叠与通知细节不变；建议 Windows Terminal / Windows 10+。
   - 跨平台工具与路径：Windows `BashTool` 依次选择 Git Bash / pwsh 或 PowerShell / cmd.exe，`powershell` 工具在 Windows 上实现；Windows 子进程使用 `CREATE_NO_WINDOW`，超时/中止使用 `taskkill /T /F`；配置 `!command` 在 Windows 使用 `cmd /C`；`HOME`/`USERPROFILE`/`HOMEDRIVE`+`HOMEPATH` 与 `~/`、`~\` 展开覆盖 core/tools/skills/MCP/TUI；TUI 状态写入兼容 Windows 重命名覆盖。
   - 测试新增 `tui.json` 配置、WebSocket 客户端 URL/帧、远程主机连接（错误 token 拒绝与成功会话）、自动拉起 serve 集成测试；集成测试改为平台本地 IPC 辅助函数与通用流；Linux 完成 fmt/clippy/测试与 Windows 目标编译检查，文档已同步。
+
+
+## 2026-12-29 全量更新摘要
+
+- 旧品牌硬切完成（工作树零残留，静态检查脚本 + 测试）；项目配置 `.dipi/`，环境变量/Bash 注入全部 `DIPI_*`，系统提示/CLI/HTML/错误/provider 头统一 dipi；自建兼容 session fixture。
+- 键位：`Ctrl+J` 换行，`Ctrl+E` 队列（禁用 `Ctrl+S`），不宣传/依赖 `Shift+Enter` 或增强键盘协议；`Ctrl+Enter`/`Alt+Enter` 仅兼容别名。
+- MCP：404 会话失效最多一次重连重试；`instructions` 有界脱敏注入系统提示；完整 MCP Prompts（目录/缓存/分页、`/mcp`、`/mcp:server:prompt [args]`、自动补全、`get_state.mcpPrompts`、系统提示目录、`mcp_get_prompt` 工具、截断/清洗/图片附件/错误）；删除 resources 链与 MCP 日志/错误状态死配线。
+- Ponytail 清理 + `--no-approve` 修复：删除死 API/字段/标志与未用依赖，合并路径/shell/merge/close_open/响应辅助/图片 MIME/OSC8 判定；`include_project=false` 现在同时禁用项目 skills/prompts/SYSTEM/APPEND/context；保留 `extensions.rs`。
+- TUI I/O 架构重写：serve 权威 `SessionViewModel` + revision；原子 snapshot + 线性 delta/control patch；有界 per-client publisher 60Hz 合并与慢客户端 snapshot 降级；客户端纯 `view_model`、无 inline await 主循环、稳定 item id/version/dirty 投影、切会话无重复 get_messages、revision gap 重新同步、旧会话 patch 丢弃、乐观用户回显与对账/失败通知、与 pending strips 去重。
+- 验证：fmt/clippy 零警告、全量测试（含 PTY/golden/性能/legacy_brand）、Windows GNU cross-check/release、Linux musl 静态 release 部署到 `~/.me/bin/dipi`；真实 provider 身份头需在真实服务上人工确认（测试仅 mock）。

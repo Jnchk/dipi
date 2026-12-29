@@ -133,10 +133,6 @@ pub fn init_global(agent_dir: Option<&Path>, verbose: bool) {
     let _ = GLOBAL_SINK.set(DebugLogSink::from_env(agent_dir, verbose));
 }
 
-pub fn global_sink() -> Option<&'static DebugLogSink> {
-    GLOBAL_SINK.get()
-}
-
 pub fn log_event(component: &str, event: &str, fields: Value) {
     if let Some(sink) = GLOBAL_SINK.get() {
         sink.write_event(component, event, fields);

@@ -1,7 +1,7 @@
-//! Shared message, model, and streaming event types compatible with Pi's JSON shapes.
+//! Shared message, model, and streaming event types.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 pub fn now_ms() -> i64 {
@@ -57,7 +57,7 @@ impl ThinkingLevel {
         }
     }
 
-    /// Levels Pi offers for a model. Models without reasoning support only `off`.
+    /// Thinking levels offered for a model. Models without reasoning support only `off`.
     pub fn supported_for(
         reasoning: bool,
         map: Option<&BTreeMap<String, Option<String>>>,
@@ -737,7 +737,7 @@ impl Model {
         if supported.contains(&level) {
             return level;
         }
-        // Match Pi: search upward to the next supported level, then downward.
+        // Search upward to the next supported level, then downward.
         let all = ThinkingLevel::ALL;
         if let Some(idx) = all.iter().position(|l| *l == level) {
             for candidate in all.iter().skip(idx) {
@@ -752,9 +752,6 @@ impl Model {
             }
         }
         supported.first().copied().unwrap_or(ThinkingLevel::Off)
-    }
-    pub fn model_object_json(&self) -> Value {
-        serde_json::to_value(self).unwrap_or_else(|_| json!({}))
     }
 }
 

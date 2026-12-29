@@ -5,20 +5,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct McpOAuthConfig {
-    #[serde(rename = "clientId", default)]
-    pub client_id: Option<String>,
-    #[serde(rename = "clientSecret", default)]
-    pub client_secret: Option<String>,
-    #[serde(rename = "callbackPort", default)]
-    pub callback_port: Option<u32>,
-    #[serde(default)]
-    pub scope: Option<String>,
-    #[serde(default)]
-    pub auth: Option<Value>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpServerConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
@@ -38,10 +24,6 @@ pub struct McpServerConfig {
     pub url: Option<String>,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
-    #[serde(default)]
-    pub oauth: Option<McpOAuthConfig>,
-    #[serde(default)]
-    pub auth: Option<Value>,
     // shared
     #[serde(default)]
     pub timeout: Option<f64>,
@@ -51,8 +33,6 @@ pub struct McpServerConfig {
     pub exposure: Option<String>,
     #[serde(rename = "toolExposure", default)]
     pub tool_exposure: BTreeMap<String, String>,
-    #[serde(default)]
-    pub protocol: Option<String>,
     #[serde(flatten, default)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -72,13 +52,10 @@ impl Default for McpServerConfig {
             cwd: None,
             url: None,
             headers: BTreeMap::new(),
-            oauth: None,
-            auth: None,
             timeout: None,
             description: None,
             exposure: None,
             tool_exposure: BTreeMap::new(),
-            protocol: None,
             extra: BTreeMap::new(),
         }
     }
@@ -106,16 +83,12 @@ pub struct ResolvedServer {
     pub timeout_ms: u64,
     pub exposure: String,
     pub description: Option<String>,
-    pub source_path: PathBuf,
-    pub scope: String,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct LoadedMcpConfig {
     pub servers: BTreeMap<String, McpServerConfig>,
-    pub raw: BTreeMap<String, Value>,
     pub diagnostics: Vec<String>,
-    pub sources: Vec<PathBuf>,
 }
 
 pub const VALID_EXPOSURES: [&str; 4] = ["codemode", "deferred", "direct", "hidden"];
@@ -254,11 +227,7 @@ pub fn validate_server(name: &str, raw: &Value) -> Result<McpServerConfig, Strin
 }
 
 /// Parse and merge an mcp.json file into a loaded config (project overrides user).
-pub fn merge_mcp_file(
-    loaded: &mut LoadedMcpConfig,
-    path: &Path,
-    scope: &str,
-) -> Result<(), String> {
+pub fn merge_mcp_file(loaded: &mut LoadedMcpConfig, path: &Path) -> Result<(), String> {
     let raw = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let value: Value =
         serde_json::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -318,14 +287,11 @@ pub fn merge_mcp_file(
         match validate_server(name, entry) {
             Ok(cfg) => {
                 loaded.servers.insert(name.clone(), cfg);
-                loaded.raw.insert(name.clone(), entry.clone());
                 normalized_names.insert(norm, name.clone());
             }
             Err(err) => loaded.diagnostics.push(err),
         }
     }
-    loaded.sources.push(path.to_path_buf());
-    let _ = scope;
     Ok(())
 }
 
@@ -333,14 +299,14 @@ pub fn load_mcp_config(agent_dir: &Path, cwd: &Path, include_project: bool) -> L
     let mut loaded = LoadedMcpConfig::default();
     let user_path = agent_dir.join("mcp.json");
     if user_path.exists()
-        && let Err(e) = merge_mcp_file(&mut loaded, &user_path, "user")
+        && let Err(e) = merge_mcp_file(&mut loaded, &user_path)
     {
         loaded.diagnostics.push(e);
     }
     if include_project {
-        let project_path = cwd.join(".pi").join("mcp.json");
+        let project_path = cwd.join(".dipi").join("mcp.json");
         if project_path.exists()
-            && let Err(e) = merge_mcp_file(&mut loaded, &project_path, "project")
+            && let Err(e) = merge_mcp_file(&mut loaded, &project_path)
         {
             loaded.diagnostics.push(e);
         }
@@ -348,39 +314,10 @@ pub fn load_mcp_config(agent_dir: &Path, cwd: &Path, include_project: bool) -> L
     loaded
 }
 
-fn home_dir() -> Option<PathBuf> {
-    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(home));
-    }
-    #[cfg(windows)]
-    {
-        if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
-            return Some(PathBuf::from(profile));
-        }
-    }
-    None
-}
-
-fn config_shell_command(command: &str) -> std::process::Command {
-    #[cfg(windows)]
-    {
-        let shell = std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into());
-        let mut cmd = std::process::Command::new(shell);
-        cmd.arg("/C").arg(command);
-        cmd
-    }
-    #[cfg(not(windows))]
-    {
-        let mut cmd = std::process::Command::new("sh");
-        cmd.arg("-c").arg(command);
-        cmd
-    }
-}
-
 /// Resolve `$VAR`, `${VAR}`, `$$`, `$!`, and `!command` config values.
 pub fn resolve_config_value(value: &str, env: &BTreeMap<String, String>) -> Option<String> {
     if let Some(command) = value.strip_prefix('!') {
-        let output = config_shell_command(command).output().ok()?;
+        let output = dipi_ai::util::shell_command(command).output().ok()?;
         if !output.status.success() {
             return None;
         }
@@ -489,18 +426,6 @@ pub fn resolve_servers(
             }
         }
         let timeout_ms = (config.timeout.unwrap_or(60.0) * 1000.0).round() as u64;
-        let scope = loaded
-            .sources
-            .last()
-            .map(|p| {
-                if p.starts_with(cwd.join(".pi")) {
-                    "project"
-                } else {
-                    "user"
-                }
-            })
-            .unwrap_or("user")
-            .to_string();
         let transport = if let Some(command) = &config.command {
             let resolved_command = match resolve_config_value(command, &env) {
                 Some(c) => c,
@@ -526,16 +451,7 @@ pub fn resolve_servers(
             }
             let cwd_resolved = config.cwd.as_ref().and_then(|c| {
                 let resolved = resolve_config_value(c, &env)?;
-                let raw = if let Some(rest) = resolved
-                    .strip_prefix("~/")
-                    .or_else(|| resolved.strip_prefix("~\\"))
-                {
-                    home_dir()
-                        .map(|h| h.join(rest))
-                        .unwrap_or_else(|| PathBuf::from(&resolved))
-                } else {
-                    PathBuf::from(&resolved)
-                };
+                let raw = dipi_ai::util::expand_tilde(Path::new(&resolved));
                 if raw.is_absolute() {
                     Some(raw)
                 } else {
@@ -581,8 +497,6 @@ pub fn resolve_servers(
             timeout_ms,
             exposure,
             description: config.description.clone(),
-            source_path: loaded.sources.last().cloned().unwrap_or_default(),
-            scope,
         });
     }
     (servers, diagnostics)

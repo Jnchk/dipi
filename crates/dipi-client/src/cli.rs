@@ -37,9 +37,7 @@ pub struct CliArgs {
     pub no_context_files: bool,
     pub system_prompt: Option<String>,
     pub append_system_prompt: Vec<String>,
-    pub approve: bool,
     pub no_approve: bool,
-    pub offline: bool,
     pub verbose: bool,
     pub export: Option<String>,
     #[serde(skip)]
@@ -178,12 +176,8 @@ pub fn parse_args(args: &[String]) -> CliArgs {
             if let Some(value) = take_value("--append-system-prompt") {
                 out.append_system_prompt.push(value);
             }
-        } else if arg == "--approve" || arg == "-a" {
-            out.approve = true;
         } else if arg == "--no-approve" || arg == "-na" {
             out.no_approve = true;
-        } else if arg == "--offline" {
-            out.offline = true;
         } else if arg == "--verbose" {
             out.verbose = true;
         } else if arg == "--export" {
@@ -192,8 +186,6 @@ pub fn parse_args(args: &[String]) -> CliArgs {
             out.host = take_value("--host");
         } else if arg == "--token" {
             out.token = take_value("--token");
-        } else if arg == "--tui-mode" {
-            let _ = take_value("--tui-mode");
         } else if arg == "--no-extensions"
             || arg == "-ne"
             || arg == "--no-themes"
@@ -212,14 +204,14 @@ pub fn parse_args(args: &[String]) -> CliArgs {
         } else if let Some(rest) = arg.strip_prefix('@') {
             out.file_args.push(rest.to_string());
         } else if arg.starts_with("--") {
-            // Unknown long flags are retained by Pi for extensions; ignore them and consume a value if present.
+            // Unknown long flags are ignored; consume a value if present.
             if let Some(eq) = arg.find('=') {
                 let _ = eq;
             } else if i + 1 < args.len()
                 && !args[i + 1].starts_with('-')
                 && !args[i + 1].starts_with('@')
             {
-                // Pi records unknown flag + next arg as value; keep compatibility.
+                // Record unknown flag + next arg as value.
                 i += 1;
             }
         } else if arg.starts_with('-') && arg.len() > 1 {
@@ -245,7 +237,7 @@ fn split_list(value: &str) -> Vec<String> {
 
 pub fn help_text() -> String {
     format!(
-        "dipi {VERSION} - AI coding assistant (Rust reimplementation of Pi)
+        "dipi {VERSION} - AI coding assistant (Rust)
 
 Usage:
   dipi [options] [--] [@files...] [messages...]
@@ -286,7 +278,6 @@ Tools and resources:
   -nc, --no-context-files        Disable AGENTS.md/CLAUDE.md discovery
   --system-prompt <text|path>    Replace the default system prompt
   --append-system-prompt <text|path>  Append to system prompt (repeatable)
-  -a, --approve                  Trust project-local configuration
   -na, --no-approve              Ignore trust-gated project-local configuration
 
 Other:
@@ -302,7 +293,6 @@ Other:
   --export <input> [output]      Export a session file to HTML and exit
   -h, --help                     Show this help
   -v, --version                  Show version
-  --offline                      Disable automatic network activity
   --verbose                      Enable structured debug log (<agent_dir>/logs/debug.jsonl;
                                  or set DIPI_DEBUG_LOG=1|stderr|<path>; default off)
 "

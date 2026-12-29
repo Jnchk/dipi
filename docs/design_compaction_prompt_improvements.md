@@ -18,13 +18,13 @@ The reference suggests three broad ideas: behaviour-prompt porting, per-agent to
 | `<analysis>` / `<summary>` extraction | **Adopt (P0)** | Simple post-processing around `generate_summary`; keeps the durable checkpoint clean while allowing the model to plan before writing the final summary. |
 | Previous-checkpoint merge rules | **Adopt (P0)** | dipi already injects `<previous-summary>`; explicit merge instructions prevent stale facts from being copied forward or important facts from being lost. |
 | Tool-result trust boundary + omitted-result handling instructions | **Adopt (P0)** | Cheap prompt hardening; works with dipi's existing inline tool truncation markers and any future tool-result pruning. |
-| Behaviour system-prompt replacement | **Do not change default now** | Pi-parity default prompt; no evaluation harness to prove benefit; users can already override via `SYSTEM.md` / append prompt resources. |
+| Behaviour system-prompt replacement | **Do not change default now** | dipi-parity default prompt; no evaluation harness to prove benefit; users can already override via `SYSTEM.md` / append prompt resources. |
 | Tool-description override layer / per-agent shadow registry | **Reject** | dipi tools are static Rust trait objects; no plugin model, and no concrete description bug requires an override layer. |
 | Plan-mode template | **Defer / not applicable** | dipi does not implement plan mode; do not add it as part of this work. |
 | Compaction backend selection modes (`weave` / `basic` / `off`) | **Reject** | No external compaction plugin ecosystem in dipi. |
 | Plugin/scope/event-sync machinery | **Out of scope** | Not applicable to dipi architecture. |
 
-**Default summary format becomes the new structured format**, with a settings rollback to the legacy Pi format (`"pi"`). No session JSONL schema change.
+**Default summary format becomes the new structured format**, with a settings rollback to the legacy dipi format (`"dipi"`). No session JSONL schema change.
 
 Non-goals:
 
@@ -44,7 +44,7 @@ Add to `CompactionSettings` in `crates/dipi-core/src/config.rs` (struct already 
 
 ```rust
 /// Compaction summary prompt/format: `"claude"` (default, structured
-/// analysis + 9-section summary) or `"pi"` (legacy Pi-format prompt).
+/// analysis + 9-section summary) or `"dipi"` (legacy dipi-format prompt).
 #[serde(default)]
 pub summary_format: Option<String>,
 ```
@@ -55,7 +55,7 @@ Add a normalized enum in `config.rs` (or `compaction.rs`; if in `config.rs`, kee
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompactionSummaryFormat {
     Claude,
-    Pi,
+    dipi,
 }
 ```
 
@@ -68,7 +68,7 @@ pub fn compaction_summary_format(&self) -> CompactionSummaryFormat {
         .as_ref()
         .and_then(|c| c.summary_format.as_deref())
     {
-        Some(v) if v.trim().eq_ignore_ascii_case("pi") => CompactionSummaryFormat::Pi,
+        Some(v) if v.trim().eq_ignore_ascii_case("dipi") => CompactionSummaryFormat::dipi,
         _ => CompactionSummaryFormat::Claude,
     }
 }
@@ -77,13 +77,13 @@ pub fn compaction_summary_format(&self) -> CompactionSummaryFormat {
 Rules:
 
 - Missing, empty, or unrecognized values default to `Claude` rather than failing settings loading (matches other string-valued settings such as `steeringMode`).
-- `"pi"` restores the exact current `COMPACTION_SUMMARIZATION_PROMPT` / `COMPACTION_SUMMARIZATION_SYSTEM_PROMPT` and skips tag extraction (raw assistant response text is stored, preserving legacy behaviour).
+- `"dipi"` restores the exact current `COMPACTION_SUMMARIZATION_PROMPT` / `COMPACTION_SUMMARIZATION_SYSTEM_PROMPT` and skips tag extraction (raw assistant response text is stored, preserving legacy behaviour).
 - `"claude"` uses the new prompts and extraction described below.
 - No per-model override is required.
 
 ### 2.2 Prompt text
 
-Keep the legacy constants unchanged for the `"pi"` path. Add new constants (names may differ, but keep old constants public for compatibility):
+Keep the legacy constants unchanged for the `"dipi"` path. Add new constants (names may differ, but keep old constants public for compatibility):
 
 - `CLAUDE_COMPACTION_SYSTEM_PROMPT`
 - `CLAUDE_COMPACTION_PROMPT`
@@ -171,7 +171,7 @@ Apply extraction only in `"claude"` format mode:
 
 ```rust
 let text = match format {
-    CompactionSummaryFormat::Pi => response.text(),
+    CompactionSummaryFormat::dipi => response.text(),
     CompactionSummaryFormat::Claude => {
         extract_compaction_summary(&response.text())
     }
@@ -198,9 +198,9 @@ Unit tests in `crates/dipi-core/src/compaction.rs` (or `#[cfg(test)]` module):
 4. Tags with attributes/case variants (`<ANALYSIS ...>`, `<summary id="x">`) and multiline content work.
 5. Missing tags: returns trimmed raw text; stray summary tags are stripped; analysis-only output falls back to non-empty raw rather than empty.
 6. Empty/whitespace-only input is preserved.
-7. Legacy `"pi"` format does not strip analysis or tags.
+7. Legacy `"dipi"` format does not strip analysis or tags.
 8. Prompt-assembly test verifies the selected prompt is present, `<previous-summary>` is included before the prompt when set, and `Additional focus: ...` is still appended.
-9. `Settings::compaction_summary_format()` defaults to `Claude`; `"pi"`, `"Pi"`, unknown, and missing values behave as specified.
+9. `Settings::compaction_summary_format()` defaults to `Claude`; `"dipi"`, `"dipi"`, unknown, and missing values behave as specified.
 10. Existing compaction tests (auto thresholds, previous-summary estimation, `finalize_compaction`) continue to pass.
 
 If the existing integration harness supports a mock provider compaction flow, add a test asserting a response containing `<analysis>` is persisted as a checkpoint without the analysis block and with file-operations appended. Otherwise unit coverage above is sufficient.
@@ -209,7 +209,7 @@ If the existing integration harness supports a mock provider compaction flow, ad
 
 Update in the same change:
 
-- `README.md`: document `compaction.summaryFormat` (`"claude"` default / `"pi"` legacy) in the compaction settings section near `compaction.thresholdPercent` and `keepRecentTokens`.
+- `README.md`: document `compaction.summaryFormat` (`"claude"` default / `"dipi"` legacy) in the compaction settings section near `compaction.thresholdPercent` and `keepRecentTokens`.
 - `PROGRESS.md` and `SUMMARY.md`: record the new structured compaction format, extraction, merge rules, and verification.
 - `DECISIONS.md`: record why the new format is the default and why legacy is opt-in; why DSH plugin/scoping/behaviour-prompt mechanisms were rejected.
 - `TODO.md`: remove/mark the corresponding entry.
@@ -232,7 +232,7 @@ Deploy per `AGENTS.md` if this is a user-visible release change.
 
 Record these so future work does not re-litigate them without new evidence:
 
-1. **Wholesale Claude Code behaviour system prompt** — dipi's default prompt follows Pi parity and users can supply `SYSTEM.md` / append prompt resources. Replacing defaults needs a controlled evaluation harness across models; the reference's single-task benchmark is not sufficient evidence.
+1. **Wholesale Claude Code behaviour system prompt** — dipi's default prompt follows dipi parity and users can supply `SYSTEM.md` / append prompt resources. Replacing defaults needs a controlled evaluation harness across models; the reference's single-task benchmark is not sufficient evidence.
 2. **Per-agent tool-description shadowing** — a DSH/Cordis concept; dipi's `ToolRegistry` holds static `Arc<dyn Tool>` implementations. The only portable principle is "if a description override is ever added, change only `description` and preserve schema/execution semantics"; no feature currently needs it.
 3. **`glob`/`grep` identity preservation for spill files** — dipi truncates inline in `dipi-tools` and has no spill-file identity dependency; nothing to port.
 4. **DSH compaction backend switching (`weave`/`basic`/`off`)** — dipi has one built-in compaction engine; `compaction.enabled` already covers disabling.
@@ -244,7 +244,7 @@ Record these so future work does not re-litigate them without new evidence:
 ## 4. Acceptance Criteria
 
 - Default compaction requests use the new system/user prompts; the durable checkpoint contains only the extracted `<summary>` content plus the existing file-operations section.
-- `"pi"` mode reproduces the legacy prompt and raw-text behaviour.
+- `"dipi"` mode reproduces the legacy prompt and raw-text behaviour.
 - Extraction never returns an empty string when the model produced non-empty output, and never leaks `<analysis>` content when a valid `<summary>` exists.
 - No session JSONL schema changes.
 - All required tests and verification commands pass.

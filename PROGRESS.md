@@ -1,20 +1,68 @@
 # Progress
 
+## 2026-12-29 — full brand cut, MCP prompts/instructions, cleanup, TUI I/O rewrite
+
+- Brand hard cut: no legacy brand references in working tree (`scripts/check_legacy_brand.sh`,
+  `dipi-core/tests/legacy_brand.rs`); project config `.dipi/`; env vars `DIPI_AGENT_DIR`,
+  `DIPI_SESSION_DIR`, `DIPI_TUI_ESC_TIMEOUT`, Bash-injected `DIPI_SESSION_ID`/`DIPI_SESSION_FILE`/
+  `DIPI_PROVIDER`/`DIPI_MODEL`/`DIPI_REASONING_LEVEL`; system prompt/CLI help/HTML title/errors
+  dipi-identified; provider headers `dipi/<version>`, OpenRouter `HTTP-Referer:
+  https://github.com/Jnchk/dipi` + `X-OpenRouter-Title: dipi`, NVIDIA `X-BILLING-INVOKE-ORIGIN: dipi`,
+  OpenCode `x-opencode-client: dipi`; self-contained fixture `crates/dipi-core/tests/fixtures/
+  compat-session.jsonl` replaces legacy fixture test; historical/design docs with old branding
+  removed/rewritten.
+- Keybindings: newline `Ctrl+J`; streaming queue `Ctrl+E` (0x05, no XOFF issue; `Ctrl+S` not used);
+  footer `/help` `Enter steer · Ctrl+E queue`; idle `Ctrl+J newline`; Ctrl+Enter/Alt+Enter remain
+  opportunistic aliases; no enhanced keyboard protocol.
+- MCP: HTTP 404 session loss reinitializes at most once (`initialize`+`notifications/initialized`)
+  and retries once (mock HTTP success/failure tests); server `instructions` bounded/redacted/control
+  sanitized into MCP system prompt (`McpServerStatus.instructions` used); full MCP Prompts support:
+  capability-gated paginated list/cache on connect+reload, `/mcp` listing, `/mcp:<server>:<prompt>`
+  key=value/JSON args + validation + rendered text into editor/images as attachments + autocomplete,
+  `get_state.mcpPrompts`, prompt catalog in system prompt, built-in default `mcp_get_prompt` tool
+  (argument validation, 20 KiB truncation + temp file, redaction/sanitization), mock stdio/HTTP
+  tests for pagination/rich content/truncation/errors/parser. MCP resources chain removed.
+- Cleanup/ponytail: removed dead public APIs/fields/flags (`--offline`, `--approve`, `--tui-mode`),
+  MCP resources/log/stderr-tail/status plumbing, `tui-state.json` migration, unused dependencies
+  (`bytes`/`tracing` and crate-level unused), and consolidated shared helpers (`dipi_ai::util`
+  home/tilde/shell command, core deep merge, shared protocol response helpers, OpenAI `close_open`,
+  image MIME reuse). Kept `extensions.rs` and extension-system boundary. `--no-approve` fixed to
+  exclude project resources (skills/prompts/SYSTEM/APPEND/context) with unit + integration test.
+  `osc8` uses `TerminalCapabilities` passed from renderer (no separate env parsing).
+- TUI I/O rewrite: `dipi-client::view_model` pure `SessionViewModel` + revisioned `SessionSnapshot`/
+  `SessionPatch`/`ViewOp`/`ViewEffect`; serve broadcaster owns authoritative model, sends atomic
+  snapshot on subscribe, maps agent events to linear delta/control patches, per-client bounded
+  publisher coalesces streaming ops at ~60Hz with slow-client snapshot degradation/resync and never
+  blocks agent; backend handles snapshot/patch frames with callback caching; TUI main loop never
+  inline-awaits RPCs (background tasks + completion messages for initial loads, state/stats/sidebar,
+  slash commands, attach loading, question answers, deletions, reconnects, prompts); snapshot/patch
+  projection updates stable-id items/dirty entries and meta/effects (questions, queues, compaction,
+  streaming); stale-session patches ignored, revision gaps request snapshot; switch/new rely on
+  server snapshot (no duplicate `get_messages`), drafts preserved; idle prompts render optimistic
+  user entry reconciled on authoritative user item, failures remove it + notify; streaming
+  steer/queue relies on pending strips (no duplicate transcript entry). Added TUI view snapshot/
+  patch/optimistic test, publisher coercion/slow-client tests, backend snapshot/patch test.
+- Verification: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets` (zero warnings),
+  `cargo test --workspace` (all pass, including PTY smoke, golden, performance, legacy_brand),
+  Windows GNU cross-check/release build, Linux musl static release build + deployment to
+  `~/.me/bin/dipi`. Provider identity headers verified with mock HTTP captures; real-provider
+  identity/NVIDIA behavior noted for manual validation (tests never call real APIs).
+
 ## Final verification (2026-12-29)
 
 - `cargo fmt --all -- --check`: pass.
 - `cargo clippy --workspace --all-targets`: pass with no warnings.
-- `cargo test --workspace -- --skip load_pi_fixture_session`: all crates/tests pass (including PTY smoke, golden, performance, doctor/serve-control/debug-log integration tests).
+- `cargo test --workspace`: all crates/tests pass (including PTY smoke, golden, performance, doctor/serve-control/debug-log integration tests).
 - `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu`: pass.
 - `cargo build --release --target x86_64-pc-windows-gnu`: pass; `dipi.exe` contains `.rsrc` icon resource.
 - `cargo build --release --target x86_64-unknown-linux-musl`: pass; deployed atomically (rename over busy inode) to `~/.me/bin/dipi`; `~/.me/bin/dipi --version` -> `0.1.0`; static-pie linked.
-- Manual Windows verification still recommended on real Windows: Windows Terminal `sendInput` bindings for Ctrl+Enter/Shift+Enter, `.ico` display, and native Windows TUI/serve smoke (not executable in this Linux environment).
+- Manual Windows verification still recommended on real Windows: `.ico` display and native Windows TUI/serve smoke (not executable in this Linux environment). Ctrl+E/Ctrl+J are plain bytes requiring no terminal keybinding.
 
 ## Status snapshot (2026-12-28)
 
 Legend: `[completed]` = implemented and/or verified; `[deferred]`/`[pending]` items live in `TODO_20261228.md` and `docs/TODO_20261228/`.
 
-- [completed] Streaming attach snapshot / event dedup / connection close / abort-queue semantics (GENERAL P0): event frames now include monotonic `seq` with `(sessionId, seq)` client dedupe; `get_messages.liveState` includes pending `steering`/`follow_up` queues restored by TUI `load_history`; full snapshot reload is the recovery fallback; remote connection close fires once, fails pending requests, and TUI shows `Connection lost` and stops polling; abort now continues queued steering then follow-up prompts with fresh cancel tokens (Pi-compatible) and reports aborted settled state. Added backend dedupe/close-callback and integration snapshot/abort-queue tests.
+- [completed] Streaming attach snapshot / event dedup / connection close / abort-queue semantics (GENERAL P0): event frames now include monotonic `seq` with `(sessionId, seq)` client dedupe; `get_messages.liveState` includes pending `steering`/`follow_up` queues restored by TUI `load_history`; full snapshot reload is the recovery fallback; remote connection close fires once, fails pending requests, and TUI shows `Connection lost` and stops polling; abort now continues queued steering then follow-up prompts with fresh cancel tokens (dipi-compatible) and reports aborted settled state. Added backend dedupe/close-callback and integration snapshot/abort-queue tests.
 - [completed] PTY smoke suite (GENERAL P1): added `scripts/pty_smoke.py` and Unix integration test `pty_smoke_tui_startup_stream_scroll_fold_search_copy_resize_reconnect` driving real serve + TUI in a pseudo-terminal through startup, Ctrl+N session creation, streaming prompt/tool response, Ctrl+O fold expansion, PgUp/PgDn/Ctrl+G, `/find`/clear, `/copy message` OSC52, resize redraw, serve kill/reconnect notice + `/reconnect`, and clean Ctrl+Q exit. Test passes.
 - [completed] Supported terminal matrix docs (GENERAL P1): README documents the support matrix covering Linux VT terminals, macOS iTerm2/Terminal.app, Windows Terminal, SSH/remote, tmux (mouse/color/OSC52/extended-keys config), and dumb/NO_COLOR degradation with DIPI_* overrides; AGENTS/DECISIONS updated.
 - [completed] Terminal capability detection/degradation (GENERAL P1): added shared `terminal_caps` module detecting color depth (TERM/COLORTERM/NO_COLOR/DIPI_COLOR_DEPTH), sync output, bracketed paste, mouse, OSC 52 with env overrides and dumb-terminal fallback; ANSI16 nearest-palette and mono SGR degradation preserving non-color attributes; TUI setup/teardown and render (sync escapes, frame color degradation) apply caps; OSC52-disabled copy warns instead of emitting escapes. Added shared detection/degradation tests and TUI capability test.
@@ -55,8 +103,7 @@ Legend: `[completed]` = implemented and/or verified; `[deferred]`/`[pending]` it
 - [completed] Session `workspace-name` attribute (#6): added persistent `workspaceName` session header field (`SessionManager::get/set_workspace_name`, snapshot rewrite), `/workspace-name [name|-]` slash command with help/completion, `set_workspace_name` RPC, `get_state`/`get_messages`/`list_sessions`/`list_live_sessions`/`/session` exposure, and sidebar `<session name> [<workspace name>]` display when set. Legacy sessions without the field default to unset. Added session persistence/reopen/clear unit test, RPC/list/switch/clear integration test, and sidebar label test.
 - [completed] Sidebar header `+` button (#2): removed the standalone `+ New session` row; `Sessions` heading now renders a right-aligned `+` button with column-exact click hit testing (kept out of the divider drag hit zone), matching hover background, and stable narrow/empty layout; session list moves to `SIDEBAR_SESSIONS_TOP = 3`. Added heading width/hit/hover/narrow tests and updated sidebar constants tests.
 - [completed] `read` per-call folding (#1): `read` calls/results now use the same per-call child fold path as `write`/`edit` (`is_file_tool`), with `Read file <path> [reading]` while generating/running, `[done (duration)]`/`[done]`/`[error]`/`[cancelled]` completion headers, stable fold keys, click/Ctrl+O toggles, expanded call/result body, and the existing 200-line cap; `read` still counts as an other tool in phase summaries. Added live/generating/running/done/error/historical tests.
-- [completed] Shift+Enter newline (#8): parser maps Shift-only Enter CSI forms (`13;2u`, keypad `57414;2u`, `27;2;13~`, `13;2~`) to the same newline action as Ctrl+J without triggering submit/steer/queue; footer shows `Shift+Enter newline`, `/help` lists `Shift+Enter/Ctrl+J newline`, and Windows Terminal `sendInput` keybinding guidance is documented. Unit tests cover all forms and footer text.
-- [completed] Streaming queue shortcut (#3): `Alt+Enter` replaced by `Ctrl+Enter` in key handling, footer (`Enter steer · Ctrl+Enter queue`), `/help`, and docs; parser accepts CSI-u (`13;5u`, keypad `57414;5u`, Ctrl with optional Shift/Alt), xterm modifyOtherKeys (`27;5;13~`), `13;5~`, and keeps `ESC CR`/`ESC LF` as legacy Alt+Enter alias. Unit tests cover all encodings and footer text; Windows Terminal manual verification (or `sendInput` keybinding) documented.
+- [completed] Newline/queue keybindings (final 2026-12-29): newline `Ctrl+J`; streaming queue `Ctrl+E` (`0x05`, no XOFF/SSH issue; `Ctrl+S` never used); footer/help show `Enter steer · Ctrl+E queue`; extended Ctrl+Enter/Alt+Enter sequences remain compatibility aliases only; no enhanced keyboard protocol advertised.
 - [completed] `/compact` session-switch persistence/recovery (#14): event frames now carry `sessionId` and clients filter stale-session events; `AgentSession` tracks `LiveState.compaction` (`CompactionStatus` id/reason/status/tokens/error), exposes it via `get_state`/`get_messages.liveState`, and persists completed attempts as `compaction_result` JSONL entries ignored by context projection. TUI refreshes status via `get_state` after compaction events and recovers persisted status in `load_history`, showing each completion status once per id. Added integration test covering slow compact + concurrent compact rejection + switch away + switch back + serve restart reopen, plus session-event id filter unit test.
 - [completed] `/attach` parsing/errors: `parse_attach_path` in `dipi_client::presentation::attachments` takes one path (strips matched quotes for spaced paths, unquoted uses first token and ignores trailing text, supports Windows paths), and `load_attachment` returns short classified errors with the real path (`file not found`, `is a directory`, `permission denied`, `image too large (max 10 MB)`, `binary file not supported`) instead of raw OS strings. Unit tests cover quoted/spaced/Windows/extra-text parsing, missing/directory/binary/oversized/permission-denied errors; TUI passes parsed paths through unchanged.
 - [completed] Shared client/presentation layer: added workspace crate `dipi-client` containing `backend`, `ws`, `local_ipc`, `modes`, `cli`, `tui_config`, and pure `presentation` modules (`command_list`, `markdown`, `tool_summary`, `session_text`, `attachments`); `dipi-cli` re-exports the moved modules so TUI behavior/paths are unchanged. Added shared-layer tests for response matching/error propagation, connection-close pending failures, event callback forwarding, host/WS parsing, and presentation helpers; 89 TUI unit tests remain green.
@@ -82,14 +129,14 @@ All items in this section and in the later **Completed change log** are **comple
 - [completed] Providers: OpenAI-compatible, Anthropic, Google, OpenAI Responses basic streaming SSE
   with tool-call delta assembly, thinking/reasoning, images, usage/cost, cancellation,
   timeout and retries. Mock HTTP LLM integration tests cover all.
-- [completed] Provider headers: centralized Pi-style identity/User-Agent, OpenRouter/NVIDIA
+- [completed] Provider headers: centralized dipi-style identity/User-Agent, OpenRouter/NVIDIA
   attribution and OpenCode/OpenCode Go routing headers (`x-opencode-session`,
-  `x-opencode-client: pi`) across all provider APIs including compaction requests and
+  `x-opencode-client: dipi`) across all provider APIs including compaction requests and
   custom `models.json` providers targeting `opencode.ai`; configured headers override
-  defaults case-insensitively. Thinking-level clamping matches Pi's upward-then-downward
+  defaults case-insensitively. Thinking-level clamping matches dipi's upward-then-downward
   nearest-supported search.
 - [completed] Core: config/settings/models/auth resolution, session JSONL v3 + v1/v2 migration,
-  Pi session fixtures, tree/projection/context edits, fork/clone/continue/export,
+  dipi session fixtures, tree/projection/context edits, fork/clone/continue/export,
   system prompt/context files/skills injection, compaction (short sessions use
   retain-none), agent loop (multi-turn tools, parallel execution via `join_all`,
   retries, abort, steering/follow-up queues).
@@ -158,7 +205,7 @@ All items in this section and in the later **Completed change log** are **comple
 - Raw ANSI/termios alternate-screen UI with row-level diff rendering, synchronized
   output updates, cached transcript formatting, 8ms frame coalescing, and clear only on
   startup/resize (no per-frame full redraw). Terminal state restored on exit.
-- Raw fd input parsing with ESC timeout (`PI_TUI_ESC_TIMEOUT`), SGR mouse tracking,
+- Raw fd input parsing with ESC timeout (`DIPI_TUI_ESC_TIMEOUT`), SGR mouse tracking,
   wheel scrolling (3 lines/notch), arrow/PgUp/PgDn scrolling, bracketed paste, multiline
   editor, and left-click on fold summary rows.
 - CJK/IME correctness: all cursor columns, editor clipping/horizontal scroll, wrapping,
@@ -221,7 +268,7 @@ cargo build --release --offline
 Latest results: fmt clean, clippy warning-free, all tests pass.
 
 Test suites:
-- `dipi-ai`: 2 unit tests (OpenCode/identity/session headers, Pi thinking-level clamp).
+- `dipi-ai`: 2 unit tests (OpenCode/identity/session headers, dipi thinking-level clamp).
 - `dipi-cli` binary: 24 unit tests (22 TUI tests covering editor/CJK cursor, CSI/mouse
   parsing, row diff, markdown/tables, fold phases/timeline/indentation/wrapping/sticky
   summaries, historical tool-call pairing, waiting markers, footer stability, sidebar
@@ -232,7 +279,7 @@ Test suites:
   agent flow, retry/timeout/error, JSONL framing, RPC commands/abort/queue/fork/clone/
   compact/export, image/stdin input, headers, and `serve` UDS/HTTP/WebSocket/shared
   session integration).
-- `dipi-core`: 4 tests (Pi fixtures, session roundtrip/context edits/compaction,
+- `dipi-core`: 4 tests (dipi fixtures, session roundtrip/context edits/compaction,
   context/skills).
 - `dipi-tools`: 4 tests; `dipi-mcp`: 4 integration tests (mock stdio + Streamable HTTP);
   `dipi-skills`: 4 tests (includes read-only load of machine `~/.dipi/skills`).
@@ -417,7 +464,7 @@ Manual/PTY smoke tests performed:
   right reserve (SGR mouse press/drag/release, prioritized over text selection when
   pressing on a divider). Widths clamp to sidebar 8–60 cols and right reserve 1–32
   cols (including its border) while keeping the main pane usable; the layout is saved
-  atomically to `<agent_dir>/tui-layout.json` (`PI_CODING_AGENT_DIR` or
+  atomically to `<agent_dir>/tui-layout.json` (`DIPI_AGENT_DIR` or
   `~/.dipi`) on mouse release and loaded on the next launch. Transcript wrapping,
   editor width, autocomplete overlay, divider hit-testing, wheel pane routing, and
   mouse selection bounds all use the resized layout. Unit tests cover default layout,
@@ -523,7 +570,7 @@ Manual/PTY smoke tests performed:
   - Removed the 32-column hard cap on the right reserve (default remains 32); users can
     drag it wider while layout clamps to preserve the 64-column main floor. Added a
     draggable horizontal separator above the prompt input to resize input height
-    (`inputRows` persisted in `tui-layout.json` alongside sidebar/right widths).
+    (`inputRows` persisted in `tui-state.json` alongside sidebar/right widths).
   - Input editor now auto-wraps by terminal display width (CJK-aware), auto-grows up to
     8 rows, maps cursor row/column correctly across wrapped visual rows, and keeps the
     dragged input height when overridden.
@@ -629,7 +676,7 @@ Manual/PTY smoke tests performed:
   use icon col 6 + name col 8 (`      ⌘ bash(...)`, `      ↳ bash result:`); bodies are
   plain col-10 text with no bars. Tests updated and PTY layout/copy smoke re-run.
 
-- [completed] Documentation/rule sync rule recorded in both `../AGENTS.md` (pi-work canonical rules)
+- [completed] Documentation/rule sync rule recorded in both `../AGENTS.md` (dipi-work canonical rules)
   and `AGENTS.md`: every change must update affected docs (`README.md`, `PROGRESS.md`,
   `SUMMARY.md`, `DECISIONS.md`, `AGENTS.md`) in the same commit, remove stale/duplicate
   sections, and verify examples match implemented behavior.
@@ -808,7 +855,7 @@ Manual/PTY smoke tests performed:
 - [completed] Steer/queue input support: added `PromptDelivery` (`Normal`/`Steer`/`Queue`) and
   `prompt_request_payload`; `Enter` while streaming sends
   `streamingBehavior: "steer"` (guides after current assistant/tool turn), `Alt+Enter`
-  queues with `streamingBehavior: "followUp"` (wire-compatible pi name), and idle both
+  queues with `streamingBehavior: "followUp"` (wire-compatible dipi name), and idle both
   submit normally. `ESC CR/LF` now parses as `Key::AltEnter`; TUI wording renames
   follow-up to `queue` (`Pending: N steer · M queue` status, streaming footer
   `Enter steer · Alt+Enter queue`, updated `/help`), clearing pending status when queues
@@ -853,11 +900,11 @@ Manual/PTY smoke tests performed:
   and added a multi-phase write+thinking regression test; docs synced.
 
 - [completed] Default agent directory and encrypted model keys: changed dipi's default agent
-  dir from `~/.pi/agent` to `~/.dipi` in `config::default_agent_dir()` and all
+  dir from `~/.dipi/agent` to `~/.dipi` in `config::default_agent_dir()` and all
   CLI/TUI/skills callers and docs. Configured machine `~/.dipi` with
   `opencode-go/deepseek-v4.1-flash` only in `models.json`/`settings.json` and
   `models.json` `apiKey` resolving `systemd-creds decrypt --user` from encrypted
-  `~/.dipi/opencode-go.cred` (no plaintext key on disk); removed legacy `~/.pi`
+  `~/.dipi/opencode-go.cred` (no plaintext key on disk); removed legacy `~/.dipi`
   plaintext config created earlier. Docs synced.
 
 - [completed] Session cwd/resume/name fixes: session discovery (`list_sessions_in_dir`,
@@ -995,8 +1042,8 @@ Manual/PTY smoke tests performed:
 
 - [completed] Unified TUI state persistence: moved `TuiLayoutPrefs` into `TuiState.layout` in
   `<agent_dir>/tui-state.json` (same file as session unread/seen state); removed the
-  separate write path for `tui-layout.json`, added automatic migration that merges a
-  valid legacy `tui-layout.json` into existing state, saves atomically, and removes
+  separate write path for `tui-state.json`, added automatic migration that merges a
+  valid legacy `tui-state.json` into existing state, saves atomically, and removes
   the legacy file (unified layout wins if both exist). Layout resize/exit saves now
   write unified state. Updated/added unit tests for layout roundtrip, unified JSON,
   backward-compatible missing `layout`, and legacy migration/removal.
@@ -1053,7 +1100,7 @@ Manual/PTY smoke tests performed:
   env minimums and HTTP/WS caps; TUI scroll follow/jump, layout breakpoints/body-row
   hit testing/state migration, title/unread rules, keybindings/autocomplete/slash
   aliases and paste timeout/size; complete RPC command inventory; and local test skip
-  rule for the unavailable Pi fixture. No code behavior changed. Docs synced; README
+  rule for the unavailable dipi fixture. No code behavior changed. Docs synced; README
   command inventory and stale hover/queue wording corrected.
 
 - [completed] Cross-platform Linux/macOS/Windows TUI + serve and `tui.json` client config:

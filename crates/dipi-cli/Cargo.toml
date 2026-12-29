@@ -14,18 +14,13 @@ dipi-client = { path = "../dipi-client" }
 dipi-core = { path = "../dipi-core" }
 dipi-mcp = { path = "../dipi-mcp" }
 dipi-skills = { path = "../dipi-skills" }
-dipi-tools = { path = "../dipi-tools" }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 base64.workspace = true
 chrono.workspace = true
 libc.workspace = true
-unicode-width = "0.2"
 uuid.workspace = true
-rustls.workspace = true
-tokio-rustls.workspace = true
-rustls-platform-verifier.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Threading", "Win32_Storage_FileSystem"] }

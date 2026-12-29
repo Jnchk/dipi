@@ -121,7 +121,7 @@ pub async fn setup(args: &CliArgs, cwd: PathBuf) -> Result<SetupOutput, String> 
     let cwd = normalize_path(&cwd, &cwd);
     let agent_dir = if let Some(dir) = &args.agent_dir {
         normalize_path(dir, &cwd)
-    } else if let Some(env) = std::env::var_os("PI_CODING_AGENT_DIR") {
+    } else if let Some(env) = std::env::var_os("DIPI_AGENT_DIR") {
         normalize_path(Path::new(&env), &cwd)
     } else {
         dipi_core::config::default_agent_dir()
@@ -134,7 +134,7 @@ pub async fn setup(args: &CliArgs, cwd: PathBuf) -> Result<SetupOutput, String> 
     // Custom session directory precedence: CLI > env > setting.
     let custom_session_dir: Option<PathBuf> = if let Some(dir) = &args.session_dir {
         Some(normalize_path(dir, &cwd))
-    } else if let Some(env) = std::env::var_os("PI_CODING_AGENT_SESSION_DIR") {
+    } else if let Some(env) = std::env::var_os("DIPI_SESSION_DIR") {
         Some(normalize_path(Path::new(&env), &cwd))
     } else {
         settings
@@ -289,8 +289,7 @@ pub async fn setup(args: &CliArgs, cwd: PathBuf) -> Result<SetupOutput, String> 
         diagnostics.extend(loaded.diagnostics.clone());
         let (servers, resolve_diags) = resolve_servers(&loaded, &session_cwd, &BTreeMap::new());
         diagnostics.extend(resolve_diags);
-        let log_path = None; // Server logging to mcp.log is enabled in managed runtime paths.
-        let manager = McpManager::connect_all(&servers, log_path).await;
+        let manager = McpManager::connect_all(&servers).await;
         diagnostics.extend(manager.diagnostics.clone());
         Arc::new(manager)
     };

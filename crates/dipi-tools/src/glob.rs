@@ -56,7 +56,7 @@ pub fn glob_to_regex(pattern: &str) -> String {
 
 pub fn glob_match(pattern: &str, path: &str, case_insensitive: bool) -> bool {
     let mut pat = pattern.to_string();
-    // A trailing '/**' matches the directory itself too, as Pi adjusts for fd.
+    // A trailing '/**' matches the directory itself too.
     if pat.ends_with("/**") {
         // Match either exact prefix or children.
         let prefix = &pat[..pat.len() - 3];
@@ -80,7 +80,7 @@ fn glob_match_raw(pattern: &str, path: &str, case_insensitive: bool) -> bool {
         .unwrap_or(false)
 }
 
-/// Match as Pi's grep/find glob: with no `/`, matches the basename at any depth; otherwise anchored at root.
+/// Match grep/find glob: with no `/`, matches the basename at any depth; otherwise anchored at root.
 pub fn path_glob_match(pattern: &str, relative_path: &str, case_insensitive: bool) -> bool {
     let mut pat = pattern.to_string();
     let negated = pat.starts_with('!');

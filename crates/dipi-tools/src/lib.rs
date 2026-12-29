@@ -3,6 +3,7 @@ pub mod bash;
 pub mod cd;
 pub mod edit;
 pub mod glob;
+pub mod mcp_prompt;
 pub mod read;
 pub mod search;
 pub mod truncate;
@@ -22,12 +23,9 @@ pub trait Tool: Send + Sync {
         Vec::new()
     }
     fn parameters(&self) -> serde_json::Value;
-    /// Compatibility shim applied to raw arguments before schema validation (Pi `prepareArguments`).
+    /// Compatibility shim applied to raw arguments before schema validation.
     fn prepare_arguments(&self, args: serde_json::Value) -> serde_json::Value {
         args
-    }
-    fn execution_mode(&self) -> Option<&'static str> {
-        None
     }
     async fn execute(
         &self,
@@ -37,19 +35,6 @@ pub trait Tool: Send + Sync {
         on_update: Option<UpdateCallback>,
     ) -> Result<ToolResult, String>;
 }
-
-pub const ALL_BUILTIN_TOOL_NAMES: [&str; 10] = [
-    "read",
-    "bash",
-    "powershell",
-    "edit",
-    "write",
-    "grep",
-    "find",
-    "ls",
-    "cd",
-    "ask_user",
-];
 
 pub fn all_builtin_tools() -> Vec<Box<dyn Tool>> {
     vec![
@@ -63,6 +48,7 @@ pub fn all_builtin_tools() -> Vec<Box<dyn Tool>> {
         Box::new(search::LsTool),
         Box::new(cd::CdTool),
         Box::new(ask::AskUserTool),
+        Box::new(mcp_prompt::McpGetPromptTool),
     ]
 }
 
@@ -147,7 +133,7 @@ mod tests {
             let edit_tool = edit::EditTool;
             let r = edit_tool
                 .execute(
-                    json!({"path": "a.txt", "edits": [{"oldText": "world", "newText": "pi"}]}),
+                    json!({"path": "a.txt", "edits": [{"oldText": "world", "newText": "dipi"}]}),
                     &ctx,
                     dipi_ai::CancelToken::new(),
                     None,
@@ -162,7 +148,7 @@ mod tests {
             );
             assert_eq!(
                 std::fs::read_to_string(dir.join("a.txt")).unwrap(),
-                "hello\npi\n"
+                "hello\ndipi\n"
             );
             let _ = std::fs::remove_dir_all(dir);
         });

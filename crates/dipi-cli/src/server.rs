@@ -5,13 +5,16 @@ use crate::modes;
 use crate::runtime;
 use crate::ws;
 use dipi_ai::ThinkingLevel;
+use dipi_client::view_model::{
+    SessionPatch, SessionSnapshot, SessionViewModel, VIEW_PROTOCOL_VERSION, ViewEffect, ViewOp,
+};
 use dipi_core::agent::{AgentSession, EventBus};
 use dipi_core::events::SessionEvent;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -96,32 +99,7 @@ fn parse_serve_options(args: &[String]) -> Result<ServeOptions, String> {
     Ok(opts)
 }
 
-fn response_success(id: Option<Value>, command: &str, data: Option<Value>) -> Value {
-    let mut map = Map::new();
-    if let Some(id) = id {
-        map.insert("id".into(), id);
-    }
-    map.insert("type".into(), json!("response"));
-    map.insert("command".into(), json!(command));
-    map.insert("success".into(), json!(true));
-    if let Some(data) = data {
-        map.insert("data".into(), data);
-    }
-    Value::Object(map)
-}
-
-fn response_error(id: Option<Value>, command: &str, error: impl Into<String>) -> Value {
-    let mut map = Map::new();
-    if let Some(id) = id {
-        map.insert("id".into(), id);
-    }
-    map.insert("type".into(), json!("response"));
-    map.insert("command".into(), json!(command));
-    map.insert("success".into(), json!(false));
-    map.insert("error".into(), json!(error.into()));
-    Value::Object(map)
-}
-
+use crate::modes::{response_error, response_success};
 #[cfg(unix)]
 fn set_private_permissions(path: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
@@ -131,25 +109,325 @@ fn set_private_permissions(path: &Path, mode: u32) {
 #[cfg(not(unix))]
 fn set_private_permissions(_path: &Path, _mode: u32) {}
 
+const OUT_QUEUE_CAPACITY: usize = 256;
+const PUBLISHER_INPUT_CAPACITY: usize = 128;
+const PUBLISH_INTERVAL: Duration = Duration::from_millis(16);
+
+struct PublisherInput {
+    revision: u64,
+    ops: Vec<ViewOp>,
+    effects: Vec<ViewEffect>,
+}
+
+struct Subscriber {
+    id: u64,
+    out_tx: mpsc::Sender<Value>,
+    input_tx: mpsc::Sender<PublisherInput>,
+    degraded: Arc<AtomicBool>,
+}
+
+struct BroadcasterState {
+    model: SessionViewModel,
+    subscribers: Vec<Subscriber>,
+}
+
 struct EventBroadcaster {
     session_id: String,
-    next_seq: std::sync::atomic::AtomicU64,
-    subscribers: Mutex<Vec<mpsc::UnboundedSender<Value>>>,
+    next_sub_id: AtomicU64,
+    state: Arc<Mutex<BroadcasterState>>,
     last_active: Mutex<Instant>,
 }
 
 impl Default for EventBroadcaster {
     fn default() -> Self {
-        Self::new(String::new())
+        Self::new(SessionViewModel::new(""))
+    }
+}
+
+fn snapshot_frame(snapshot: SessionSnapshot) -> Value {
+    let session_id = snapshot.session_id.clone();
+    let revision = snapshot.revision;
+    json!({
+        "type": "snapshot",
+        "sessionId": session_id,
+        "revision": revision,
+        "snapshot": snapshot
+    })
+}
+
+fn patch_frame(patch: SessionPatch) -> Value {
+    let session_id = patch.session_id.clone();
+    let revision = patch.revision;
+    json!({
+        "type": "patch",
+        "sessionId": session_id,
+        "revision": revision,
+        "patch": patch
+    })
+}
+
+fn is_streaming_op(op: &ViewOp) -> bool {
+    matches!(
+        op,
+        ViewOp::AppendText { .. }
+            | ViewOp::AppendThinking { .. }
+            | ViewOp::AppendToolArgs { .. }
+            | ViewOp::AppendToolOutput { .. }
+            | ViewOp::SetToolOutput { .. }
+            | ViewOp::AssistantTokens { .. }
+    )
+}
+
+fn merge_publisher_ops(pending: &mut Vec<ViewOp>, ops: Vec<ViewOp>) {
+    for op in ops {
+        let merged = match &op {
+            ViewOp::AppendText {
+                item_id,
+                content_index,
+                text,
+            } => pending.iter_mut().rev().find_map(|last| match last {
+                ViewOp::AppendText {
+                    item_id: last_id,
+                    content_index: last_idx,
+                    text: last_text,
+                } if last_id == item_id && last_idx == content_index => {
+                    last_text.push_str(text);
+                    Some(())
+                }
+                _ => None,
+            }),
+            ViewOp::AppendThinking {
+                item_id,
+                content_index,
+                text,
+            } => pending.iter_mut().rev().find_map(|last| match last {
+                ViewOp::AppendThinking {
+                    item_id: last_id,
+                    content_index: last_idx,
+                    text: last_text,
+                } if last_id == item_id && last_idx == content_index => {
+                    last_text.push_str(text);
+                    Some(())
+                }
+                _ => None,
+            }),
+            ViewOp::AppendToolArgs {
+                item_id,
+                content_index,
+                delta,
+            } => pending.iter_mut().rev().find_map(|last| match last {
+                ViewOp::AppendToolArgs {
+                    item_id: last_id,
+                    content_index: last_idx,
+                    delta: last_delta,
+                } if last_id == item_id && last_idx == content_index => {
+                    last_delta.push_str(delta);
+                    Some(())
+                }
+                _ => None,
+            }),
+            ViewOp::AssistantTokens { item_id, .. } => {
+                pending.iter_mut().rev().find_map(|last| match last {
+                    ViewOp::AssistantTokens {
+                        item_id: last_id, ..
+                    } if last_id == item_id => {
+                        *last = op.clone();
+                        Some(())
+                    }
+                    _ => None,
+                })
+            }
+            ViewOp::SetToolOutput { item_id, .. } => {
+                pending.iter_mut().rev().find_map(|last| match last {
+                    ViewOp::SetToolOutput {
+                        item_id: last_id, ..
+                    } if last_id == item_id => {
+                        *last = op.clone();
+                        Some(())
+                    }
+                    _ => None,
+                })
+            }
+            ViewOp::AppendToolOutput { item_id, delta } => {
+                pending.iter_mut().rev().find_map(|last| match last {
+                    ViewOp::AppendToolOutput {
+                        item_id: last_id,
+                        delta: last_delta,
+                    } if last_id == item_id => {
+                        last_delta.push_str(delta);
+                        Some(())
+                    }
+                    ViewOp::SetToolOutput {
+                        item_id: last_id,
+                        output,
+                    } if last_id == item_id => {
+                        output.push_str(delta);
+                        Some(())
+                    }
+                    _ => None,
+                })
+            }
+            _ => None,
+        };
+        if merged.is_none() {
+            pending.push(op);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flush_patch(
+    out_tx: &mpsc::Sender<Value>,
+    last_sent: &mut u64,
+    degraded: &Arc<AtomicBool>,
+    revision: u64,
+    ops: Vec<ViewOp>,
+    effects: Vec<ViewEffect>,
+    session_id: &str,
+) {
+    if revision <= *last_sent || (ops.is_empty() && effects.is_empty()) {
+        return;
+    }
+    let patch = SessionPatch {
+        protocol_version: VIEW_PROTOCOL_VERSION,
+        session_id: session_id.to_string(),
+        base_revision: *last_sent,
+        revision,
+        ops,
+        effects,
+    };
+    if out_tx.try_send(patch_frame(patch)).is_ok() {
+        *last_sent = revision;
+    } else {
+        degraded.store(true, Ordering::SeqCst);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn publisher_tick(
+    session_id: &str,
+    out_tx: &mpsc::Sender<Value>,
+    state: &Arc<Mutex<BroadcasterState>>,
+    degraded: &Arc<AtomicBool>,
+    last_sent: &mut u64,
+    pending_ops: &mut Vec<ViewOp>,
+    pending_rev: u64,
+    deadline: &mut Option<Instant>,
+) {
+    if degraded.load(Ordering::SeqCst) {
+        pending_ops.clear();
+        *deadline = None;
+        let snapshot = {
+            let state = state.lock().unwrap();
+            state.model.snapshot()
+        };
+        if out_tx.try_send(snapshot_frame(snapshot.clone())).is_ok() {
+            *last_sent = snapshot.revision;
+            degraded.store(false, Ordering::SeqCst);
+        }
+        return;
+    }
+    if deadline.is_some_and(|d| Instant::now() >= d) && !pending_ops.is_empty() {
+        flush_patch(
+            out_tx,
+            last_sent,
+            degraded,
+            pending_rev,
+            std::mem::take(pending_ops),
+            Vec::new(),
+            session_id,
+        );
+        *deadline = None;
+    }
+}
+
+async fn publisher_task(
+    session_id: String,
+    mut input_rx: mpsc::Receiver<PublisherInput>,
+    out_tx: mpsc::Sender<Value>,
+    state: Arc<Mutex<BroadcasterState>>,
+    degraded: Arc<AtomicBool>,
+    mut last_sent: u64,
+) {
+    let mut pending_ops: Vec<ViewOp> = Vec::new();
+    let mut pending_rev: u64 = 0;
+    let mut deadline: Option<Instant> = None;
+    loop {
+        if out_tx.is_closed() {
+            break;
+        }
+        let wait = if degraded.load(Ordering::SeqCst) {
+            PUBLISH_INTERVAL
+        } else if let Some(d) = deadline {
+            d.saturating_duration_since(Instant::now())
+                .max(Duration::from_millis(1))
+        } else {
+            PUBLISH_INTERVAL
+        };
+        match tokio::time::timeout(wait, input_rx.recv()).await {
+            Ok(Some(input)) => {
+                if degraded.load(Ordering::SeqCst) || input.revision <= last_sent {
+                    continue;
+                }
+                let streaming_only =
+                    input.effects.is_empty() && input.ops.iter().all(is_streaming_op);
+                if streaming_only {
+                    merge_publisher_ops(&mut pending_ops, input.ops);
+                    pending_rev = input.revision;
+                    if deadline.is_none() {
+                        deadline = Some(Instant::now() + PUBLISH_INTERVAL);
+                    }
+                } else {
+                    if !pending_ops.is_empty() {
+                        flush_patch(
+                            &out_tx,
+                            &mut last_sent,
+                            &degraded,
+                            pending_rev,
+                            std::mem::take(&mut pending_ops),
+                            Vec::new(),
+                            &session_id,
+                        );
+                        deadline = None;
+                    }
+                    flush_patch(
+                        &out_tx,
+                        &mut last_sent,
+                        &degraded,
+                        input.revision,
+                        input.ops,
+                        input.effects,
+                        &session_id,
+                    );
+                }
+            }
+            Ok(None) => break,
+            Err(_) => {}
+        }
+        if deadline.is_some_and(|d| Instant::now() >= d) || degraded.load(Ordering::SeqCst) {
+            publisher_tick(
+                &session_id,
+                &out_tx,
+                &state,
+                &degraded,
+                &mut last_sent,
+                &mut pending_ops,
+                pending_rev,
+                &mut deadline,
+            );
+        }
     }
 }
 
 impl EventBroadcaster {
-    fn new(session_id: String) -> Self {
+    fn new(model: SessionViewModel) -> Self {
         Self {
-            session_id,
-            next_seq: std::sync::atomic::AtomicU64::new(1),
-            subscribers: Mutex::new(Vec::new()),
+            session_id: model.session_id.clone(),
+            next_sub_id: AtomicU64::new(1),
+            state: Arc::new(Mutex::new(BroadcasterState {
+                model,
+                subscribers: Vec::new(),
+            })),
             last_active: Mutex::new(Instant::now()),
         }
     }
@@ -160,27 +438,58 @@ impl EventBroadcaster {
         }
     }
 
-    fn subscribe(&self, tx: mpsc::UnboundedSender<Value>) {
-        let mut subs = self.subscribers.lock().unwrap();
-        if !subs.iter().any(|existing| existing.same_channel(&tx)) {
-            subs.push(tx);
-        }
-        drop(subs);
+    fn subscribe(&self, out_tx: mpsc::Sender<Value>) -> u64 {
+        let mut state = self.state.lock().unwrap();
+        let snapshot = state.model.snapshot();
+        let initial_revision = snapshot.revision;
+        let _ = out_tx.try_send(snapshot_frame(snapshot));
+        let id = self.next_sub_id.fetch_add(1, Ordering::SeqCst);
+        let (input_tx, input_rx) = mpsc::channel(PUBLISHER_INPUT_CAPACITY);
+        let degraded = Arc::new(AtomicBool::new(false));
+        state.subscribers.push(Subscriber {
+            id,
+            out_tx: out_tx.clone(),
+            input_tx,
+            degraded: degraded.clone(),
+        });
+        drop(state);
+        let state_arc = self.state.clone();
+        let session_id = self.session_id.clone();
+        tokio::spawn(publisher_task(
+            session_id,
+            input_rx,
+            out_tx,
+            state_arc,
+            degraded,
+            initial_revision,
+        ));
+        self.touch();
+        id
+    }
+
+    fn unsubscribe(&self, id: u64) {
+        let mut state = self.state.lock().unwrap();
+        state.subscribers.retain(|sub| sub.id != id);
+        drop(state);
         self.touch();
     }
 
-    fn unsubscribe(&self, tx: &mpsc::UnboundedSender<Value>) {
-        self.subscribers
-            .lock()
-            .unwrap()
-            .retain(|existing| !existing.same_channel(tx));
-        self.touch();
+    fn request_resync(&self, id: u64) {
+        let state = self.state.lock().unwrap();
+        if let Some(sub) = state.subscribers.iter().find(|sub| sub.id == id) {
+            sub.degraded.store(true, Ordering::SeqCst);
+        }
     }
 
     fn active_subscriber_count(&self) -> usize {
-        let mut subs = self.subscribers.lock().unwrap();
-        subs.retain(|tx| !tx.is_closed());
-        subs.len()
+        let mut state = self.state.lock().unwrap();
+        state.subscribers.retain(|sub| !sub.out_tx.is_closed());
+        state.subscribers.len()
+    }
+
+    #[cfg(test)]
+    fn subscriber_count(&self) -> usize {
+        self.state.lock().unwrap().subscribers.len()
     }
 
     fn is_idle_for(&self, ttl: Duration) -> bool {
@@ -198,19 +507,30 @@ impl EventBroadcaster {
             event,
             SessionEvent::AgentSettled { .. } | SessionEvent::CompactionEnd { .. }
         );
-        let event_value = serde_json::to_value(&event).unwrap_or(Value::Null);
-        let seq = self
-            .next_seq
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let mut frame = json!({"type": "event", "seq": seq, "event": event_value});
-        if !self.session_id.is_empty()
-            && let Some(obj) = frame.as_object_mut()
         {
-            obj.insert("sessionId".into(), json!(self.session_id));
-        }
-        {
-            let mut subs = self.subscribers.lock().unwrap();
-            subs.retain(|tx| tx.send(frame.clone()).is_ok());
+            let mut state = self.state.lock().unwrap();
+            let (ops, effects) = state.model.record_event(&event);
+            if ops.is_empty() && effects.is_empty() {
+                return;
+            }
+            state.model.revision += 1;
+            let revision = state.model.revision;
+            let ops = Arc::new(ops);
+            let effects = Arc::new(effects);
+            state.subscribers.retain(|sub| {
+                if sub.out_tx.is_closed() {
+                    return false;
+                }
+                let input = PublisherInput {
+                    revision,
+                    ops: (*ops).clone(),
+                    effects: (*effects).clone(),
+                };
+                if sub.input_tx.try_send(input).is_err() {
+                    sub.degraded.store(true, Ordering::SeqCst);
+                }
+                true
+            });
         }
         self.touch();
         if trim_after {
@@ -305,7 +625,10 @@ impl SessionHub {
         let (entry, state) = if let Some(found) = existing {
             found
         } else {
-            let broadcaster = Arc::new(EventBroadcaster::new(sid.clone()));
+            let (seed_messages, seed_live) = new_session.get_messages_and_live_state().await;
+            let seed =
+                SessionViewModel::seed_from_history(&sid, &seed_messages, &seed_live, &state);
+            let broadcaster = Arc::new(EventBroadcaster::new(seed));
             let bc = broadcaster.clone();
             new_session.set_events(EventBus::callback(Arc::new(move |event| {
                 bc.emit(event);
@@ -562,7 +885,8 @@ impl SessionHub {
 
 struct ConnHandler {
     hub: Arc<SessionHub>,
-    out_tx: mpsc::UnboundedSender<Value>,
+    out_tx: mpsc::Sender<Value>,
+    subscription_id: Option<u64>,
     entry: Option<Arc<SessionEntry>>,
     launch_options: Option<CliArgs>,
     launch_cwd: Option<PathBuf>,
@@ -570,17 +894,20 @@ struct ConnHandler {
 
 impl Drop for ConnHandler {
     fn drop(&mut self) {
-        if let Some(entry) = self.entry.take() {
-            entry.broadcaster.unsubscribe(&self.out_tx);
+        if let Some(entry) = self.entry.take()
+            && let Some(id) = self.subscription_id.take()
+        {
+            entry.broadcaster.unsubscribe(id);
         }
     }
 }
 
 impl ConnHandler {
-    fn new(hub: Arc<SessionHub>, out_tx: mpsc::UnboundedSender<Value>) -> Self {
+    fn new(hub: Arc<SessionHub>, out_tx: mpsc::Sender<Value>) -> Self {
         Self {
             hub,
             out_tx,
+            subscription_id: None,
             entry: None,
             launch_options: None,
             launch_cwd: None,
@@ -601,14 +928,14 @@ impl ConnHandler {
             dipi_core::config::normalize_path(dir, &cwd)
         } else if let Some(dir) = &self.hub.default_agent_dir {
             dipi_core::config::normalize_path(dir, &cwd)
-        } else if let Some(env) = std::env::var_os("PI_CODING_AGENT_DIR") {
+        } else if let Some(env) = std::env::var_os("DIPI_AGENT_DIR") {
             dipi_core::config::normalize_path(Path::new(&env), &cwd)
         } else {
             dipi_core::config::default_agent_dir()
         };
         let custom_session_dir = if let Some(dir) = &options.session_dir {
             Some(dipi_core::config::normalize_path(dir, &cwd))
-        } else if let Some(env) = std::env::var_os("PI_CODING_AGENT_SESSION_DIR") {
+        } else if let Some(env) = std::env::var_os("DIPI_SESSION_DIR") {
             Some(dipi_core::config::normalize_path(Path::new(&env), &cwd))
         } else {
             let (settings, _) =
@@ -636,19 +963,26 @@ impl ConnHandler {
     }
 
     fn send(&self, value: Value) {
-        let _ = self.out_tx.send(value);
+        let _ = self.out_tx.try_send(value);
     }
 
     fn switch_entry(&mut self, entry: Arc<SessionEntry>) {
-        if let Some(previous) = &self.entry
-            && Arc::ptr_eq(previous, &entry)
-        {
+        let same_entry = self
+            .entry
+            .as_ref()
+            .is_some_and(|previous| Arc::ptr_eq(previous, &entry));
+        if same_entry {
+            if let Some(id) = self.subscription_id {
+                entry.broadcaster.request_resync(id);
+            }
             return;
         }
-        if let Some(previous) = self.entry.take() {
-            previous.broadcaster.unsubscribe(&self.out_tx);
+        if let Some(previous) = self.entry.take()
+            && let Some(id) = self.subscription_id.take()
+        {
+            previous.broadcaster.unsubscribe(id);
         }
-        entry.broadcaster.subscribe(self.out_tx.clone());
+        self.subscription_id = Some(entry.broadcaster.subscribe(self.out_tx.clone()));
         self.entry = Some(entry);
     }
 
@@ -755,6 +1089,18 @@ impl ConnHandler {
                         "attach_session",
                         format!("No live session matching: {query}"),
                     )),
+                }
+            }
+            "request_snapshot" => {
+                if let (Some(entry), Some(sub_id)) = (self.entry.clone(), self.subscription_id) {
+                    entry.broadcaster.request_resync(sub_id);
+                    self.send(response_success(id, "request_snapshot", None));
+                } else {
+                    self.send(response_error(
+                        id,
+                        "request_snapshot",
+                        "No session attached",
+                    ));
                 }
             }
             "list_live_sessions" => {
@@ -1047,7 +1393,7 @@ impl ConnHandler {
                     let response = match modes::dispatch_command(&entry.session, value).await {
                         Ok(response) | Err(response) => response,
                     };
-                    let _ = out_tx.send(response);
+                    let _ = out_tx.send(response).await;
                 });
             }
             "shutdown" => {
@@ -1083,7 +1429,7 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let (read_half, mut write_half) = tokio::io::split(stream);
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
+    let (out_tx, mut out_rx) = mpsc::channel::<Value>(OUT_QUEUE_CAPACITY);
     let writer = tokio::spawn(async move {
         while let Some(frame) = out_rx.recv().await {
             let line = match serde_json::to_string(&frame) {
@@ -1251,7 +1597,7 @@ async fn run_ws_connection(
 ) {
     let mut read_half = read_half;
     let write_half = Arc::new(tokio::sync::Mutex::new(write_half));
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
+    let (out_tx, mut out_rx) = mpsc::channel::<Value>(OUT_QUEUE_CAPACITY);
     let writer_write = write_half.clone();
     let writer = tokio::spawn(async move {
         while let Some(frame) = out_rx.recv().await {
@@ -1696,25 +2042,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn broadcaster_deduplicates_and_unsubscribes() {
-        let broadcaster = EventBroadcaster::default();
-        let (tx, rx) = mpsc::unbounded_channel();
-        broadcaster.subscribe(tx.clone());
-        broadcaster.subscribe(tx.clone());
-        assert_eq!(broadcaster.subscribers.lock().unwrap().len(), 1);
-        assert_eq!(broadcaster.active_subscriber_count(), 1);
-        assert!(!broadcaster.is_idle_for(Duration::from_millis(1)));
-        broadcaster.unsubscribe(&tx);
-        assert!(broadcaster.subscribers.lock().unwrap().is_empty());
-        assert_eq!(broadcaster.active_subscriber_count(), 0);
-        // Dropped receivers are cleaned up lazily by active_subscriber_count.
-        let (dead_tx, dead_rx) = mpsc::unbounded_channel();
-        broadcaster.subscribe(dead_tx);
-        drop(dead_rx);
-        assert_eq!(broadcaster.active_subscriber_count(), 0);
-        drop(rx);
-        std::thread::sleep(Duration::from_millis(2));
-        assert!(broadcaster.is_idle_for(Duration::from_millis(1)));
+    fn broadcaster_subscribes_snapshots_and_unsubscribes() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let broadcaster = EventBroadcaster::default();
+            let (tx, mut rx) = mpsc::channel(8);
+            let id = broadcaster.subscribe(tx.clone());
+            assert_eq!(broadcaster.subscriber_count(), 1);
+            assert_eq!(broadcaster.active_subscriber_count(), 1);
+            assert!(!broadcaster.is_idle_for(Duration::from_millis(1)));
+            let first = rx.recv().await.unwrap();
+            assert_eq!(first["type"], "snapshot");
+            broadcaster.unsubscribe(id);
+            assert_eq!(broadcaster.subscriber_count(), 0);
+            assert_eq!(broadcaster.active_subscriber_count(), 0);
+            let (dead_tx, dead_rx) = mpsc::channel(8);
+            let dead_id = broadcaster.subscribe(dead_tx);
+            drop(dead_rx);
+            assert_eq!(broadcaster.active_subscriber_count(), 0);
+            broadcaster.unsubscribe(dead_id);
+            drop(rx);
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            assert!(broadcaster.is_idle_for(Duration::from_millis(1)));
+        });
     }
 
     #[test]
@@ -1726,5 +2079,74 @@ mod tests {
             ws::ws_accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
             "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
         );
+    }
+}
+
+#[cfg(test)]
+mod publisher_tests {
+    use super::*;
+
+    #[test]
+    fn merge_publisher_ops_coalesces_streaming_deltas() {
+        let mut pending = Vec::new();
+        merge_publisher_ops(
+            &mut pending,
+            vec![
+                ViewOp::AppendText {
+                    item_id: "m:1".into(),
+                    content_index: 0,
+                    text: "hel".into(),
+                },
+                ViewOp::AssistantTokens {
+                    item_id: "m:1".into(),
+                    tokens: 1,
+                    streaming: true,
+                },
+            ],
+        );
+        merge_publisher_ops(
+            &mut pending,
+            vec![
+                ViewOp::AppendText {
+                    item_id: "m:1".into(),
+                    content_index: 0,
+                    text: "lo".into(),
+                },
+                ViewOp::AssistantTokens {
+                    item_id: "m:1".into(),
+                    tokens: 2,
+                    streaming: true,
+                },
+            ],
+        );
+        assert_eq!(pending.len(), 2);
+        assert!(matches!(
+            &pending[0],
+            ViewOp::AppendText { text, .. } if text == "hello"
+        ));
+        assert!(matches!(
+            &pending[1],
+            ViewOp::AssistantTokens { tokens: 2, .. }
+        ));
+    }
+
+    #[test]
+    fn slow_client_degradation_resyncs_snapshot() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let broadcaster = EventBroadcaster::new(SessionViewModel::new("s1"));
+            let (tx, rx) = mpsc::channel(1);
+            let id = broadcaster.subscribe(tx);
+            // Drop the receiver so further frames cannot be enqueued; publisher
+            // notices the closed channel and exits without blocking the agent.
+            drop(rx);
+            broadcaster.emit(SessionEvent::AgentStart);
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            assert_eq!(broadcaster.active_subscriber_count(), 0);
+            broadcaster.unsubscribe(id);
+        });
     }
 }

@@ -1,6 +1,6 @@
 use crate::compaction::CompactionResult;
 use dipi_ai::types::{
-    AgentMessage, AssistantMessage, AssistantStreamEvent, ContentBlock, StopReason, Usage,
+    AgentMessage, AssistantMessage, AssistantStreamEvent, ContentBlock, StopReason,
 };
 use serde_json::{Map, Value, json};
 
@@ -464,8 +464,4 @@ pub fn tool_result_to_event_json(
     }
     map.insert("isError".into(), json!(is_error));
     Value::Object(map)
-}
-
-pub fn usage_json(usage: &Usage) -> Value {
-    serde_json::to_value(usage).unwrap_or(Value::Null)
 }

@@ -3,7 +3,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub const CONFIG_DIR_NAME: &str = ".pi";
+pub const CONFIG_DIR_NAME: &str = ".dipi";
 
 #[derive(Debug, Clone)]
 pub struct AppPaths {
@@ -21,12 +21,12 @@ impl AppPaths {
     ) -> Self {
         let agent_dir = if let Some(dir) = agent_dir_arg {
             dir.to_path_buf()
-        } else if let Some(env) = std::env::var_os("PI_CODING_AGENT_DIR") {
+        } else if let Some(env) = std::env::var_os("DIPI_AGENT_DIR") {
             PathBuf::from(env)
         } else {
             default_agent_dir()
         };
-        let session_dir_env = std::env::var_os("PI_CODING_AGENT_SESSION_DIR").map(PathBuf::from);
+        let session_dir_env = std::env::var_os("DIPI_SESSION_DIR").map(PathBuf::from);
         let session_dir_cli = session_dir_cli.map(|p| p.to_path_buf());
         Self {
             agent_dir: normalize_path(&agent_dir, &cwd),
@@ -47,50 +47,17 @@ pub fn default_agent_dir_for_home(home: &Path) -> PathBuf {
 }
 
 pub fn home_dir() -> PathBuf {
-    if let Some(home) = std::env::var_os("HOME")
-        && !home.is_empty()
-    {
-        return PathBuf::from(home);
-    }
-    #[cfg(windows)]
-    {
-        if let Some(profile) = std::env::var_os("USERPROFILE")
-            && !profile.is_empty()
-        {
-            return PathBuf::from(profile);
-        }
-        let drive = std::env::var_os("HOMEDRIVE");
-        let path = std::env::var_os("HOMEPATH");
-        if let (Some(drive), Some(path)) = (drive, path) {
-            let mut joined = PathBuf::from(drive);
-            joined.push(path);
-            return joined;
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        PathBuf::from("/tmp")
-    }
-    #[cfg(windows)]
-    {
-        std::env::temp_dir()
-    }
+    dipi_ai::util::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"))
 }
 
+/// Expand leading `~`, `~/`, or `~\` against the server home directory.
 pub fn expand_tilde(path: &Path) -> PathBuf {
     expand_tilde_with_home(path, &home_dir())
 }
 
 /// Expand leading `~`, `~/`, or `~\` against an explicit home directory.
 pub fn expand_tilde_with_home(path: &Path, home: &Path) -> PathBuf {
-    let s = path.to_string_lossy();
-    if s == "~" {
-        return home.to_path_buf();
-    }
-    if let Some(rest) = s.strip_prefix("~/").or_else(|| s.strip_prefix("~\\")) {
-        return home.join(rest);
-    }
-    path.to_path_buf()
+    dipi_ai::util::expand_tilde_with_home(path, home)
 }
 
 pub fn normalize_path(path: &Path, base: &Path) -> PathBuf {
@@ -127,8 +94,7 @@ pub struct CompactionSettings {
     #[serde(default)]
     pub keep_recent_tokens: Option<u64>,
     /// Auto-compaction trigger as a percentage of the model context window.
-    /// Manual `/compact` ignores this setting and always runs when requested.
-    #[serde(default)]
+    /// Manual `/compact` ignores this setting and always runs when requested.    #[serde(default)]
     pub threshold_percent: Option<f64>,
     #[serde(default)]
     pub model_overrides: BTreeMap<String, CompactionModelOverride>,
@@ -152,8 +118,6 @@ pub struct RetryProviderSettings {
     pub timeout_ms: Option<u64>,
     #[serde(default)]
     pub max_retries: Option<u32>,
-    #[serde(default)]
-    pub max_retry_delay_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -185,8 +149,6 @@ pub struct Settings {
     #[serde(default)]
     pub thinking_budgets: BTreeMap<String, u64>,
     #[serde(default)]
-    pub enabled_models: Option<Vec<String>>,
-    #[serde(default)]
     pub default_tools: Option<Vec<String>>,
     #[serde(default)]
     pub session_dir: Option<String>,
@@ -204,14 +166,6 @@ pub struct Settings {
     pub skills: Option<Vec<String>>,
     #[serde(default)]
     pub prompts: Option<Vec<String>>,
-    #[serde(default)]
-    pub extensions: Option<Vec<String>>,
-    #[serde(default)]
-    pub default_project_trust: Option<String>,
-    #[serde(default)]
-    pub quiet_startup: Option<Value>,
-    #[serde(default)]
-    pub hide_thinking_block: Option<bool>,
     #[serde(default)]
     pub max_turns: Option<u32>,
     #[serde(default)]
@@ -295,6 +249,7 @@ impl Settings {
                 "write".into(),
                 "cd".into(),
                 "ask_user".into(),
+                "mcp_get_prompt".into(),
             ],
             self.default_tools.as_deref(),
         )
@@ -420,7 +375,7 @@ fn queue_mode_value(value: Option<&str>) -> &'static str {
     }
 }
 
-/// Apply Pi `defaultTools` semantics: plain names replace, `+name` adds, `-name` removes.
+/// Apply `defaultTools` semantics: plain names replace, `+name` adds, `-name` removes.
 pub fn apply_default_tools(inherited: Vec<String>, entries: Option<&[String]>) -> Vec<String> {
     let Some(entries) = entries else {
         return inherited;

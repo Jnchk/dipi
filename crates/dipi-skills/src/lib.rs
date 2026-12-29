@@ -1,5 +1,4 @@
 //! Skill discovery, frontmatter parsing, prompt formatting, and prompt templates.
-//! Mirrors `packages/coding-agent/src/core/skills.ts` and `prompt-templates.ts`.
 
 use anyhow::Result;
 use regex::Regex;
@@ -16,7 +15,6 @@ pub struct Skill {
     pub name: String,
     pub description: String,
     pub file_path: PathBuf,
-    pub base_dir: PathBuf,
     pub disable_model_invocation: bool,
     pub source: String,
     pub scope: String,
@@ -43,7 +41,7 @@ pub fn strip_bom(s: &str) -> &str {
     s.strip_prefix('\u{feff}').unwrap_or(s)
 }
 
-/// Extract YAML frontmatter and body. Mirrors Pi's `parseFrontmatter` boundaries.
+/// Extract YAML frontmatter and body.
 pub fn extract_frontmatter(content: &str) -> (Option<String>, String) {
     let normalized = normalize_newlines(strip_bom(content));
     if !normalized.starts_with("---") {
@@ -240,16 +238,11 @@ fn load_skill_from_file(
         .get("disable-model-invocation")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let base_dir = file_path
-        .parent()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_default();
     (
         Some(Skill {
             name,
             description,
             file_path: file_path.to_path_buf(),
-            base_dir,
             disable_model_invocation: disable,
             source: source.to_string(),
             scope: scope.to_string(),
@@ -373,32 +366,13 @@ fn agents_skill_dirs(cwd: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-fn home_dir() -> Option<PathBuf> {
-    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(home));
-    }
-    #[cfg(windows)]
-    {
-        if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
-            return Some(PathBuf::from(profile));
-        }
-        let drive = std::env::var_os("HOMEDRIVE");
-        let path = std::env::var_os("HOMEPATH");
-        if let (Some(drive), Some(path)) = (drive, path) {
-            let mut p = PathBuf::from(drive);
-            p.push(path);
-            return Some(p);
-        }
-    }
-    None
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct LoadSkillsOptions {
     pub cwd: PathBuf,
     pub agent_dir: PathBuf,
     pub skill_paths: Vec<PathBuf>,
     pub include_defaults: bool,
+    pub include_project: bool,
 }
 
 pub fn load_skills(options: &LoadSkillsOptions) -> LoadSkillsResult {
@@ -437,21 +411,23 @@ pub fn load_skills(options: &LoadSkillsOptions) -> LoadSkillsResult {
             load_skills_from_dir(&agent_dir.join("skills"), "user", "user"),
             &mut diagnostics,
         );
-        add(
-            load_skills_from_dir(&cwd.join(".pi").join("skills"), "project", "project"),
-            &mut diagnostics,
-        );
-        if let Some(home) = home_dir() {
+        if let Some(home) = dipi_ai::util::home_dir() {
             add(
                 load_skills_from_dir(&home.join(".agents").join("skills"), "local", "user"),
                 &mut diagnostics,
             );
         }
-        for dir in agents_skill_dirs(&cwd) {
+        if options.include_project {
             add(
-                load_skills_from_dir(&dir, "local", "project"),
+                load_skills_from_dir(&cwd.join(".dipi").join("skills"), "project", "project"),
                 &mut diagnostics,
             );
+            for dir in agents_skill_dirs(&cwd) {
+                add(
+                    load_skills_from_dir(&dir, "local", "project"),
+                    &mut diagnostics,
+                );
+            }
         }
     }
 
@@ -478,7 +454,7 @@ pub fn load_skills(options: &LoadSkillsOptions) -> LoadSkillsResult {
         };
         let source = if resolved.starts_with(agent_dir.join("skills")) {
             "user"
-        } else if resolved.starts_with(cwd.join(".pi").join("skills")) {
+        } else if resolved.starts_with(cwd.join(".dipi").join("skills")) {
             "project"
         } else {
             "path"
@@ -529,7 +505,7 @@ pub fn escape_xml(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-/// Format available skills for the system prompt exactly like Pi's `formatSkillsForPrompt`.
+/// Format available skills for the system prompt.
 pub fn format_skills_for_prompt(skills: &[Skill], file_read_tool: &str) -> String {
     let visible: Vec<&Skill> = skills
         .iter()
@@ -567,17 +543,17 @@ pub fn format_skills_for_prompt(skills: &[Skill], file_read_tool: &str) -> Strin
     lines.join("\n")
 }
 
-/// Expand `~` and resolve relative to cwd (Pi `resolvePath` behavior).
+/// Expand `~` and resolve relative to cwd.
 pub fn resolve_path(path: impl AsRef<Path>, cwd: &Path) -> PathBuf {
     let raw = path.as_ref();
     let s = raw.to_string_lossy();
     if s == "~"
-        && let Some(home) = home_dir()
+        && let Some(home) = dipi_ai::util::home_dir()
     {
         return home;
     }
     if let Some(rest) = s.strip_prefix("~/").or_else(|| s.strip_prefix("~\\"))
-        && let Some(home) = home_dir()
+        && let Some(home) = dipi_ai::util::home_dir()
     {
         return home.join(rest);
     }
@@ -620,7 +596,6 @@ pub fn expand_skill_command(skills: &[Skill], input: &str) -> Option<String> {
 pub struct PromptTemplate {
     pub name: String,
     pub description: String,
-    pub argument_hint: Option<String>,
     pub content: String,
     pub file_path: PathBuf,
     pub scope: String,
@@ -647,14 +622,9 @@ fn load_template_from_file(path: &Path, scope: &str) -> Option<PromptTemplate> {
             description.push_str("...");
         }
     }
-    let argument_hint = fm
-        .get("argument-hint")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
     Some(PromptTemplate {
         name,
         description,
-        argument_hint,
         content: body,
         file_path: path.to_path_buf(),
         scope: scope.to_string(),
@@ -684,14 +654,17 @@ pub fn load_prompt_templates(
     agent_dir: &Path,
     prompt_paths: &[PathBuf],
     include_defaults: bool,
+    include_project: bool,
 ) -> Vec<PromptTemplate> {
     let mut out = Vec::new();
     if include_defaults {
         out.extend(load_templates_from_dir(&agent_dir.join("prompts"), "user"));
-        out.extend(load_templates_from_dir(
-            &cwd.join(".pi").join("prompts"),
-            "project",
-        ));
+        if include_project {
+            out.extend(load_templates_from_dir(
+                &cwd.join(".dipi").join("prompts"),
+                "project",
+            ));
+        }
     }
     for raw in prompt_paths {
         let resolved = resolve_path(raw, cwd);
@@ -898,6 +871,7 @@ mod tests {
             agent_dir: agent_dir.clone(),
             skill_paths: vec![other],
             include_defaults: true,
+            include_project: true,
         });
         assert_eq!(res.skills.len(), 1);
         assert_eq!(res.skills[0].name, "ext");
@@ -925,7 +899,9 @@ mod tests {
 
     #[test]
     fn loads_real_machine_skill_directory_read_only() {
-        let Some(home) = home_dir() else { return };
+        let Some(home) = dipi_ai::util::home_dir() else {
+            return;
+        };
         let agent_dir = home.join(".dipi");
         let skills_dir = agent_dir.join("skills");
         if !skills_dir.exists() {
@@ -937,6 +913,7 @@ mod tests {
             agent_dir,
             skill_paths: vec![],
             include_defaults: true,
+            include_project: true,
         });
         // On this machine the user skill directory contains symlinked skill directories
         // (diagram-design, gorden-ppt-skill); at minimum loading must succeed without panics.

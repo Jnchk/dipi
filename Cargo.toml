@@ -21,7 +21,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "io-util", "sync", "time", "process", "fs", "signal", "io-std"] }
 futures-util = "0.3"
-bytes = "1"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
@@ -34,7 +33,6 @@ regex = "1"
 walkdir = "2"
 libc = "0.2"
 async-trait = "0.1"
-tracing = "0.1"
 
 [profile.release]
 lto = "thin"

@@ -16,13 +16,13 @@ changes in this repository unless the user explicitly overrides them.
   `--listen`, `--token`, `/health`, `/ws`, token auth) for remote TUI clients
   and remote protocol access; do not reintroduce a browser Web UI page/HTML unless
   explicitly requested.
-- Reference Pi source at `/home/jinchk/jinchk/pi-work/pi` is read-only. Never modify it.
-- Never modify or restart existing system services (`pi-web` port 10240, `mcp-gateway`
-  port 8930, nginx/systemd) or the real legacy `~/.pi/agent/` configuration/session
-  files. `dipi`'s own agent directory defaults to `~/.dipi` (`PI_CODING_AGENT_DIR` /
-  `--agent-dir` override); do not store API keys as plaintext in config files —
-  reference environment variables or `!command` helpers (e.g. `systemd-creds --user`
-  encrypted credentials).
+- External reference repositories and running system services are read-only. Never
+  modify or restart existing services (`mcp-gateway` port 8930, nginx/systemd) or
+  running `dipi` processes; do not modify the real `~/.dipi` configuration/session
+  files in tests. `dipi`'s own agent directory defaults to `~/.dipi`
+  (`DIPI_AGENT_DIR` / `--agent-dir` override); do not store API keys as plaintext in
+  config files — reference environment variables or `!command` helpers (e.g.
+  `systemd-creds --user` encrypted credentials).
 - All tests must use temporary directories/HOME/ports (20000+ preferred) and mock
   providers/MCP servers; never call paid or real model APIs.
 - Do not add `todo!()` / `unimplemented!()` or placeholder implementations on core paths.
@@ -250,9 +250,8 @@ changes in this repository unless the user explicitly overrides them.
   right width is at least 1 and capped so main content keeps the 64-column floor when
   possible, and input height is 1..rows-4 rows (further capped by input/footer/pending
   rows); all persist in the `layout` object of `<agent_dir>/tui-state.json`
-  (version 1, atomic temp-file+rename writes). Legacy `<agent_dir>/tui-layout.json`
-  migrates into a default layout and is removed; if the unified state already has
-  non-default layout, the stale legacy file is dropped without overwriting it.
+  (version 1, atomic temp-file+rename writes). The separate legacy layout file is
+  not read or migrated; only `tui-state.json` is authoritative.
 - **Transcript scrollbar**: render a 1-column vertical scrollbar in the rightmost main
   content column (inside the right `│` border), visible only when the rendered
   transcript exceeds the transcript viewport height. Use a dim gray `│` track
@@ -338,7 +337,7 @@ changes in this repository unless the user explicitly overrides them.
   sidebar spinner 160ms) while keeping streaming summaries fresh.
 - **Input handling**: read stdin consistently from the raw fd (do not mix buffered
   `std::io::stdin()` with `poll`/`libc::read`), so escape sequences and mouse reports never
-  leak as literal characters. Support `PI_TUI_ESC_TIMEOUT` (positive milliseconds,
+  leak as literal characters. Support `DIPI_TUI_ESC_TIMEOUT` (positive milliseconds,
   default 60ms), SGR mouse press/release/drag/motion/wheel reports, PgUp/PgDn
   scrolling, bracketed paste (up to 10 MiB; without a 201~ terminator it ends at 2s
   timeout), and left-click on fold summary rows. `Home`/`End` (`CSI H`/`F` or
@@ -352,13 +351,12 @@ changes in this repository unless the user explicitly overrides them.
   `parse_escape` accepts SS3 `ESC O A/B/C/D/H/F`; CSI parser accepts xterm
   `1;5C/D` and rxvt `5C/D` for Ctrl+Left/Right, rxvt `2A/B/C/D`/`1;2A/B/C/D` for
   Shift+arrows, rxvt `7~/8~` and SS3 `H/F` for Home/End, and `5~/6~` for
-  PgUp/PgDn; tmux extended-keys and Windows Terminal `sendInput` bindings are
-  documented for Ctrl+Enter/Shift+Enter.
-  `Shift+Enter` inserts a newline exactly like `Ctrl+J` (accepted CSI forms:
-  `ESC[13;2u`/`ESC[57414;2u`, xterm modifyOtherKeys `ESC[27;2;13~`, and
-  `ESC[13;2~`; exact Shift-only modifier so it never collides with Enter submit/steer
-  or Ctrl+Enter queue; Windows Terminal may need a `sendInput` keybinding as documented
-  in README). `Ctrl+P` cycles the model, `Shift+Tab` cycles thinking level, `Ctrl+R` pre-fills
+  PgUp/PgDn. Enhanced keyboard protocol is intentionally not enabled; `Ctrl+J`
+  inserts a newline (extended/CSI newline forms remain parsed opportunistically but
+  are not advertised or relied on). `Ctrl+E` (`0x05`) is the primary streaming queue
+  key (single legacy byte, safe over SSH; `Ctrl+S` must not be used); compatible
+  `Ctrl+Enter`/`Alt+Enter` extended sequences remain parsed as aliases.
+  `Ctrl+P` cycles the model, `Shift+Tab` cycles thinking level, `Ctrl+R` pre-fills
   `/name `, `Ctrl+N` starts a new session, `Ctrl+G`/`Ctrl+End` jumps to bottom,
   `Ctrl+O` toggles visible folds, and `Ctrl+Q` quits/detaches. `Tab` outside an active
   autocomplete inserts two spaces.
@@ -397,19 +395,18 @@ changes in this repository unless the user explicitly overrides them.
   numbering. `/models` prints at most 40 models plus a remaining count.
   **Steer/queue semantics**: while streaming, `Enter` submits with
   `streamingBehavior: "steer"` (delivered after the current assistant turn/tool calls
-  before the next LLM request) and `Ctrl+Enter` submits the
+  before the next LLM request) and `Ctrl+E` submits the
   follow-up queue with `streamingBehavior: "followUp"` (delivered after the current task
-  finishes); when idle both submit a normal prompt. Ctrl+Enter parsing accepts CSI-u
-  (`ESC[13;5u` and keypad `ESC[57414;5u`, Ctrl bit set with optional Shift/Alt),
-  xterm modifyOtherKeys (`ESC[27;5;13~`), and `ESC[13;5~`; legacy `Alt+Enter`
-  (`ESC CR`/`ESC LF`) remains a compatibility alias. Windows Terminal requires a
-  `sendInput` keybinding for `ctrl+enter` on versions that do not emit a distinct
-  modified-Enter sequence (document in README; manual Windows verification noted).
-  User-facing TUI terminology calls
-  the follow-up queue **queue**, never `follow-up`; pending prompts render as the
-  strips described above (never as a `Pending: N steer · M queue` notification), and
-  streaming footer hints show `Enter steer · Ctrl+Enter queue`. Keep wire/RPC
-  `followUp`/`follow_up` compatibility.
+  finishes); when idle both submit a normal prompt. `Ctrl+E` is a single legacy byte
+  (`0x05`) unaffected by terminal flow control; `Ctrl+S` is never bound. Compatible
+  `Ctrl+Enter` CSI-u/kitty (`ESC[13;5u`, keypad `ESC[57414;5u`), xterm
+  modifyOtherKeys (`ESC[27;5;13~`), `ESC[13;5~`, and legacy `Alt+Enter`
+  (`ESC CR`/`ESC LF`) sequences remain parsed opportunistically. User-facing TUI
+  terminology calls the follow-up queue **queue**, never `follow-up`; pending prompts
+  render as the strips described above (never as a `Pending: N steer · M queue`
+  notification), and streaming footer hints show `Enter steer · Ctrl+E queue`
+  (idle/newline hint shows `Ctrl+J newline`). Keep wire/RPC `followUp`/`follow_up`
+  names.
 - **Markdown support**: render headings, bold/italic/strike, inline code, fenced code
   blocks (verbatim content), links, lists, blockquotes, horizontal rules, and pipe
   tables as aligned box-drawing tables with display-width-aware columns, alignment
@@ -495,8 +492,7 @@ changes in this repository unless the user explicitly overrides them.
   generic top-level TUI state object (so future TUI-local state can be added beside
   `sessions`); currently `version: 1`, `sessions` keyed by `id:<id>` / `path:<path>`
   storing `seenMessages` + `unread`, and `layout` storing `sidebarWidth`, `rightWidth`,
-  `inputRows` (merged from the former separate `tui-layout.json`, which is migrated
-  once and removed). On startup seed sidebar appearance from the file; a
+  `inputRows` (the former separate layout file is no longer migrated or read). On startup seed sidebar appearance from the file; a
   persisted entry whose current `messageCount` exceeds `seenMessages` (and is not
   currently streaming/current) becomes unread, and persisted unread flags are restored.
   Sessions with no saved entry are baselined at their current count as read. While the
@@ -673,7 +669,7 @@ changes in this repository unless the user explicitly overrides them.
   `redact_sensitive`; `--verbose` no longer only implies startup chatter.
 - **Server-owned config/credential resolution**: `ModelRegistry::load(agent_dir, api_key)`
   resolves API keys and config values only from the server agent dir (resolved
-  `--agent-dir`/`PI_CODING_AGENT_DIR`, default server home `~/.dipi` on Linux
+  `--agent-dir`/`DIPI_AGENT_DIR`, default server home `~/.dipi` on Linux
   `/home/xxx/.dipi`, Windows `C:\Users\xxx\.dipi`) and the server process
   environment/home. `$HOME`/`${HOME}`/leading `~` use the server home; `!command`
   runs with `current_dir = agent_dir` and `HOME` set to the server home, and
@@ -690,14 +686,14 @@ changes in this repository unless the user explicitly overrides them.
   summarization uses a fixed 300s timeout. Request `max_tokens` is clamped to the
   model's `max_tokens` when supplied.
 - **Provider headers and auth defaults**: central `request_headers` emits identity
-  `User-Agent: pi/<version> (<os>; rust; <arch>)`; OpenRouter targets also get
-  `HTTP-Referer: https://pi.dev`, `X-OpenRouter-Title: pi`, and
+  `User-Agent: dipi/<version> (<os>; rust; <arch>)`; OpenRouter targets also get
+  `HTTP-Referer: https://github.com/Jnchk/dipi`, `X-OpenRouter-Title: dipi`, and
   `X-OpenRouter-Categories: cli-agent`; NVIDIA targets get
-  `X-BILLING-INVOKE-ORIGIN: Pi`; OpenCode targets (provider `opencode`/`opencode-go`
-  or host `opencode.ai`) get `x-opencode-client: pi` and, with a session id,
+  `X-BILLING-INVOKE-ORIGIN: dipi`; OpenCode targets (provider `opencode`/`opencode-go`
+  or host `opencode.ai`) get `x-opencode-client: dipi` and, with a session id,
   `x-opencode-session: <sessionId>`. Session-affinity headers follow the API/compat
   fields (`sendSessionAffinityHeaders`, `sessionAffinityFormat`) and are added in
-  Pi's precedence order; configured/caller headers override generated values
+  dipi's precedence order; configured/caller headers override generated values
   case-insensitively. Anthropic adds `anthropic-version: 2023-06-01` when absent and
   adds `x-api-key` and `authorization: Bearer <key>` independently when each is
   absent (the key may also be supplied via either auth header); Google adds
@@ -759,7 +755,7 @@ changes in this repository unless the user explicitly overrides them.
   style/BOM, and rejects empty `oldText`, non-unique matches, overlapping edits, and
   no-op replacements. `bash` uses configured `shellPath` only when it exists, falls
   back to `/bin/bash` then `sh`, prepends `shellCommandPrefix` on its own line, injects
-  `PI_SESSION_ID`/`PI_SESSION_FILE`/`PI_PROVIDER`/`PI_MODEL`/`PI_REASONING_LEVEL`,
+  `DIPI_SESSION_ID`/`DIPI_SESSION_FILE`/`DIPI_PROVIDER`/`DIPI_MODEL`/`DIPI_REASONING_LEVEL`,
   supports a finite positive `timeout` up to 2147483.647 seconds with no default, kills
   the process group on timeout/abort, and returns `is_error=true` for nonzero exit
   codes. `grep`/`find` honor the repo's gitignore approximation and `grep` supports
@@ -786,13 +782,23 @@ changes in this repository unless the user explicitly overrides them.
   `mcp__<server>__<tool>` sanitized to ASCII alphanumerics/underscore, max 64 chars,
   with an `_<8 hex>` SHA-256 suffix when too long or colliding; results over 20 KiB
   keep half head/half tail, append a truncation marker, and write the full content to a
-  temp `.txt` file. Stdio reader lines are capped at 16 MiB, stderr tail at 64 KiB,
-  logs rotate to `.log.1` past 5 MiB, and failed servers stay isolated. `dipi serve`
+  temp `.txt` file. Stdio reader lines are capped at 16 MiB, stdio stderr is
+  discarded (no MCP log files), and failed servers stay isolated. HTTP MCP requests
+  receiving `404` (lost session) clear the session id, reinitialize at most once
+  (`initialize` + `notifications/initialized`), and retry the original request once;
+  repeated failure returns the error. Server `instructions` are injected bounded
+  (4000 chars/80 lines), redacted, and control-sanitized into the MCP system prompt.
+  MCP prompts are fetched/cached on connect and reload (`prompts/list` pagination,
+  capability-gated, per-server failure isolated), exposed via `/mcp`,
+  `get_state.mcpPrompts`, the `/mcp:<server>:<prompt> [key=value ...|JSON]` command
+  (validated/rendered into editor + images), the MCP system prompt catalog, and the
+  default built-in `mcp_get_prompt` tool (bounded/redacted/20 KiB temp-file
+  truncation; errors are tool results). MCP resources are not implemented. `dipi serve`
   caps HTTP request headers at 64 KiB and WebSocket payloads at 32 MiB; idle live
   sessions evict after `DIPI_IDLE_SESSION_TTL_SECS` (default 120s, minimum 1s) with
   sweeps every `DIPI_PRUNE_INTERVAL_MS` (default 30000ms, minimum 50ms). `list_files`
   and `search_files` cap at 2000 entries and skip `.git`, `node_modules`, `target`,
-  `.pi`, `dist`, `build`, `.next`, and `__pycache__`; `read_file` caps at 512 KiB and
+  `.dipi`, `dist`, `build`, `.next`, and `__pycache__`; `read_file` caps at 512 KiB and
   rejects paths escaping canonical cwd or binary files.
 
 ## Cross-platform TUI, serve IPC, and tui.json
@@ -812,7 +818,7 @@ changes in this repository unless the user explicitly overrides them.
   `tui.json`, while `settings.json` remains serve/agent configuration and
   `tui-state.json` remains auto-written runtime state (layout/unread cursors). Both
   files resolve under the effective agent dir (honoring `--agent-dir` /
-  `PI_CODING_AGENT_DIR`). A missing `tui.json` is auto-created with
+  `DIPI_AGENT_DIR`). A missing `tui.json` is auto-created with
   `autoStartServe: true`, `autoStartServeWithHost: false` (`host`/`token` optional);
   malformed JSON warns and falls back to defaults.
   - `autoStartServe` (default true): if no local serve is listening and no remote host
@@ -979,6 +985,36 @@ changes in this repository unless the user explicitly overrides them.
   glibc free heap after settle/compaction/prune. Treat memory scaling with the actively
   loaded session history as expected.
 
+## TUI I/O architecture (serve snapshot/patch + client view model)
+
+- `dipi serve` owns the authoritative semantic session store per live session:
+  `dipi-client::view_model::SessionViewModel` holds stable `ViewItem` ids/versions and
+  `ViewMeta` with a monotonically increasing `revision`. Initial attach/create/switch
+  sends a `snapshot` frame atomically with subscription registration; subsequent
+  updates are `patch` frames (`base_revision`, `revision`, `ops`, `effects`) with
+  linear streaming ops (`append_text`, `append_thinking`, `append_tool_args`,
+  `append_tool_output`, token updates) and no repeated full message payloads.
+- Each subscriber has a bounded publisher queue (128 inputs, 256 output frames) and a
+  16ms coalescing window (`~60Hz`): streaming append/token ops merge per item, while
+  control ops/effects flush in order before/around control boundaries. A slow client
+  that cannot keep up sets a degraded flag and receives a fresh snapshot/resync from
+  the authoritative store instead of blocking the agent; `request_snapshot` triggers
+  the same path. Client revision gaps or stale/other-session patches are rejected.
+- The TUI main loop never inline-awaits network/disk/major parsing: initial loads,
+  snapshot/patch application, state/stats/sidebar refreshes, slash commands, attach
+  loading, question answers, deletions, reconnects, and prompts all run as background
+  tasks reporting via `TuiMsg::Rpc`/events; rendering coalesces at 8ms and input is
+  processed first. Session switching/new sessions save/restore drafts and replace the
+  transcript from the incoming snapshot; old-session patches are ignored.
+- User prompts submitted while idle are shown immediately as a local optimistic
+  `Entry::User` with a `clientOpId`; when the authoritative user item arrives the
+  optimistic entry is reconciled by text/op tracking and removed to avoid duplicates
+  (streaming steer/queue prompts rely on the pending strips, avoiding double display).
+  Prompt failures remove the optimistic entry and show an error notification.
+- `dipi-client/src/view_model.rs` is the pure shared model (TUI/GUI reuse); TUI folds
+  snapshot/patch items into its existing `Entry`/fold/selection/search rendering
+  cache, while unit tests/embedded mode keep `SessionEvent` handling.
+
 ## Shared client and presentation layer
 
 - `dipi-client` owns the shared client transport/config modules (`backend`,
@@ -998,9 +1034,10 @@ changes in this repository unless the user explicitly overrides them.
 - After changes, run and pass:
   - `cargo fmt --all -- --check`
   - `cargo clippy --workspace --all-targets` (keep warning-free when possible)
-  - `cargo test --workspace -- --skip load_pi_fixture_session` (in this environment
-    `load_pi_fixture_session` needs an unavailable local Pi fixture; keep the test
-    intact and skip it rather than deleting it)
+  - `cargo test --workspace` (all tests run; the session compatibility fixture is
+    self-contained under `crates/dipi-core/tests/fixtures/`)
+  - `scripts/check_legacy_brand.sh` (zero-residue static check; also covered by the
+    `dipi-core` `legacy_brand` integration test)
   - `cargo build --release`
   - when cross-platform code changes, also run
     `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu` (and

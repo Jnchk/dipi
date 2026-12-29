@@ -25,7 +25,7 @@ fn main() {
                 "jsonrpc": "2.0", "id": id,
                 "result": {
                     "protocolVersion": "2025-11-25",
-                    "capabilities": {"tools": {}, "resources": {}, "prompts": {}},
+                    "capabilities": {"tools": {}, "prompts": {}},
                     "serverInfo": {"name": "mock-stdio", "version": "1.0.0"},
                     "instructions": "Mock stdio server instructions\nSecond line"
                 }
@@ -88,18 +88,59 @@ fn main() {
                     }
                 }
             }
-            "resources/list" => json!({"jsonrpc": "2.0", "id": id, "result": {
-                "resources": [{"uri": "mem://hello", "name": "Hello", "mimeType": "text/plain"}]
-            }}),
-            "resources/templates/list" => {
-                json!({"jsonrpc": "2.0", "id": id, "result": {"resourceTemplates": []}})
+            "prompts/list" => {
+                let params = msg.get("params").cloned().unwrap_or(json!({}));
+                if params.get("cursor").and_then(|v| v.as_str()) == Some("page-2") {
+                    json!({"jsonrpc": "2.0", "id": id, "result": {
+                        "prompts": [
+                            {"name": "big", "title": "Big prompt", "description": "Huge output"},
+                            {"name": "fail", "description": "Fails"}
+                        ]
+                    }})
+                } else {
+                    json!({"jsonrpc": "2.0", "id": id, "result": {
+                        "nextCursor": "page-2",
+                        "prompts": [
+                            {"name": "greet", "title": "Greeting", "description": "Greeting prompt",
+                             "arguments": [{"name": "name", "description": "Person to greet", "required": true}]},
+                            {"name": "rich", "description": "Text, image and resource"}
+                        ]
+                    }})
+                }
             }
-            "resources/read" => json!({"jsonrpc": "2.0", "id": id, "result": {
-                "contents": [{"uri": "mem://hello", "mimeType": "text/plain", "text": "hello resource"}]
-            }}),
-            "prompts/list" => json!({"jsonrpc": "2.0", "id": id, "result": {
-                "prompts": [{"name": "greet", "description": "Greeting prompt"}]
-            }}),
+            "prompts/get" => {
+                let params = msg.get("params").cloned().unwrap_or(json!({}));
+                let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let args = params.get("arguments").cloned().unwrap_or(json!({}));
+                match name {
+                    "greet" => {
+                        let who = args.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                        json!({"jsonrpc": "2.0", "id": id, "result": {
+                            "description": "Greeting result",
+                            "messages": [{"role": "user", "content": {"type": "text", "text": format!("Hello {who}")}}]
+                        }})
+                    }
+                    "rich" => json!({"jsonrpc": "2.0", "id": id, "result": {
+                        "messages": [
+                            {"role": "user", "content": {"type": "text", "text": "rich text"}},
+                            {"role": "user", "content": {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}},
+                            {"role": "user", "content": {"type": "resource", "resource": {"uri": "mem://hello", "mimeType": "text/plain", "text": "resource text"}}}
+                        ]
+                    }}),
+                    "big" => {
+                        let text = "你好🌍".repeat(6000);
+                        json!({"jsonrpc": "2.0", "id": id, "result": {
+                            "messages": [{"role": "user", "content": {"type": "text", "text": text}}]
+                        }})
+                    }
+                    "fail" => {
+                        json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": "prompt failed"}})
+                    }
+                    other => {
+                        json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("unknown prompt {other}")}})
+                    }
+                }
+            }
             _ => {
                 json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("method not found: {method}")}})
             }

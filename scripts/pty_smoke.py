@@ -179,8 +179,8 @@ def start_serve(binary, agent_dir, home, cwd, socket_path, log_file):
     env = os.environ.copy()
     env["HOME"] = home
     env["DIPI_SOCKET"] = socket_path
-    env.pop("PI_CODING_AGENT_DIR", None)
-    env.pop("PI_CODING_AGENT_SESSION_DIR", None)
+    env.pop("DIPI_AGENT_DIR", None)
+    env.pop("DIPI_SESSION_DIR", None)
     log = open(log_file, "ab")
     proc = subprocess.Popen(
         [binary, "serve", "--agent-dir", agent_dir, "--socket", socket_path],
@@ -251,8 +251,8 @@ def main():
             }
         )
         env.pop("NO_COLOR", None)
-        env.pop("PI_CODING_AGENT_DIR", None)
-        env.pop("PI_CODING_AGENT_SESSION_DIR", None)
+        env.pop("DIPI_AGENT_DIR", None)
+        env.pop("DIPI_SESSION_DIR", None)
 
         tui = PtySession(
             [
