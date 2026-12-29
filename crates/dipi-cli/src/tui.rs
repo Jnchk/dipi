@@ -52,6 +52,8 @@ const UNDERLINE: &str = "\x1b[4m";
 const STRIKE: &str = "\x1b[9m";
 const GRAY: &str = "\x1b[90m";
 const SUMMARY_STYLE: &str = "\x1b[38;5;109m";
+const COMPACTION_STATUS_STYLE: &str = "\x1b[38;5;220m";
+const COMPACTION_SUMMARY_STYLE: &str = "\x1b[38;5;252m";
 const EDITOR_FILE_REF_STYLE: &str = "\x1b[38;5;215m";
 // Activity status scanner (opencode-style Knight Rider blocks): 8 cells, no spaces.
 const ACTIVITY_SCANNER_WIDTH: usize = 8;
@@ -272,7 +274,6 @@ enum NotificationKey {
     Copied,
     Status,
     Action,
-    Compaction,
     Retry,
     Connection,
 }
@@ -1067,6 +1068,15 @@ enum Entry {
     Info {
         text: String,
         level: &'static str, // info, error, success
+    },
+    CompactionSummary {
+        summary: String,
+        tokens_before: u64,
+        tokens_after: Option<u64>,
+    },
+    CompactionFailure {
+        message: String,
+        cancelled: bool,
     },
 }
 
@@ -2308,7 +2318,7 @@ struct TuiApp {
     last_copy_content_ends: Vec<usize>,
     last_copy_join_previous: Vec<bool>,
     editor_row_geometries: Vec<EditorRowGeometry>,
-    shown_compaction_ids: HashSet<String>,
+    compaction_status: Option<CompactionStatus>,
     compaction_status_dirty: bool,
     active_skills: Vec<ActiveSkillInfo>,
     active_mcp: Vec<ActiveMcpInfo>,
@@ -2439,7 +2449,7 @@ impl TuiApp {
             last_copy_content_ends: Vec::new(),
             last_copy_join_previous: Vec::new(),
             editor_row_geometries: Vec::new(),
-            shown_compaction_ids: HashSet::new(),
+            compaction_status: None,
             compaction_status_dirty: false,
             active_skills: Vec::new(),
             active_mcp: Vec::new(),
@@ -2988,41 +2998,57 @@ impl TuiApp {
         }
     }
 
-    fn apply_compaction_status(&mut self, status: &CompactionStatus) {
-        if status.status == "running" {
-            self.notify_keyed(
-                NotificationKey::Compaction,
-                format!("Compaction started ({}) …", status.reason),
-                "info",
-            );
-            return;
-        }
-        if self.shown_compaction_ids.contains(&status.id) {
-            return;
-        }
-        self.shown_compaction_ids.insert(status.id.clone());
-        match status.status.as_str() {
-            "done" => self.notify_keyed(
-                NotificationKey::Compaction,
-                format!(
-                    "Compaction complete: {} tokens before, ~{} after",
-                    status.tokens_before.unwrap_or(0),
-                    status.tokens_after.unwrap_or(0)
-                ),
-                "success",
-            ),
-            "cancelled" => {
-                self.notify_keyed(NotificationKey::Compaction, "Compaction cancelled", "info")
+    fn compaction_statuses_match(
+        a: Option<&CompactionStatus>,
+        b: Option<&CompactionStatus>,
+    ) -> bool {
+        match (a, b) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.reason == b.reason
+                    && a.status == b.status
+                    && a.tokens_before == b.tokens_before
+                    && a.tokens_after == b.tokens_after
+                    && a.error_message == b.error_message
             }
-            _ => self.notify_keyed(
-                NotificationKey::Compaction,
-                status
-                    .error_message
-                    .clone()
-                    .unwrap_or_else(|| "Compaction failed".into()),
-                "error",
-            ),
+            _ => false,
         }
+    }
+
+    fn set_compaction_status(&mut self, status: Option<CompactionStatus>) {
+        if Self::compaction_statuses_match(self.compaction_status.as_ref(), status.as_ref()) {
+            return;
+        }
+        let was_running = self
+            .compaction_status
+            .as_ref()
+            .is_some_and(|status| status.status == "running");
+        let was_compacting = self.is_compacting();
+        if was_running
+            && let Some(new_status) = &status
+            && let Some((message, cancelled)) = compaction_failure_text(new_status)
+        {
+            self.entries
+                .push(Entry::CompactionFailure { message, cancelled });
+        }
+        self.compaction_status = status;
+        if was_compacting != self.is_compacting() {
+            self.sidebar_dirty = true;
+        }
+        self.transcript_dirty = true;
+        self.dirty = true;
+    }
+
+    fn apply_compaction_status(&mut self, status: &CompactionStatus) {
+        self.set_compaction_status(Some(status.clone()));
+    }
+
+    fn is_compacting(&self) -> bool {
+        self.view.meta.is_compacting
+            || self
+                .compaction_status
+                .as_ref()
+                .is_some_and(|status| status.status == "running")
     }
 
     fn current_session_key(&self) -> String {
@@ -3304,6 +3330,7 @@ impl TuiApp {
     #[cfg(test)]
     async fn load_history(&mut self) {
         self.entries.clear();
+        self.compaction_status = None;
         self.pending_prompts.clear();
         self.pending_cancel_hit_rows.clear();
         self.fold_overrides.clear();
@@ -3452,13 +3479,11 @@ impl TuiApp {
             }
             AgentMessage::System(_) => {}
             AgentMessage::CompactionSummary(c) => {
-                self.info(
-                    format!(
-                        "Compacted context: {}",
-                        c.summary.lines().next().unwrap_or("")
-                    ),
-                    "info",
-                );
+                self.entries.push(Entry::CompactionSummary {
+                    summary: c.summary,
+                    tokens_before: c.tokens_before,
+                    tokens_after: None,
+                });
             }
             AgentMessage::BranchSummary(b) => {
                 self.info(
@@ -3649,11 +3674,56 @@ impl TuiApp {
                 }
                 self.sidebar_dirty = true;
             }
-            SessionEvent::CompactionStart { .. } | SessionEvent::CompactionEnd { .. } => {
-                // Compaction can finish while another session is attached; the
-                // server exposes the latest per-session status via get_state and
-                // get_messages/liveState. Refresh it here so the completion notice
-                // is shown once with the persisted status id.
+            SessionEvent::CompactionStart { reason } => {
+                if !self.is_compacting() {
+                    self.apply_compaction_status(&CompactionStatus {
+                        id: CompactionStatus::new_id(),
+                        reason: reason.clone(),
+                        status: "running".into(),
+                        tokens_before: None,
+                        tokens_after: None,
+                        error_message: None,
+                    });
+                }
+                self.compaction_status_dirty = true;
+            }
+            SessionEvent::CompactionEnd {
+                reason,
+                result,
+                aborted,
+                error_message,
+                ..
+            } => {
+                let id = self
+                    .compaction_status
+                    .as_ref()
+                    .map(|status| status.id.clone())
+                    .unwrap_or_else(CompactionStatus::new_id);
+                let status = if result.is_some() {
+                    "done"
+                } else if aborted {
+                    "cancelled"
+                } else {
+                    "error"
+                };
+                self.apply_compaction_status(&CompactionStatus {
+                    id,
+                    reason: reason.clone(),
+                    status: status.into(),
+                    tokens_before: result.as_ref().map(|result| result.tokens_before),
+                    tokens_after: result
+                        .as_ref()
+                        .and_then(|result| result.estimated_tokens_after),
+                    error_message: error_message.clone(),
+                });
+                if let Some(result) = result {
+                    self.entries.push(Entry::CompactionSummary {
+                        summary: result.summary,
+                        tokens_before: result.tokens_before,
+                        tokens_after: result.estimated_tokens_after,
+                    });
+                    self.transcript_dirty = true;
+                }
                 self.compaction_status_dirty = true;
             }
             SessionEvent::AutoRetryStart {
@@ -3815,6 +3885,15 @@ impl TuiApp {
                 text: text.clone(),
                 level: "info",
             },
+            ViewItemKind::CompactionSummary {
+                summary,
+                tokens_before,
+                tokens_after,
+            } => Entry::CompactionSummary {
+                summary: summary.clone(),
+                tokens_before: *tokens_before,
+                tokens_after: *tokens_after,
+            },
         }
     }
 
@@ -3873,9 +3952,7 @@ impl TuiApp {
         }
         self.pending_prompts =
             merge_pending_prompts(&self.pending_prompts, &meta.steering, &meta.follow_up);
-        if let Some(compaction) = &meta.compaction {
-            self.apply_compaction_status(compaction);
-        }
+        self.set_compaction_status(meta.compaction.clone());
         if previous_question != meta.question {
             self.apply_question_meta(meta.question);
         }
@@ -4091,6 +4168,7 @@ impl TuiApp {
         self.view = view;
         self.entries.clear();
         self.view_entry_indices.clear();
+        self.compaction_status = None;
         self.current_assistant = None;
         self.fold_overrides.clear();
         self.tool_overrides.clear();
@@ -4115,9 +4193,7 @@ impl TuiApp {
         for item in &items {
             self.push_view_entry(item);
         }
-        if let Some(compaction) = self.view.meta.compaction.clone() {
-            self.apply_compaction_status(&compaction);
-        }
+        self.set_compaction_status(self.view.meta.compaction.clone());
         self.transcript_dirty = true;
         self.dirty = true;
         self.sidebar_dirty = true;
@@ -5347,7 +5423,6 @@ impl TuiApp {
             }
             "/compact" => {
                 let instructions = if arg.is_empty() { None } else { Some(arg) };
-                self.status_message = "Compacting conversation context …".into();
                 self.dirty = true;
                 let backend = self.backend.clone();
                 let args = json!({"customInstructions": instructions});
@@ -5413,6 +5488,10 @@ impl TuiApp {
                 self.notify_action("Reconnecting …", "info");
             }
             _ => {
+                if self.is_compacting() {
+                    self.dirty = true;
+                    return;
+                }
                 let delivery = prompt_delivery_for(self.streaming, false);
                 self.spawn_prompt(text.to_string(), delivery);
             }
@@ -5799,6 +5878,12 @@ impl TuiApp {
         let current = self.editor.text();
         let has_content = !current.trim().is_empty() || self.attachment_count() > 0;
         let is_slash = current.trim_start().starts_with('/');
+        if !is_slash && self.is_compacting() {
+            // Keep the draft intact while compaction is running; the user may
+            // keep typing, but messages cannot be sent until it completes.
+            self.dirty = true;
+            return;
+        }
         if self.streaming
             && has_content
             && !is_slash
@@ -6848,7 +6933,7 @@ impl TuiApp {
             || self.cached_width != transcript_w
             || self.cached_expanded != self.details_expanded
         {
-            let built = build_transcript_with_all_overrides(
+            let mut built = build_transcript_with_all_overrides(
                 &self.entries,
                 transcript_w,
                 self.details_expanded,
@@ -6858,6 +6943,13 @@ impl TuiApp {
                 &self.prompt_overrides,
                 self.streaming,
             );
+            if let Some(status) = &self.compaction_status
+                && let Some(line) = compaction_status_line(status)
+            {
+                ensure_blank(&mut built.lines);
+                built.lines.push(line);
+                ensure_blank(&mut built.lines);
+            }
             self.cached_rendered = built.lines;
             self.cached_fold_lines = built.fold_lines;
             self.cached_tool_fold_lines = built.tool_fold_lines;
@@ -9731,6 +9823,8 @@ struct RenderedLine {
     copy_join_previous: bool,
     /// Trailing animated activity scanner rendered dynamically at display time.
     activity_indicator: bool,
+    /// Leading animated spinner rendered dynamically at display time.
+    dynamic_spinner: bool,
 }
 
 impl RenderedLine {
@@ -9744,6 +9838,7 @@ impl RenderedLine {
                 copy_prefix_width: 0,
                 copy_join_previous: false,
                 activity_indicator: false,
+                dynamic_spinner: false,
             }
         } else {
             Self {
@@ -9752,6 +9847,7 @@ impl RenderedLine {
                 copy_prefix_width: 0,
                 copy_join_previous: false,
                 activity_indicator: false,
+                dynamic_spinner: false,
             }
         }
     }
@@ -9759,6 +9855,10 @@ impl RenderedLine {
         let mut line = Self::plain(text, style);
         line.activity_indicator = true;
         line
+    }
+    fn with_dynamic_spinner(mut self) -> Self {
+        self.dynamic_spinner = true;
+        self
     }
     fn with_copy_prefix(mut self, width: usize) -> Self {
         self.copy_prefix_width = width;
@@ -9799,6 +9899,7 @@ impl RenderedLine {
                 copy_prefix_width: self.copy_prefix_width,
                 copy_join_previous: self.copy_join_previous,
                 activity_indicator: self.activity_indicator,
+                dynamic_spinner: self.dynamic_spinner,
             };
         }
         let mut segments: Vec<(String, String)> = Vec::new();
@@ -9831,6 +9932,7 @@ impl RenderedLine {
             copy_prefix_width: self.copy_prefix_width,
             copy_join_previous: self.copy_join_previous,
             activity_indicator: self.activity_indicator,
+            dynamic_spinner: self.dynamic_spinner,
         }
     }
 
@@ -9841,6 +9943,19 @@ impl RenderedLine {
         let mut out = String::new();
         let mut used = 0usize;
         let mut clipped = false;
+        if self.dynamic_spinner && width > 0 {
+            out.push_str(COMPACTION_STATUS_STYLE);
+            out.push_str(streaming_spinner(
+                animation_frame / SIDEBAR_SPINNER_TICK_FRAMES,
+            ));
+            used = 1;
+            let prefix_width = CONTENT_COLUMN.min(width);
+            while used < prefix_width {
+                out.push(' ');
+                used += 1;
+            }
+            out.push_str(RESET);
+        }
         if self.links.is_empty() || !osc8 {
             'segments: for (raw_text, style) in &self.segments {
                 let text = sanitize_rendered_segment(raw_text);
@@ -10241,6 +10356,7 @@ fn wrap_spans(spans: &[MarkdownSpan], width: usize) -> Vec<RenderedLine> {
                     copy_prefix_width: 0,
                     copy_join_previous: false,
                     activity_indicator: false,
+                    dynamic_spinner: false,
                 });
                 used = 0;
                 chunk_start_col = 0;
@@ -10265,6 +10381,7 @@ fn wrap_spans(spans: &[MarkdownSpan], width: usize) -> Vec<RenderedLine> {
             copy_prefix_width: 0,
             copy_join_previous: false,
             activity_indicator: false,
+            dynamic_spinner: false,
         });
     }
     lines
@@ -11046,6 +11163,36 @@ fn ensure_blank(out: &mut Vec<RenderedLine>) {
     }
 }
 
+fn compaction_failure_text(status: &CompactionStatus) -> Option<(String, bool)> {
+    match status.status.as_str() {
+        "cancelled" => Some(("Compaction cancelled".into(), true)),
+        "error" => {
+            let message = status
+                .error_message
+                .as_deref()
+                .map(str::trim)
+                .filter(|message| !message.is_empty())
+                .unwrap_or("Compaction failed");
+            let message = if message.starts_with("Compaction failed") {
+                message.to_string()
+            } else {
+                format!("Compaction failed: {message}")
+            };
+            Some((message, false))
+        }
+        _ => None,
+    }
+}
+
+fn compaction_status_line(status: &CompactionStatus) -> Option<RenderedLine> {
+    match status.status.as_str() {
+        "running" => Some(
+            RenderedLine::plain("Compacting ...", COMPACTION_STATUS_STYLE).with_dynamic_spinner(),
+        ),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ActivityScannerState {
     active_position: usize,
@@ -11320,6 +11467,7 @@ fn push_child_fold_summary(
         copy_prefix_width: 0,
         copy_join_previous: false,
         activity_indicator: false,
+        dynamic_spinner: false,
     });
     fold_lines.insert(idx, key);
     idx
@@ -12093,7 +12241,9 @@ fn build_transcript_with_all_overrides(
                 }
                 i += 1;
             }
-            Entry::Info { .. } => {
+            Entry::Info { .. }
+            | Entry::CompactionSummary { .. }
+            | Entry::CompactionFailure { .. } => {
                 flush_phase(
                     std::mem::take(&mut pending),
                     entries,
@@ -12153,10 +12303,14 @@ fn build_transcript_with_all_overrides(
     );
     // Initial placeholder while a submitted prompt has not produced an assistant entry yet.
     if active_streaming {
-        let last_relevant = entries
-            .iter()
-            .rev()
-            .find(|entry| !matches!(entry, Entry::Info { .. }));
+        let last_relevant = entries.iter().rev().find(|entry| {
+            !matches!(
+                entry,
+                Entry::Info { .. }
+                    | Entry::CompactionSummary { .. }
+                    | Entry::CompactionFailure { .. }
+            )
+        });
         let last_assistant_streaming = entries.iter().rev().find_map(|entry| match entry {
             Entry::Assistant { streaming, .. } => Some(*streaming),
             _ => None,
@@ -12413,6 +12567,57 @@ fn render_entry(entry: &Entry, width: usize, show_details: bool, out: &mut Vec<R
                     format!("{}{line}", content_marker("ℹ")),
                     color,
                 ));
+            }
+            out.push(RenderedLine::plain("", ""));
+        }
+        Entry::CompactionSummary {
+            summary,
+            tokens_before,
+            tokens_after,
+        } => {
+            let header = match tokens_after {
+                Some(after) => format!(
+                    "Compaction complete: {} → ~{} tokens",
+                    format_tokens(*tokens_before),
+                    format_tokens(*after)
+                ),
+                None => format!(
+                    "Compaction complete: {} tokens before",
+                    format_tokens(*tokens_before)
+                ),
+            };
+            out.push(RenderedLine::plain(
+                format!("{}{header}", content_marker("✓")),
+                GREEN,
+            ));
+            if !summary.trim().is_empty() {
+                let body_width = width.saturating_sub(CONTENT_COLUMN).max(8);
+                let mut body = render_markdown_lines(summary, body_width, COMPACTION_SUMMARY_STYLE);
+                for line in &mut body {
+                    if !line.is_blank() {
+                        line.prepend("  ", COMPACTION_SUMMARY_STYLE);
+                    }
+                }
+                out.append(&mut body);
+            }
+            out.push(RenderedLine::plain("", ""));
+        }
+        Entry::CompactionFailure { message, cancelled } => {
+            let (icon, color) = if *cancelled {
+                ("⊘", LIGHT_ORANGE)
+            } else {
+                ("✗", LIGHT_RED)
+            };
+            for (i, line) in wrap_text(message, width.saturating_sub(CONTENT_COLUMN))
+                .into_iter()
+                .enumerate()
+            {
+                let prefix = if i == 0 {
+                    content_marker(icon)
+                } else {
+                    " ".repeat(CONTENT_COLUMN)
+                };
+                out.push(RenderedLine::plain(format!("{prefix}{line}"), color));
             }
             out.push(RenderedLine::plain("", ""));
         }
@@ -12808,7 +13013,7 @@ pub async fn run_tui(
                 Value::Null,
             );
         }
-        let animate_spinner = app.streaming || app.any_sidebar_streaming();
+        let animate_spinner = app.streaming || app.any_sidebar_streaming() || app.is_compacting();
         let now = std::time::Instant::now();
         if animate_spinner {
             if now >= next_animation {
@@ -12842,7 +13047,7 @@ pub async fn run_tui(
         if disconnected {
             break;
         }
-        let animate_spinner = app.streaming || app.any_sidebar_streaming();
+        let animate_spinner = app.streaming || app.any_sidebar_streaming() || app.is_compacting();
         let mut wait = if app.dirty {
             next_render.saturating_duration_since(std::time::Instant::now())
         } else if animate_spinner {
@@ -17587,10 +17792,29 @@ mod tests {
         assert_eq!(app.notifications[0].key, NotificationKey::Action);
         assert_eq!(app.notifications[0].text, "Session named: work");
         assert_eq!(app.notifications[0].level, NotificationLevel::Success);
-        app.notify_keyed(NotificationKey::Compaction, "Compaction complete", "info");
+        let notification_count = app.notifications.len();
+        app.apply_compaction_status(&CompactionStatus {
+            id: "c1".into(),
+            reason: "manual".into(),
+            status: "running".into(),
+            tokens_before: None,
+            tokens_after: None,
+            error_message: None,
+        });
+        app.apply_compaction_status(&CompactionStatus {
+            id: "c1".into(),
+            reason: "manual".into(),
+            status: "done".into(),
+            tokens_before: Some(100),
+            tokens_after: Some(20),
+            error_message: None,
+        });
+        assert_eq!(
+            app.notifications.len(),
+            notification_count,
+            "compaction status must not use notifications"
+        );
         assert!(app.entries.is_empty());
-        assert_eq!(app.notifications[0].key, NotificationKey::Compaction);
-        assert_eq!(app.notifications[0].level, NotificationLevel::Info);
         app.notify_keyed(NotificationKey::Retry, "Retrying", "warning");
         assert_eq!(app.notifications[0].key, NotificationKey::Retry);
         assert_eq!(app.notifications[0].level, NotificationLevel::Warning);
@@ -21226,6 +21450,282 @@ mod tests {
             assert_eq!(frame["message"], "queued prompt");
             assert_eq!(frame["streamingBehavior"], "followUp");
         });
+    }
+
+    #[test]
+    fn compaction_shows_status_in_transcript_with_spinner_and_blocks_send() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        app.apply_view_snapshot(SessionSnapshot {
+            protocol_version: dipi_client::view_model::VIEW_PROTOCOL_VERSION,
+            session_id: "s-compact".into(),
+            revision: 0,
+            items: vec![dipi_client::view_model::ViewItem {
+                id: "m:1".into(),
+                version: 1,
+                kind: ViewItemKind::User {
+                    text: "old prompt".into(),
+                    image_count: 0,
+                },
+            }],
+            meta: dipi_client::view_model::ViewMeta {
+                session_id: "s-compact".into(),
+                cwd: "/tmp".into(),
+                ..Default::default()
+            },
+        });
+        let mut server = SessionViewModel::new("s-compact");
+        let (ops, effects) = server.record_event(&SessionEvent::CompactionStart {
+            reason: "manual".into(),
+        });
+        server.revision = 1;
+        app.apply_view_patch(dipi_client::view_model::SessionPatch {
+            protocol_version: dipi_client::view_model::VIEW_PROTOCOL_VERSION,
+            session_id: "s-compact".into(),
+            base_revision: 0,
+            revision: 1,
+            ops,
+            effects,
+        });
+        assert!(app.is_compacting());
+        assert!(app.notifications.is_empty());
+        app.animation_frame = 0;
+        let mut out = String::new();
+        app.render(&mut out);
+        let first_frame = app
+            .prev_frame
+            .iter()
+            .map(|line| strip_ansi_sequences(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(first_frame.contains("⠋   Compacting ..."), "{first_frame}");
+        assert!(!app.transcript_dirty, "spinner must not rebuild transcript");
+        app.animation_frame = SIDEBAR_SPINNER_TICK_FRAMES;
+        app.render(&mut out);
+        let next_frame = app
+            .prev_frame
+            .iter()
+            .map(|line| strip_ansi_sequences(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(next_frame.contains("⠙   Compacting ..."), "{next_frame}");
+        assert!(!app.transcript_dirty, "spinner must animate from cache");
+
+        // Typing still works, but Enter/Ctrl+E keep the draft instead of sending.
+        app.editor.set_text("draft");
+        app.handle_key(Key::Char('!'));
+        assert_eq!(app.editor.text(), "draft!");
+        app.handle_key(Key::Enter);
+        assert_eq!(app.editor.text(), "draft!");
+        app.handle_key(Key::CtrlE);
+        assert_eq!(app.editor.text(), "draft!");
+        assert!(app.notifications.is_empty());
+        assert!(!app.entries.iter().any(|entry| matches!(
+            entry,
+            Entry::User { text, .. } if text == "draft!"
+        )));
+
+        // Completing compaction replaces the running line with the completion
+        // header followed immediately by the full compacted summary.
+        let (ops, effects) = server.record_event(&SessionEvent::CompactionEnd {
+            reason: "manual".into(),
+            result: Some(dipi_core::compaction::CompactionResult {
+                summary: "## Goal\nShip the compaction status UI".into(),
+                first_kept_entry_id: "e1".into(),
+                tokens_before: 12_000,
+                estimated_tokens_after: Some(900),
+                usage: None,
+                details: None,
+            }),
+            aborted: false,
+            will_retry: false,
+            error_message: None,
+        });
+        server.revision = 2;
+        app.apply_view_patch(dipi_client::view_model::SessionPatch {
+            protocol_version: dipi_client::view_model::VIEW_PROTOCOL_VERSION,
+            session_id: "s-compact".into(),
+            base_revision: 1,
+            revision: 2,
+            ops,
+            effects,
+        });
+        assert!(!app.is_compacting());
+        assert!(app.notifications.is_empty());
+        app.render(&mut out);
+        let done_frame = app
+            .prev_frame
+            .iter()
+            .map(|line| strip_ansi_sequences(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!done_frame.contains("Compacting ..."), "{done_frame}");
+        let header_pos = done_frame
+            .find("Compaction complete: 12k → ~900 tokens")
+            .unwrap_or_else(|| panic!("completion header not found:\n{done_frame}"));
+        let summary_pos = done_frame
+            .find("Ship the compaction status UI")
+            .unwrap_or_else(|| panic!("full compaction summary not found:\n{done_frame}"));
+        assert!(header_pos < summary_pos, "{done_frame}");
+    }
+
+    #[test]
+    fn compaction_failure_is_appended_once_and_not_pinned_at_bottom() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        app.apply_view_snapshot(SessionSnapshot {
+            protocol_version: dipi_client::view_model::VIEW_PROTOCOL_VERSION,
+            session_id: "s-fail".into(),
+            revision: 0,
+            items: vec![dipi_client::view_model::ViewItem {
+                id: "m:1".into(),
+                version: 1,
+                kind: ViewItemKind::User {
+                    text: "hi".into(),
+                    image_count: 0,
+                },
+            }],
+            meta: dipi_client::view_model::ViewMeta {
+                session_id: "s-fail".into(),
+                cwd: "/tmp".into(),
+                ..Default::default()
+            },
+        });
+        let mut server = SessionViewModel::new("s-fail");
+        let (ops, effects) = server.record_event(&SessionEvent::CompactionStart {
+            reason: "manual".into(),
+        });
+        server.revision = 1;
+        app.apply_view_patch(dipi_client::view_model::SessionPatch {
+            protocol_version: dipi_client::view_model::VIEW_PROTOCOL_VERSION,
+            session_id: "s-fail".into(),
+            base_revision: 0,
+            revision: 1,
+            ops,
+            effects,
+        });
+        let (ops, effects) = server.record_event(&SessionEvent::CompactionEnd {
+            reason: "manual".into(),
+            result: None,
+            aborted: false,
+            will_retry: false,
+            error_message: Some("Compaction failed: Nothing to compact (session too small)".into()),
+        });
+        server.revision = 2;
+        app.apply_view_patch(dipi_client::view_model::SessionPatch {
+            protocol_version: dipi_client::view_model::VIEW_PROTOCOL_VERSION,
+            session_id: "s-fail".into(),
+            base_revision: 1,
+            revision: 2,
+            ops,
+            effects,
+        });
+        assert!(!app.is_compacting());
+        assert!(app.notifications.is_empty());
+        assert!(app.entries.iter().any(|entry| matches!(
+            entry,
+            Entry::CompactionFailure { message, cancelled: false }
+                if message.contains("Nothing to compact")
+        )));
+        app.render(&mut String::new());
+        let failed_frame = app
+            .prev_frame
+            .iter()
+            .map(|line| strip_ansi_sequences(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            failed_frame.contains("✗   Compaction failed: Nothing to compact"),
+            "{failed_frame}"
+        );
+        assert!(!failed_frame.contains("Compacting ..."), "{failed_frame}");
+
+        // New output appears below the one-shot failure entry instead of the
+        // failure staying pinned at the bottom of the transcript.
+        app.entries.push(Entry::Assistant {
+            blocks: vec![ContentBlock::text("next reply")],
+            stop_reason: StopReason::Stop,
+            error_message: None,
+            streaming: false,
+            tokens: 1,
+        });
+        app.transcript_dirty = true;
+        app.render(&mut String::new());
+        let later_frame = app
+            .prev_frame
+            .iter()
+            .map(|line| strip_ansi_sequences(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let fail_pos = later_frame.find("Nothing to compact").unwrap();
+        let reply_pos = later_frame.find("next reply").unwrap();
+        assert!(fail_pos < reply_pos, "{later_frame}");
+
+        // A snapshot that merely carries the persisted error status must not
+        // render the old failure line at the bottom again.
+        app.apply_view_snapshot(SessionSnapshot {
+            protocol_version: dipi_client::view_model::VIEW_PROTOCOL_VERSION,
+            session_id: "s-fail".into(),
+            revision: 3,
+            items: vec![dipi_client::view_model::ViewItem {
+                id: "m:1".into(),
+                version: 1,
+                kind: ViewItemKind::User {
+                    text: "hi".into(),
+                    image_count: 0,
+                },
+            }],
+            meta: dipi_client::view_model::ViewMeta {
+                session_id: "s-fail".into(),
+                cwd: "/tmp".into(),
+                compaction: Some(CompactionStatus {
+                    id: "c1".into(),
+                    reason: "manual".into(),
+                    status: "error".into(),
+                    tokens_before: None,
+                    tokens_after: None,
+                    error_message: Some("Compaction failed: Nothing to compact".into()),
+                }),
+                ..Default::default()
+            },
+        });
+        app.render(&mut String::new());
+        let snapshot_frame = app
+            .prev_frame
+            .iter()
+            .map(|line| strip_ansi_sequences(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !snapshot_frame.contains("Nothing to compact"),
+            "{snapshot_frame}"
+        );
     }
 
     #[test]

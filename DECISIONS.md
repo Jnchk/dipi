@@ -84,9 +84,10 @@
   final ANSI boundary so raw content cannot inject ESC/OSC/CSI; selection copy
   decodes C0 pictures back to original bytes so copied content matches the source.
 - Action feedback notifications: action/event feedback uses Notification Center
-  keys (`Action`, `Compaction`, `Retry`) with success 3s, info/warning 4s, error 6s
-  TTLs instead of pushing transcript `Entry::Info`; long command outputs and
-  historical `Entry::Info` remain transcript rows for compatibility.
+  keys (`Action`, `Retry`) with success 3s, info/warning 4s, error 6s TTLs instead
+  of pushing transcript `Entry::Info`; compaction is transcript-rendered instead
+  (see compaction display decision); long command outputs and historical
+  `Entry::Info` remain transcript rows for compatibility.
 - Editor `@path` highlight: computed from logical line char ranges (whitespace-
   bounded tokens beginning with `@`) and applied during visual-row ANSI rendering
   only (`38;5;215`), leaving raw editor chars/wrap geometry/copy untouched and
@@ -135,7 +136,21 @@
   surfaced by `get_state`/`get_messages`, and appends a `compaction_result` JSONL
   entry after completion (ignored by context building) so switching sessions or
   restarting serve recovers the outcome. Compaction summaries continue to use the
-  existing dipi-compatible `compaction` entry.
+  existing dipi-compatible `compaction` entry, which is automatically projected into
+  a `<summary>` user context message on every later model request (no manual
+  re-injection).
+- Compaction TUI display (2026-12-30): compaction no longer uses Notification Center.
+  While running, the transcript bottom shows a leading animated Braille spinner plus
+  `Compacting ...` (spinner prefix aligned to the completion `✓` column, animated
+  from the cached line without rebuilding transcript layout); input remains editable
+  but `Enter`/`Ctrl+E` submission is blocked preserving the draft. The view model
+  updates `ViewMeta.compaction`/`is_compacting` on start/end and emits a
+  `CompactionSummary` item on success; TUI renders `✓   Compaction complete: <before>
+  → ~<after> tokens` (or `tokens before` for history) followed by the full Markdown
+  summary. Error/cancel transitions append one chronological transcript entry
+  (`✗`/`⊘`) instead of a persistent bottom status, and snapshot reloads do not
+  re-show/pin persisted error state. Summary display does not alter context
+  injection: the persisted `compaction` entry already feeds subsequent requests.
 - `/attach` parsing: single path per invocation. Quoted input (`"..."`/`'...'`)
   extracts the quoted segment (supporting spaces); unquoted input takes the first
   whitespace token and ignores trailing message text. Multi-attachment uses repeated

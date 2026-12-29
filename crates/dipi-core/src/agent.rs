@@ -108,7 +108,7 @@ pub struct CompactionStatus {
 }
 
 impl CompactionStatus {
-    fn new_id() -> String {
+    pub fn new_id() -> String {
         uuid::Uuid::new_v4().to_string()
     }
 }

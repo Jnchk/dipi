@@ -69,10 +69,11 @@ changes in this repository unless the user explicitly overrides them.
     scrollbar events remain active for dragging and visual feedback, but emit no
     `Drag to ...` notification hints.
   - Action feedback (delete/reload/rename/cwd/attach/workspace-name/model/thinking/
-    compact/retry/session switch errors and similar success/info/warning/error
-    messages) goes through Notification Center keys (`Action`, `Compaction`,
-    `Retry`) preserving levels/TTLs (success 3s, info/warning 4s, error 6s) and must
-    not add `Entry::Info` transcript rows. Long list/help/context/session detail
+    retry/session switch errors and similar success/info/warning/error messages)
+    goes through Notification Center keys (`Action`, `Retry`) preserving levels/TTLs
+    (success 3s, info/warning 4s, error 6s) and must not add `Entry::Info` transcript
+    rows. Compaction progress/results/failures are shown in the chat transcript
+    instead (see compaction display rule below). Long list/help/context/session detail
     outputs (`/help`, `/sessions`, `/models`, `/skills`, `/mcp`, `/context`,
     `/session`, attachment lists) remain transcript `Entry::Info` rows; historical
     `Entry::Info` entries still render for compatibility.
@@ -917,10 +918,23 @@ changes in this repository unless the user explicitly overrides them.
   `running`/`done`/`cancelled`/`error`, tokens before/after, error message),
   exposed by `get_state` and `get_messages.liveState`, and persisted as a
   `compaction_result` JSONL entry after each completion (ignored by context
-  projection). Switching sessions or restarting serve recovers the last status
-  and completion notice once per status id; stale/old-session events never leak
-  into a newly attached session. Compaction success still persists its normal
-  `compaction` summary/checkpoint.
+  projection). Compaction display is transcript-based (never Notification Center):
+  while running, the bottom transcript line shows an animated Braille spinner
+  followed by `Compacting ...` (`<glyph>   Compacting ...`, aligned with the
+  completion header); the editor accepts typing/editing but `Enter`/`Ctrl+E` prompt
+  submission is blocked and preserves the draft (slash commands still work). On
+  success, the running line is replaced by a compaction summary transcript item with
+  header `✓   Compaction complete: <before> → ~<after> tokens` (or `... tokens before`
+  when restored from history) followed immediately by the full Markdown summary;
+  the view model emits a `CompactionSummary` item and updates view meta. On live
+  error/cancelled transition, append one chronological `✗   Compaction failed: ...` /
+  `⊘   Compaction cancelled` transcript entry (it scrolls up above later output;
+  snapshots carrying a persisted error status do not re-show/re-pin it at bottom).
+  Switching sessions or restarting serve restores the summary/status, never a stuck
+  failure line; stale/old-session events never leak into a newly attached session.
+  Compaction success still persists its normal `compaction` summary/checkpoint,
+  which continues to be automatically injected into model context as a
+  `CompactionSummary` message (no manual re-injection needed).
 - **Switching/new sessions must not abort a running session**: the serve hub keeps
   separate `SessionEntry` objects; `new_session` creates a fresh entry using the source
   entry's options/current model/thinking/cwd, and `switch_session` attaches an existing

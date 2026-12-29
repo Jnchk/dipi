@@ -42,6 +42,11 @@ pub enum ViewItemKind {
     Info {
         text: String,
     },
+    CompactionSummary {
+        summary: String,
+        tokens_before: u64,
+        tokens_after: Option<u64>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -240,11 +245,10 @@ pub fn message_to_view_item(msg: &AgentMessage, index: usize) -> Option<ViewItem
             content: r.content_text(),
             is_error: r.is_error,
         }),
-        AgentMessage::CompactionSummary(c) => Some(ViewItemKind::Info {
-            text: format!(
-                "Compacted context: {}",
-                c.summary.lines().next().unwrap_or("")
-            ),
+        AgentMessage::CompactionSummary(c) => Some(ViewItemKind::CompactionSummary {
+            summary: c.summary.clone(),
+            tokens_before: c.tokens_before,
+            tokens_after: None,
         }),
         AgentMessage::BranchSummary(b) => Some(ViewItemKind::Info {
             text: format!("Branch summary: {}", b.summary.lines().next().unwrap_or("")),
@@ -1079,7 +1083,61 @@ impl SessionViewModel {
                     level: level.clone(),
                 });
             }
-            SessionEvent::CompactionStart { .. } | SessionEvent::CompactionEnd { .. } => {
+            SessionEvent::CompactionStart { reason } => {
+                self.meta.is_compacting = true;
+                self.meta.compaction = Some(CompactionStatus {
+                    id: CompactionStatus::new_id(),
+                    reason: reason.clone(),
+                    status: "running".into(),
+                    tokens_before: None,
+                    tokens_after: None,
+                    error_message: None,
+                });
+                self.push_meta(&mut ops);
+                effects.push(ViewEffect::CompactionChanged);
+            }
+            SessionEvent::CompactionEnd {
+                reason,
+                result,
+                aborted,
+                error_message,
+                ..
+            } => {
+                let id = self
+                    .meta
+                    .compaction
+                    .as_ref()
+                    .map(|c| c.id.clone())
+                    .unwrap_or_else(CompactionStatus::new_id);
+                let status = if result.is_some() {
+                    "done"
+                } else if *aborted {
+                    "cancelled"
+                } else {
+                    "error"
+                };
+                self.meta.is_compacting = false;
+                self.meta.compaction = Some(CompactionStatus {
+                    id,
+                    reason: reason.clone(),
+                    status: status.into(),
+                    tokens_before: result.as_ref().map(|r| r.tokens_before),
+                    tokens_after: result.as_ref().and_then(|r| r.estimated_tokens_after),
+                    error_message: error_message.clone(),
+                });
+                self.push_meta(&mut ops);
+                if let Some(result) = result {
+                    let item_id = self.alloc_id();
+                    let item = self.bump_or_insert(
+                        item_id,
+                        ViewItemKind::CompactionSummary {
+                            summary: result.summary.clone(),
+                            tokens_before: result.tokens_before,
+                            tokens_after: result.estimated_tokens_after,
+                        },
+                    );
+                    self.push_upsert(item, &mut ops);
+                }
                 effects.push(ViewEffect::CompactionChanged);
             }
             SessionEvent::AutoRetryStart {
@@ -1298,6 +1356,62 @@ mod tests {
             client.apply_patch(&bad),
             Err(PatchError::RevisionMismatch { .. })
         ));
+    }
+
+    #[test]
+    fn compaction_events_update_meta_and_add_full_summary_item() {
+        let mut view = SessionViewModel::new("s3");
+        let (ops, effects) = view.record_event(&SessionEvent::CompactionStart {
+            reason: "manual".into(),
+        });
+        assert!(view.meta.is_compacting);
+        assert_eq!(
+            view.meta.compaction.as_ref().map(|c| c.status.as_str()),
+            Some("running")
+        );
+        assert!(ops.iter().any(|op| matches!(op, ViewOp::SetMeta { .. })));
+        assert_eq!(effects, vec![ViewEffect::CompactionChanged]);
+
+        let result = dipi_core::compaction::CompactionResult {
+            summary: "## Goal\nkeep the full summary text".into(),
+            first_kept_entry_id: "e1".into(),
+            tokens_before: 12_000,
+            estimated_tokens_after: Some(900),
+            usage: None,
+            details: None,
+        };
+        let (ops, effects) = view.record_event(&SessionEvent::CompactionEnd {
+            reason: "manual".into(),
+            result: Some(result),
+            aborted: false,
+            will_retry: false,
+            error_message: None,
+        });
+        assert!(!view.meta.is_compacting);
+        let status = view.meta.compaction.as_ref().unwrap();
+        assert_eq!(status.status, "done");
+        assert_eq!(status.tokens_before, Some(12_000));
+        assert_eq!(status.tokens_after, Some(900));
+        assert_eq!(effects, vec![ViewEffect::CompactionChanged]);
+        let item = view
+            .items
+            .iter()
+            .rev()
+            .find(|item| matches!(item.kind, ViewItemKind::CompactionSummary { .. }))
+            .expect("compaction summary item");
+        match &item.kind {
+            ViewItemKind::CompactionSummary {
+                summary,
+                tokens_before,
+                tokens_after,
+            } => {
+                assert!(summary.contains("keep the full summary text"));
+                assert_eq!(*tokens_before, 12_000);
+                assert_eq!(*tokens_after, Some(900));
+            }
+            _ => unreachable!(),
+        }
+        assert!(ops.iter().any(|op| matches!(op, ViewOp::Upsert { .. })));
     }
 
     #[test]

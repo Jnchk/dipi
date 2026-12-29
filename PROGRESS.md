@@ -1,5 +1,40 @@
 # Progress
 
+## 2026-12-30 — compaction transcript status (no Notification Center)
+
+- `/compact` / auto-compaction status moved from Notification Center to the chat
+  transcript: removed `NotificationKey::Compaction` and the `/compact` status
+  notification. While compaction runs, the transcript bottom renders a leading
+  animated Braille spinner plus `Compacting ...` (`⠋   Compacting ...`, aligned with
+  the completion icon column); animation reuses the cached `RenderedLine` dynamic
+  spinner hook and does not rebuild transcript layout. The editor remains editable
+  during compaction, but `Enter`/`Ctrl+E` prompt submission is blocked and preserves
+  the draft (slash commands still work).
+- View model/sync updates: `ViewMeta.compaction` and `is_compacting` now update
+  directly on `CompactionStart`/`CompactionEnd` patches; `ViewItemKind::CompactionSummary`
+  carries the full summary and token counts instead of a one-line Info preview.
+  On completion, TUI shows `✓   Compaction complete: <before> → ~<after> tokens`
+  (or `<before> tokens before` when loaded from history) immediately followed by
+  the full Markdown summary.
+- Failure/cancel handling: live `running -> error`/`cancelled` transitions append one
+  chronological `Entry::CompactionFailure` transcript row (`✗   Compaction failed: ...`
+  / `⊘   Compaction cancelled`, continuation lines aligned without repeated icons), so
+  later output appears below it instead of the failure staying pinned at the bottom.
+  Session snapshot reloads with a persisted error status do not re-show/re-pin the
+  failure; success summaries continue to be restored from `CompactionSummary`
+  context messages and the persisted `compaction` entry keeps feeding model context
+  automatically (no manual re-injection).
+- Tests: view-model compaction event/meta/full-summary item test; TUI snapshot/patch
+  compaction test covering leading spinner animation from cache, typing allowed +
+  Enter/Ctrl+E blocked with draft preserved, completion header before full summary;
+  failure transition test covering one-shot chronological entry, ordering before
+  later assistant output, and snapshot not re-showing persisted error status.
+- Verification: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets`
+  (zero warnings), `cargo test --workspace` (including new compaction tests and
+  existing integration compaction tests), `scripts/check_legacy_brand.sh`; Linux musl
+  static release rebuilt and deployed to `~/.me/bin/dipi` with `dipi-serve.service`
+  restarted.
+
 ## 2026-12-29 — full brand cut, MCP prompts/instructions, cleanup, TUI I/O rewrite
 
 - Brand hard cut: no legacy brand references in working tree (`scripts/check_legacy_brand.sh`,

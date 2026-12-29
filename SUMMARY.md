@@ -831,3 +831,11 @@
 - Ponytail 清理 + `--no-approve` 修复：删除死 API/字段/标志与未用依赖，合并路径/shell/merge/close_open/响应辅助/图片 MIME/OSC8 判定；`include_project=false` 现在同时禁用项目 skills/prompts/SYSTEM/APPEND/context；保留 `extensions.rs`。
 - TUI I/O 架构重写：serve 权威 `SessionViewModel` + revision；原子 snapshot + 线性 delta/control patch；有界 per-client publisher 60Hz 合并与慢客户端 snapshot 降级；客户端纯 `view_model`、无 inline await 主循环、稳定 item id/version/dirty 投影、切会话无重复 get_messages、revision gap 重新同步、旧会话 patch 丢弃、乐观用户回显与对账/失败通知、与 pending strips 去重。
 - 验证：fmt/clippy 零警告、全量测试（含 PTY/golden/性能/legacy_brand）、Windows GNU cross-check/release、Linux musl 静态 release 部署到 `~/.me/bin/dipi`；真实 provider 身份头需在真实服务上人工确认（测试仅 mock）。
+
+## 2026-12-30 压缩状态改为聊天窗口显示
+
+- 压缩不再使用 Notification Center：删除 `Compaction` 通知 key 和 `/compact` 状态通知。
+- 压缩中聊天窗口底部显示 `⠋   Compacting ...`（前置动态 Braille 转圈，与完成行图标列对齐，缓存行动态渲染不重建 transcript）；输入框可继续输入、换行、编辑，但 `Enter`/`Ctrl+E` 不会发送并保留草稿，slash 命令仍可执行。
+- 压缩成功视图模型发出 `CompactionSummary` item，聊天窗口显示 `✓   Compaction complete: <before> → ~<after> tokens`（历史恢复仅显示 `<before> tokens before`），紧接着按 Markdown 显示完整压缩摘要；摘要仍通过会话 `compaction` 条目自动注入后续模型上下文，无需手动重新注入。
+- 压缩失败/取消在发生时追加一条按时间顺序排列的 `✗   Compaction failed: ...` / `⊘   Compaction cancelled` 记录，后续内容排在其下方，不再一直钉在最底部；重新加载 snapshot 时不因持久化的 error 状态再次显示失败行。
+- 单测覆盖视图模型 meta/summary item、压缩中转圈动画/输入拦截/完成后摘要顺序、失败一次性记录及 snapshot 不重显；fmt/clippy/全量测试通过，Linux musl release 已重新部署。
