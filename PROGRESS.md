@@ -1,5 +1,23 @@
 # Progress
 
+## 2026-12-30 — TUI snapshot/meta state sync fixes
+
+- Fixed blank model footer (`-`) after snapshot-based attach/session switch:
+  `ViewMeta.model` and `thinking_level` now update the TUI footer on every snapshot
+  and patch; `/model`, `/model <pattern>`, and `/thinking` RPC results update
+  `current_model_label`/`current_thinking` directly from their replies.
+- Similar state-freshness fixes: snapshot identity changes clear stale context
+  usage, right-panel active skills/MCP, and session label; every snapshot schedules a
+  nonblocking `get_state` refresh for session-scoped aggregates; `/cd`, `/reload`,
+  `/name`/`/rename`, and `/workspace-name` refresh state after completion. Explicit
+  `state` RPC responses for a different `sessionId` are ignored so stale background
+  responses cannot overwrite the newly attached session.
+- Tests: extended snapshot/patch meta test covering model name vs `provider/id`,
+  thinking level, snapshot label and stale panel clearing, stale-state response
+  rejection, and matching state active-skills/MCP refresh. Verified `cargo fmt`,
+  `clippy` (zero warnings), full workspace tests, musl release deploy and service
+  restart.
+
 ## 2026-12-30 — compaction transcript status (no Notification Center)
 
 - `/compact` / auto-compaction status moved from Notification Center to the chat

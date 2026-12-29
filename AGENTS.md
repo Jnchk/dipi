@@ -1027,7 +1027,16 @@ changes in this repository unless the user explicitly overrides them.
   Prompt failures remove the optimistic entry and show an error notification.
 - `dipi-client/src/view_model.rs` is the pure shared model (TUI/GUI reuse); TUI folds
   snapshot/patch items into its existing `Entry`/fold/selection/search rendering
-  cache, while unit tests/embedded mode keep `SessionEvent` handling.
+  cache, while unit tests/embedded mode keep `SessionEvent` handling. Snapshot/patch
+  meta updates apply to the TUI footer immediately: `ViewMeta.model` (display name if
+  distinct, else `provider/id`) and `thinking_level` are applied on every snapshot and
+  patch (not only via `get_state`), `/model` and `/thinking` RPC results update the
+  footer directly, and identity changes clear stale context usage/right-panel
+  skills/MCP/session label. Every snapshot schedules a nonblocking `get_state`
+  refresh for session-scoped aggregates (active skills/MCP, created-time label) and
+  `/cd`, `/reload`, `/name`, `/workspace-name` refresh state after completion; stale
+  `state` responses for another `sessionId` are ignored so they cannot overwrite the
+  newly attached session.
 
 ## Shared client and presentation layer
 

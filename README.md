@@ -644,6 +644,13 @@ platforms. It provides:
 - All remaining UI-generated ellipses keep one space before `…` when preceded by text
   (e.g. child fold summary `Thinking …`, truncated previews like `bash({"cmd …`);
   leading ellipses such as `… N more lines` are unchanged.
+- Session snapshot/patch metadata drives the input footer immediately: model name
+  (or `provider/id`) and thinking level update on attach/switch snapshots and patches,
+  and `/model`/`/thinking` responses update them directly. Session switches clear
+  stale context usage, right-panel active skills/MCP, and session label while a
+  background `get_state` refresh reloads session-scoped aggregates (stale responses
+  from another session id are ignored); `/cd`, `/reload`, `/name`, and
+  `/workspace-name` also refresh state after completion.
 - Switching between sessions preserves live background runs; switching back to a
   session that is still streaming restores its live phase summary, input-footer
   activity icon+label (`💻 Calling command`, `⏳ Waiting for model`, etc.), active tool

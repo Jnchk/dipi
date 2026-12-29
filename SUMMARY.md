@@ -839,3 +839,9 @@
 - 压缩成功视图模型发出 `CompactionSummary` item，聊天窗口显示 `✓   Compaction complete: <before> → ~<after> tokens`（历史恢复仅显示 `<before> tokens before`），紧接着按 Markdown 显示完整压缩摘要；摘要仍通过会话 `compaction` 条目自动注入后续模型上下文，无需手动重新注入。
 - 压缩失败/取消在发生时追加一条按时间顺序排列的 `✗   Compaction failed: ...` / `⊘   Compaction cancelled` 记录，后续内容排在其下方，不再一直钉在最底部；重新加载 snapshot 时不因持久化的 error 状态再次显示失败行。
 - 单测覆盖视图模型 meta/summary item、压缩中转圈动画/输入拦截/完成后摘要顺序、失败一次性记录及 snapshot 不重显；fmt/clippy/全量测试通过，Linux musl release 已重新部署。
+
+## 2026-12-30 修复 TUI 快照状态同步遗漏
+
+- 修复附着/切换会话后输入框模型显示 `-`：snapshot/patch 的 `ViewMeta.model` 与 `thinking_level` 现在会直接更新 footer；`/model`、`/model <pattern>`、`/thinking` RPC 返回也直接更新模型和思考等级。
+- 修复同类状态不同步：会话切换时清空旧的 context 用量、右侧栏 active skills/MCP、会话标签；snapshot 后后台刷新 `get_state` 获取会话级聚合；`/cd`、`/reload`、`/name`、`/workspace-name` 成功后也会刷新状态；并校验 `state` 响应的 `sessionId`，忽略旧会话的过期响应。
+- 新增快照/patch 模型与 thinking、右侧栏刷新和过期状态过滤测试；fmt/clippy/全量测试通过并重新部署。

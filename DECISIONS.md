@@ -139,6 +139,14 @@
   existing dipi-compatible `compaction` entry, which is automatically projected into
   a `<summary>` user context message on every later model request (no manual
   re-injection).
+- TUI snapshot/meta state sync (2026-12-30): `ViewMeta.model` and `thinking_level`
+  are applied from every snapshot/patch (and `/model`/`/thinking` RPC replies update
+  the footer directly) rather than relying solely on startup `get_state`, avoiding a
+  blank model footer (`-`) or stale thinking after attaching/switching sessions.
+  Snapshot identity changes clear stale context usage/active skills/MCP/session
+  label; snapshots and `/cd`/`/reload`/`/name`/`/workspace-name` successes schedule a
+  nonblocking post-completion `get_state` refresh guarded by matching `sessionId`, so
+  stale state responses cannot overwrite a newer session.
 - Compaction TUI display (2026-12-30): compaction no longer uses Notification Center.
   While running, the transcript bottom shows a leading animated Braille spinner plus
   `Compacting ...` (spinner prefix aligned to the completion `✓` column, animated

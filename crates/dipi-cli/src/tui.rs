@@ -2846,6 +2846,31 @@ impl TuiApp {
         self.backend.request(command, args).await
     }
 
+    fn apply_model_value(&mut self, model: &Value) {
+        let provider = model.get("provider").and_then(Value::as_str).unwrap_or("");
+        let model_id = model.get("id").and_then(Value::as_str).unwrap_or("");
+        let model_name = model.get("name").and_then(Value::as_str);
+        if let Some(label) = model_display_label(provider, model_id, model_name)
+            && self.current_model_label != label
+        {
+            self.current_model_label = label;
+            self.dirty = true;
+        }
+    }
+
+    fn apply_view_model_meta(&mut self) {
+        if let Some(model) = self.view.meta.model.clone() {
+            self.apply_model_value(&model);
+        }
+        if let Some(level) = self.view.meta.thinking_level.clone() {
+            let level = level.trim();
+            if !level.is_empty() && self.current_thinking != level {
+                self.current_thinking = level.to_string();
+                self.dirty = true;
+            }
+        }
+    }
+
     fn apply_state_value(&mut self, state: &Value) {
         let provider = state
             .get("model")
@@ -3936,6 +3961,7 @@ impl TuiApp {
         previous_question: Option<ViewQuestion>,
     ) {
         let meta = self.view.meta.clone();
+        self.apply_view_model_meta();
         let stream_changed = self.streaming != meta.streaming;
         self.streaming = meta.streaming;
         if !meta.cwd.trim().is_empty() && self.workspace_cwd != meta.cwd {
@@ -4158,6 +4184,7 @@ impl TuiApp {
         } else {
             String::new()
         };
+        let identity_changed = old_key != new_key;
         let session_changed = !old_key.is_empty() && !new_key.is_empty() && old_key != new_key;
         if session_changed {
             self.save_current_session_draft();
@@ -4176,8 +4203,18 @@ impl TuiApp {
         self.prompt_overrides.clear();
         self.selection = None;
         self.clear_search();
+        if identity_changed {
+            self.context_usage = ContextUsage::default();
+            self.active_skills.clear();
+            self.active_mcp.clear();
+            self.current_session_label.clear();
+        }
         self.current_session_id = self.view.session_id.clone();
         self.current_session_file = self.view.meta.session_file.clone();
+        self.apply_view_model_meta();
+        if let Some(name) = &self.view.meta.session_name {
+            self.current_session_label = name.clone();
+        }
         self.workspace_cwd = if self.view.meta.cwd.trim().is_empty() {
             self.workspace_cwd.clone()
         } else {
@@ -4202,6 +4239,10 @@ impl TuiApp {
         if session_changed {
             self.restore_current_session_draft();
         }
+        // View meta carries model/thinking/cwd/queues, while session-scoped
+        // aggregates (active skills/MCP, created timestamp/label) come from
+        // get_state; refresh them after every snapshot without blocking here.
+        self.spawn_bg("state", "get_state", Value::Null, None);
     }
 
     fn apply_view_patch(&mut self, patch: SessionPatch) {
@@ -4384,8 +4425,14 @@ impl TuiApp {
         match kind {
             "state" => {
                 if let Ok(state) = result {
-                    self.apply_state_value(&state);
-                    self.dirty = true;
+                    let state_id = state.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                    if self.current_session_id.is_empty()
+                        || state_id.is_empty()
+                        || state_id == self.current_session_id
+                    {
+                        self.apply_state_value(&state);
+                        self.dirty = true;
+                    }
                 }
             }
             "stats" => {
@@ -4535,6 +4582,7 @@ impl TuiApp {
                         self.workspace_cwd = cwd.to_string();
                     }
                     self.sidebar_dirty = true;
+                    self.spawn_bg("state", "get_state", Value::Null, None);
                     self.notify_action(
                         format!("Working directory: {}", display_cwd(&self.workspace_cwd)),
                         "success",
@@ -4676,6 +4724,9 @@ impl TuiApp {
             },
             "slash_model_cycle" => match result {
                 Ok(data) if !data.is_null() => {
+                    if let Some(model) = data.get("model") {
+                        self.apply_model_value(model);
+                    }
                     let model = data
                         .get("model")
                         .and_then(|m| m.get("id"))
@@ -4725,6 +4776,7 @@ impl TuiApp {
             },
             "slash_set_model" => match result {
                 Ok(data) => {
+                    self.apply_model_value(&data);
                     let p = data.get("provider").and_then(|v| v.as_str()).unwrap_or("");
                     let id = data.get("id").and_then(|v| v.as_str()).unwrap_or("");
                     self.notify_action(format!("Model set to {p}/{id}"), "success");
@@ -4735,6 +4787,8 @@ impl TuiApp {
             "slash_thinking_cycle" => match result {
                 Ok(data) if !data.is_null() => {
                     let level = data.get("level").and_then(|v| v.as_str()).unwrap_or("off");
+                    self.current_thinking = level.to_string();
+                    self.dirty = true;
                     self.notify_action(format!("Thinking level: {level}"), "success");
                 }
                 Ok(_) => self.notify_action("This model does not support thinking levels", "info"),
@@ -4744,6 +4798,8 @@ impl TuiApp {
                 Ok(data) => {
                     let arg = context.unwrap_or_default();
                     let clamped = data.get("level").and_then(|v| v.as_str()).unwrap_or(&arg);
+                    self.current_thinking = clamped.to_string();
+                    self.dirty = true;
                     self.notify_action(format!("Thinking level: {clamped}"), "success");
                 }
                 Err(e) => self.notify_action(format!("Set thinking failed: {e}"), "error"),
@@ -4776,6 +4832,7 @@ impl TuiApp {
                 Ok(_) => {
                     let name = context.unwrap_or_default();
                     self.sidebar_dirty = true;
+                    self.spawn_bg("state", "get_state", Value::Null, None);
                     self.notify_action(format!("Session named: {name}"), "success");
                 }
                 Err(e) => self.notify_action(e, "error"),
@@ -4800,6 +4857,7 @@ impl TuiApp {
                 Ok(data) => {
                     let arg = context.unwrap_or_default();
                     self.sidebar_dirty = true;
+                    self.spawn_bg("state", "get_state", Value::Null, None);
                     if arg == "-" {
                         self.notify_action("Workspace name cleared", "success");
                     } else {
@@ -4970,7 +5028,11 @@ impl TuiApp {
                 Err(e) => self.notify_action(format!("List MCP failed: {e}"), "error"),
             },
             "slash_reload" => match result {
-                Ok(_) => self.notify_action("Reloaded configuration and resources", "success"),
+                Ok(_) => {
+                    self.notify_action("Reloaded configuration and resources", "success");
+                    self.sidebar_dirty = true;
+                    self.spawn_bg("state", "get_state", Value::Null, None);
+                }
                 Err(e) => self.notify_action(format!("Reload failed: {e}"), "error"),
             },
             "slash_mcp_prompt" => match result {
@@ -21726,6 +21788,111 @@ mod tests {
             !snapshot_frame.contains("Nothing to compact"),
             "{snapshot_frame}"
         );
+    }
+
+    #[test]
+    fn view_snapshot_and_patch_update_model_and_thinking_meta() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        app.active_skills.push(ActiveSkillInfo {
+            name: "stale-skill".into(),
+            description: String::new(),
+        });
+        app.apply_view_snapshot(SessionSnapshot {
+            protocol_version: dipi_client::view_model::VIEW_PROTOCOL_VERSION,
+            session_id: "s-model".into(),
+            revision: 0,
+            items: Vec::new(),
+            meta: dipi_client::view_model::ViewMeta {
+                session_id: "s-model".into(),
+                cwd: "/tmp".into(),
+                session_name: Some("Named session".into()),
+                model: Some(json!({
+                    "provider": "openai-go",
+                    "id": "gpt-x",
+                    "name": "GPT X"
+                })),
+                thinking_level: Some("high".into()),
+                ..Default::default()
+            },
+        });
+        assert_eq!(app.current_model_label, "GPT X");
+        assert_eq!(app.current_thinking, "high");
+        assert_eq!(app.current_session_label, "Named session");
+        assert!(
+            app.active_skills.is_empty(),
+            "session switch must clear stale right-panel skills before state refresh"
+        );
+        // Stale state responses from a previous session must not overwrite it.
+        app.handle_rpc_result(
+            "state#1",
+            Ok(json!({
+                "sessionId": "other-session",
+                "model": {"provider": "x", "id": "wrong"},
+                "thinkingLevel": "low"
+            })),
+        );
+        assert_eq!(app.current_session_id, "s-model");
+        assert_eq!(app.current_model_label, "GPT X");
+        // Matching state refreshes right-panel aggregates.
+        app.handle_rpc_result(
+            "state#2",
+            Ok(json!({
+                "sessionId": "s-model",
+                "model": {"provider": "openai-go", "id": "gpt-x", "name": "GPT X"},
+                "thinkingLevel": "high",
+                "sessionCreated": "2026-12-30T00:00:00Z",
+                "activeSkills": [{"name": "real-skill", "description": "d"}],
+                "activeMcp": [{"name": "mcp-1", "toolCount": 2}]
+            })),
+        );
+        assert_eq!(app.active_skills.len(), 1);
+        assert_eq!(app.active_skills[0].name, "real-skill");
+        assert_eq!(app.active_mcp.len(), 1);
+        assert_eq!(app.active_mcp[0].name, "mcp-1");
+        app.render(&mut String::new());
+        let frame = app
+            .prev_frame
+            .iter()
+            .map(|line| strip_ansi_sequences(line))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(frame.contains("GPT X"), "{frame}");
+        assert!(frame.contains("high"), "{frame}");
+
+        let next_meta = dipi_client::view_model::ViewMeta {
+            session_id: "s-model".into(),
+            cwd: "/tmp".into(),
+            model: Some(json!({
+                "provider": "opencode-go",
+                "id": "deepseek-v4.1-flash"
+            })),
+            thinking_level: Some("off".into()),
+            ..Default::default()
+        };
+        app.apply_view_patch(dipi_client::view_model::SessionPatch {
+            protocol_version: dipi_client::view_model::VIEW_PROTOCOL_VERSION,
+            session_id: "s-model".into(),
+            base_revision: 0,
+            revision: 1,
+            ops: vec![ViewOp::SetMeta { meta: next_meta }],
+            effects: Vec::new(),
+        });
+        assert_eq!(app.current_model_label, "opencode-go/deepseek-v4.1-flash");
+        assert_eq!(app.current_thinking, "off");
     }
 
     #[test]
