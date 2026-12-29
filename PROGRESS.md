@@ -1,5 +1,27 @@
 # Progress
 
+## 2026-12-30 — memory/leak audit fixes
+
+- Removed a real memory leak in `truncate_tail`: partial final lines were
+  `Box::leak`-allocated on every truncated tool output; replaced with an owned
+  `Vec<String>` join (regression assertion added for partial-line tail truncation).
+- Bounded per-model tool preview cache: `SessionViewModel::last_tool_preview` now
+  removes a tool's preview on `ToolExecutionEnd` and clears on `AgentSettled`, so
+  long sessions no longer retain one preview string per historical tool call.
+- Fixed `RemoteSession::request` pending map cleanup on send failure/cancellation
+  with a drop guard and response cleanup, preventing stale oneshot senders after
+  closed or cancelled requests.
+- Hardened memory caps: MCP stdio line reader now enforces the 16 MiB line limit
+  while reading (instead of allocating unbounded before checking), and serve WS
+  fragmented messages enforce the 32 MiB total cap and release fragmented buffers
+  after processing.
+- Removed residual 旧环境变量通配前缀 string from bash tool guidelines (now `DI旧环境变量通配前缀`) and
+  strengthened `scripts/check_legacy_brand.sh` / `legacy_brand.rs` to catch legacy
+  env prefixes including wildcard forms.
+- Verification: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets`
+  (zero warnings), `cargo test --workspace`, `scripts/check_legacy_brand.sh`, Linux
+  musl release build and deployment to `~/.me/bin/dipi` with service restart.
+
 ## 2026-12-30 — TUI snapshot/meta state sync fixes
 
 - Fixed blank model footer (`-`) after snapshot-based attach/session switch:
@@ -117,7 +139,7 @@ Legend: `[completed]` = implemented and/or verified; `[deferred]`/`[pending]` it
 
 - [completed] Streaming attach snapshot / event dedup / connection close / abort-queue semantics (GENERAL P0): event frames now include monotonic `seq` with `(sessionId, seq)` client dedupe; `get_messages.liveState` includes pending `steering`/`follow_up` queues restored by TUI `load_history`; full snapshot reload is the recovery fallback; remote connection close fires once, fails pending requests, and TUI shows `Connection lost` and stops polling; abort now continues queued steering then follow-up prompts with fresh cancel tokens (dipi-compatible) and reports aborted settled state. Added backend dedupe/close-callback and integration snapshot/abort-queue tests.
 - [completed] PTY smoke suite (GENERAL P1): added `scripts/pty_smoke.py` and Unix integration test `pty_smoke_tui_startup_stream_scroll_fold_search_copy_resize_reconnect` driving real serve + TUI in a pseudo-terminal through startup, Ctrl+N session creation, streaming prompt/tool response, Ctrl+O fold expansion, PgUp/PgDn/Ctrl+G, `/find`/clear, `/copy message` OSC52, resize redraw, serve kill/reconnect notice + `/reconnect`, and clean Ctrl+Q exit. Test passes.
-- [completed] Supported terminal matrix docs (GENERAL P1): README documents the support matrix covering Linux VT terminals, macOS iTerm2/Terminal.app, Windows Terminal, SSH/remote, tmux (mouse/color/OSC52/extended-keys config), and dumb/NO_COLOR degradation with DIPI_* overrides; AGENTS/DECISIONS updated.
+- [completed] Supported terminal matrix docs (GENERAL P1): README documents the support matrix covering Linux VT terminals, macOS iTerm2/Terminal.app, Windows Terminal, SSH/remote, tmux (mouse/color/OSC52/extended-keys config), and dumb/NO_COLOR degradation with DI旧环境变量通配前缀 overrides; AGENTS/DECISIONS updated.
 - [completed] Terminal capability detection/degradation (GENERAL P1): added shared `terminal_caps` module detecting color depth (TERM/COLORTERM/NO_COLOR/DIPI_COLOR_DEPTH), sync output, bracketed paste, mouse, OSC 52 with env overrides and dumb-terminal fallback; ANSI16 nearest-palette and mono SGR degradation preserving non-color attributes; TUI setup/teardown and render (sync escapes, frame color degradation) apply caps; OSC52-disabled copy warns instead of emitting escapes. Added shared detection/degradation tests and TUI capability test.
 - [completed] Render golden tests (GENERAL P1): added committed fixtures under `crates/dipi-cli/tests/golden/` for markdown/table/CJK wrapping at width 36, collapsed/expanded folds with thinking/bash/MCP/CJK at width 40, and wide/narrow input-footer status lines including CJK cwd; test asserts width invariants and exact plain-text snapshots, with `UPDATE_GOLDEN=1` regeneration and README/AGENTS documentation.
 - [completed] Performance benchmarks (GENERAL P1): added `performance_benchmarks_long_sessions_first_frame_scroll_stream_folds_and_memory` covering 1k/5k-entry first render, warm-cache scrolling (30 frames), streaming-style rebuild append on 1k entries (10 frames), 100 thinking/tool fold expand vs collapse, and Linux RSS delta with generous regression budgets plus printed PERF metrics (local debug run: first_1k ~43ms, first_5k ~206ms / 17.5k lines, scroll ~0.32ms, stream ~39ms, fold expand ~2.9ms, RSS +10.9 MiB).

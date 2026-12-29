@@ -748,6 +748,7 @@ impl SessionViewModel {
             SessionEvent::AgentSettled { aborted } => {
                 self.meta.streaming = false;
                 self.active_assistant = None;
+                self.last_tool_preview.clear();
                 self.push_meta(&mut ops);
                 effects.push(ViewEffect::AgentSettled { aborted: *aborted });
             }
@@ -1036,6 +1037,7 @@ impl SessionViewModel {
                 is_error,
                 duration_ms,
             } => {
+                self.last_tool_preview.remove(tool_call_id);
                 let id = format!("tool:{tool_call_id}");
                 let output = event_result_text(result);
                 let status = tool_result_status(*is_error, &output).to_string();
@@ -1343,6 +1345,8 @@ mod tests {
                 duration_ms: Some(2),
             },
         );
+        assert!(server.last_tool_preview.is_empty());
+        assert!(client.last_tool_preview.is_empty());
         // Revision gap is rejected.
         let bad = SessionPatch {
             protocol_version: VIEW_PROTOCOL_VERSION,

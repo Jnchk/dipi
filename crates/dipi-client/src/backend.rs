@@ -37,6 +37,17 @@ struct PendingView {
     needs_resync: bool,
 }
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
+
+struct PendingRequestGuard {
+    pending: PendingMap,
+    id: u64,
+}
+
+impl Drop for PendingRequestGuard {
+    fn drop(&mut self) {
+        self.pending.lock().unwrap().remove(&self.id);
+    }
+}
 type CloseCallback = Arc<dyn Fn(String) + Send + Sync>;
 type SharedCloseCallback = Arc<RwLock<Option<CloseCallback>>>;
 
@@ -285,12 +296,17 @@ impl RemoteSession {
         frame.insert("type".into(), json!(command));
         let (sender, receiver) = oneshot::channel();
         self.pending.lock().unwrap().insert(id, sender);
-        self.tx
-            .send(Value::Object(frame))
-            .map_err(|_| "dipi serve connection closed".to_string())?;
-        receiver
-            .await
-            .map_err(|_| "dipi serve connection closed".to_string())?
+        let guard = PendingRequestGuard {
+            pending: self.pending.clone(),
+            id,
+        };
+        if self.tx.send(Value::Object(frame)).is_err() {
+            drop(guard);
+            return Err("dipi serve connection closed".to_string());
+        }
+        let response = receiver.await;
+        drop(guard);
+        response.map_err(|_| "dipi serve connection closed".to_string())?
     }
 }
 

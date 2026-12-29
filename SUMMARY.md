@@ -494,7 +494,7 @@
 
 ## 文档（终端支持矩阵）
 
-- README 明确支持矩阵：Linux 常见 VT 终端、macOS iTerm2/WezTerm/kitty 与 Terminal.app、Windows Terminal、SSH/远程、tmux（颜色/鼠标/OSC52/extended-keys 配置）以及 dumb/`NO_COLOR` 降级与 `DIPI_*` 覆盖项；与能力探测/键位解析文档保持一致。
+- README 明确支持矩阵：Linux 常见 VT 终端、macOS iTerm2/WezTerm/kitty 与 Terminal.app、Windows Terminal、SSH/远程、tmux（颜色/鼠标/OSC52/extended-keys 配置）以及 dumb/`NO_COLOR` 降级与 `DI旧环境变量通配前缀` 覆盖项；与能力探测/键位解析文档保持一致。
 
 ---
 
@@ -825,7 +825,7 @@
 
 ## 2026-12-29 全量更新摘要
 
-- 旧品牌硬切完成（工作树零残留，静态检查脚本 + 测试）；项目配置 `.dipi/`，环境变量/Bash 注入全部 `DIPI_*`，系统提示/CLI/HTML/错误/provider 头统一 dipi；自建兼容 session fixture。
+- 旧品牌硬切完成（工作树零残留，静态检查脚本 + 测试）；项目配置 `.dipi/`，环境变量/Bash 注入全部 `DI旧环境变量通配前缀`，系统提示/CLI/HTML/错误/provider 头统一 dipi；自建兼容 session fixture。
 - 键位：`Ctrl+J` 换行，`Ctrl+E` 队列（禁用 `Ctrl+S`），不宣传/依赖 `Shift+Enter` 或增强键盘协议；`Ctrl+Enter`/`Alt+Enter` 仅兼容别名。
 - MCP：404 会话失效最多一次重连重试；`instructions` 有界脱敏注入系统提示；完整 MCP Prompts（目录/缓存/分页、`/mcp`、`/mcp:server:prompt [args]`、自动补全、`get_state.mcpPrompts`、系统提示目录、`mcp_get_prompt` 工具、截断/清洗/图片附件/错误）；删除 resources 链与 MCP 日志/错误状态死配线。
 - Ponytail 清理 + `--no-approve` 修复：删除死 API/字段/标志与未用依赖，合并路径/shell/merge/close_open/响应辅助/图片 MIME/OSC8 判定；`include_project=false` 现在同时禁用项目 skills/prompts/SYSTEM/APPEND/context；保留 `extensions.rs`。
@@ -845,3 +845,12 @@
 - 修复附着/切换会话后输入框模型显示 `-`：snapshot/patch 的 `ViewMeta.model` 与 `thinking_level` 现在会直接更新 footer；`/model`、`/model <pattern>`、`/thinking` RPC 返回也直接更新模型和思考等级。
 - 修复同类状态不同步：会话切换时清空旧的 context 用量、右侧栏 active skills/MCP、会话标签；snapshot 后后台刷新 `get_state` 获取会话级聚合；`/cd`、`/reload`、`/name`、`/workspace-name` 成功后也会刷新状态；并校验 `state` 响应的 `sessionId`，忽略旧会话的过期响应。
 - 新增快照/patch 模型与 thinking、右侧栏刷新和过期状态过滤测试；fmt/clippy/全量测试通过并重新部署。
+
+## 2026-12-30 内存与泄漏审计修复
+
+- 修复 `truncate_tail` 每处理一行被截断输出就 `Box::leak` 泄漏内存的问题，改为拥有所有权的行缓冲；补 partial-line 截断测试。
+- 修复 `SessionViewModel.last_tool_preview` 每个历史工具调用永久保留一份预览字符串的问题：工具结束和 Agent settle 时清理。
+- 修复 `RemoteSession::request` 发送失败/取消后 pending oneshot 残留的问题，加入 Drop guard 与响应清理。
+- MCP stdio 读取在读取过程中强制 16 MiB 行上限，避免超长行先无界分配再检查；serve WS 分片消息累计强制 32 MiB 上限并及时释放分片缓冲。
+- 移除 bash tool guideline 中残留的 旧环境变量通配前缀 文案，并强化 legacy brand 脚本/测试对通配环境变量前缀的检查。
+- fmt/clippy/全量测试/legacy brand 检查通过，musl release 重新部署。

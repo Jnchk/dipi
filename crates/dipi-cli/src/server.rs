@@ -112,6 +112,7 @@ fn set_private_permissions(_path: &Path, _mode: u32) {}
 const OUT_QUEUE_CAPACITY: usize = 256;
 const PUBLISHER_INPUT_CAPACITY: usize = 128;
 const PUBLISH_INTERVAL: Duration = Duration::from_millis(16);
+const MAX_WS_FRAGMENTED_BYTES: usize = 32 * 1024 * 1024;
 
 struct PublisherInput {
     revision: u64,
@@ -1638,25 +1639,33 @@ async fn run_ws_connection(
                         handler.handle_value(value).await;
                     }
                 } else if fin {
-                    fragmented.clear();
-                    fragmented.extend_from_slice(&payload);
+                    if payload.len() > MAX_WS_FRAGMENTED_BYTES {
+                        break;
+                    }
+                    fragmented = payload;
                     let text = String::from_utf8_lossy(&fragmented).into_owned();
                     if let Ok(value) = serde_json::from_str::<Value>(&text) {
                         handler.handle_value(value).await;
                     }
+                    fragmented = Vec::new();
                 } else {
-                    fragmented.clear();
-                    fragmented.extend_from_slice(&payload);
+                    if payload.len() > MAX_WS_FRAGMENTED_BYTES {
+                        break;
+                    }
+                    fragmented = payload;
                 }
             }
             0x0 => {
+                if fragmented.len().saturating_add(payload.len()) > MAX_WS_FRAGMENTED_BYTES {
+                    break;
+                }
                 fragmented.extend_from_slice(&payload);
                 if fin {
                     let text = String::from_utf8_lossy(&fragmented).into_owned();
                     if let Ok(value) = serde_json::from_str::<Value>(&text) {
                         handler.handle_value(value).await;
                     }
-                    fragmented.clear();
+                    fragmented = Vec::new();
                 }
             }
             _ => {}

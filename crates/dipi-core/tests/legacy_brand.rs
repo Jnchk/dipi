@@ -19,6 +19,21 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+fn contains_word_prefix(haystack: &str, prefix: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(prefix) {
+        let idx = start + rel;
+        let before = idx.checked_sub(1).and_then(|i| bytes.get(i)).copied();
+        let boundary = before.is_none_or(|b| !(b.is_ascii_alphanumeric() || b == b'_'));
+        if boundary {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
 fn contains_word(haystack: &str, needle: &str) -> bool {
     let bytes = haystack.as_bytes();
     let mut start = 0;
@@ -54,6 +69,7 @@ fn working_tree_has_no_legacy_brand_residue() {
         let package_path = ["packages", "coding", "agent"].join("/");
         let upstream_name = ["marioz", "echner"].concat();
         let mut forbidden = contains_word(&lower, &env_prefix)
+            || contains_word_prefix(&lower, &format!("{env_prefix}_"))
             || lower.contains(&package_path)
             || lower.contains(&upstream_name)
             || lower.contains(&format!("{env_prefix}.dev"));

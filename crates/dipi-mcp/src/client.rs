@@ -7,12 +7,13 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{Mutex, oneshot};
 
 pub const LATEST_PROTOCOL_VERSION: &str = "2025-11-25";
 pub const MAX_MCP_OUTPUT_BYTES: usize = 20 * 1024;
+const MAX_STDIO_LINE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpTool {
@@ -897,6 +898,46 @@ fn truncate_text(text: &str, max: usize) -> String {
     }
 }
 
+async fn read_stdio_line<R>(reader: &mut R, line: &mut Vec<u8>) -> std::io::Result<bool>
+where
+    R: AsyncBufRead + Unpin,
+{
+    line.clear();
+    let mut overflow = false;
+    loop {
+        let (consume, has_newline, eof) = {
+            let buf = reader.fill_buf().await?;
+            if buf.is_empty() {
+                (0, false, true)
+            } else {
+                let newline = buf.iter().position(|b| *b == b'\n');
+                let end = newline.map(|i| i + 1).unwrap_or(buf.len());
+                let content_end = newline.unwrap_or(end);
+                if !overflow {
+                    let content = &buf[..content_end];
+                    if line.len().saturating_add(content.len()) > MAX_STDIO_LINE_BYTES {
+                        overflow = true;
+                        line.clear();
+                    } else {
+                        line.extend_from_slice(content);
+                    }
+                }
+                (end, newline.is_some(), false)
+            }
+        };
+        if eof {
+            return Ok(!line.is_empty());
+        }
+        reader.consume(consume);
+        if has_newline {
+            if overflow {
+                line.clear();
+            }
+            return Ok(true);
+        }
+    }
+}
+
 fn spawn_stdio(
     name: &str,
     command: &str,
@@ -945,11 +986,10 @@ fn spawn_stdio(
         let mut reader = BufReader::new(stdout);
         let mut buf = Vec::new();
         loop {
-            buf.clear();
-            match reader.read_until(b'\n', &mut buf).await {
-                Ok(0) => break,
-                Ok(_) => {
-                    if buf.len() > 16 * 1024 * 1024 {
+            match read_stdio_line(&mut reader, &mut buf).await {
+                Ok(false) => break,
+                Ok(true) => {
+                    if buf.is_empty() {
                         continue;
                     }
                     let line = String::from_utf8_lossy(&buf);

@@ -834,3 +834,12 @@
   resources/log code, and duplicate helpers were removed; shared path/shell utilities
   live in `dipi_ai::util`; zero-residue checks run via `scripts/check_legacy_brand.sh`
   and `dipi-core/tests/legacy_brand.rs`.
+
+- 2026-12-30 memory/leak audit: tool tail truncation must use owned buffers
+  (never `Box::leak`), per-tool streaming preview caches must be cleared at tool
+  end/settle, remote request pending maps must remove entries on send failure or
+  future cancellation, and network/MCP line/fragment caps must be enforced during
+  reading rather than after unbounded allocation. Residual bounded-input notes:
+  WebSocket client channels remain unbounded for AsyncWrite compatibility and
+  session history retains full JSONL entries while attached (idle session eviction
+  bounds unauthenticated/abandoned sessions).

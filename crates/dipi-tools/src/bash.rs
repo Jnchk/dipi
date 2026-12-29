@@ -138,7 +138,7 @@ impl crate::Tool for BashTool {
     }
     fn guidelines(&self) -> Vec<String> {
         vec![
-            "You can inspect PI_* environment variables for current model and session details."
+            "You can inspect DIPI_* environment variables for current model and session details."
                 .into(),
         ]
     }

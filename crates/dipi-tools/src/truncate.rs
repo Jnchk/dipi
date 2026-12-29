@@ -157,7 +157,7 @@ pub fn truncate_tail(
             max_bytes,
         };
     }
-    let mut arr: Vec<&str> = Vec::new();
+    let mut arr: Vec<String> = Vec::new();
     let mut output_bytes_count = 0usize;
     let mut truncated_by = "lines";
     let mut last_line_partial = false;
@@ -175,12 +175,12 @@ pub fn truncate_tail(
             {
                 let truncated_line = truncate_string_to_bytes_from_end(line, remaining);
                 output_bytes_count += truncated_line.len();
-                arr.insert(0, Box::leak(truncated_line.into_boxed_str()));
+                arr.insert(0, truncated_line);
                 last_line_partial = true;
             }
             break;
         }
-        arr.insert(0, line);
+        arr.insert(0, line.to_string());
         output_bytes_count += line_bytes;
     }
     if arr.len() >= max_lines && output_bytes_count <= max_bytes {

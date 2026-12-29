@@ -90,6 +90,10 @@ mod tests {
         let tail = truncate_tail(&text, None, None);
         assert!(tail.truncated);
         assert!(tail.content.starts_with("line 1001"));
+        let partial = truncate_tail("abcdefghij", Some(10), Some(5));
+        assert_eq!(partial.content, "fghij");
+        assert!(partial.last_line_partial);
+        assert_eq!(partial.output_bytes, 5);
         let (line, truncated) = truncate_line(&"a".repeat(600), None);
         assert!(truncated);
         assert!(line.ends_with("... [truncated]"));
