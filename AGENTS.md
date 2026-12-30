@@ -1049,12 +1049,30 @@ changes in this repository unless the user explicitly overrides them.
   `dipi_client::framing::MAX_WIRE_FRAME_BYTES` (32 MiB); readers enforce it while
   reading (incremental bounded line reader / checked WS frames), oversize requests
   get an explicit error then close, and oversize responses become structured errors.
+  Each connection has prioritized byte-budgeted outbound queues (high: RPC
+  responses/control; bulk: snapshot/patch with 32 MiB+4 MiB budgets each): bulk
+  overflow sets degraded/resync, while high-priority sends wait up to 5s and then
+  close with `slow_client_disconnect` logging (never silent response loss); writer
+  tasks stop on an explicit connection cancel token and `OutFrame` permits release
+  byte budget after writing.
   View snapshot updates use `snapshot_begin`/`snapshot_items`/`snapshot_end` batches;
-  `get_messages` supports `limit`/`offset` with `total`/`offset`/`hasMore`.
-  `dipi serve` dispatches long/read-only RPCs on bounded per-connection tasks so
-  control commands (ping/abort/answer/request_snapshot) and other reads are not
-  head-of-line blocked; `abort` signals cancellation and returns `accepted:true`
-  immediately; responses use async bounded sends rather than silent `try_send` drops.
+  `get_messages` supports `limit`/`offset` with `total`/`offset`/`hasMore`;
+  `create_session`/`attach_session`/`new_session`/`switch_session` responses omit
+  duplicate full `messages` (clients use snapshot or paged `get_messages`).
+  `dipi serve` has a per-connection ordered normal dispatcher (attachment/mutation
+  commands execute in arrival order so `new_session`→`prompt` is causal) plus an
+  immediate control lane (ping/abort/answer/queue cancel/request_snapshot/shutdown)
+  that bypasses queued/slow normal work; long/read-only RPCs run on bounded
+  per-connection (16) and global (64) worker pools with busy errors when full.
+  `compact` calls `AgentSession::start_compaction` and returns `{"started":true}`
+  immediately (completion via events/liveState; `modes` RPC does the same);
+  `abort` signals cancellation via `signal_abort` and returns `{"accepted":true}`
+  immediately on both serve and modes paths. Disconnect cancels connection-scoped
+  workers (bash is aborted and its process group killed; read/RPC work is dropped)
+  while accepted session work (submitted prompts, detached compaction) continues;
+  subscriptions detach and the dispatcher aborts. Debug-log events cover slow/error
+  RPCs, frame too large, worker/queue rejection, slow-client disconnect, snapshot
+  subscribe counts, and subscriber degraded/resync transitions.
 - Memory/backpressure invariants: local and remote protocol streams apply bounded
   buffering end-to-end. `dipi-client::ws::WsStream` bridges the socket to bounded
   duplex pipes (256 KiB each way) so a slow consumer stops reading the socket and a

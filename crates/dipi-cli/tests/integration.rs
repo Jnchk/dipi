@@ -1463,22 +1463,23 @@ fn rpc_protocol_state_prompt_bash_compact_and_abort() {
         );
 
         // Manual compact triggers summary LLM call
-        let (resp, events) = rpc
+        let (resp, mut events) = rpc
             .command(
                 "c1",
                 json!({"type": "compact", "customInstructions": "keep it short"}),
             )
             .await;
         assert_eq!(resp["success"], true, "{resp}");
+        assert_eq!(resp["data"]["started"], true, "{resp}");
+        let compact_end = wait_for_event(&mut rpc, &mut events, "compaction_end").await;
         assert!(
-            resp["data"]["summary"]
+            compact_end["result"]["summary"]
                 .as_str()
                 .unwrap()
                 .contains("Summary of work")
         );
-        assert!(resp["data"]["tokensBefore"].as_u64().unwrap() > 0);
+        assert!(compact_end["result"]["tokensBefore"].as_u64().unwrap() > 0);
         assert!(events.iter().any(|e| e["type"] == "compaction_start"));
-        assert!(events.iter().any(|e| e["type"] == "compaction_end"));
 
         // Abort during streamed generation
         let _ = rpc
@@ -1681,8 +1682,8 @@ fn serve_switches_connection_to_new_session_without_old_events() {
             session_id
         );
         assert!(
-            second["data"]["messages"].as_array().unwrap().is_empty(),
-            "{second}"
+            second["data"].get("messages").is_none(),
+            "session switch response must not duplicate full messages: {second}"
         );
         // Old session keeps streaming in the background, but this connection must
         // no longer receive any of its events.
@@ -2544,10 +2545,13 @@ fn rpc_session_management_fork_clone_compact_export() {
             .to_string();
         assert_ne!(clone_file, fork_file);
         assert!(std::path::Path::new(&clone_file).exists());
-        let (compact_resp, _) = rpc.command("cp", json!({"type": "compact"})).await;
+        let (compact_resp, mut compact_events) =
+            rpc.command("cp", json!({"type": "compact"})).await;
         assert_eq!(compact_resp["success"], true, "{compact_resp}");
+        assert_eq!(compact_resp["data"]["started"], true, "{compact_resp}");
+        let compact_end = wait_for_event(&mut rpc, &mut compact_events, "compaction_end").await;
         assert!(
-            compact_resp["data"]["summary"]
+            compact_end["result"]["summary"]
                 .as_str()
                 .unwrap()
                 .contains("Fork summary")
@@ -2666,13 +2670,23 @@ fn auto_compaction_triggers_at_percent_threshold_and_keeps_recent_context() {
         );
         // Manual compact remains available even after auto compaction.
         let before = mock.requests().len();
-        let (resp, _) = rpc
+        let (resp, mut events) = rpc
             .command(
                 "cp",
                 json!({"type": "compact", "customInstructions": "manual focus"}),
             )
             .await;
         assert_eq!(resp["success"], true, "{resp}");
+        assert_eq!(resp["data"]["started"], true, "{resp}");
+        let end = wait_for_event(&mut rpc, &mut events, "compaction_end").await;
+        assert!(
+            end["result"]["summary"]
+                .as_str()
+                .unwrap()
+                .contains("manual focus")
+                || end["result"]["summary"].as_str().is_some(),
+            "{end}"
+        );
         assert!(
             mock.requests().len() == before + 1,
             "manual compact should still issue its own summary request"
@@ -3164,10 +3178,12 @@ fn opencode_go_session_header_compaction_and_thinking_clamp() {
             .find(|e| e["type"] == "agent_settled")
             .unwrap();
         assert_eq!(settled["aborted"], false);
-        let (compact, _) = rpc.command("c1", json!({"type": "compact"})).await;
+        let (compact, mut compact_events) = rpc.command("c1", json!({"type": "compact"})).await;
         assert_eq!(compact["success"], true, "{compact}");
+        assert_eq!(compact["data"]["started"], true, "{compact}");
+        let compact_end = wait_for_event(&mut rpc, &mut compact_events, "compaction_end").await;
         assert!(
-            compact["data"]["summary"]
+            compact_end["result"]["summary"]
                 .as_str()
                 .unwrap()
                 .contains("compacted opencode")
@@ -3519,10 +3535,21 @@ fn serve_uds_http_websocket_and_shared_sessions() {
         .await;
         assert_eq!(attach["success"], true, "{attach}");
         assert!(
-            attach["data"]["messages"]
+            attach["data"].get("messages").is_none(),
+            "attach_session must not duplicate full messages: {attach}"
+        );
+        let attached_messages = uds_rpc(
+            &mut reader2,
+            &mut writer2,
+            101,
+            json!({"type": "get_messages"}),
+        )
+        .await;
+        assert!(
+            attached_messages["data"]["messages"]
                 .to_string()
                 .contains("serve reply one"),
-            "{attach}"
+            "{attached_messages}"
         );
         let prompt2 = uds_rpc(
             &mut reader2,
@@ -4287,8 +4314,24 @@ fn abort_continues_queued_steer_and_follow_up_messages() {
         assert_eq!(follow["success"], true, "{follow}");
         let (aborted, events) = rpc.command("ab", json!({"type": "abort"})).await;
         assert_eq!(aborted["success"], true, "{aborted}");
-        // The queued messages should have been processed after abort; the abort
-        // response waits for the session to settle.
+        assert_eq!(aborted["data"]["accepted"], true, "{aborted}");
+        // Abort now returns immediately; wait for the queued continuations to
+        // settle via the event stream before inspecting messages.
+        let mut settled_events = events;
+        if !settled_events.iter().any(|e| e["type"] == "agent_settled") {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                let msg = tokio::time::timeout(remaining, rpc.recv())
+                    .await
+                    .expect("timed out waiting for agent_settled after abort");
+                let done = msg["type"] == "agent_settled";
+                settled_events.push(msg);
+                if done {
+                    break;
+                }
+            }
+        }
         let (messages, _) = rpc.command("gm", json!({"type": "get_messages"})).await;
         let text = messages["data"]["messages"].to_string();
         assert!(text.contains("steer continuation reply"), "{messages}");
@@ -4304,10 +4347,10 @@ fn abort_continues_queued_steer_and_follow_up_messages() {
             "{messages}"
         );
         assert!(
-            events
+            settled_events
                 .iter()
                 .any(|e| e["type"] == "agent_settled" && e["aborted"] == true),
-            "abort should still report aborted settled state: {events:?}"
+            "abort should still report aborted settled state: {settled_events:?}"
         );
         let code = rpc.close().await;
         assert_eq!(code, 0);
@@ -4337,6 +4380,295 @@ fn patch_has_effect(frame: &Value, effect: &str) -> bool {
                     .iter()
                     .any(|e| e.get("type").and_then(|v| v.as_str()) == Some(effect))
             })
+}
+
+async fn wait_for_event(rpc: &mut RpcClient, pending: &mut Vec<Value>, event_type: &str) -> Value {
+    if let Some(pos) = pending
+        .iter()
+        .position(|event| event["type"].as_str() == Some(event_type))
+    {
+        return pending.remove(pos);
+    }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let msg = tokio::time::timeout(remaining, rpc.recv())
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for event {event_type}"));
+        if msg["type"].as_str() == Some(event_type) {
+            return msg;
+        }
+        pending.push(msg);
+    }
+}
+
+async fn write_json_frame<W: tokio::io::AsyncWrite + Unpin>(writer: &mut W, value: Value) {
+    writer
+        .write_all(serde_json::to_string(&value).unwrap().as_bytes())
+        .await
+        .unwrap();
+    writer.write_all(b"\n").await.unwrap();
+    writer.flush().await.unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn serve_bash_does_not_block_control_and_disconnect_cancels_it() {
+    run_async(async {
+        let env = TestEnv::new("serve_concurrent_bash");
+        env.write_models("http://127.0.0.1:1", "openai-completions");
+        env.default_settings();
+        let socket_path = env.root.join("serve.sock");
+        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_dipi"))
+            .arg("serve")
+            .arg("--socket")
+            .arg(&socket_path)
+            .arg("--agent-dir")
+            .arg(&env.agent_dir)
+            .current_dir(&env.cwd)
+            .env("HOME", &env.home)
+            .env_remove("DIPI_AGENT_DIR")
+            .env_remove("DIPI_SESSION_DIR")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stream = None;
+        for _ in 0..100 {
+            if let Ok(s) = dipi_cli::backend::connect_local(&socket_path).await {
+                stream = Some(s);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        let stream = stream.expect("serve socket did not become ready");
+        let (mut reader, mut writer) = split_local(stream);
+        let create = uds_rpc(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({
+                "type": "create_session",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(create["success"], true, "{create}");
+
+        write_json_frame(
+            &mut writer,
+            json!({"id": 10, "type": "bash", "command": "sleep 1.5; echo slow-done"}),
+        )
+        .await;
+        let started = std::time::Instant::now();
+        write_json_frame(&mut writer, json!({"id": 11, "type": "ping"})).await;
+        write_json_frame(&mut writer, json!({"id": 12, "type": "get_state"})).await;
+        let mut got_ping = None;
+        let mut got_state = None;
+        while got_ping.is_none() || got_state.is_none() {
+            let frame = read_json_line(&mut reader).await;
+            if frame["type"] == "response" {
+                match frame["id"].as_u64() {
+                    Some(11) => got_ping = Some(frame),
+                    Some(12) => got_state = Some(frame),
+                    _ => {}
+                }
+            }
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(900),
+            "control/get_state blocked behind bash: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(got_ping.unwrap()["success"], true);
+        assert_eq!(got_state.unwrap()["success"], true);
+        let bash = loop {
+            let frame = read_json_line(&mut reader).await;
+            if frame["type"] == "response" && frame["id"].as_u64() == Some(10) {
+                break frame;
+            }
+        };
+        assert_eq!(bash["success"], true, "{bash}");
+        assert!(
+            bash["data"]["output"]
+                .as_str()
+                .unwrap_or("")
+                .contains("slow-done"),
+            "{bash}"
+        );
+
+        // Closing the connection cancels an in-flight connection-scoped bash job.
+        let marker = env.root.join("bash-leak-marker");
+        write_json_frame(
+            &mut writer,
+            json!({
+                "id": 13,
+                "type": "bash",
+                "command": format!("sleep 2; echo leaked > '{}'", marker.display())
+            }),
+        )
+        .await;
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        drop(reader);
+        drop(writer);
+        tokio::time::sleep(std::time::Duration::from_millis(2200)).await;
+        assert!(
+            !marker.exists(),
+            "connection-scoped bash continued after disconnect"
+        );
+        let _ = child.start_kill();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await;
+    });
+}
+
+#[test]
+fn serve_orders_new_session_then_prompt_and_returns_compact_and_abort_immediately() {
+    run_async(async {
+        let env = TestEnv::new("serve_compact_abort");
+        let mock = MockLlm::start(vec![
+            Scenario::SlowText {
+                first: "partial".into(),
+                delay_ms: 1500,
+                rest: " never".into(),
+            },
+            Scenario::text("summary body"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let socket_path = env.root.join("serve.sock");
+        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_dipi"))
+            .arg("serve")
+            .arg("--socket")
+            .arg(&socket_path)
+            .arg("--agent-dir")
+            .arg(&env.agent_dir)
+            .current_dir(&env.cwd)
+            .env("HOME", &env.home)
+            .env_remove("DIPI_AGENT_DIR")
+            .env_remove("DIPI_SESSION_DIR")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stream = None;
+        for _ in 0..100 {
+            if let Ok(s) = dipi_cli::backend::connect_local(&socket_path).await {
+                stream = Some(s);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        let stream = stream.expect("serve socket did not become ready");
+        let (mut reader, mut writer) = split_local(stream);
+        let create = uds_rpc(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({
+                "type": "create_session",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(create["success"], true, "{create}");
+
+        // Pipeline new_session -> prompt without waiting: dispatcher ordering keeps
+        // them in arrival order and responses arrive in that order.
+        write_json_frame(&mut writer, json!({"id": 2, "type": "new_session"})).await;
+        write_json_frame(
+            &mut writer,
+            json!({"id": 3, "type": "prompt", "message": "hello"}),
+        )
+        .await;
+        let mut order = Vec::new();
+        let mut new_response = None;
+        let mut prompt_response = None;
+        while order.len() < 2 {
+            let frame = read_json_line(&mut reader).await;
+            if frame["type"] == "response" && matches!(frame["id"].as_u64(), Some(2) | Some(3)) {
+                order.push(frame["id"].as_u64().unwrap());
+                if frame["id"] == 2 {
+                    new_response = Some(frame);
+                } else {
+                    prompt_response = Some(frame);
+                }
+            }
+        }
+        assert_eq!(order, vec![2, 3], "new_session must complete before prompt");
+        assert_eq!(new_response.unwrap()["success"], true);
+        assert_eq!(prompt_response.unwrap()["success"], true);
+
+        // Abort responds immediately instead of waiting for the slow model.
+        let abort_started = std::time::Instant::now();
+        let abort = uds_rpc(&mut reader, &mut writer, 4, json!({"type": "abort"})).await;
+        assert_eq!(abort["success"], true, "{abort}");
+        assert_eq!(abort["data"]["accepted"], true, "{abort}");
+        assert!(
+            abort_started.elapsed() < std::time::Duration::from_millis(600),
+            "abort waited for settle: {:?}",
+            abort_started.elapsed()
+        );
+        // Wait for the aborted turn to settle before manual compaction.
+        let mut settled = false;
+        for attempt in 0..60u64 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let state = uds_rpc(
+                &mut reader,
+                &mut writer,
+                100 + attempt,
+                json!({"type": "get_state"}),
+            )
+            .await;
+            if state["data"]["isStreaming"].as_bool() == Some(false) {
+                settled = true;
+                break;
+            }
+        }
+        assert!(settled, "aborted stream did not settle");
+
+        // Compact starts in the background and responds immediately.
+        let compact_started = std::time::Instant::now();
+        let compact = uds_rpc(&mut reader, &mut writer, 5, json!({"type": "compact"})).await;
+        assert_eq!(compact["success"], true, "{compact}");
+        assert_eq!(compact["data"]["started"], true, "{compact}");
+        assert!(
+            compact_started.elapsed() < std::time::Duration::from_millis(600),
+            "compact response waited for summary: {:?}",
+            compact_started.elapsed()
+        );
+        let mut compact_done = false;
+        for attempt in 0..100u64 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let state = uds_rpc(
+                &mut reader,
+                &mut writer,
+                200 + attempt,
+                json!({"type": "get_state"}),
+            )
+            .await;
+            let status = state["data"]["compaction"]["status"].as_str().unwrap_or("");
+            if status == "done" {
+                compact_done = true;
+                break;
+            }
+            if status == "error" {
+                panic!("compaction failed: {state}");
+            }
+        }
+        assert!(compact_done, "compaction did not finish in background");
+
+        let shutdown = uds_rpc(&mut reader, &mut writer, 999, json!({"type": "shutdown"})).await;
+        assert_eq!(shutdown["success"], true, "{shutdown}");
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        if child.try_wait().ok().flatten().is_none() {
+            let _ = child.start_kill();
+        }
+    });
 }
 
 async fn uds_rpc<R, W>(reader: &mut R, writer: &mut W, id: u64, mut frame: Value) -> Value

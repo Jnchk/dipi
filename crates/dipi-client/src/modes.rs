@@ -680,8 +680,12 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
             ))
         }
         "abort" => {
-            session.abort().await;
-            Ok(response_success(id, "abort", None))
+            session.signal_abort();
+            Ok(response_success(
+                id,
+                "abort",
+                Some(json!({"accepted": true})),
+            ))
         }
         "clear_queue" => {
             let (steering, follow_up) = session.clear_queue().await;
@@ -822,11 +826,11 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
         }
         "compact" => {
             let instructions = as_string(&value, "customInstructions");
-            match session.compact(instructions.as_deref()).await {
-                Ok(result) => Ok(response_success(
+            match session.start_compaction(instructions, true) {
+                Ok(()) => Ok(response_success(
                     id,
                     "compact",
-                    Some(serde_json::to_value(result).unwrap_or(Value::Null)),
+                    Some(json!({"started": true})),
                 )),
                 Err(e) => Err(err(e)),
             }

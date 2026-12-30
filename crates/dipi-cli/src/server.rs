@@ -5,7 +5,7 @@ use crate::modes;
 use crate::runtime;
 use crate::web_auth::{self, AuthState};
 use crate::ws;
-use dipi_ai::ThinkingLevel;
+use dipi_ai::{CancelToken, ThinkingLevel};
 use dipi_client::framing::{BoundedLineError, MAX_WIRE_FRAME_BYTES, read_bounded_line};
 use dipi_client::view_model::{
     SessionPatch, SessionSnapshot, SessionViewModel, VIEW_PROTOCOL_VERSION, ViewEffect, ViewOp,
@@ -16,12 +16,12 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 #[derive(Debug, Clone)]
 struct ServeOptions {
@@ -149,6 +149,185 @@ fn serialize_server_frame(frame: Value) -> Option<String> {
     );
     serde_json::to_string(&error).ok()
 }
+const OUT_HIGH_BUDGET_BYTES: usize = MAX_WIRE_FRAME_BYTES + 4 * 1024 * 1024;
+const OUT_BULK_BUDGET_BYTES: usize = MAX_WIRE_FRAME_BYTES + 4 * 1024 * 1024;
+const OUT_SEND_TIMEOUT: Duration = Duration::from_secs(5);
+
+struct OutFrame {
+    line: String,
+    _permit: OwnedSemaphorePermit,
+}
+
+/// Per-connection outbound queue with separate high-priority (RPC responses /
+/// control) and bulk (view snapshot/patch) byte budgets. A slow client cannot
+/// make memory grow without bound; bulk frames are dropped with degradation for
+/// resync, while RPC responses wait up to a timeout and then close the
+/// connection instead of being silently lost.
+#[derive(Clone)]
+struct OutQueue {
+    high_tx: mpsc::Sender<OutFrame>,
+    bulk_tx: mpsc::Sender<OutFrame>,
+    high_budget: Arc<Semaphore>,
+    bulk_budget: Arc<Semaphore>,
+    closed: Arc<AtomicBool>,
+    cancel: CancelToken,
+    pending: Arc<AtomicUsize>,
+    drained: Arc<tokio::sync::Notify>,
+}
+
+impl OutQueue {
+    fn new(cancel: CancelToken) -> (Self, mpsc::Receiver<OutFrame>, mpsc::Receiver<OutFrame>) {
+        Self::with_budgets(cancel, OUT_HIGH_BUDGET_BYTES, OUT_BULK_BUDGET_BYTES)
+    }
+
+    fn with_budgets(
+        cancel: CancelToken,
+        high_budget_bytes: usize,
+        bulk_budget_bytes: usize,
+    ) -> (Self, mpsc::Receiver<OutFrame>, mpsc::Receiver<OutFrame>) {
+        let (high_tx, high_rx) = mpsc::channel(OUT_QUEUE_CAPACITY);
+        let (bulk_tx, bulk_rx) = mpsc::channel(OUT_QUEUE_CAPACITY);
+        (
+            Self {
+                high_tx,
+                bulk_tx,
+                high_budget: Arc::new(Semaphore::new(high_budget_bytes)),
+                bulk_budget: Arc::new(Semaphore::new(bulk_budget_bytes)),
+                closed: Arc::new(AtomicBool::new(false)),
+                cancel,
+                pending: Arc::new(AtomicUsize::new(0)),
+                drained: Arc::new(tokio::sync::Notify::new()),
+            },
+            high_rx,
+            bulk_rx,
+        )
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    fn close(&self) {
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            self.cancel.cancel();
+        }
+    }
+
+    fn frame_done(&self) {
+        let prev = self.pending.fetch_sub(1, Ordering::SeqCst);
+        if prev <= 1 {
+            self.drained.notify_waiters();
+        }
+    }
+
+    async fn send_high(&self, frame: Value) -> bool {
+        if self.is_closed() {
+            return false;
+        }
+        let Some(line) = serialize_server_frame(frame) else {
+            return false;
+        };
+        let bytes = line.len();
+        if bytes > OUT_HIGH_BUDGET_BYTES {
+            crate::debug_log::log_event(
+                "serve",
+                "out_frame_too_large",
+                json!({"bytes": bytes, "limit": OUT_HIGH_BUDGET_BYTES}),
+            );
+            self.close();
+            return false;
+        }
+        let permit = match tokio::time::timeout(
+            OUT_SEND_TIMEOUT,
+            self.high_budget.clone().acquire_many_owned(bytes as u32),
+        )
+        .await
+        {
+            Ok(Ok(permit)) => permit,
+            _ => {
+                crate::debug_log::log_event(
+                    "serve",
+                    "slow_client_disconnect",
+                    json!({"bytes": bytes, "reason": "response queue full"}),
+                );
+                self.close();
+                return false;
+            }
+        };
+        self.pending.fetch_add(1, Ordering::SeqCst);
+        let frame = OutFrame {
+            line,
+            _permit: permit,
+        };
+        match tokio::time::timeout(OUT_SEND_TIMEOUT, self.high_tx.send(frame)).await {
+            Ok(Ok(())) => true,
+            _ => {
+                self.frame_done();
+                crate::debug_log::log_event(
+                    "serve",
+                    "slow_client_disconnect",
+                    json!({"reason": "writer stuck"}),
+                );
+                self.close();
+                false
+            }
+        }
+    }
+
+    fn try_send_bulk(&self, frame: Value) -> bool {
+        if self.is_closed() {
+            return false;
+        }
+        let Some(line) = serialize_server_frame(frame) else {
+            return false;
+        };
+        let bytes = line.len();
+        if bytes > OUT_BULK_BUDGET_BYTES {
+            return false;
+        }
+        let Ok(permit) = self
+            .bulk_budget
+            .clone()
+            .try_acquire_many_owned(bytes as u32)
+        else {
+            return false;
+        };
+        self.pending.fetch_add(1, Ordering::SeqCst);
+        let frame = OutFrame {
+            line,
+            _permit: permit,
+        };
+        if self.bulk_tx.try_send(frame).is_ok() {
+            true
+        } else {
+            self.frame_done();
+            false
+        }
+    }
+
+    async fn wait_drained(&self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if self.pending.load(Ordering::SeqCst) == 0 {
+                return;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return;
+            }
+            let notified = self.drained.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.pending.load(Ordering::SeqCst) == 0 {
+                return;
+            }
+            if tokio::time::timeout(remaining, notified).await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
 const PUBLISHER_INPUT_CAPACITY: usize = 128;
 const PUBLISH_INTERVAL: Duration = Duration::from_millis(16);
 const MAX_WS_FRAGMENTED_BYTES: usize = 32 * 1024 * 1024;
@@ -161,7 +340,7 @@ struct PublisherInput {
 
 struct Subscriber {
     id: u64,
-    out_tx: mpsc::Sender<Value>,
+    out_tx: OutQueue,
     input_tx: mpsc::Sender<PublisherInput>,
     degraded: Arc<AtomicBool>,
 }
@@ -357,7 +536,7 @@ fn merge_publisher_ops(pending: &mut Vec<ViewOp>, ops: Vec<ViewOp>) {
 
 #[allow(clippy::too_many_arguments)]
 fn flush_patch(
-    out_tx: &mpsc::Sender<Value>,
+    out_tx: &OutQueue,
     last_sent: &mut u64,
     degraded: &Arc<AtomicBool>,
     revision: u64,
@@ -376,17 +555,21 @@ fn flush_patch(
         ops,
         effects,
     };
-    if out_tx.try_send(patch_frame(patch)).is_ok() {
+    if out_tx.try_send_bulk(patch_frame(patch)) {
         *last_sent = revision;
-    } else {
-        degraded.store(true, Ordering::SeqCst);
+    } else if !degraded.swap(true, Ordering::SeqCst) {
+        crate::debug_log::log_event(
+            "serve",
+            "subscriber_degraded",
+            json!({"sessionId": session_id, "reason": "bulk queue full or closed"}),
+        );
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn publisher_tick(
     session_id: &str,
-    out_tx: &mpsc::Sender<Value>,
+    out_tx: &OutQueue,
     state: &Arc<Mutex<BroadcasterState>>,
     degraded: &Arc<AtomicBool>,
     last_sent: &mut u64,
@@ -402,9 +585,11 @@ fn publisher_tick(
             state.model.snapshot()
         };
         let revision = snapshot.revision;
+        let frames = snapshot_frames(snapshot);
+        let frame_count = frames.len();
         let mut all_sent = true;
-        for frame in snapshot_frames(snapshot) {
-            if out_tx.try_send(frame).is_err() {
+        for frame in frames {
+            if !out_tx.try_send_bulk(frame) {
                 all_sent = false;
                 break;
             }
@@ -412,6 +597,11 @@ fn publisher_tick(
         if all_sent {
             *last_sent = revision;
             degraded.store(false, Ordering::SeqCst);
+            crate::debug_log::log_event(
+                "serve",
+                "subscriber_resynced",
+                json!({"sessionId": session_id, "revision": revision, "frames": frame_count}),
+            );
         }
         return;
     }
@@ -432,7 +622,7 @@ fn publisher_tick(
 async fn publisher_task(
     session_id: String,
     mut input_rx: mpsc::Receiver<PublisherInput>,
-    out_tx: mpsc::Sender<Value>,
+    out_tx: OutQueue,
     state: Arc<Mutex<BroadcasterState>>,
     degraded: Arc<AtomicBool>,
     mut last_sent: u64,
@@ -526,16 +716,27 @@ impl EventBroadcaster {
         }
     }
 
-    fn subscribe(&self, out_tx: mpsc::Sender<Value>) -> u64 {
+    fn subscribe(&self, out_tx: OutQueue) -> u64 {
         let mut state = self.state.lock().unwrap();
         let snapshot = state.model.snapshot();
         let initial_revision = snapshot.revision;
-        for frame in snapshot_frames(snapshot) {
-            let _ = out_tx.try_send(frame);
+        let frames = snapshot_frames(snapshot);
+        let frame_count = frames.len();
+        let mut all_sent = true;
+        for frame in frames {
+            if !out_tx.try_send_bulk(frame) {
+                all_sent = false;
+                break;
+            }
         }
+        crate::debug_log::log_event(
+            "serve",
+            "snapshot_subscribe",
+            json!({"sessionId": self.session_id, "revision": initial_revision, "frames": frame_count}),
+        );
         let id = self.next_sub_id.fetch_add(1, Ordering::SeqCst);
         let (input_tx, input_rx) = mpsc::channel(PUBLISHER_INPUT_CAPACITY);
-        let degraded = Arc::new(AtomicBool::new(false));
+        let degraded = Arc::new(AtomicBool::new(!all_sent));
         state.subscribers.push(Subscriber {
             id,
             out_tx: out_tx.clone(),
@@ -616,8 +817,14 @@ impl EventBroadcaster {
                     ops: (*ops).clone(),
                     effects: (*effects).clone(),
                 };
-                if sub.input_tx.try_send(input).is_err() {
-                    sub.degraded.store(true, Ordering::SeqCst);
+                if sub.input_tx.try_send(input).is_err()
+                    && !sub.degraded.swap(true, Ordering::SeqCst)
+                {
+                    crate::debug_log::log_event(
+                        "serve",
+                        "subscriber_degraded",
+                        json!({"reason": "publisher input queue full"}),
+                    );
                 }
                 true
             });
@@ -651,6 +858,7 @@ struct SessionHub {
     create_lock: tokio::sync::Mutex<()>,
     default_agent_dir: Option<PathBuf>,
     socket_path: PathBuf,
+    global_inflight: Arc<Semaphore>,
 }
 
 impl SessionHub {
@@ -660,6 +868,7 @@ impl SessionHub {
             create_lock: tokio::sync::Mutex::new(()),
             default_agent_dir,
             socket_path,
+            global_inflight: Arc::new(Semaphore::new(64)),
         }
     }
 
@@ -667,7 +876,7 @@ impl SessionHub {
         &self,
         args: CliArgs,
         cwd_path: PathBuf,
-    ) -> Result<(Arc<SessionEntry>, Value, Vec<Value>, Vec<String>), String> {
+    ) -> Result<(Arc<SessionEntry>, Value, Vec<String>), String> {
         // Serialize session creation so concurrent clients opening the same
         // session file cannot both miss the live-entry dedupe and keep two
         // AgentSession instances (double memory and split event state).
@@ -738,19 +947,14 @@ impl SessionHub {
             self.entries.lock().unwrap().push(entry.clone());
             (entry, state)
         };
-        let messages = entry.session.get_messages().await;
-        let messages_json = serde_json::to_value(&messages)
-            .ok()
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default();
-        Ok((entry, state, messages_json, setup.diagnostics))
+        Ok((entry, state, setup.diagnostics))
     }
 
     async fn create_session(
         &self,
         options_value: Value,
         cwd: String,
-    ) -> Result<(Arc<SessionEntry>, Value, Vec<Value>, Vec<String>), String> {
+    ) -> Result<(Arc<SessionEntry>, Value, Vec<String>), String> {
         let mut args: CliArgs = if options_value.is_null() {
             CliArgs::default()
         } else {
@@ -792,7 +996,7 @@ impl SessionHub {
         &self,
         source: &SessionEntry,
         cwd_override: Option<&str>,
-    ) -> Result<(Arc<SessionEntry>, Value, Vec<Value>, Vec<String>), String> {
+    ) -> Result<(Arc<SessionEntry>, Value, Vec<String>), String> {
         let state = source.session.get_state().await;
         let mut args = source.options.clone();
         args.session = None;
@@ -835,18 +1039,13 @@ impl SessionHub {
         &self,
         source: &SessionEntry,
         query: &str,
-    ) -> Result<(Arc<SessionEntry>, Value, Vec<Value>, Vec<String>), String> {
+    ) -> Result<(Arc<SessionEntry>, Value, Vec<String>), String> {
         let query = query.trim();
         if query.is_empty() {
             return Err("switch_session requires sessionPath".into());
         }
         if let Some((entry, state)) = self.find_live(query).await {
-            let messages = entry.session.get_messages().await;
-            let messages_json = serde_json::to_value(&messages)
-                .ok()
-                .and_then(|v| v.as_array().cloned())
-                .unwrap_or_default();
-            return Ok((entry, state, messages_json, Vec::new()));
+            return Ok((entry, state, Vec::new()));
         }
         let source_state = source.session.get_state().await;
         let source_cwd = source_state
@@ -973,49 +1172,109 @@ impl SessionHub {
     }
 }
 
-struct ConnHandler {
-    hub: Arc<SessionHub>,
-    out_tx: mpsc::Sender<Value>,
+const NORMAL_REQUEST_QUEUE_CAPACITY: usize = 64;
+const PER_CONNECTION_INFLIGHT: usize = 16;
+
+struct ConnState {
     subscription_id: Option<u64>,
     entry: Option<Arc<SessionEntry>>,
     launch_options: Option<CliArgs>,
     launch_cwd: Option<PathBuf>,
-    inflight: Arc<tokio::sync::Semaphore>,
 }
 
-impl Drop for ConnHandler {
-    fn drop(&mut self) {
-        if let Some(entry) = self.entry.take()
-            && let Some(id) = self.subscription_id.take()
-        {
-            entry.broadcaster.unsubscribe(id);
-        }
-    }
+struct ConnHandler {
+    hub: Arc<SessionHub>,
+    out: OutQueue,
+    state: Arc<Mutex<ConnState>>,
+    cancel: CancelToken,
+    inflight: Arc<Semaphore>,
+}
+
+const SPAWNABLE_COMMANDS: &[&str] = &[
+    "bash",
+    "export_html",
+    "get_state",
+    "get_messages",
+    "get_session_stats",
+    "get_commands",
+    "get_skills",
+    "get_mcp",
+    "get_available_models",
+    "get_available_thinking_levels",
+    "get_last_assistant_text",
+    "get_session",
+    "get_entries",
+    "get_tree",
+    "get_fork_messages",
+    "list_files",
+    "search_files",
+    "read_file",
+    "read_attachment",
+];
+
+fn is_control_command(command: &str) -> bool {
+    matches!(
+        command,
+        "ping"
+            | "abort"
+            | "abort_bash"
+            | "abort_retry"
+            | "answer_question"
+            | "clear_queue"
+            | "cancel_queue_item"
+            | "request_snapshot"
+            | "shutdown"
+    )
 }
 
 impl ConnHandler {
-    fn new(hub: Arc<SessionHub>, out_tx: mpsc::Sender<Value>) -> Self {
+    fn new(hub: Arc<SessionHub>, out: OutQueue, cancel: CancelToken) -> Self {
         Self {
             hub,
-            out_tx,
-            subscription_id: None,
-            entry: None,
-            launch_options: None,
-            launch_cwd: None,
-            inflight: Arc::new(tokio::sync::Semaphore::new(16)),
+            out,
+            state: Arc::new(Mutex::new(ConnState {
+                subscription_id: None,
+                entry: None,
+                launch_options: None,
+                launch_cwd: None,
+            })),
+            cancel,
+            inflight: Arc::new(Semaphore::new(PER_CONNECTION_INFLIGHT)),
         }
     }
 
+    fn detach(&self) {
+        let (entry, sub_id) = {
+            let mut state = self.state.lock().unwrap();
+            (state.entry.take(), state.subscription_id.take())
+        };
+        if let (Some(entry), Some(id)) = (entry, sub_id) {
+            entry.broadcaster.unsubscribe(id);
+        }
+    }
+
+    fn current_entry(&self) -> Option<Arc<SessionEntry>> {
+        self.state.lock().unwrap().entry.clone()
+    }
+
     fn launch_base_cwd(&self) -> PathBuf {
-        self.launch_cwd
+        self.state
+            .lock()
+            .unwrap()
+            .launch_cwd
             .clone()
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
     }
 
     fn launch_dirs(&self) -> (PathBuf, Option<PathBuf>, PathBuf) {
-        let cwd =
-            dipi_core::config::normalize_path(&self.launch_base_cwd(), &self.launch_base_cwd());
-        let options = self.launch_options.clone().unwrap_or_default();
+        let (options, base) = {
+            let state = self.state.lock().unwrap();
+            (state.launch_options.clone(), state.launch_cwd.clone())
+        };
+        let base_cwd =
+            base.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        let cwd = dipi_core::config::normalize_path(&base_cwd, &base_cwd);
+        let options = options.unwrap_or_default();
         let agent_dir = if let Some(dir) = &options.agent_dir {
             dipi_core::config::normalize_path(dir, &cwd)
         } else if let Some(dir) = &self.hub.default_agent_dir {
@@ -1041,7 +1300,13 @@ impl ConnHandler {
     }
 
     fn launch_args_without_selection(&self) -> CliArgs {
-        let mut args = self.launch_options.clone().unwrap_or_default();
+        let mut args = self
+            .state
+            .lock()
+            .unwrap()
+            .launch_options
+            .clone()
+            .unwrap_or_default();
         args.session = None;
         args.session_id = None;
         args.fork = None;
@@ -1054,104 +1319,281 @@ impl ConnHandler {
         args
     }
 
-    async fn send(&self, value: Value) {
-        if tokio::time::timeout(std::time::Duration::from_secs(5), self.out_tx.send(value))
-            .await
-            .is_err()
-        {
-            crate::debug_log::log_event("serve", "slow_client_drop", json!({}));
+    async fn send_rpc(&self, command: &str, started: Instant, response: Value) {
+        let elapsed = started.elapsed();
+        let success = response
+            .get("success")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if elapsed >= Duration::from_millis(50) || !success {
+            let bytes = serde_json::to_string(&response)
+                .map(|v| v.len())
+                .unwrap_or(0);
+            crate::debug_log::log_event(
+                "serve",
+                "rpc",
+                json!({
+                    "command": command,
+                    "durationMs": elapsed.as_millis() as u64,
+                    "success": success,
+                    "bytes": bytes,
+                }),
+            );
         }
+        let _ = self.out.send_high(response).await;
     }
 
-    async fn spawn_session_command(&self, id: Option<Value>, command: String, value: Value) {
-        let Some(entry) = self.entry.clone() else {
-            self.send(response_error(
-                id,
-                &command,
-                "No session attached; send create_session or attach_session first",
-            ))
-            .await;
-            return;
-        };
-        let Ok(permit) = self.inflight.clone().try_acquire_owned() else {
-            self.send(response_error(
-                id,
-                &command,
-                "Server busy: too many concurrent requests",
-            ))
-            .await;
-            return;
-        };
-        let out_tx = self.out_tx.clone();
-        tokio::spawn(async move {
-            let _permit = permit;
-            let response = match modes::dispatch_command(&entry.session, value).await {
-                Ok(response) | Err(response) => response,
-            };
-            let _ = out_tx.send(response).await;
-        });
-    }
-
-    fn switch_entry(&mut self, entry: Arc<SessionEntry>) {
-        let same_entry = self
+    fn switch_entry(&self, entry: Arc<SessionEntry>) {
+        let mut state = self.state.lock().unwrap();
+        let same_entry = state
             .entry
             .as_ref()
             .is_some_and(|previous| Arc::ptr_eq(previous, &entry));
         if same_entry {
-            if let Some(id) = self.subscription_id {
+            if let Some(id) = state.subscription_id {
                 entry.broadcaster.request_resync(id);
             }
             return;
         }
-        if let Some(previous) = self.entry.take()
-            && let Some(id) = self.subscription_id.take()
+        if let Some(previous) = state.entry.take()
+            && let Some(id) = state.subscription_id.take()
         {
             previous.broadcaster.unsubscribe(id);
         }
-        self.subscription_id = Some(entry.broadcaster.subscribe(self.out_tx.clone()));
-        self.entry = Some(entry);
+        state.subscription_id = Some(entry.broadcaster.subscribe(self.out.clone()));
+        state.entry = Some(entry);
     }
 
-    async fn handle_value(&mut self, value: Value) {
+    async fn spawn_worker(
+        &self,
+        entry: Arc<SessionEntry>,
+        command: String,
+        value: Value,
+        started: Instant,
+    ) {
+        let not_busy = {
+            let local = self.inflight.clone().try_acquire_owned();
+            let global = self.hub.global_inflight.clone().try_acquire_owned();
+            match (local, global) {
+                (Ok(local), Ok(global)) => Some((local, global)),
+                _ => None,
+            }
+        };
+        let Some((local_permit, global_permit)) = not_busy else {
+            crate::debug_log::log_event(
+                "serve",
+                "worker_rejected",
+                json!({"command": command, "reason": "connection or global worker pool busy"}),
+            );
+            self.send_rpc(
+                &command,
+                started,
+                response_error(
+                    value.get("id").cloned(),
+                    &command,
+                    "Server busy: too many concurrent requests",
+                ),
+            )
+            .await;
+            return;
+        };
+        let out = self.out.clone();
+        let cancel = self.cancel.clone();
+        let command_for_task = command.clone();
+        tokio::spawn(async move {
+            let mut cancel_fut = Box::pin(cancel.cancelled());
+            let mut work = Box::pin(modes::dispatch_command(&entry.session, value));
+            let result = match futures_util::future::select(work.as_mut(), cancel_fut.as_mut())
+                .await
+            {
+                futures_util::future::Either::Left((result, _)) => result,
+                futures_util::future::Either::Right((_, _)) => {
+                    if command_for_task == "bash" {
+                        entry.session.abort_bash();
+                        // Let the bash tool process cancellation and kill its
+                        // process group instead of dropping the future (which
+                        // would leave the child running).
+                        match tokio::time::timeout(Duration::from_secs(5), work.as_mut()).await {
+                            Ok(result) => result,
+                            Err(_) => return,
+                        }
+                    } else {
+                        return;
+                    }
+                }
+            };
+            let response = match result {
+                Ok(response) | Err(response) => response,
+            };
+            let elapsed = started.elapsed();
+            let success = response
+                .get("success")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if elapsed >= Duration::from_millis(50) || !success {
+                let bytes = serde_json::to_string(&response)
+                    .map(|v| v.len())
+                    .unwrap_or(0);
+                crate::debug_log::log_event(
+                    "serve",
+                    "rpc",
+                    json!({
+                        "command": command_for_task,
+                        "durationMs": elapsed.as_millis() as u64,
+                        "success": success,
+                        "bytes": bytes,
+                    }),
+                );
+            }
+            let _ = out.send_high(response).await;
+            drop(local_permit);
+            drop(global_permit);
+        });
+    }
+
+    async fn handle_control(&self, command: &str, value: Value) {
         let id = value.get("id").cloned();
+        let started = Instant::now();
+        match command {
+            "ping" => {
+                self.send_rpc(
+                    command,
+                    started,
+                    response_success(id, "ping", Some(json!({"pong": true}))),
+                )
+                .await;
+            }
+            "abort" => {
+                let Some(entry) = self.current_entry() else {
+                    self.send_rpc(
+                        command,
+                        started,
+                        response_error(
+                            id,
+                            "abort",
+                            "No session attached; send create_session or attach_session first",
+                        ),
+                    )
+                    .await;
+                    return;
+                };
+                entry.session.signal_abort();
+                self.send_rpc(
+                    command,
+                    started,
+                    response_success(id, "abort", Some(json!({"accepted": true}))),
+                )
+                .await;
+            }
+            "abort_bash" => {
+                if let Some(entry) = self.current_entry() {
+                    entry.session.abort_bash();
+                    self.send_rpc(command, started, response_success(id, "abort_bash", None))
+                        .await;
+                } else {
+                    self.send_rpc(
+                        command,
+                        started,
+                        response_error(
+                            id,
+                            "abort_bash",
+                            "No session attached; send create_session or attach_session first",
+                        ),
+                    )
+                    .await;
+                }
+            }
+            "abort_retry" => {
+                if let Some(entry) = self.current_entry() {
+                    entry.session.abort_retry();
+                    self.send_rpc(command, started, response_success(id, "abort_retry", None))
+                        .await;
+                } else {
+                    self.send_rpc(
+                        command,
+                        started,
+                        response_error(
+                            id,
+                            "abort_retry",
+                            "No session attached; send create_session or attach_session first",
+                        ),
+                    )
+                    .await;
+                }
+            }
+            "answer_question" | "clear_queue" | "cancel_queue_item" => {
+                let Some(entry) = self.current_entry() else {
+                    self.send_rpc(
+                        command,
+                        started,
+                        response_error(
+                            id,
+                            command,
+                            "No session attached; send create_session or attach_session first",
+                        ),
+                    )
+                    .await;
+                    return;
+                };
+                let response = match modes::dispatch_command(&entry.session, value).await {
+                    Ok(response) | Err(response) => response,
+                };
+                self.send_rpc(command, started, response).await;
+            }
+            "request_snapshot" => {
+                let (entry, sub_id) = {
+                    let state = self.state.lock().unwrap();
+                    (state.entry.clone(), state.subscription_id)
+                };
+                if let (Some(entry), Some(sub_id)) = (entry, sub_id) {
+                    entry.broadcaster.request_resync(sub_id);
+                    self.send_rpc(
+                        command,
+                        started,
+                        response_success(id, "request_snapshot", None),
+                    )
+                    .await;
+                } else {
+                    self.send_rpc(
+                        command,
+                        started,
+                        response_error(id, "request_snapshot", "No session attached"),
+                    )
+                    .await;
+                }
+            }
+            "shutdown" => {
+                crate::debug_log::log_event("serve", "shutdown_requested", json!({}));
+                self.send_rpc(command, started, response_success(id, "shutdown", None))
+                    .await;
+                let socket_path = self.hub.socket_path.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    let _ = std::fs::remove_file(&socket_path);
+                    std::process::exit(0);
+                });
+            }
+            _ => {}
+        }
+    }
+
+    async fn dispatch_request(&self, value: Value) {
+        let id = value.get("id").cloned();
+        let started = Instant::now();
         let Some(command) = value
             .get("type")
             .and_then(|v| v.as_str())
             .map(str::to_string)
         else {
-            self.send(response_error(id, "parse", "Missing command type"))
-                .await;
+            self.send_rpc(
+                "parse",
+                started,
+                response_error(id, "parse", "Missing command type"),
+            )
+            .await;
             return;
         };
-        // Long/read-only session commands run concurrently so they never block
-        // control commands (abort/answer/ping) or unrelated RPCs on this connection.
-        if matches!(
-            command.as_str(),
-            "bash"
-                | "export_html"
-                | "get_state"
-                | "get_messages"
-                | "get_session_stats"
-                | "get_commands"
-                | "get_skills"
-                | "get_mcp"
-                | "get_available_models"
-                | "get_available_thinking_levels"
-                | "get_last_assistant_text"
-                | "get_session"
-                | "list_files"
-                | "search_files"
-                | "read_file"
-                | "read_attachment"
-        ) {
-            self.spawn_session_command(id, command, value).await;
-            return;
-        }
         match command.as_str() {
-            "ping" => {
-                self.send(response_success(id, "ping", Some(json!({"pong": true}))))
-                    .await;
-            }
             "init_client" => {
                 let options = value.get("options").cloned().unwrap_or(Value::Null);
                 let args: CliArgs = if options.is_null() {
@@ -1160,11 +1602,11 @@ impl ConnHandler {
                     match serde_json::from_value(options) {
                         Ok(args) => args,
                         Err(e) => {
-                            self.send(response_error(
-                                id,
-                                "init_client",
-                                format!("Invalid options: {e}"),
-                            ))
+                            self.send_rpc(
+                                &command,
+                                started,
+                                response_error(id, "init_client", format!("Invalid options: {e}")),
+                            )
                             .await;
                             return;
                         }
@@ -1181,13 +1623,20 @@ impl ConnHandler {
                 } else {
                     PathBuf::from(cwd)
                 };
-                self.launch_options = Some(args);
-                self.launch_cwd = Some(cwd_path.clone());
-                self.send(response_success(
-                    id,
-                    "init_client",
-                    Some(json!({"cwd": cwd_path.to_string_lossy()})),
-                ))
+                {
+                    let mut state = self.state.lock().unwrap();
+                    state.launch_options = Some(args);
+                    state.launch_cwd = Some(cwd_path.clone());
+                }
+                self.send_rpc(
+                    &command,
+                    started,
+                    response_success(
+                        id,
+                        "init_client",
+                        Some(json!({"cwd": cwd_path.to_string_lossy()})),
+                    ),
+                )
                 .await;
             }
             "create_session" => {
@@ -1198,20 +1647,26 @@ impl ConnHandler {
                     .unwrap_or("")
                     .to_string();
                 match self.hub.create_session(options, cwd).await {
-                    Ok((entry, state, messages, diagnostics)) => {
+                    Ok((entry, state, diagnostics)) => {
                         self.switch_entry(entry);
-                        self.send(response_success(
-                            id,
-                            "create_session",
-                            Some(json!({
-                                "state": state,
-                                "messages": messages,
-                                "diagnostics": diagnostics,
-                            })),
-                        ))
+                        self.send_rpc(
+                            &command,
+                            started,
+                            response_success(
+                                id,
+                                "create_session",
+                                Some(json!({
+                                    "state": state,
+                                    "diagnostics": diagnostics,
+                                })),
+                            ),
+                        )
                         .await;
                     }
-                    Err(e) => self.send(response_error(id, "create_session", e)).await,
+                    Err(e) => {
+                        self.send_rpc(&command, started, response_error(id, "create_session", e))
+                            .await
+                    }
                 }
             }
             "attach_session" => {
@@ -1223,62 +1678,41 @@ impl ConnHandler {
                     .unwrap_or("");
                 match self.hub.find_live(query).await {
                     Some((entry, state)) => {
-                        let messages = entry.session.get_messages().await;
-                        let messages_json = serde_json::to_value(&messages)
-                            .ok()
-                            .and_then(|v| v.as_array().cloned())
-                            .unwrap_or_default();
                         self.switch_entry(entry);
-                        self.send(response_success(
-                            id,
-                            "attach_session",
-                            Some(json!({
-                                "state": state,
-                                "messages": messages_json,
-                                "diagnostics": Vec::<String>::new(),
-                            })),
-                        ))
+                        self.send_rpc(
+                            &command,
+                            started,
+                            response_success(
+                                id,
+                                "attach_session",
+                                Some(json!({
+                                    "state": state,
+                                    "diagnostics": Vec::<String>::new(),
+                                })),
+                            ),
+                        )
                         .await;
                     }
                     None => {
-                        self.send(response_error(
-                            id,
-                            "attach_session",
-                            format!("No live session matching: {query}"),
-                        ))
-                        .await
+                        self.send_rpc(
+                            &command,
+                            started,
+                            response_error(
+                                id,
+                                "attach_session",
+                                format!("No live session matching: {query}"),
+                            ),
+                        )
+                        .await;
                     }
                 }
-            }
-            "request_snapshot" => {
-                if let (Some(entry), Some(sub_id)) = (self.entry.clone(), self.subscription_id) {
-                    entry.broadcaster.request_resync(sub_id);
-                    self.send(response_success(id, "request_snapshot", None))
-                        .await;
-                } else {
-                    self.send(response_error(
-                        id,
-                        "request_snapshot",
-                        "No session attached",
-                    ))
-                    .await;
-                }
-            }
-            "list_live_sessions" => {
-                let sessions = self.hub.list_live().await;
-                self.send(response_success(
-                    id,
-                    "list_live_sessions",
-                    Some(json!({"sessions": sessions})),
-                ))
-                .await;
             }
             "new_session" => {
                 let cwd_override = value
                     .get("cwd")
                     .and_then(|v| v.as_str())
                     .map(str::to_string);
-                let result = if let Some(entry) = self.entry.clone() {
+                let result = if let Some(entry) = self.current_entry() {
                     self.hub
                         .new_session_like(&entry, cwd_override.as_deref())
                         .await
@@ -1290,7 +1724,12 @@ impl ConnHandler {
                             match SessionHub::resolve_working_dir(&base_cwd, raw) {
                                 Ok(cwd) => cwd,
                                 Err(e) => {
-                                    self.send(response_error(id, "new_session", e)).await;
+                                    self.send_rpc(
+                                        &command,
+                                        started,
+                                        response_error(id, "new_session", e),
+                                    )
+                                    .await;
                                     return;
                                 }
                             }
@@ -1300,11 +1739,15 @@ impl ConnHandler {
                     let options_value = match serde_json::to_value(&args) {
                         Ok(v) => v,
                         Err(e) => {
-                            self.send(response_error(
-                                id,
-                                "new_session",
-                                format!("serialize options: {e}"),
-                            ))
+                            self.send_rpc(
+                                &command,
+                                started,
+                                response_error(
+                                    id,
+                                    "new_session",
+                                    format!("serialize options: {e}"),
+                                ),
+                            )
                             .await;
                             return;
                         }
@@ -1314,21 +1757,27 @@ impl ConnHandler {
                         .await
                 };
                 match result {
-                    Ok((entry, state, messages, diagnostics)) => {
+                    Ok((entry, state, diagnostics)) => {
                         self.switch_entry(entry);
-                        self.send(response_success(
-                            id,
-                            "new_session",
-                            Some(json!({
-                                "cancelled": false,
-                                "state": state,
-                                "messages": messages,
-                                "diagnostics": diagnostics,
-                            })),
-                        ))
+                        self.send_rpc(
+                            &command,
+                            started,
+                            response_success(
+                                id,
+                                "new_session",
+                                Some(json!({
+                                    "cancelled": false,
+                                    "state": state,
+                                    "diagnostics": diagnostics,
+                                })),
+                            ),
+                        )
                         .await;
                     }
-                    Err(e) => self.send(response_error(id, "new_session", e)).await,
+                    Err(e) => {
+                        self.send_rpc(&command, started, response_error(id, "new_session", e))
+                            .await
+                    }
                 }
             }
             "switch_session" => {
@@ -1337,15 +1786,15 @@ impl ConnHandler {
                     .and_then(|v| v.as_str())
                     .map(str::to_string)
                 else {
-                    self.send(response_error(
-                        id,
-                        "switch_session",
-                        "switch_session requires sessionPath",
-                    ))
+                    self.send_rpc(
+                        &command,
+                        started,
+                        response_error(id, "switch_session", "switch_session requires sessionPath"),
+                    )
                     .await;
                     return;
                 };
-                let result = if let Some(entry) = self.entry.clone() {
+                let result = if let Some(entry) = self.current_entry() {
                     self.hub.switch_session_entry(&entry, &path).await
                 } else {
                     let mut args = self.launch_args_without_selection();
@@ -1354,11 +1803,15 @@ impl ConnHandler {
                     let options_value = match serde_json::to_value(&args) {
                         Ok(v) => v,
                         Err(e) => {
-                            self.send(response_error(
-                                id,
-                                "switch_session",
-                                format!("serialize options: {e}"),
-                            ))
+                            self.send_rpc(
+                                &command,
+                                started,
+                                response_error(
+                                    id,
+                                    "switch_session",
+                                    format!("serialize options: {e}"),
+                                ),
+                            )
                             .await;
                             return;
                         }
@@ -1368,25 +1821,45 @@ impl ConnHandler {
                         .await
                 };
                 match result {
-                    Ok((entry, state, messages, diagnostics)) => {
+                    Ok((entry, state, diagnostics)) => {
                         self.switch_entry(entry);
-                        self.send(response_success(
-                            id,
-                            "switch_session",
-                            Some(json!({
-                                "cancelled": false,
-                                "state": state,
-                                "messages": messages,
-                                "diagnostics": diagnostics,
-                            })),
-                        ))
+                        self.send_rpc(
+                            &command,
+                            started,
+                            response_success(
+                                id,
+                                "switch_session",
+                                Some(json!({
+                                    "cancelled": false,
+                                    "state": state,
+                                    "diagnostics": diagnostics,
+                                })),
+                            ),
+                        )
                         .await;
                     }
-                    Err(e) => self.send(response_error(id, "switch_session", e)).await,
+                    Err(e) => {
+                        self.send_rpc(&command, started, response_error(id, "switch_session", e))
+                            .await
+                    }
                 }
             }
+            "list_live_sessions" => {
+                let sessions = self.hub.list_live().await;
+                self.send_rpc(
+                    &command,
+                    started,
+                    response_success(
+                        id,
+                        "list_live_sessions",
+                        Some(json!({"sessions": sessions})),
+                    ),
+                )
+                .await;
+            }
             "list_sessions" => {
-                let mut response = if let Some(entry) = self.entry.clone() {
+                let entry = self.current_entry();
+                let mut response = if let Some(entry) = &entry {
                     match modes::dispatch_command(&entry.session, value).await {
                         Ok(response) | Err(response) => response,
                     }
@@ -1474,15 +1947,19 @@ impl ConnHandler {
                         }
                     }
                 }
-                self.send(response).await;
+                self.send_rpc(&command, started, response).await;
             }
             "rename_session" => {
-                let Some(entry) = self.entry.clone() else {
-                    self.send(response_error(
-                        id,
+                let Some(entry) = self.current_entry() else {
+                    self.send_rpc(
                         &command,
-                        "No session attached; send create_session or attach_session first",
-                    ))
+                        started,
+                        response_error(
+                            id,
+                            &command,
+                            "No session attached; send create_session or attach_session first",
+                        ),
+                    )
                     .await;
                     return;
                 };
@@ -1511,22 +1988,26 @@ impl ConnHandler {
                         Err(e) => response_error(id, "rename_session", e),
                     });
                 }
-                if let Some(response) = response {
-                    self.send(response).await;
+                let response = if let Some(response) = response {
+                    response
                 } else {
-                    let response = match modes::dispatch_command(&entry.session, value).await {
+                    match modes::dispatch_command(&entry.session, value).await {
                         Ok(response) | Err(response) => response,
-                    };
-                    self.send(response).await;
-                }
+                    }
+                };
+                self.send_rpc(&command, started, response).await;
             }
             "delete_session" => {
-                let Some(entry) = self.entry.clone() else {
-                    self.send(response_error(
-                        id,
+                let Some(entry) = self.current_entry() else {
+                    self.send_rpc(
                         &command,
-                        "No session attached; send create_session or attach_session first",
-                    ))
+                        started,
+                        response_error(
+                            id,
+                            &command,
+                            "No session attached; send create_session or attach_session first",
+                        ),
+                    )
                     .await;
                     return;
                 };
@@ -1543,73 +2024,100 @@ impl ConnHandler {
                 {
                     self.hub.remove_live_by_file(&path).await;
                 }
-                self.send(response).await;
-            }
-            "abort" => {
-                let Some(entry) = self.entry.clone() else {
-                    self.send(response_error(
-                        id,
-                        &command,
-                        "No session attached; send create_session or attach_session first",
-                    ))
-                    .await;
-                    return;
-                };
-                entry.session.signal_abort();
-                self.send(response_success(
-                    id,
-                    "abort",
-                    Some(json!({"accepted": true})),
-                ))
-                .await;
+                self.send_rpc(&command, started, response).await;
             }
             "compact" => {
-                let Some(entry) = self.entry.clone() else {
-                    self.send(response_error(
-                        id,
+                let Some(entry) = self.current_entry() else {
+                    self.send_rpc(
                         &command,
-                        "No session attached; send create_session or attach_session first",
-                    ))
+                        started,
+                        response_error(
+                            id,
+                            &command,
+                            "No session attached; send create_session or attach_session first",
+                        ),
+                    )
                     .await;
                     return;
                 };
-                // Compaction performs a slow summarization LLM request. Run it in
-                // a task so this connection keeps processing state/stats/messages
-                // RPCs (and remains responsive to the TUI) while it is in flight.
-                let out_tx = self.out_tx.clone();
-                tokio::spawn(async move {
+                let instructions = value
+                    .get("customInstructions")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                let response = match entry.session.start_compaction(instructions, true) {
+                    Ok(()) => response_success(id, "compact", Some(json!({"started": true}))),
+                    Err(e) => response_error(id, "compact", e),
+                };
+                self.send_rpc(&command, started, response).await;
+            }
+            _ => {
+                let Some(entry) = self.current_entry() else {
+                    self.send_rpc(
+                        &command,
+                        started,
+                        response_error(
+                            id,
+                            &command,
+                            "No session attached; send create_session or attach_session first",
+                        ),
+                    )
+                    .await;
+                    return;
+                };
+                if SPAWNABLE_COMMANDS.contains(&command.as_str()) {
+                    self.spawn_worker(entry, command, value, started).await;
+                } else {
                     let response = match modes::dispatch_command(&entry.session, value).await {
                         Ok(response) | Err(response) => response,
                     };
-                    let _ = out_tx.send(response).await;
-                });
-            }
-            "shutdown" => {
-                crate::debug_log::log_event("serve", "shutdown_requested", json!({}));
-                self.send(response_success(id, "shutdown", None)).await;
-                let socket_path = self.hub.socket_path.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                    let _ = std::fs::remove_file(&socket_path);
-                    std::process::exit(0);
-                });
-            }
-            _ => {
-                let Some(entry) = self.entry.clone() else {
-                    self.send(response_error(
-                        id,
-                        &command,
-                        "No session attached; send create_session or attach_session first",
-                    ))
-                    .await;
-                    return;
-                };
-                let response = match modes::dispatch_command(&entry.session, value).await {
-                    Ok(response) | Err(response) => response,
-                };
-                self.send(response).await;
+                    self.send_rpc(&command, started, response).await;
+                }
             }
         }
+    }
+}
+
+async fn route_connection_value(
+    handler: &Arc<ConnHandler>,
+    normal_tx: &mpsc::Sender<Value>,
+    value: Value,
+) {
+    let command = value
+        .get("type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if command.is_empty() {
+        let id = value.get("id").cloned();
+        let started = Instant::now();
+        handler
+            .send_rpc(
+                "parse",
+                started,
+                response_error(id, "parse", "Missing command type"),
+            )
+            .await;
+        return;
+    }
+    if is_control_command(&command) {
+        handler.handle_control(&command, value).await;
+        return;
+    }
+    match normal_tx.try_send(value) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Full(value)) => {
+            let id = value.get("id").cloned();
+            let started = Instant::now();
+            crate::debug_log::log_event("serve", "request_queue_full", json!({"command": command}));
+            handler
+                .send_rpc(
+                    &command,
+                    started,
+                    response_error(id, &command, "Server busy: request queue full"),
+                )
+                .await;
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => {}
     }
 }
 
@@ -1618,30 +2126,75 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let (read_half, mut write_half) = tokio::io::split(stream);
-    let (out_tx, mut out_rx) = mpsc::channel::<Value>(OUT_QUEUE_CAPACITY);
-    let err_tx = out_tx.clone();
+    let cancel = CancelToken::new();
+    let (out, mut high_rx, mut bulk_rx) = OutQueue::new(cancel.clone());
+    let writer_out = out.clone();
+    let writer_cancel = cancel.clone();
     let writer = tokio::spawn(async move {
-        while let Some(frame) = out_rx.recv().await {
-            let Some(line) = serialize_server_frame(frame) else {
-                continue;
+        let cancel_fut = writer_cancel.cancelled();
+        futures_util::pin_mut!(cancel_fut);
+        loop {
+            let high_fut = high_rx.recv();
+            futures_util::pin_mut!(high_fut);
+            let bulk_fut = bulk_rx.recv();
+            futures_util::pin_mut!(bulk_fut);
+            let frames = futures_util::future::select(high_fut, bulk_fut);
+            futures_util::pin_mut!(frames);
+            let picked = futures_util::future::select(cancel_fut.as_mut(), frames).await;
+            let frame = match picked {
+                futures_util::future::Either::Left(_) => break,
+                futures_util::future::Either::Right((
+                    futures_util::future::Either::Left((Some(frame), _)),
+                    _,
+                )) => frame,
+                futures_util::future::Either::Right((
+                    futures_util::future::Either::Right((Some(frame), _)),
+                    _,
+                )) => frame,
+                _ => break,
             };
-            if write_half.write_all(line.as_bytes()).await.is_err()
-                || write_half.write_all(b"\n").await.is_err()
-                || write_half.flush().await.is_err()
-            {
+            let ok = write_half.write_all(frame.line.as_bytes()).await.is_ok()
+                && write_half.write_all(b"\n").await.is_ok()
+                && write_half.flush().await.is_ok();
+            writer_out.frame_done();
+            if !ok {
+                writer_out.close();
                 break;
             }
         }
     });
+    let handler = Arc::new(ConnHandler::new(hub, out, cancel.clone()));
+    let (normal_tx, mut normal_rx) = mpsc::channel::<Value>(NORMAL_REQUEST_QUEUE_CAPACITY);
+    let dispatcher = {
+        let handler = handler.clone();
+        tokio::spawn(async move {
+            while let Some(value) = normal_rx.recv().await {
+                if handler.cancel.is_cancelled() {
+                    break;
+                }
+                handler.dispatch_request(value).await;
+            }
+        })
+    };
     let mut reader = BufReader::new(read_half);
     let mut line: Vec<u8> = Vec::new();
-    let mut handler = ConnHandler::new(hub, out_tx);
     let mut report_oversize = false;
+    let read_cancel = cancel.clone();
+    let cancel_fut = read_cancel.cancelled();
+    futures_util::pin_mut!(cancel_fut);
     loop {
-        match read_bounded_line(&mut reader, &mut line, MAX_WIRE_FRAME_BYTES).await {
-            Ok(0) | Err(BoundedLineError::Io(_)) => break,
-            Ok(_) => {}
-            Err(BoundedLineError::TooLarge { limit }) => {
+        let read_outcome = {
+            let read_fut = read_bounded_line(&mut reader, &mut line, MAX_WIRE_FRAME_BYTES);
+            futures_util::pin_mut!(read_fut);
+            match futures_util::future::select(read_fut, cancel_fut.as_mut()).await {
+                futures_util::future::Either::Right(_) => None,
+                futures_util::future::Either::Left((result, _)) => Some(result),
+            }
+        };
+        match read_outcome {
+            None => break,
+            Some(Ok(0) | Err(BoundedLineError::Io(_))) => break,
+            Some(Err(BoundedLineError::TooLarge { limit })) => {
                 crate::debug_log::log_event(
                     "serve",
                     "frame_too_large",
@@ -1650,6 +2203,7 @@ where
                 report_oversize = true;
                 break;
             }
+            Some(Ok(_)) => {}
         }
         let trimmed = String::from_utf8_lossy(&line);
         let trimmed = trimmed.trim();
@@ -1657,33 +2211,31 @@ where
             continue;
         }
         match serde_json::from_str::<Value>(trimmed) {
-            Ok(value) => handler.handle_value(value).await,
+            Ok(value) => route_connection_value(&handler, &normal_tx, value).await,
             Err(e) => {
-                handler
-                    .send(response_error(
-                        None,
-                        "parse",
-                        format!("Failed to parse request: {e}"),
-                    ))
-                    .await;
+                let response =
+                    response_error(None, "parse", format!("Failed to parse request: {e}"));
+                let _ = handler.out.send_high(response).await;
             }
         }
     }
     if report_oversize {
-        let _ = tokio::time::timeout(
-            std::time::Duration::from_millis(500),
-            err_tx.send(response_error(
+        let _ = handler
+            .out
+            .send_high(response_error(
                 None,
                 "parse",
                 format!("Frame too large (limit {MAX_WIRE_FRAME_BYTES} bytes)"),
-            )),
-        )
-        .await;
+            ))
+            .await;
+        handler.out.wait_drained(Duration::from_millis(300)).await;
     }
-    drop(handler);
-    drop(err_tx);
+    handler.out.close();
+    handler.detach();
+    drop(normal_tx);
+    dispatcher.abort();
     let mut writer = writer;
-    if tokio::time::timeout(std::time::Duration::from_millis(500), &mut writer)
+    if tokio::time::timeout(Duration::from_millis(500), &mut writer)
         .await
         .is_err()
     {
@@ -1874,34 +2426,76 @@ fn query_token(path: &str) -> Option<String> {
 }
 
 async fn run_ws_connection(
-    read_half: tokio::net::tcp::OwnedReadHalf,
+    mut read_half: tokio::net::tcp::OwnedReadHalf,
     write_half: tokio::net::tcp::OwnedWriteHalf,
     hub: Arc<SessionHub>,
 ) {
-    let mut read_half = read_half;
     let write_half = Arc::new(tokio::sync::Mutex::new(write_half));
-    let (out_tx, mut out_rx) = mpsc::channel::<Value>(OUT_QUEUE_CAPACITY);
+    let cancel = CancelToken::new();
+    let (out, mut high_rx, mut bulk_rx) = OutQueue::new(cancel.clone());
+    let writer_out = out.clone();
     let writer_write = write_half.clone();
+    let writer_cancel = cancel.clone();
     let writer = tokio::spawn(async move {
-        while let Some(frame) = out_rx.recv().await {
-            let Some(text) = serialize_server_frame(frame) else {
-                continue;
+        let cancel_fut = writer_cancel.cancelled();
+        futures_util::pin_mut!(cancel_fut);
+        loop {
+            let high_fut = high_rx.recv();
+            futures_util::pin_mut!(high_fut);
+            let bulk_fut = bulk_rx.recv();
+            futures_util::pin_mut!(bulk_fut);
+            let frames = futures_util::future::select(high_fut, bulk_fut);
+            futures_util::pin_mut!(frames);
+            let picked = futures_util::future::select(cancel_fut.as_mut(), frames).await;
+            let frame = match picked {
+                futures_util::future::Either::Left(_) => break,
+                futures_util::future::Either::Right((
+                    futures_util::future::Either::Left((Some(frame), _)),
+                    _,
+                )) => frame,
+                futures_util::future::Either::Right((
+                    futures_util::future::Either::Right((Some(frame), _)),
+                    _,
+                )) => frame,
+                _ => break,
             };
-            let bytes = ws::ws_frame(0x1, text.as_bytes());
+            let bytes = ws::ws_frame(0x1, frame.line.as_bytes());
             let mut write = writer_write.lock().await;
-            if write.write_all(&bytes).await.is_err() || write.flush().await.is_err() {
+            let ok = write.write_all(&bytes).await.is_ok() && write.flush().await.is_ok();
+            drop(write);
+            writer_out.frame_done();
+            if !ok {
+                writer_out.close();
                 break;
             }
         }
     });
-    let mut handler = ConnHandler::new(hub, out_tx.clone());
-    let mut fragmented = Vec::new();
+    let handler = Arc::new(ConnHandler::new(hub, out, cancel.clone()));
+    let (normal_tx, mut normal_rx) = mpsc::channel::<Value>(NORMAL_REQUEST_QUEUE_CAPACITY);
+    let dispatcher = {
+        let handler = handler.clone();
+        tokio::spawn(async move {
+            while let Some(value) = normal_rx.recv().await {
+                if handler.cancel.is_cancelled() {
+                    break;
+                }
+                handler.dispatch_request(value).await;
+            }
+        })
+    };
+    let mut fragmented: Vec<u8> = Vec::new();
     let mut report_oversize = false;
+    let read_cancel = cancel.clone();
+    let cancel_fut = read_cancel.cancelled();
+    futures_util::pin_mut!(cancel_fut);
     loop {
-        let frame = match ws::read_ws_frame_checked(&mut read_half).await {
-            Ok(Some(frame)) => frame,
-            Ok(None) | Err(ws::WsReadError::Io) => break,
-            Err(ws::WsReadError::TooLarge) => {
+        let read_fut = ws::read_ws_frame_checked(&mut read_half);
+        futures_util::pin_mut!(read_fut);
+        let frame = match futures_util::future::select(read_fut, cancel_fut.as_mut()).await {
+            futures_util::future::Either::Right(_) => break,
+            futures_util::future::Either::Left((Ok(Some(frame)), _)) => frame,
+            futures_util::future::Either::Left((Ok(None) | Err(ws::WsReadError::Io), _)) => break,
+            futures_util::future::Either::Left((Err(ws::WsReadError::TooLarge), _)) => {
                 crate::debug_log::log_event(
                     "serve",
                     "frame_too_large",
@@ -1927,22 +2521,29 @@ async fn run_ws_connection(
             0xA => {}
             0x1 | 0x2 => {
                 if fin && opcode == 0x1 {
-                    let text = String::from_utf8_lossy(&payload).into_owned();
-                    if let Ok(value) = serde_json::from_str::<Value>(&text) {
-                        handler.handle_value(value).await;
+                    let text = String::from_utf8_lossy(&payload);
+                    if let Ok(value) = serde_json::from_str::<Value>(text.trim()) {
+                        route_connection_value(&handler, &normal_tx, value).await;
+                    } else {
+                        let _ = handler
+                            .out
+                            .send_high(response_error(None, "parse", "Failed to parse request"))
+                            .await;
                     }
                 } else if fin {
                     if payload.len() > MAX_WS_FRAGMENTED_BYTES {
+                        report_oversize = true;
                         break;
                     }
                     fragmented = payload;
-                    let text = String::from_utf8_lossy(&fragmented).into_owned();
-                    if let Ok(value) = serde_json::from_str::<Value>(&text) {
-                        handler.handle_value(value).await;
+                    let text = String::from_utf8_lossy(&fragmented);
+                    if let Ok(value) = serde_json::from_str::<Value>(text.trim()) {
+                        route_connection_value(&handler, &normal_tx, value).await;
                     }
                     fragmented = Vec::new();
                 } else {
                     if payload.len() > MAX_WS_FRAGMENTED_BYTES {
+                        report_oversize = true;
                         break;
                     }
                     fragmented = payload;
@@ -1950,13 +2551,14 @@ async fn run_ws_connection(
             }
             0x0 => {
                 if fragmented.len().saturating_add(payload.len()) > MAX_WS_FRAGMENTED_BYTES {
+                    report_oversize = true;
                     break;
                 }
                 fragmented.extend_from_slice(&payload);
                 if fin {
-                    let text = String::from_utf8_lossy(&fragmented).into_owned();
-                    if let Ok(value) = serde_json::from_str::<Value>(&text) {
-                        handler.handle_value(value).await;
+                    let text = String::from_utf8_lossy(&fragmented);
+                    if let Ok(value) = serde_json::from_str::<Value>(text.trim()) {
+                        route_connection_value(&handler, &normal_tx, value).await;
                     }
                     fragmented = Vec::new();
                 }
@@ -1965,20 +2567,22 @@ async fn run_ws_connection(
         }
     }
     if report_oversize {
-        let _ = tokio::time::timeout(
-            std::time::Duration::from_millis(500),
-            out_tx.send(response_error(
+        let _ = handler
+            .out
+            .send_high(response_error(
                 None,
                 "parse",
                 format!("Frame too large (limit {MAX_WS_FRAGMENTED_BYTES} bytes)"),
-            )),
-        )
-        .await;
+            ))
+            .await;
+        handler.out.wait_drained(Duration::from_millis(300)).await;
     }
-    drop(handler);
-    drop(out_tx);
+    handler.out.close();
+    handler.detach();
+    drop(normal_tx);
+    dispatcher.abort();
     let mut writer = writer;
-    if tokio::time::timeout(std::time::Duration::from_millis(500), &mut writer)
+    if tokio::time::timeout(Duration::from_millis(500), &mut writer)
         .await
         .is_err()
     {
@@ -2459,6 +3063,48 @@ pub async fn run_serve(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
+    async fn next_out_frame(
+        high_rx: &mut mpsc::Receiver<OutFrame>,
+        bulk_rx: &mut mpsc::Receiver<OutFrame>,
+    ) -> Option<Value> {
+        let high_fut = high_rx.recv();
+        futures_util::pin_mut!(high_fut);
+        let bulk_fut = bulk_rx.recv();
+        futures_util::pin_mut!(bulk_fut);
+        let picked = futures_util::future::select(high_fut, bulk_fut).await;
+        let frame = match picked {
+            futures_util::future::Either::Left((frame, _))
+            | futures_util::future::Either::Right((frame, _)) => frame?,
+        };
+        serde_json::from_str(frame.line.trim()).ok()
+    }
+
+    #[test]
+    fn outbound_queue_enforces_byte_budgets_and_notifies_drain() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let cancel = CancelToken::new();
+            let (out, _high_rx, mut bulk_rx) = OutQueue::with_budgets(cancel.clone(), 4096, 300);
+            let small = json!({"type": "response", "success": true, "data": "x"});
+            assert!(out.try_send_bulk(small.clone()));
+            assert_eq!(out.pending.load(Ordering::SeqCst), 1);
+            let too_big = json!({"type": "response", "success": true, "data": "x".repeat(1000)});
+            assert!(!out.try_send_bulk(too_big));
+            let frame = bulk_rx.recv().await.expect("queued bulk frame");
+            out.frame_done();
+            assert_eq!(out.pending.load(Ordering::SeqCst), 0);
+            out.wait_drained(Duration::from_millis(50)).await;
+            drop(frame);
+            assert!(out.send_high(small).await);
+            out.close();
+            assert!(cancel.is_cancelled());
+            assert!(out.is_closed());
+        });
+    }
+
     #[test]
     fn broadcaster_subscribes_snapshots_and_unsubscribes() {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -2467,15 +3113,20 @@ mod tests {
             .unwrap();
         rt.block_on(async {
             let broadcaster = EventBroadcaster::default();
-            let (tx, mut rx) = mpsc::channel(8);
-            let id = broadcaster.subscribe(tx.clone());
+            let cancel = CancelToken::new();
+            let (out, mut high_rx, mut bulk_rx) = OutQueue::new(cancel);
+            let id = broadcaster.subscribe(out.clone());
             assert_eq!(broadcaster.subscriber_count(), 1);
             assert_eq!(broadcaster.active_subscriber_count(), 1);
             assert!(!broadcaster.is_idle_for(Duration::from_millis(1)));
-            let first = rx.recv().await.unwrap();
+            let first = next_out_frame(&mut high_rx, &mut bulk_rx)
+                .await
+                .expect("snapshot frame");
             assert_eq!(first["type"], "snapshot_begin");
             loop {
-                let frame = rx.recv().await.unwrap();
+                let frame = next_out_frame(&mut high_rx, &mut bulk_rx)
+                    .await
+                    .expect("snapshot frame");
                 if frame["type"] == "snapshot_end" {
                     break;
                 }
@@ -2484,12 +3135,13 @@ mod tests {
             broadcaster.unsubscribe(id);
             assert_eq!(broadcaster.subscriber_count(), 0);
             assert_eq!(broadcaster.active_subscriber_count(), 0);
-            let (dead_tx, dead_rx) = mpsc::channel(8);
-            let dead_id = broadcaster.subscribe(dead_tx);
-            drop(dead_rx);
+            let cancel2 = CancelToken::new();
+            let (dead, _, _) = OutQueue::new(cancel2);
+            let dead_id = broadcaster.subscribe(dead.clone());
+            dead.close();
             assert_eq!(broadcaster.active_subscriber_count(), 0);
             broadcaster.unsubscribe(dead_id);
-            drop(rx);
+            out.close();
             tokio::time::sleep(Duration::from_millis(2)).await;
             assert!(broadcaster.is_idle_for(Duration::from_millis(1)));
         });
@@ -2784,11 +3436,12 @@ mod publisher_tests {
             .unwrap();
         rt.block_on(async {
             let broadcaster = EventBroadcaster::new(SessionViewModel::new("s1"));
-            let (tx, rx) = mpsc::channel(1);
-            let id = broadcaster.subscribe(tx);
-            // Drop the receiver so further frames cannot be enqueued; publisher
-            // notices the closed channel and exits without blocking the agent.
-            drop(rx);
+            let cancel = CancelToken::new();
+            let (out, _high_rx, _bulk_rx) = OutQueue::new(cancel);
+            let id = broadcaster.subscribe(out.clone());
+            // Closing the outbound queue simulates a dead client; publisher
+            // notices and exits without blocking the agent.
+            out.close();
             broadcaster.emit(SessionEvent::AgentStart);
             tokio::time::sleep(Duration::from_millis(30)).await;
             assert_eq!(broadcaster.active_subscriber_count(), 0);

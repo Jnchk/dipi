@@ -2,7 +2,13 @@
 
 针对 `06-serve-memory-connection-investigation.md` 的两个根因（帧上限不对称、每连接串行
 RPC 队头阻塞）以及本轮复查发现的关联问题，给出一个从协议、调度、内存到可观测性的完整
-方案。基线 `master` @ `c696052`。**未实施，待确认。**
+方案。基线 `master` @ `c696052`。
+
+> 2026-12-30 状态：**已完整实施**（统一 32 MiB 帧上限/有界读取、高/低优先级字节预算
+> 出站队列、有序 normal dispatcher + 立即控制 lane、每连接/全局 worker 池、`compact`
+> start/finish、全路径非阻塞 `abort`、snapshot 分批、`get_messages` 分页、attach/create/
+> switch/new 响应去重、连接断开取消、RPC/队列/降级日志与测试）。详见
+> `PROGRESS.md` / `SUMMARY.md` 与提交记录。
 
 > 与 06 原文的差异（当前 HEAD 实测）：
 > - `"compact"` 分支在 `server.rs` 已经 `tokio::spawn`（`c5299ab`），连接不会等压缩完成；

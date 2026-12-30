@@ -953,3 +953,15 @@
   `/name` resolves to the skill body. This matches dual-installed bundles (for
   example ponytail ships both `skills/` and `prompts/`) while preventing built-ins
   from being shadowed.
+
+- 2026-12-30 06a completion: per-connection outbound queues use separate prioritized
+  byte budgets rather than only frame counts, preserving bounded memory while never
+  silently dropping RPC responses (bulk view frames degrade/resync; high frames time
+  out and close). Control commands bypass an ordered normal dispatcher so slow
+  attachment/mutation work cannot head-of-line block cancellation/answers; long
+  read-only RPCs are bounded by per-connection/global worker pools. Compaction and
+  abort are start/signal-and-return operations across serve and RPC modes, with
+  completion/cancellation observed through events/liveState. Session handshake
+  responses no longer duplicate full message history; clients read streamed snapshots
+  or paged `get_messages`. Connection-scoped work is cancelable on disconnect while
+  accepted session work continues, matching detached shared-serve semantics.

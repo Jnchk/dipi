@@ -458,12 +458,24 @@ snapshots are streamed in bounded batches (`snapshot_begin` with `sessionId`/
 assembles them atomically before swapping) on attach/create/switch, followed by
 revisioned `patch` frames (`base_revision`, `revision`, `ops[]`, `effects[]`) for
 updates. The server runs long/read-only RPCs (`bash`, `export_html`,
-`get_state`/`get_messages`, file reads, etc.) concurrently on the connection while
-control commands stay immediate; `abort` signals cancellation and returns
-`{"accepted":true}` immediately. All transports share a 32 MiB wire frame limit with
-bounded readers and explicit oversize errors instead of silent disconnects; the
-outbound queue applies backpressure with a timeout instead of silently dropping
-responses. Streaming assistant/tool text travels as linear delta ops (never a full
+`get_state`/`get_messages`, file reads, etc.) on bounded per-connection/global
+worker pools while control commands (`ping`, `abort`, `answer_question`, queue
+cancel, `request_snapshot`, `shutdown`) stay immediate; mutations and attachment
+changes are ordered in a per-connection dispatcher (`new_session` then `prompt`
+keeps arrival order) and connection-scoped work is cancelled on disconnect while
+accepted session work (prompts/compaction) continues. `compact` starts the
+compaction in the background and returns `{"started":true}` immediately (progress
+and results arrive via events/liveState/`get_state`); `abort` signals cancellation
+and returns `{"accepted":true}` immediately on both serve and RPC paths. All
+transports share a 32 MiB wire frame limit with bounded readers and explicit
+oversize errors instead of silent disconnects. Each connection has prioritized
+byte-budgeted outbound queues (response/control vs bulk snapshot/patch): bulk
+frames are dropped with degraded/resync when full, while RPC responses wait up to a
+timeout and then close with an explicit slow-client log instead of silently losing
+responses. Session create/attach/new/switch responses carry state/diagnostics only
+(no duplicated full `messages`; use the streamed snapshot or paged
+`get_messages`). RPC timings/oversize/queue/worker/snapshot-resync events are logged
+under `serve` in the debug log. Streaming assistant/tool text travels as linear delta ops (never a full
 message per token); each client has a bounded publisher queue with 16ms coalescing
 (30–60Hz) and slow clients degrade to a fresh snapshot without blocking the agent.
 Clients reject stale-session patches and request a fresh snapshot on revision gaps;
@@ -939,7 +951,11 @@ platforms. It provides:
   and writing; oversize input returns an explicit error then closes, and oversize
   output becomes a structured error rather than a silent disconnect. View snapshots
   are streamed as bounded `snapshot_begin`/`snapshot_items`/`snapshot_end` batches;
-  `get_messages` accepts `limit`/`offset` and returns `total`/`offset`/`hasMore`. Connections may start unattached
+  `get_messages` accepts `limit`/`offset` and returns `total`/`offset`/`hasMore`;
+  `create_session`/`attach_session`/`new_session`/`switch_session` responses contain
+  `state`/`diagnostics` (no full `messages` array); `compact` returns
+  `{"started":true}` immediately and reports completion through events/liveState;
+  `abort` returns `{"accepted":true}` immediately. Connections may start unattached
   with `init_client {"options": {...}, "cwd": "..."}` (stored launch options/cwd, no
   session created), then use pre-attach `list_sessions`, `new_session` (defaults to
   launch cwd), and `switch_session` (opens an existing session with its persisted

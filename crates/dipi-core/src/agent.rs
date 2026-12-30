@@ -1821,6 +1821,33 @@ impl AgentSession {
         }
     }
 
+    /// Start a background compaction without waiting for the summarization
+    /// request. Returns immediately with an error only when compaction is
+    /// already running; progress/completion flow through events and `LiveState`.
+    pub fn start_compaction(
+        self: &Arc<Self>,
+        custom_instructions: Option<String>,
+        force_if_empty: bool,
+    ) -> Result<(), String> {
+        if self.is_compacting.swap(true, Ordering::SeqCst) {
+            return Err("Compaction already in progress".into());
+        }
+        let this = self.clone();
+        tokio::spawn(async move {
+            if this.is_streaming() {
+                this.abort().await;
+            }
+            let _ = this
+                .run_compaction_internal_marked(
+                    "manual",
+                    custom_instructions.as_deref(),
+                    force_if_empty,
+                )
+                .await;
+        });
+        Ok(())
+    }
+
     pub async fn run_compaction_internal(
         &self,
         reason: &str,
@@ -1830,6 +1857,16 @@ impl AgentSession {
         if self.is_compacting.swap(true, Ordering::SeqCst) {
             return Err("Compaction already in progress".into());
         }
+        self.run_compaction_internal_marked(reason, custom_instructions, force_if_empty)
+            .await
+    }
+
+    async fn run_compaction_internal_marked(
+        &self,
+        reason: &str,
+        custom_instructions: Option<&str>,
+        force_if_empty: bool,
+    ) -> Result<CompactionResult, String> {
         self.emit(SessionEvent::CompactionStart {
             reason: reason.to_string(),
         });

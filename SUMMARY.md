@@ -907,3 +907,11 @@
 ## 2026-12-30 skill/template 同名优先级修正
 
 - 同名时 skill 优先于 prompt template（内置命令仍最高优先）：`commands_json` 先输出 skill，`expand_input` 先展开 skill；`ponytail*` 等同时安装 skills 与 prompts 的项现在会显示 `name [skill]` 标签并加载 SKILL.md 内容。补充对应单测。
+
+## 2026-12-30 06a 服务端完整方案收尾
+
+- 出站队列：每连接高优先级（RPC/控制）与 bulk（snapshot/patch）分离，均为按序列化字节预算的有界队列；bulk 满降解重同步，高优先级响应等待最多 5s 后明确断开并记录 `slow_client_disconnect`，不再静默丢响应；写任务按连接取消 token 退出并释放字节预算。
+- 调度：控制命令（ping/abort/answer/queue cancel/request_snapshot/shutdown）在读循环立即处理；normal 顺序 dispatcher 保证 attach/变更操作按到达顺序（`new_session`→`prompt` 因果保序）；长/只读 RPC 走每连接 16/全局 64 有界 worker 池，满则 busy；连接断开取消连接级 worker（bash 取消并杀进程组），已接受的 prompt/compact 继续运行；订阅/调度器/写任务清理。
+- 协议：`compact`（serve 与 modes RPC）立即返回 `{"started":true}`，完成通过事件/liveState/`get_state`；`abort`（serve 与 modes）立即返回 `{"accepted":true}`；`create_session`/`attach_session`/`new_session`/`switch_session` 响应只带 state/diagnostics，不再重复完整 messages。
+- 观测：serve debug log 记录慢/失败 RPC（耗时/字节）、帧超限、worker/队列拒绝、慢客户端断开、snapshot 订阅批次数、订阅者 degraded/resync 与重同步批次数。
+- 测试：新增 OutQueue 字节预算/排空/关闭单测、serve 并发 bash+ping/get_state 与断线取消集成测试、`new_session`→`prompt` 顺序 + 立即 abort/compact 集成测试，更新旧 RPC/serve 测试；fmt/clippy/全量测试/legacy brand/Windows check/musl 部署全部通过。

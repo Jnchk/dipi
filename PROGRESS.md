@@ -9,6 +9,40 @@
   `name [skill]` completion label and invoke the SKILL.md content. Tests added for
   collision expansion and TUI command labeling.
 
+## 2026-12-30 — complete 06a serve concurrency/framing plan
+
+- Added prioritized byte-budgeted outbound queues (`OutQueue`): separate high
+  (RPC/control, 32 MiB + 4 MiB) and bulk (snapshot/patch, 32 MiB + 4 MiB) semaphore
+  byte budgets, frame count caps, explicit cancel token, pending/drain tracking, and
+  5s timeout + `slow_client_disconnect` close instead of silent response drops.
+- Rewrote per-connection dispatch: immediate control lane (`ping`, `abort`,
+  `abort_bash`, `abort_retry`, `answer_question`, queue cancel, `request_snapshot`,
+  `shutdown`) handled in the reader; ordered normal dispatcher for attachment and
+  mutation commands (`init_client`/create/attach/new/switch, prompt, set_*, compact,
+  rename/delete) preserving `new_session`→`prompt` order; bounded normal request
+  queue (64) with busy errors; long/read-only RPCs spawned on bounded per-connection
+  (16) and global (64) worker pools with busy errors; connection-scoped workers
+  cancel on disconnect (bash aborts/kills process group, other futures dropped);
+  accepted session runs/compaction continue; subscriptions detach and dispatcher
+  aborts on close.
+- `AgentSession::start_compaction` + split compaction impl; both serve and
+  `modes::dispatch_command` compact return `{"started":true}` immediately with
+  completion via events/liveState; `modes` abort now calls `signal_abort` and returns
+  `{"accepted":true}`.
+- Session create/attach/new/switch responses now return state/diagnostics only (no
+  duplicated full `messages`; removed eager `get_messages` work); clients use
+  snapshot/paged `get_messages`. (`export_html` was already file-path based.)
+- Observability: `serve` debug-log events for slow/errored RPCs (duration/bytes),
+  frame too large, worker/queue rejection, slow-client disconnect, subscriber
+  degraded/resync with snapshot frame counts, subscription snapshot batch counts.
+- Tests added: `OutQueue` byte budget/drain/close unit test, bounded-line reader
+  test, serve integration test for concurrent bash + immediate ping/get_state +
+  disconnect cancellation (marker file), and serve integration test for ordered
+  `new_session`→`prompt`, immediate abort, and immediate compact start/finish via
+  polling; updated existing RPC/serve tests for started compact, accepted abort, and
+  client-request style responses without duplicated messages. Full validation:
+  fmt/clippy/workspace tests/legacy brand/Windows cross-check/musl deploy.
+
 ## 2026-12-30 — TUI/transport follow-up round
 
 - Integrated the four `dipi-for-web` patches (command catalog/`get_commands.helpText`,

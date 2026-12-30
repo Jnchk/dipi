@@ -188,6 +188,7 @@ dependencies = [
  "dipi-core",
  "dipi-mcp",
  "dipi-skills",
+ "futures-util",
  "libc",
  "serde",
  "serde_json",
