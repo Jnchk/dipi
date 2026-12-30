@@ -919,3 +919,8 @@
 ## 2026-12-31 `pd` 图标中心对称调整
 
 - 调整 16×16 像素图标：`p` 保持左上，`d` 为 `p` 的 180° 旋转并下移形成右下组合；绿色点在 `p` 竖线正下方，橙色点在 `d` 竖线正上方；整体连同边框关于中心点对称（颜色维持原样），并重新生成 SVG/16/32/256 PNG 与 `dipi.ico`。
+
+## 2026-12-31 多 session 并发 compact 隔离
+
+- 修复 TUI 的 `compaction` 状态 RPC 竞态：延迟返回的其他 `sessionId` 的 `get_state` 结果不再覆盖当前 session 的 compact 状态、误停 `Compacting ...` 行或追加过期的失败记录；新 session 中 compact 不会影响之前 session 正在进行的 compact。
+- 新增 serve 集成测试（同一连接上先后两个 session 并发 compact 均成功并各自生成 summary）与 TUI 单测（忽略旧 session 的 compact 状态响应）。

@@ -194,7 +194,10 @@ lists plus paths seen in summarized `read`/`write`/`edit` calls into the checkpo
 threshold and retains its always-compact `force_if_empty` behavior. Summary requests
 use no tools, a 300s timeout, max tokens clamped to 1024–16384, and the model's
 thinking level only when it has `reasoning`; a truncated/tool-calling/aborted summary
-fails, and a second concurrent compaction returns `Compaction already in progress`.
+fails, and a second concurrent compaction in the same session returns
+`Compaction already in progress`. Compaction is per-session: different live sessions
+can compact concurrently, and the TUI ignores delayed compaction-status responses
+whose `sessionId` no longer matches the active session.
 Compaction runs without holding the session lock during the summarization request and
 the server handles `compact` concurrently, so TUI stats, rendering, and input remain
 responsive; the input-footer context usage updates from a post-compaction estimate

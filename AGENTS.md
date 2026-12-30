@@ -1096,8 +1096,11 @@ changes in this repository unless the user explicitly overrides them.
   skills/MCP/session label. Every snapshot schedules a nonblocking `get_state`
   refresh for session-scoped aggregates (active skills/MCP, created-time label) and
   `/cd`, `/reload`, `/name`, `/workspace-name` refresh state after completion; stale
-  `state` responses for another `sessionId` are ignored so they cannot overwrite the
-  newly attached session.
+  `state` and `compaction` status RPC responses for another `sessionId` are ignored so
+  they cannot overwrite the newly attached session. Compaction state is strictly
+  per-session: concurrent compactions in different live sessions run independently
+  and starting one never cancels another; only a second compaction in the same
+  session returns `Compaction already in progress`.
 
 ## Shared client and presentation layer
 

@@ -1,5 +1,18 @@
 # Progress
 
+## 2026-12-31 — per-session compaction isolation in TUI
+
+- Fixed cross-session compaction status leakage: the TUI `compaction` RPC result
+  handler now ignores responses whose `sessionId` does not match the active session
+  (previously a delayed `get_state` from a compacted session could overwrite the
+  running status of another session, stop its `Compacting ...` line, or append a
+  stale `Compaction failed` entry). Starting compaction in a new session no longer
+  appears to stop an earlier session's running compaction.
+- Added integration test verifying `dipi serve` runs compaction concurrently in two
+  sessions started sequentially on one connection (switch/new session) and both
+  complete with their own summaries, plus TUI unit test for ignoring stale other-
+  session compaction responses.
+
 ## 2026-12-31 — centrally symmetric pd icon
 
 - Reworked the self-drawn pixel-art `pd` icon in `assets/generate_icon.py`: the

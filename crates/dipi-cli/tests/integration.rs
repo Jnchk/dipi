@@ -4671,6 +4671,248 @@ fn serve_orders_new_session_then_prompt_and_returns_compact_and_abort_immediatel
     });
 }
 
+#[cfg(unix)]
+#[test]
+fn serve_allows_concurrent_compaction_across_sessions() {
+    run_async(async {
+        let env = TestEnv::new("serve_concurrent_compact");
+        let mock = MockLlm::start(vec![
+            Scenario::text("reply A"),
+            Scenario::SlowHeaders {
+                ms: 1800,
+                text: "summary-A".to_string(),
+            },
+            Scenario::text("reply B"),
+            Scenario::SlowHeaders {
+                ms: 1800,
+                text: "summary-B".to_string(),
+            },
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let socket_path = env.root.join("serve.sock");
+        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_dipi"))
+            .arg("serve")
+            .arg("--socket")
+            .arg(&socket_path)
+            .arg("--agent-dir")
+            .arg(&env.agent_dir)
+            .current_dir(&env.cwd)
+            .env("HOME", &env.home)
+            .env_remove("DIPI_AGENT_DIR")
+            .env_remove("DIPI_SESSION_DIR")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stream = None;
+        for _ in 0..100 {
+            if let Ok(s) = dipi_cli::backend::connect_local(&socket_path).await {
+                stream = Some(s);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        let stream = stream.expect("serve socket did not become ready");
+        let (mut reader, mut writer) = split_local(stream);
+        let create = uds_rpc(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({
+                "type": "create_session",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(create["success"], true, "{create}");
+        let a_id = create["data"]["state"]["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let prompt_a = uds_rpc(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({"type": "prompt", "message": "hello A"}),
+        )
+        .await;
+        assert_eq!(prompt_a["success"], true, "{prompt_a}");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut id = 100u64;
+        loop {
+            id += 1;
+            let state = uds_rpc(&mut reader, &mut writer, id, json!({"type": "get_state"})).await;
+            if state["data"]["isStreaming"].as_bool() == Some(false)
+                && state["data"]["messageCount"].as_u64().unwrap_or(0) >= 2
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "session A prompt did not finish: {state}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+
+        // Start compaction on session A.
+        let compact_a = uds_rpc(&mut reader, &mut writer, 3, json!({"type": "compact"})).await;
+        assert_eq!(compact_a["success"], true, "{compact_a}");
+        assert_eq!(compact_a["data"]["started"], true, "{compact_a}");
+
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        let new_b = uds_rpc(&mut reader, &mut writer, 4, json!({"type": "new_session"})).await;
+        assert_eq!(new_b["success"], true, "{new_b}");
+        let b_id = new_b["data"]["state"]["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let prompt_b = uds_rpc(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({"type": "prompt", "message": "hello B"}),
+        )
+        .await;
+        assert_eq!(prompt_b["success"], true, "{prompt_b}");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            id += 1;
+            let state = uds_rpc(&mut reader, &mut writer, id, json!({"type": "get_state"})).await;
+            if state["data"]["isStreaming"].as_bool() == Some(false)
+                && state["data"]["messageCount"].as_u64().unwrap_or(0) >= 2
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "session B prompt did not finish: {state}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        let compact_b = uds_rpc(&mut reader, &mut writer, 6, json!({"type": "compact"})).await;
+        assert_eq!(compact_b["success"], true, "{compact_b}");
+        assert_eq!(compact_b["data"]["started"], true, "{compact_b}");
+
+        // Both sessions must be compacting simultaneously, not serialized.
+        let live_now = uds_rpc(
+            &mut reader,
+            &mut writer,
+            7,
+            json!({"type": "list_live_sessions"}),
+        )
+        .await;
+        let running = live_now["data"]["sessions"]
+            .as_array()
+            .map(|sessions| {
+                sessions
+                    .iter()
+                    .filter(|s| s["isCompacting"].as_bool() == Some(true))
+                    .count()
+            })
+            .unwrap_or(0);
+        assert!(
+            running >= 2,
+            "compactions did not run concurrently: {live_now}"
+        );
+
+        // Wait for both to finish; A must not have been cancelled by starting B.
+        let mut live_states = Vec::new();
+        for _ in 0..120u64 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            id += 1;
+            let live = uds_rpc(
+                &mut reader,
+                &mut writer,
+                id,
+                json!({"type": "list_live_sessions"}),
+            )
+            .await;
+            let sessions = live["data"]["sessions"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            live_states = sessions;
+            if live_states.len() >= 2
+                && live_states
+                    .iter()
+                    .all(|s| s["isCompacting"].as_bool() == Some(false))
+            {
+                break;
+            }
+        }
+        let has = |id: &str| live_states.iter().any(|s| s["sessionId"] == id);
+        assert!(
+            has(&a_id) && has(&b_id),
+            "missing live sessions: {live_states:?}"
+        );
+
+        id += 1;
+        let list = uds_rpc(
+            &mut reader,
+            &mut writer,
+            id,
+            json!({"type": "list_sessions"}),
+        )
+        .await;
+        let sessions = list["data"]["sessions"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let a_path = sessions.iter().find(|s| s["id"] == a_id).unwrap()["path"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let b_path = sessions.iter().find(|s| s["id"] == b_id).unwrap()["path"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        for (label, path) in [("A", a_path), ("B", b_path)] {
+            id += 1;
+            let sw = uds_rpc(
+                &mut reader,
+                &mut writer,
+                id,
+                json!({"type": "switch_session", "sessionPath": path}),
+            )
+            .await;
+            assert_eq!(sw["success"], true, "{sw}");
+            id += 1;
+            let state = uds_rpc(&mut reader, &mut writer, id, json!({"type": "get_state"})).await;
+            let comp = &state["data"]["compaction"];
+            assert_eq!(
+                comp["status"], "done",
+                "session {label} compaction not done: {state}"
+            );
+            id += 1;
+            let messages = uds_rpc(
+                &mut reader,
+                &mut writer,
+                id,
+                json!({"type": "get_messages"}),
+            )
+            .await;
+            let expected = if label == "A" {
+                "summary-A"
+            } else {
+                "summary-B"
+            };
+            assert!(
+                messages.to_string().contains(expected),
+                "session {label} summary missing: {messages}"
+            );
+        }
+
+        id += 1;
+        let _ = uds_rpc(&mut reader, &mut writer, id, json!({"type": "shutdown"})).await;
+        let _ = child.kill().await;
+    });
+}
+
 async fn uds_rpc<R, W>(reader: &mut R, writer: &mut W, id: u64, mut frame: Value) -> Value
 where
     R: AsyncBufRead + Unpin,

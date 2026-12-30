@@ -4563,12 +4563,15 @@ impl TuiApp {
                 }
             }
             "compaction" => {
-                if let Ok(state) = result
-                    && let Some(compaction) = state.get("compaction").cloned()
-                    && let Ok(Some(status)) =
-                        serde_json::from_value::<Option<CompactionStatus>>(compaction)
-                {
-                    self.apply_compaction_status(&status);
+                if let Ok(state) = result {
+                    let state_id = state.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                    if (state_id.is_empty() || state_id == self.current_session_id)
+                        && let Some(compaction) = state.get("compaction").cloned()
+                        && let Ok(Some(status)) =
+                            serde_json::from_value::<Option<CompactionStatus>>(compaction)
+                    {
+                        self.apply_compaction_status(&status);
+                    }
                 }
             }
             "context" => {
@@ -22430,6 +22433,91 @@ mod tests {
         assert!(
             !snapshot_frame.contains("Nothing to compact"),
             "{snapshot_frame}"
+        );
+    }
+
+    #[test]
+    fn stale_compaction_rpc_response_from_other_session_is_ignored() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        app.apply_view_snapshot(SessionSnapshot {
+            protocol_version: dipi_client::view_model::VIEW_PROTOCOL_VERSION,
+            session_id: "s-new".into(),
+            revision: 0,
+            items: vec![],
+            meta: dipi_client::view_model::ViewMeta {
+                session_id: "s-new".into(),
+                cwd: "/tmp".into(),
+                ..Default::default()
+            },
+        });
+        let mut server = SessionViewModel::new("s-new");
+        let (ops, effects) = server.record_event(&SessionEvent::CompactionStart {
+            reason: "manual".into(),
+        });
+        server.revision = 1;
+        app.apply_view_patch(dipi_client::view_model::SessionPatch {
+            protocol_version: dipi_client::view_model::VIEW_PROTOCOL_VERSION,
+            session_id: "s-new".into(),
+            base_revision: 0,
+            revision: 1,
+            ops,
+            effects,
+        });
+        assert!(app.is_compacting());
+
+        // A delayed get_state response from the previously compacted session
+        // must not overwrite the new session's running compaction status or
+        // append a failure entry to its transcript.
+        app.handle_rpc_result(
+            "compaction#1",
+            Ok(json!({
+                "sessionId": "s-old",
+                "compaction": {
+                    "id": "old-compaction",
+                    "reason": "manual",
+                    "status": "error",
+                    "tokensBefore": null,
+                    "tokensAfter": null,
+                    "errorMessage": "Compaction failed: Nothing to compact (session too small)"
+                }
+            })),
+        );
+        app.handle_rpc_result(
+            "compaction#2",
+            Ok(json!({
+                "sessionId": "s-old",
+                "compaction": {
+                    "id": "old-compaction",
+                    "reason": "manual",
+                    "status": "done",
+                    "tokensBefore": 1000,
+                    "tokensAfter": 100,
+                    "errorMessage": null
+                }
+            })),
+        );
+        assert!(app.is_compacting());
+        let status = app.compaction_status.as_ref().expect("running status");
+        assert_eq!(status.status, "running");
+        assert!(
+            !app.entries
+                .iter()
+                .any(|entry| matches!(entry, Entry::CompactionFailure { .. })),
+            "stale response leaked a compaction failure into the new session"
         );
     }
 

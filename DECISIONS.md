@@ -970,3 +970,9 @@
   180-degree rotation `d` lower-right, with the two dots below `p`'s stroke and above
   `d`'s stroke respectively, so the whole tile is centrally symmetric while keeping
   the existing palette (yellow `p`, cyan `d`, green/orange dots).
+
+- 2026-12-31 compaction status isolation: compaction runs independently per
+  `AgentSession` (separate `is_compacting`/cancel tokens), so concurrent compactions
+  across sessions are supported; the TUI filters async `state`/`compaction` RPC
+  responses by `sessionId` because a delayed response from a session switched away
+  from must never mutate the newly attached session's transcript/status.
