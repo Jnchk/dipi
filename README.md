@@ -1040,6 +1040,11 @@ persistence/events sit behind `EventBus`. Extension integration is reserved via
 Planned workspace checkpoint/change-review feature (phase 2: workspace baselines,
 diff, Keep/Revert; not yet implemented) is specified in
 [`docs/design_workspace_checkpoints.md`](docs/design_workspace_checkpoints.md).
+Session-to-session discovery, inspection, messaging, durable request/reply,
+watch/inbox delivery, and control through first-class dipi APIs and built-in
+tools is specified in
+[`docs/design_session_communication.md`](docs/design_session_communication.md)
+(complete design specification; not yet implemented).
 
 ## Icon
 
