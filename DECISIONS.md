@@ -965,3 +965,8 @@
   responses no longer duplicate full message history; clients read streamed snapshots
   or paged `get_messages`. Connection-scoped work is cancelable on disconnect while
   accepted session work continues, matching detached shared-serve semantics.
+
+- 2026-12-31 icon symmetry: the pixel `pd` monogram places `p` upper-left and its
+  180-degree rotation `d` lower-right, with the two dots below `p`'s stroke and above
+  `d`'s stroke respectively, so the whole tile is centrally symmetric while keeping
+  the existing palette (yellow `p`, cyan `d`, green/orange dots).

@@ -915,3 +915,7 @@
 - 协议：`compact`（serve 与 modes RPC）立即返回 `{"started":true}`，完成通过事件/liveState/`get_state`；`abort`（serve 与 modes）立即返回 `{"accepted":true}`；`create_session`/`attach_session`/`new_session`/`switch_session` 响应只带 state/diagnostics，不再重复完整 messages。
 - 观测：serve debug log 记录慢/失败 RPC（耗时/字节）、帧超限、worker/队列拒绝、慢客户端断开、snapshot 订阅批次数、订阅者 degraded/resync 与重同步批次数。
 - 测试：新增 OutQueue 字节预算/排空/关闭单测、serve 并发 bash+ping/get_state 与断线取消集成测试、`new_session`→`prompt` 顺序 + 立即 abort/compact 集成测试，更新旧 RPC/serve 测试；fmt/clippy/全量测试/legacy brand/Windows check/musl 部署全部通过。
+
+## 2026-12-31 `pd` 图标中心对称调整
+
+- 调整 16×16 像素图标：`p` 保持左上，`d` 为 `p` 的 180° 旋转并下移形成右下组合；绿色点在 `p` 竖线正下方，橙色点在 `d` 竖线正上方；整体连同边框关于中心点对称（颜色维持原样），并重新生成 SVG/16/32/256 PNG 与 `dipi.ico`。

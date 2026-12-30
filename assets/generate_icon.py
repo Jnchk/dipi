@@ -13,31 +13,52 @@ P_PIXELS = [
     "YBBBB",
     "YBBBB",
 ]
-D_PIXELS = [
-    "BBBBC",
-    "BBBBC",
-    "CCCCC",
-    "CBBBC",
-    "CBBBC",
-    "CBBBC",
-    "CCCCC",
-]
-ROWS = [
-    "................",
-    ".11111111111111.",
-    ".2BBBBBBBBBBBB2.",
-]
-for pr, dr in zip(P_PIXELS, D_PIXELS):
-    ROWS.append(".2B" + pr + "B" + dr + "2.")
-ROWS += [
-    ".2BBBBBBBBBBBB2.",
-    ".2BGBBBBBBBOBB2.",
-    ".2BBBBBBBBBBBB2.",
-    ".2BBBBBBBBBBBB2.",
-    ".11111111111111.",
-    "................",
-]
+# The lowercase 'd' is the 180-degree rotation of the 'p', placing the pair in
+# central (point) symmetry around the icon center.
+D_PIXELS = [row[::-1].replace("Y", "C") for row in reversed(P_PIXELS)]
+
+GRID = 16
+ROWS = [["." for _ in range(GRID)] for _ in range(GRID)]
+for x in range(1, 15):
+    ROWS[1][x] = "1"
+    ROWS[14][x] = "1"
+for y in range(2, 14):
+    ROWS[y][1] = "2"
+    ROWS[y][14] = "2"
+    for x in range(2, 14):
+        ROWS[y][x] = "B"
+
+
+def stamp(x0, y0, glyph):
+    for dy, row in enumerate(glyph):
+        for dx, ch in enumerate(row):
+            if ch != "B":
+                ROWS[y0 + dy][x0 + dx] = ch
+
+
+# 'p' upper-left, 'd' lower-right.
+stamp(3, 3, P_PIXELS)
+stamp(8, 6, D_PIXELS)
+# Dots sit below p's vertical stroke and above d's vertical stroke.
+ROWS[11][3] = "G"
+ROWS[4][12] = "O"
+ROWS = ["".join(row) for row in ROWS]
 assert len(ROWS) == 16 and all(len(r) == 16 for r in ROWS)
+_SYMMETRIC = {
+    ".": ".",
+    "B": "B",
+    "1": "1",
+    "2": "2",
+    "Y": "C",
+    "C": "Y",
+    "G": "O",
+    "O": "G",
+}
+assert all(
+    _SYMMETRIC[ROWS[y][x]] == ROWS[15 - y][15 - x]
+    for y in range(16)
+    for x in range(16)
+)
 
 PALETTE = {
     ".": (0, 0, 0, 0),

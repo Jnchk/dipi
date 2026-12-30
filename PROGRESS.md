@@ -1,5 +1,14 @@
 # Progress
 
+## 2026-12-31 — centrally symmetric pd icon
+
+- Reworked the self-drawn pixel-art `pd` icon in `assets/generate_icon.py`: the
+  yellow `p` stays upper-left, the cyan `d` is now the exact 180-degree rotation of
+  `p` and moved down to the lower-right, the green dot sits below `p`'s vertical
+  stroke, and the orange dot sits above `d`'s vertical stroke. The full 16x16 tile
+  (including border and dots) is point-symmetric around the center (colors unchanged;
+  generator asserts the symmetry) and all PNG/ICO/SVG assets were regenerated.
+
 ## 2026-12-30 — skill/template collision precedence
 
 - Skill commands now take precedence over prompt templates with the same name

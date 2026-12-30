@@ -1,7 +1,9 @@
 # dipi icon assets
 
 Self-drawn pixel-art `pd` monogram for dipi. Style: pixel art, bright colors on a
-deep-purple tile with cyan/pink border, yellow `p`, and cyan `d`.
+deep-purple tile with cyan/pink border, yellow `p`, and cyan `d`. The glyphs form a
+centrally symmetric pair: `d` is the 180-degree rotation of `p`, with the green dot
+under `p`'s vertical stroke mirrored by the orange dot above `d`'s vertical stroke.
 
 | File | Purpose |
 |---|---|
