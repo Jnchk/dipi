@@ -16089,6 +16089,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
+    fn apply_commands_data_labels_skills_with_tag_and_skips_duplicate_template() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        app.apply_commands_data(&serde_json::json!({
+            "commands": [
+                {"name": "ponytail-audit", "description": "Skill desc", "source": "skill"},
+                {"name": "ponytail-audit", "description": "Template desc", "source": "prompt"},
+            ]
+        }));
+        let items: Vec<_> = app
+            .command_items
+            .iter()
+            .filter(|item| item.value == "ponytail-audit")
+            .collect();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].label, "ponytail-audit [skill]");
+        assert_eq!(items[0].description, "Skill desc");
+    }
+
+    #[test]
     fn autocomplete_filters_commands_and_files() {
         let commands = builtin_commands();
         let matches = filter_command_items(&commands, "mod");

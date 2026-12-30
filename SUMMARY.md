@@ -903,3 +903,7 @@
 - 复制：拖选复制跳过代码块装饰行、剥离 `│ ` 前缀（含外层缩进）并拼回软换行；新增 `/copy selection raw`，按渲染行→源行映射复制原始 Markdown/用户原文，未映射行回退屏幕文本。
 - Serve/传输：统一 32 MiB 帧上限与读取期有界检查（UDS/WS/管道），超限明确报错而非静默断连；出帧超限转结构化错误；snapshot 分块 `snapshot_begin/items/end` 客户端原子重组；`get_messages` 支持 limit/offset 分页；长/只读 RPC 并发执行不阻塞控制命令；`abort` 立即返回 accepted；响应发送改异步带超时背压不再静默丢包；TUI meta-only patch 避免无谓重建 transcript，缓解等待首个 token 时卡顿。
 - 验证：fmt、clippy（零警告）、全量测试（含新单测与 PTY 自动重连）、legacy brand、Windows cross-check、musl release 构建部署。
+
+## 2026-12-30 skill/template 同名优先级修正
+
+- 同名时 skill 优先于 prompt template（内置命令仍最高优先）：`commands_json` 先输出 skill，`expand_input` 先展开 skill；`ponytail*` 等同时安装 skills 与 prompts 的项现在会显示 `name [skill]` 标签并加载 SKILL.md 内容。补充对应单测。

@@ -946,3 +946,10 @@
   immediate, makes `abort` return immediately, and replaces silent response drops
   with async bounded sends. Meta-only view patches skip full transcript rebuilds to
   reduce waiting-for-model stalls.
+
+- 2026-12-30 skill/template collision precedence: built-in slash commands keep top
+  precedence, skills win over prompt templates with the same name, and
+  `commands_json` emits skills first so completion shows `name [skill]` and raw
+  `/name` resolves to the skill body. This matches dual-installed bundles (for
+  example ponytail ships both `skills/` and `prompts/`) while preventing built-ins
+  from being shadowed.

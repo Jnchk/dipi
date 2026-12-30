@@ -367,7 +367,8 @@ changes in this repository unless the user explicitly overrides them.
   `Ctrl+O` toggles visible folds, and `Ctrl+Q` quits/detaches. `Tab` outside an active
   autocomplete inserts two spaces. Skill slash commands use the skill's bare name
   (`/name [args]`; completion label `name [skill]`); `/skill:<name>` is no longer
-  accepted, and built-in commands/prompt templates win name collisions.
+  accepted; built-in commands win name collisions, and skills take precedence over
+  prompt templates with the same name (skills are emitted first in `get_commands`).
   `Esc` aborts generation only while streaming; when idle `Esc` is a no-op and must not
   clear/cancel the editor input (still closes autocomplete and cancels modal dialogs).
   Idle `Ctrl+C` clears a non-empty draft; empty `Ctrl+C` quits. The idle footer omits

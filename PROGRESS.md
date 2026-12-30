@@ -1,5 +1,14 @@
 # Progress
 
+## 2026-12-30 — skill/template collision precedence
+
+- Skill commands now take precedence over prompt templates with the same name
+  (`commands_json` emits skills before templates and `ResourceLoader::expand_input`
+  expands skills first), while built-in commands still win. This makes dual-installed
+  skills (e.g. `ponytail*` shipping both `skills/` and `prompts/`) show the
+  `name [skill]` completion label and invoke the SKILL.md content. Tests added for
+  collision expansion and TUI command labeling.
+
 ## 2026-12-30 — TUI/transport follow-up round
 
 - Integrated the four `dipi-for-web` patches (command catalog/`get_commands.helpText`,

@@ -128,34 +128,17 @@ impl ResourceLoader {
     }
 
     pub fn expand_input(&self, text: &str) -> String {
-        // Built-in commands are dispatched before this; prompt templates take
-        // precedence over skills with the same name, matching the command list
-        // deduplication order.
-        let templated = expand_prompt_template(text, &self.resources.prompt_templates);
-        if templated != text {
-            return templated;
-        }
+        // Built-in commands are dispatched before this. Skills win over prompt
+        // templates with the same name (ponytail-style installs ship both), and
+        // the command list emits skills first so the TUI tags them `[skill]`.
         if let Some(expanded) = expand_skill_command(&self.resources.skills, text) {
             return expanded;
         }
-        templated
+        expand_prompt_template(text, &self.resources.prompt_templates)
     }
 
     pub fn commands_json(&self) -> Vec<Value> {
         let mut out = Vec::new();
-        for template in &self.resources.prompt_templates {
-            out.push(json!({
-                "name": template.name,
-                "description": template.description,
-                "source": "prompt",
-                "sourceInfo": {
-                    "path": template.file_path.to_string_lossy(),
-                    "source": "local",
-                    "scope": template.scope,
-                    "origin": "top-level"
-                }
-            }));
-        }
         for skill in &self.resources.skills {
             out.push(json!({
                 "name": skill.name,
@@ -165,6 +148,19 @@ impl ResourceLoader {
                     "path": skill.file_path.to_string_lossy(),
                     "source": "local",
                     "scope": skill.scope,
+                    "origin": "top-level"
+                }
+            }));
+        }
+        for template in &self.resources.prompt_templates {
+            out.push(json!({
+                "name": template.name,
+                "description": template.description,
+                "source": "prompt",
+                "sourceInfo": {
+                    "path": template.file_path.to_string_lossy(),
+                    "source": "local",
+                    "scope": template.scope,
                     "origin": "top-level"
                 }
             }));
@@ -498,6 +494,11 @@ mod tests {
             "---\ndescription: Greet someone\n---\nHello $1 from $@",
         )
         .unwrap();
+        std::fs::write(
+            agent_dir.join("prompts/user-skill.md"),
+            "---\ndescription: Template duplicate\n---\nTemplate body",
+        )
+        .unwrap();
         let mut loader = ResourceLoader::new(ResourceLoaderOptions {
             cwd: cwd.clone(),
             agent_dir: agent_dir.clone(),
@@ -514,6 +515,12 @@ mod tests {
         assert!(skill_expanded.contains("<skill name=\"user-skill\""));
         assert!(skill_expanded.contains("User skill body"));
         assert!(skill_expanded.ends_with("with args"));
+        let commands = loader.commands_json();
+        let user_skill = commands
+            .iter()
+            .find(|c| c.get("name").and_then(|v| v.as_str()) == Some("user-skill"))
+            .unwrap();
+        assert_eq!(user_skill["source"], "skill");
         let mut snippets = BTreeMap::new();
         snippets.insert("read".into(), "Read file contents".into());
         let mut guidelines = BTreeMap::new();
