@@ -9,3 +9,4 @@ pub mod doctor;
 pub mod runtime;
 pub mod server;
 pub mod tui;
+pub mod web_auth;

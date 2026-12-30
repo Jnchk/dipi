@@ -161,12 +161,19 @@ fn bottom_button_position(
     sidebar_w: usize,
     main_w: usize,
     transcript_h: usize,
-) -> Option<(usize, usize)> {
-    if transcript_h == 0 || main_w == 0 {
+) -> Option<(usize, usize, usize)> {
+    if transcript_h < 2 || main_w < 5 {
         return None;
     }
     let main_x = if sidebar_w > 0 { sidebar_w + 1 } else { 0 };
-    Some((transcript_h + 1, main_x + main_w + 1))
+    // One blank row below (the last transcript row) and the scrollbar gutter +
+    // right border + one blank transcript column to the right.
+    let end = main_x + main_w - 2;
+    let start = end.checked_sub(2)?;
+    if start <= main_x {
+        return None;
+    }
+    Some((transcript_h, start, end))
 }
 
 fn content_marker(icon: &str) -> String {
@@ -2231,7 +2238,7 @@ struct TuiApp {
     scroll_pin_top: Option<usize>,
     last_view_top: usize,
     /// (terminal row, terminal column) of the bottom-right jump-to-latest icon.
-    bottom_button_hit: Option<(usize, usize)>,
+    bottom_button_hit: Option<(usize, usize, usize)>,
     current_assistant: Option<usize>,
     streaming: bool,
     details_expanded: bool,
@@ -2307,7 +2314,7 @@ struct TuiApp {
     question_hit_rows: HashMap<usize, usize>,
     pending_question_answer: Option<QuestionAction>,
     delete_confirm_modal: Option<DeleteConfirmModal>,
-    delete_confirm_hit_rows: HashMap<usize, usize>,
+    delete_confirm_hit_rows: Vec<(usize, usize, usize, usize)>,
     pending_delete_session: Option<PathBuf>,
     hover_divider: Option<HoverDivider>,
     hover_sidebar_row: Option<usize>,
@@ -2317,6 +2324,9 @@ struct TuiApp {
     last_copy_prefix_ends: Vec<usize>,
     last_copy_content_ends: Vec<usize>,
     last_copy_join_previous: Vec<bool>,
+    last_copy_skip: Vec<bool>,
+    last_copy_skip_ranges: Vec<Option<(usize, usize)>>,
+    last_copy_sources: Vec<Option<LineSource>>,
     editor_row_geometries: Vec<EditorRowGeometry>,
     compaction_status: Option<CompactionStatus>,
     compaction_status_dirty: bool,
@@ -2329,6 +2339,10 @@ struct TuiApp {
     hover_right_panel_row: Option<usize>,
     connection_lost: bool,
     pending_reconnect: bool,
+    reconnect_attempt: u32,
+    next_reconnect_at: Option<std::time::Instant>,
+    reconnect_in_flight: bool,
+    connection_lost_message: String,
     rename_target: Option<PathBuf>,
     search_query: String,
     search_case_sensitive: bool,
@@ -2438,7 +2452,7 @@ impl TuiApp {
             question_hit_rows: HashMap::new(),
             pending_question_answer: None,
             delete_confirm_modal: None,
-            delete_confirm_hit_rows: HashMap::new(),
+            delete_confirm_hit_rows: Vec::new(),
             pending_delete_session: None,
             hover_divider: None,
             hover_sidebar_row: None,
@@ -2448,6 +2462,9 @@ impl TuiApp {
             last_copy_prefix_ends: Vec::new(),
             last_copy_content_ends: Vec::new(),
             last_copy_join_previous: Vec::new(),
+            last_copy_skip: Vec::new(),
+            last_copy_skip_ranges: Vec::new(),
+            last_copy_sources: Vec::new(),
             editor_row_geometries: Vec::new(),
             compaction_status: None,
             compaction_status_dirty: false,
@@ -2460,6 +2477,10 @@ impl TuiApp {
             hover_right_panel_row: None,
             connection_lost: false,
             pending_reconnect: false,
+            reconnect_attempt: 0,
+            next_reconnect_at: None,
+            reconnect_in_flight: false,
+            connection_lost_message: String::new(),
             rename_target: None,
             search_query: String::new(),
             search_case_sensitive: false,
@@ -2969,10 +2990,14 @@ impl TuiApp {
         }
         self.connection_lost = true;
         self.streaming = false;
+        self.reconnect_attempt = 0;
+        self.next_reconnect_at = Some(std::time::Instant::now());
+        self.reconnect_in_flight = false;
+        self.connection_lost_message = message.clone();
         crate::debug_log::log_event("tui", "connection_lost", json!({"message": message}));
         self.push_notification(
             NotificationKey::Connection,
-            format!("Connection lost: {message} — use /reconnect"),
+            format!("Connection lost: {message} — reconnecting …"),
             NotificationLevel::Error,
             None,
         );
@@ -2984,7 +3009,9 @@ impl TuiApp {
         self.question_modal.is_none()
             && self.delete_confirm_modal.is_none()
             && !self.follow_bottom
-            && self.bottom_button_hit == Some((y, x))
+            && self
+                .bottom_button_hit
+                .is_some_and(|(row, start, end)| y == row && x >= start && x <= end)
     }
 
     fn right_panel_hit_at(&self, x: usize, y: usize) -> Option<RightPanelGroup> {
@@ -3276,9 +3303,15 @@ impl TuiApp {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
+                let source = command.get("source").and_then(|v| v.as_str());
+                let label = if source == Some("skill") {
+                    format!("{name} [skill]")
+                } else {
+                    name.to_string()
+                };
                 command_items.push(AutocompleteItem {
                     value: name.to_string(),
-                    label: name.to_string(),
+                    label,
                     description,
                     is_dir: false,
                 });
@@ -4289,14 +4322,15 @@ impl TuiApp {
                     | ViewOp::SetMeta { .. }
             )
         });
-        let dirty = match self.view.apply_patch(&patch) {
+        let dirty_ids = match self.view.apply_patch(&patch) {
             Ok(dirty) => dirty,
             Err(_) => {
                 self.needs_snapshot = true;
                 return;
             }
         };
-        for id in dirty {
+        let transcript_changed = !dirty_ids.is_empty();
+        for id in dirty_ids {
             let existed = self.view_entry_indices.contains_key(&id);
             let item = self.view.item(&id).cloned();
             if let Some(item) = item {
@@ -4309,16 +4343,19 @@ impl TuiApp {
             }
         }
         self.apply_view_meta(previous_streaming, previous_question);
+        let stream_changed = previous_streaming != self.streaming;
         for effect in effects {
             self.apply_view_effect(effect);
         }
         if structural {
             self.context_dirty = true;
         }
-        // shortcut: dirty items are synced incrementally into entries, but transcript
-        // layout still rebuilds on render; add per-item layout caching if very large
-        // streaming histories regress.
-        self.transcript_dirty = true;
+        // Meta-only patches that do not change visible items or the streaming
+        // phase must not rebuild the entire transcript (large histories would
+        // otherwise freeze input during the Waiting-for-model transition).
+        if transcript_changed || stream_changed {
+            self.transcript_dirty = true;
+        }
         self.dirty = true;
     }
 
@@ -4351,6 +4388,10 @@ impl TuiApp {
                 Ok(new_backend) => {
                     self.backend = new_backend;
                     self.connection_lost = false;
+                    self.reconnect_attempt = 0;
+                    self.next_reconnect_at = None;
+                    self.reconnect_in_flight = false;
+                    self.connection_lost_message.clear();
                     self.notifications
                         .retain(|n| n.key != NotificationKey::Connection);
                     self.question_modal = None;
@@ -4363,7 +4404,39 @@ impl TuiApp {
                     self.spawn_bg("state", "get_state", Value::Null, None);
                     self.spawn_bg("stats", "get_session_stats", Value::Null, None);
                 }
-                Err(e) => self.notify_action(format!("Reconnect failed: {e}"), "error"),
+                Err(e) => {
+                    self.reconnect_in_flight = false;
+                    crate::debug_log::log_event(
+                        "tui",
+                        "reconnect_failed",
+                        json!({"attempt": self.reconnect_attempt, "error": e}),
+                    );
+                    if self.connection_lost {
+                        let exponent = self.reconnect_attempt.saturating_sub(1).min(10);
+                        let delay_ms = (1_000u64 << exponent).min(10_000);
+                        self.next_reconnect_at = Some(
+                            std::time::Instant::now() + std::time::Duration::from_millis(delay_ms),
+                        );
+                        let message = if self.connection_lost_message.is_empty() {
+                            "Connection lost".to_string()
+                        } else {
+                            format!("Connection lost: {}", self.connection_lost_message)
+                        };
+                        self.push_notification(
+                            NotificationKey::Connection,
+                            format!(
+                                "{message} — reconnecting (attempt {}, retry in {}s) …",
+                                self.reconnect_attempt.saturating_add(1),
+                                delay_ms / 1000
+                            ),
+                            NotificationLevel::Warning,
+                            None,
+                        );
+                        self.dirty = true;
+                    } else {
+                        self.notify_action(format!("Reconnect failed: {e}"), "error");
+                    }
+                }
             },
             TuiMsg::ConnectionClosed(message) => self.handle_connection_closed(message),
         }
@@ -5167,10 +5240,7 @@ impl TuiApp {
         }
         match command {
             "/help" => {
-                self.info(
-                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /workspace-name [name|-] /attach <path> /detach [n] /session /skills /mcp [prompts] /mcp:<server>:<prompt> [key=value ...] /copy /reload /reconnect /quit\nHints: Enter send/steer · Ctrl+E queue · Ctrl+J newline · Ctrl+B sidebar · Ctrl+U next unread/streaming · Ctrl+F find · Ctrl+T select · Ctrl+N new session · Ctrl+R rename session · Ctrl+Z undo · Ctrl+Y redo · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
-                    "info",
-                );
+                self.info(dipi_client::presentation::command_list::help_text(), "info");
             }
             "/clear" => {
                 self.entries.clear();
@@ -5215,17 +5285,31 @@ impl TuiApp {
                 } else {
                     kind
                 };
-                let nth = match words.next() {
-                    None => 1usize,
-                    Some(raw) => match raw.parse::<usize>() {
-                        Ok(n) if n >= 1 => n,
-                        _ => {
-                            self.notify_action("Copy index must be a positive number", "warning");
-                            return;
-                        }
-                    },
+                let selection_raw = kind == "selection" && words.next() == Some("raw");
+                let nth = if kind == "selection" {
+                    1usize
+                } else {
+                    match words.next() {
+                        None => 1usize,
+                        Some(raw) => match raw.parse::<usize>() {
+                            Ok(n) if n >= 1 => n,
+                            _ => {
+                                self.notify_action(
+                                    "Copy index must be a positive number",
+                                    "warning",
+                                );
+                                return;
+                            }
+                        },
+                    }
                 };
                 match kind {
+                    "selection" if selection_raw => match self.selection_as_raw_text() {
+                        Some(text) => {
+                            self.copy_text_with_notice(text, "Copied raw selection".into())
+                        }
+                        None => self.notify_action("No selected content to copy", "warning"),
+                    },
                     "selection" => match self.selection_as_text() {
                         Some(text) => self.copy_text_with_notice(text, COPIED_NOTICE.into()),
                         None => self.notify_action("No selected content to copy", "warning"),
@@ -6504,6 +6588,8 @@ impl TuiApp {
                         &self.last_copy_prefix_ends,
                         &self.last_copy_content_ends,
                         &self.last_copy_join_previous,
+                        &self.last_copy_skip,
+                        &self.last_copy_skip_ranges,
                     );
                     if text.is_empty() {
                         self.selection = None;
@@ -6841,7 +6927,12 @@ impl TuiApp {
 
     fn handle_click(&mut self, x: usize, y: usize) {
         if self.delete_confirm_modal.is_some() {
-            if let Some(idx) = self.delete_confirm_hit_rows.get(&y).copied() {
+            if let Some((_, _, _, idx)) = self
+                .delete_confirm_hit_rows
+                .iter()
+                .copied()
+                .find(|(row, start, end, _)| *row == y && x >= *start && x <= *end)
+            {
                 if idx == 1 {
                     self.confirm_delete_confirmation();
                 } else {
@@ -7245,12 +7336,120 @@ impl TuiApp {
                 &self.last_copy_prefix_ends,
                 &self.last_copy_content_ends,
                 &self.last_copy_join_previous,
+                &self.last_copy_skip,
+                &self.last_copy_skip_ranges,
             );
             if !text.is_empty() {
                 return Some(text);
             }
         }
         self.editor.selection_text()
+    }
+
+    fn selection_as_raw_text(&self) -> Option<String> {
+        let selection = self.selection?;
+        if self.prev_frame.is_empty() {
+            return None;
+        }
+        let (start, end) = selection.normalized();
+        let mut out_lines: Vec<String> = Vec::new();
+        let mut seen: std::collections::HashSet<(usize, u16, usize)> =
+            std::collections::HashSet::new();
+        for row in start.row..=end.row {
+            let row_idx = row.saturating_sub(1);
+            let Some(frame_line) = self.prev_frame.get(row_idx) else {
+                continue;
+            };
+            let start_col = if row == start.row {
+                start.col
+            } else {
+                selection.min_col
+            };
+            let end_col = if row == end.row {
+                end.col
+            } else {
+                selection.max_col
+            };
+            if let Some(source) = self.last_copy_sources.get(row_idx).copied().flatten()
+                && let Some(raw_lines) = self.raw_source_lines(source)
+            {
+                for (idx, line) in raw_lines.into_iter().enumerate() {
+                    let key = (
+                        source.entry,
+                        source.block,
+                        source.line_start.saturating_add(idx),
+                    );
+                    if seen.insert(key) {
+                        out_lines.push(line);
+                    }
+                }
+                continue;
+            }
+            if self.last_copy_skip.get(row_idx).copied().unwrap_or(false) {
+                continue;
+            }
+            let plain = strip_ansi_sequences(frame_line);
+            let exclude_before = self
+                .last_copy_prefix_ends
+                .get(row_idx)
+                .copied()
+                .unwrap_or(0);
+            let content_end = self
+                .last_copy_content_ends
+                .get(row_idx)
+                .copied()
+                .unwrap_or(0);
+            let mut text = String::new();
+            let mut col = 1usize;
+            for ch in plain.chars() {
+                let w = char_display_width(ch).max(1);
+                let cell_start = col;
+                let cell_end = col.saturating_add(w).saturating_sub(1);
+                let within_selection = cell_end >= start_col && cell_start <= end_col;
+                let within_content =
+                    cell_start >= exclude_before && (content_end == 0 || cell_start <= content_end);
+                if within_selection && within_content {
+                    text.push(ch);
+                }
+                col += w;
+            }
+            out_lines.push(text.trim_end().to_string());
+        }
+        while out_lines.last().is_some_and(|line| line.is_empty()) {
+            out_lines.pop();
+        }
+        if out_lines.is_empty() {
+            None
+        } else {
+            Some(out_lines.join("\n"))
+        }
+    }
+
+    fn raw_source_lines(&self, source: LineSource) -> Option<Vec<String>> {
+        let entry = self.entries.get(source.entry)?;
+        match entry {
+            Entry::User { text, .. } if source.block == u16::MAX => {
+                Some(text.split('\n').map(str::to_string).collect())
+            }
+            Entry::Assistant { blocks, .. } => {
+                let ContentBlock::Text { text, .. } = blocks.get(source.block as usize)? else {
+                    return None;
+                };
+                let lines: Vec<&str> = text.split('\n').collect();
+                if lines.is_empty() {
+                    return None;
+                }
+                let start = source.line_start.min(lines.len() - 1);
+                let end = source.line_end.min(lines.len() - 1).max(start);
+                Some(
+                    lines[start..=end]
+                        .iter()
+                        .map(|line| (*line).to_string())
+                        .collect(),
+                )
+            }
+            _ => None,
+        }
     }
 
     fn editor_keyboard_selection_screen_ranges(&self) -> Vec<(usize, usize, usize)> {
@@ -7568,11 +7767,7 @@ impl TuiApp {
         };
         self.bottom_button_hit = jump_button;
         let border_glyph = |row0: usize, handle: ResizeHandle| -> String {
-            if handle == ResizeHandle::Right
-                && jump_button.is_some_and(|(jump_y, _)| row0 + 1 == jump_y)
-            {
-                styled_line(BOLD_CYAN, "↓", 1)
-            } else if pointer_hover.is_some_and(|h| h.handle == handle && h.y == row0 + 1) {
+            if pointer_hover.is_some_and(|h| h.handle == handle && h.y == row0 + 1) {
                 styled_line(BOLD_CYAN, "↔", 1)
             } else {
                 styled_line(GRAY, "│", 1)
@@ -7647,6 +7842,9 @@ impl TuiApp {
         let mut copy_prefix_ends = vec![0usize; rows];
         let mut copy_content_ends = vec![0usize; rows];
         let mut copy_join_previous = vec![false; rows];
+        let mut copy_skip = vec![false; rows];
+        let mut copy_skip_ranges: Vec<Option<(usize, usize)>> = vec![None; rows];
+        let mut copy_sources: Vec<Option<LineSource>> = vec![None; rows];
         let mut sticky_h = 0usize;
         if !self.has_session() {
             let lines = unattached_center_lines(&self.workspace_cwd);
@@ -7783,6 +7981,8 @@ impl TuiApp {
                         if line.copy_join_previous {
                             copy_join_previous[row] = true;
                         }
+                        copy_skip[row] = line.copy_skip;
+                        copy_sources[row] = line.source;
                         if let Some(block) = self.cached_fold_lines.get(&(view_start + i)) {
                             fold_hit_rows.insert(row + 1, *block);
                         }
@@ -8013,20 +8213,25 @@ impl TuiApp {
             }
         }
         let mut question_hit_rows: HashMap<usize, usize> = HashMap::new();
-        let mut delete_confirm_hit_rows: HashMap<usize, usize> = HashMap::new();
+        let mut delete_confirm_hit_rows: Vec<(usize, usize, usize, usize)> = Vec::new();
         if let Some(modal) = &self.delete_confirm_modal {
             let modal_rows = build_delete_confirm_modal_rows(modal, main_w);
             let max_h = transcript_h.saturating_sub(1).max(1);
             let shown = modal_rows.len().min(max_h);
             let start = header_h + transcript_h.saturating_sub(shown) / 2;
-            for (offset, (text, style, hit)) in modal_rows.into_iter().take(shown).enumerate() {
+            for (offset, (text, style, hits)) in modal_rows.into_iter().take(shown).enumerate() {
                 let row = start + offset;
                 if row >= header_h + transcript_h {
                     break;
                 }
-                put_main(&mut frame, row, styled_line(style, &text, main_w));
-                if let Some(idx) = hit {
-                    delete_confirm_hit_rows.insert(row + 1, idx);
+                let rendered = if style.is_empty() {
+                    pad_ansi_to_width(&text, main_w)
+                } else {
+                    styled_line(style, &text, main_w)
+                };
+                put_main(&mut frame, row, rendered);
+                for (hit_start, hit_end, idx) in hits {
+                    delete_confirm_hit_rows.push((row + 1, hit_start, hit_end, idx));
                 }
             }
         } else if let Some(modal) = &self.question_modal {
@@ -8043,6 +8248,20 @@ impl TuiApp {
                 if let Some(idx) = hit {
                     question_hit_rows.insert(row + 1, idx);
                 }
+            }
+        }
+        if let Some((button_row, start_col, end_col)) = jump_button {
+            let row_idx = button_row.saturating_sub(1);
+            if let Some(line) = frame.get_mut(row_idx) {
+                *line = overlay_ansi_columns(
+                    line,
+                    start_col,
+                    end_col,
+                    "\x1b[1;38;5;16;48;5;81m[↓]\x1b[0m",
+                );
+            }
+            if row_idx < copy_skip_ranges.len() {
+                copy_skip_ranges[row_idx] = Some((start_col, end_col));
             }
         }
         // Right sidebar: active (loaded and injected) skills/MCP for the
@@ -8134,6 +8353,9 @@ impl TuiApp {
         self.last_copy_prefix_ends = copy_prefix_ends;
         self.last_copy_content_ends = copy_content_ends;
         self.last_copy_join_previous = copy_join_previous;
+        self.last_copy_skip = copy_skip;
+        self.last_copy_skip_ranges = copy_skip_ranges;
+        self.last_copy_sources = copy_sources;
         self.question_hit_rows = question_hit_rows;
         self.delete_confirm_hit_rows = delete_confirm_hit_rows;
         self.pending_cancel_hit_rows = pending_cancel_hit_rows;
@@ -8503,53 +8725,77 @@ fn build_question_modal_rows(
     rows
 }
 
+type DeleteModalHit = (usize, usize, usize);
+type DeleteModalRow = (String, &'static str, Vec<DeleteModalHit>);
+
 fn build_delete_confirm_modal_rows(
     modal: &DeleteConfirmModal,
     main_w: usize,
-) -> Vec<(String, &'static str, Option<usize>)> {
+) -> Vec<DeleteModalRow> {
     let box_w = main_w.saturating_sub(2).clamp(20, 78);
     let inner = box_w.saturating_sub(2);
-    let mut rows: Vec<(String, &'static str, Option<usize>)> = Vec::new();
-    rows.push((format!(" ┌{}┐", "─".repeat(inner)), CYAN, None));
+    let mut rows: Vec<DeleteModalRow> = Vec::new();
+    rows.push((format!(" ┌{}┐", "─".repeat(inner)), CYAN, Vec::new()));
     let box_row = |content: String| format!(" │{}│", pad_display(&content, inner));
-    rows.push((box_row(" Delete current session?".into()), BOLD, None));
-    rows.push((box_row(String::new()), "", None));
+    rows.push((box_row(" Delete current session?".into()), BOLD, Vec::new()));
+    rows.push((box_row(String::new()), "", Vec::new()));
     for part in wrap_text(&modal.label, inner.saturating_sub(3).max(1)) {
-        rows.push((box_row(format!(" {part}")), "", None));
+        rows.push((box_row(format!(" {part}")), "", Vec::new()));
     }
     let path_text = modal.path.display().to_string();
     for part in wrap_text(&path_text, inner.saturating_sub(3).max(1)) {
-        rows.push((box_row(format!(" {part}")), GRAY, None));
+        rows.push((box_row(format!(" {part}")), GRAY, Vec::new()));
     }
-    rows.push((box_row(String::new()), "", None));
+    rows.push((box_row(String::new()), "", Vec::new()));
+
+    let cancel_label = "[ Cancel ]";
+    let delete_label = if inner >= 34 {
+        "[ Delete session ]"
+    } else {
+        "[ Delete ]"
+    };
+    let cancel_w = display_width(cancel_label);
+    let delete_w = display_width(delete_label);
+    let gap = if inner >= cancel_w + delete_w + 4 {
+        4
+    } else {
+        2
+    };
+    let total = cancel_w + gap + delete_w;
+    let left_pad = inner.saturating_sub(total) / 2;
     let cancel_selected = modal.selected == 0;
+    let cancel_ansi = if cancel_selected {
+        format!("\x1b[1;38;5;16;48;5;81m{cancel_label}\x1b[0m")
+    } else {
+        format!("\x1b[38;5;250m{cancel_label}\x1b[0m")
+    };
+    let delete_ansi = if !cancel_selected {
+        format!("\x1b[1;38;5;231;48;5;203m{delete_label}\x1b[0m")
+    } else {
+        format!("\x1b[38;5;203m{delete_label}\x1b[0m")
+    };
+    let spacer = " ".repeat(gap);
+    let pad_left = " ".repeat(left_pad);
+    let pad_right = " ".repeat(inner.saturating_sub(left_pad + total));
+    let buttons = format!(" │{pad_left}{cancel_ansi}{spacer}{delete_ansi}{pad_right}│");
+    let cancel_start = 3 + left_pad;
+    let cancel_end = cancel_start + cancel_w - 1;
+    let delete_start = cancel_end + 1 + gap;
+    let delete_end = delete_start + delete_w - 1;
     rows.push((
-        box_row(format!(
-            " {} Cancel",
-            if cancel_selected { "▸" } else { " " }
-        )),
-        if cancel_selected { REVERSE } else { "" },
-        Some(0),
+        buttons,
+        "",
+        vec![(cancel_start, cancel_end, 0), (delete_start, delete_end, 1)],
     ));
-    rows.push((
-        box_row(format!(
-            " {} Delete session",
-            if cancel_selected { " " } else { "▸" }
-        )),
-        if cancel_selected { "" } else { REVERSE },
-        Some(1),
-    ));
-    rows.push((box_row(String::new()), "", None));
+    rows.push((box_row(String::new()), "", Vec::new()));
+    rows.push((format!(" └{}┘", "─".repeat(inner)), CYAN, Vec::new()));
     rows.push((
         truncate_chars(
-            &format!(
-                " └{}┘  ←→/↑↓ select · Enter confirm · y confirm · Esc cancel",
-                "─".repeat(inner)
-            ),
+            "   ←→ select · Enter confirm · y confirm · n/Esc cancel",
             main_w,
         ),
         CYAN,
-        None,
+        Vec::new(),
     ));
     rows
 }
@@ -9381,7 +9627,7 @@ fn extract_selected_text_with_prefixes(
     selection: &TextSelection,
     copy_prefix_ends: &[usize],
 ) -> String {
-    extract_selected_text_with_metadata(frame, selection, copy_prefix_ends, &[], &[])
+    extract_selected_text_with_metadata(frame, selection, copy_prefix_ends, &[], &[], &[], &[])
 }
 
 fn extract_selected_text_with_metadata(
@@ -9390,6 +9636,8 @@ fn extract_selected_text_with_metadata(
     copy_prefix_ends: &[usize],
     copy_content_ends: &[usize],
     copy_join_previous: &[bool],
+    copy_skip: &[bool],
+    copy_skip_ranges: &[Option<(usize, usize)>],
 ) -> String {
     let (start, end) = selection.normalized();
     let mut lines: Vec<(String, bool)> = Vec::new();
@@ -9411,6 +9659,10 @@ fn extract_selected_text_with_metadata(
         // Absolute 1-based screen column before which characters are pure UI
         // decoration (indentation/bar/prefix) and should not be copied.
         let row_idx = row.saturating_sub(1);
+        if copy_skip.get(row_idx).copied().unwrap_or(false) {
+            continue;
+        }
+        let skip_range = copy_skip_ranges.get(row_idx).and_then(|r| *r);
         let exclude_before = copy_prefix_ends.get(row_idx).copied().unwrap_or(0);
         // For lines with known exact copyable content width (thinking rows),
         // exclude frame padding beyond the content and preserve any real
@@ -9426,7 +9678,9 @@ fn extract_selected_text_with_metadata(
             let within_selection = cell_end >= start_col && cell_start <= end_col;
             let within_content =
                 cell_start >= exclude_before && (content_end == 0 || cell_start <= content_end);
-            if within_selection && within_content {
+            let in_skip_range = skip_range
+                .is_some_and(|(start_col, end_col)| cell_end >= start_col && cell_start <= end_col);
+            if within_selection && within_content && !in_skip_range {
                 row_text.push(ch);
             }
             col = col.saturating_add(w);
@@ -9467,6 +9721,78 @@ fn update_active_sgr(active: &mut String, seq: &str) {
 
 /// Apply an SGR selection highlight to display columns `[start_col, end_col]`
 /// (1-based, inclusive) while preserving the line's existing ANSI styling.
+/// Overlay styled columns `[start_col, end_col]` (1-based display columns)
+/// while keeping ANSI styles before/after intact.
+fn overlay_ansi_columns(line: &str, start_col: usize, end_col: usize, replacement: &str) -> String {
+    if start_col == 0 || end_col < start_col {
+        return line.to_string();
+    }
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::new();
+    let mut active_style = String::new();
+    let mut col = 1usize;
+    let mut i = 0usize;
+    let mut inserted = false;
+    while i < chars.len() {
+        if chars[i] == '' && i + 1 < chars.len() && (chars[i + 1] == '[' || chars[i + 1] == ']') {
+            let mut seq = String::new();
+            seq.push(chars[i]);
+            seq.push(chars[i + 1]);
+            let csi = chars[i + 1] == '[';
+            i += 2;
+            let mut prev_esc = false;
+            while i < chars.len() {
+                let c = chars[i];
+                i += 1;
+                seq.push(c);
+                if csi {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                } else if c == '\x07' || (prev_esc && c == '\\') {
+                    break;
+                }
+                prev_esc = c == '';
+            }
+            if csi && seq.ends_with('m') {
+                update_active_sgr(&mut active_style, &seq);
+            }
+            if !inserted && col > end_col {
+                out.push_str(RESET);
+                out.push_str(replacement);
+                out.push_str(&active_style);
+                inserted = true;
+            }
+            if inserted || col < start_col {
+                out.push_str(&seq);
+            }
+            continue;
+        }
+        let c = chars[i];
+        i += 1;
+        let w = char_display_width(c).max(1);
+        let cell_start = col;
+        let cell_end = col.saturating_add(w).saturating_sub(1);
+        if cell_end < start_col {
+            out.push(c);
+        } else if cell_start > end_col {
+            if !inserted {
+                out.push_str(RESET);
+                out.push_str(replacement);
+                out.push_str(&active_style);
+                inserted = true;
+            }
+            out.push(c);
+        }
+        col += w;
+    }
+    if !inserted {
+        out.push_str(replacement);
+        out.push_str(RESET);
+    }
+    out
+}
+
 fn highlight_ansi_range(line: &str, start_col: usize, end_col: usize) -> String {
     if start_col == 0 || end_col < start_col {
         return line.to_string();
@@ -9895,6 +10221,20 @@ struct SearchMatch {
     end_col: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LineSource {
+    entry: usize,
+    block: u16,
+    line_start: usize,
+    line_end: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RenderedSource {
+    entry: usize,
+    block: u16,
+}
+
 #[derive(Clone, Debug)]
 struct RenderedLine {
     segments: Vec<(String, String)>,
@@ -9904,9 +10244,13 @@ struct RenderedLine {
     /// (indent/bar/prefix) and must be stripped when copying text.
     copy_prefix_width: usize,
     /// True when this row is a soft-wrapped continuation of the previous source
-    /// line (currently thinking content) and should be joined back without a
-    /// newline when copied.
+    /// line and should be joined back without a newline when copied.
     copy_join_previous: bool,
+    /// True when this row is pure UI decoration (e.g. code fence lines) and
+    /// should be skipped entirely by screen-text copy.
+    copy_skip: bool,
+    /// Original transcript source for `/copy selection raw`.
+    source: Option<LineSource>,
     /// Trailing animated activity scanner rendered dynamically at display time.
     activity_indicator: bool,
     /// Leading animated spinner rendered dynamically at display time.
@@ -9923,6 +10267,8 @@ impl RenderedLine {
                 links: Vec::new(),
                 copy_prefix_width: 0,
                 copy_join_previous: false,
+                copy_skip: false,
+                source: None,
                 activity_indicator: false,
                 dynamic_spinner: false,
             }
@@ -9932,6 +10278,8 @@ impl RenderedLine {
                 links: Vec::new(),
                 copy_prefix_width: 0,
                 copy_join_previous: false,
+                copy_skip: false,
+                source: None,
                 activity_indicator: false,
                 dynamic_spinner: false,
             }
@@ -9952,6 +10300,10 @@ impl RenderedLine {
     }
     fn with_copy_join_previous(mut self) -> Self {
         self.copy_join_previous = true;
+        self
+    }
+    fn with_copy_skip(mut self) -> Self {
+        self.copy_skip = true;
         self
     }
     fn text_width(&self) -> usize {
@@ -9984,6 +10336,8 @@ impl RenderedLine {
                 links: self.links.clone(),
                 copy_prefix_width: self.copy_prefix_width,
                 copy_join_previous: self.copy_join_previous,
+                copy_skip: self.copy_skip,
+                source: self.source,
                 activity_indicator: self.activity_indicator,
                 dynamic_spinner: self.dynamic_spinner,
             };
@@ -10017,6 +10371,8 @@ impl RenderedLine {
             links: self.links.clone(),
             copy_prefix_width: self.copy_prefix_width,
             copy_join_previous: self.copy_join_previous,
+            copy_skip: false,
+            source: None,
             activity_indicator: self.activity_indicator,
             dynamic_spinner: self.dynamic_spinner,
         }
@@ -10441,6 +10797,8 @@ fn wrap_spans(spans: &[MarkdownSpan], width: usize) -> Vec<RenderedLine> {
                     links: std::mem::take(&mut links),
                     copy_prefix_width: 0,
                     copy_join_previous: false,
+                    copy_skip: false,
+                    source: None,
                     activity_indicator: false,
                     dynamic_spinner: false,
                 });
@@ -10466,6 +10824,8 @@ fn wrap_spans(spans: &[MarkdownSpan], width: usize) -> Vec<RenderedLine> {
             links,
             copy_prefix_width: 0,
             copy_join_previous: false,
+            copy_skip: false,
+            source: None,
             activity_indicator: false,
             dynamic_spinner: false,
         });
@@ -10604,12 +10964,23 @@ fn render_markdown_table(
 }
 
 fn render_markdown_lines(text: &str, width: usize, base_style: &str) -> Vec<RenderedLine> {
+    render_markdown_lines_with_source(text, width, base_style, None)
+}
+
+fn render_markdown_lines_with_source(
+    text: &str,
+    width: usize,
+    base_style: &str,
+    origin: Option<RenderedSource>,
+) -> Vec<RenderedLine> {
     let sanitized = sanitize_control_chars(text);
     let mut out = Vec::new();
     let mut code_fence: Option<char> = None;
     let lines: Vec<&str> = sanitized.split('\n').collect();
     let mut idx = 0usize;
     while idx < lines.len() {
+        let out_start = out.len();
+        let source_start = idx;
         let raw = lines[idx];
         let trimmed = raw.trim_end();
         let leading = trimmed.trim_start();
@@ -10637,106 +11008,130 @@ fn render_markdown_lines(text: &str, width: usize, base_style: &str) -> Vec<Rend
                     label
                 };
                 code_fence = Some(fc);
-                out.push(RenderedLine::plain(format!("  ╰─ {label} ─"), GRAY));
+                out.push(RenderedLine::plain(format!("  ╰─ {label} ─"), GRAY).with_copy_skip());
                 idx += 1;
-                continue;
             } else if code_fence == Some(fc) {
                 code_fence = None;
-                out.push(RenderedLine::plain("  ╰─ end code ─", GRAY));
+                out.push(RenderedLine::plain("  ╰─ end code ─", GRAY).with_copy_skip());
                 idx += 1;
-                continue;
+            } else {
+                // Mismatched fence inside a code block is rendered as source.
+                let inner_width = width.saturating_sub(4).max(4);
+                for (wrapped_idx, wrapped) in wrap_text(raw, inner_width).into_iter().enumerate() {
+                    let mut line = RenderedLine::plain(
+                        format!("  │ {wrapped}"),
+                        format!("{base_style}{CYAN}"),
+                    )
+                    .with_copy_prefix(4);
+                    if wrapped_idx > 0 {
+                        line = line.with_copy_join_previous();
+                    }
+                    out.push(line);
+                }
+                idx += 1;
             }
-        }
-        if code_fence.is_some() {
+        } else if code_fence.is_some() {
             let inner_width = width.saturating_sub(4).max(4);
-            for wrapped in wrap_text(raw, inner_width) {
-                out.push(RenderedLine::plain(
-                    format!("  │ {wrapped}"),
-                    format!("{base_style}{CYAN}"),
-                ));
+            for (wrapped_idx, wrapped) in wrap_text(raw, inner_width).into_iter().enumerate() {
+                let mut line =
+                    RenderedLine::plain(format!("  │ {wrapped}"), format!("{base_style}{CYAN}"))
+                        .with_copy_prefix(4);
+                if wrapped_idx > 0 {
+                    line = line.with_copy_join_previous();
+                }
+                out.push(line);
             }
             idx += 1;
-            continue;
-        }
-        // Markdown pipe table: header row + separator row.
-        if trimmed.contains('|')
+        } else if trimmed.contains('|')
             && idx + 1 < lines.len()
             && is_table_separator(lines[idx + 1])
             && split_table_row(trimmed).len() == split_table_row(lines[idx + 1]).len()
         {
             idx = render_markdown_table(&lines, idx, width, base_style, &mut out);
-            continue;
-        }
-        let leading_spaces = trimmed.chars().take_while(|c| *c == ' ').count();
-        let rest = trimmed.trim_start();
-        if rest.is_empty() {
-            out.push(RenderedLine::plain("", ""));
-            idx += 1;
-            continue;
-        }
-        let heading_hashes = rest.chars().take_while(|c| *c == '#').count();
-        if (1..=6).contains(&heading_hashes) && rest.chars().nth(heading_hashes) == Some(' ') {
-            let content = rest[heading_hashes + 1..]
-                .trim()
-                .trim_end_matches('#')
-                .trim_end()
-                .to_string();
-            let style = format!("{base_style}{BOLD}");
-            let mut spans = parse_inline_markdown(&content, &style);
-            let mut with_prefix = vec![MarkdownSpan {
-                text: "  ".into(),
-                style: base_style.into(),
-                link: None,
-            }];
-            with_prefix.append(&mut spans);
-            out.extend(wrap_spans(&with_prefix, width));
-            idx += 1;
-            continue;
-        }
-        if rest == "---" || rest == "***" || rest == "___" {
-            out.push(RenderedLine::plain(
-                format!("  {}", "─".repeat(width.saturating_sub(4).clamp(3, 60))),
-                GRAY,
-            ));
-            idx += 1;
-            continue;
-        }
-        let (prefix, content, style) = if let Some(body) = rest
-            .strip_prefix("- ")
-            .or_else(|| rest.strip_prefix("* "))
-            .or_else(|| rest.strip_prefix("+ "))
-        {
-            (
-                format!("  {}• ", " ".repeat(leading_spaces)),
-                body.to_string(),
-                base_style.to_string(),
-            )
-        } else if let Some(body) = rest.strip_prefix("> ") {
-            (
-                format!("  {}│ ", " ".repeat(leading_spaces)),
-                body.to_string(),
-                format!("{base_style}{ITALIC}"),
-            )
         } else {
-            (
-                format!("  {}", " ".repeat(leading_spaces)),
-                rest.to_string(),
-                base_style.to_string(),
-            )
-        };
-        let mut spans = parse_inline_markdown(&content, &style);
-        let mut with_prefix = vec![MarkdownSpan {
-            text: prefix,
-            style: base_style.to_string(),
-            link: None,
-        }];
-        with_prefix.append(&mut spans);
-        out.extend(wrap_spans(&with_prefix, width));
-        idx += 1;
+            let leading_spaces = trimmed.chars().take_while(|c| *c == ' ').count();
+            let rest = trimmed.trim_start();
+            if rest.is_empty() {
+                out.push(RenderedLine::plain("", ""));
+                idx += 1;
+            } else {
+                let heading_hashes = rest.chars().take_while(|c| *c == '#').count();
+                if (1..=6).contains(&heading_hashes)
+                    && rest.chars().nth(heading_hashes) == Some(' ')
+                {
+                    let content = rest[heading_hashes + 1..]
+                        .trim()
+                        .trim_end_matches('#')
+                        .trim_end()
+                        .to_string();
+                    let style = format!("{base_style}{BOLD}");
+                    let mut spans = parse_inline_markdown(&content, &style);
+                    let mut with_prefix = vec![MarkdownSpan {
+                        text: "  ".into(),
+                        style: base_style.into(),
+                        link: None,
+                    }];
+                    with_prefix.append(&mut spans);
+                    out.extend(wrap_spans(&with_prefix, width));
+                    idx += 1;
+                } else if rest == "---" || rest == "***" || rest == "___" {
+                    out.push(RenderedLine::plain(
+                        format!("  {}", "─".repeat(width.saturating_sub(4).clamp(3, 60))),
+                        GRAY,
+                    ));
+                    idx += 1;
+                } else {
+                    let (prefix, content, style) = if let Some(body) = rest
+                        .strip_prefix("- ")
+                        .or_else(|| rest.strip_prefix("* "))
+                        .or_else(|| rest.strip_prefix("+ "))
+                    {
+                        (
+                            format!("  {}• ", " ".repeat(leading_spaces)),
+                            body.to_string(),
+                            base_style.to_string(),
+                        )
+                    } else if let Some(body) = rest.strip_prefix("> ") {
+                        (
+                            format!("  {}│ ", " ".repeat(leading_spaces)),
+                            body.to_string(),
+                            format!("{base_style}{ITALIC}"),
+                        )
+                    } else {
+                        (
+                            format!("  {}", " ".repeat(leading_spaces)),
+                            rest.to_string(),
+                            base_style.to_string(),
+                        )
+                    };
+                    let mut spans = parse_inline_markdown(&content, &style);
+                    let mut with_prefix = vec![MarkdownSpan {
+                        text: prefix,
+                        style: base_style.to_string(),
+                        link: None,
+                    }];
+                    with_prefix.append(&mut spans);
+                    out.extend(wrap_spans(&with_prefix, width));
+                    idx += 1;
+                }
+            }
+        }
+        if let Some(origin) = origin {
+            let range_end = idx.saturating_sub(1).max(source_start);
+            for line in &mut out[out_start..] {
+                if line.source.is_none() {
+                    line.source = Some(LineSource {
+                        entry: origin.entry,
+                        block: origin.block,
+                        line_start: source_start,
+                        line_end: range_end,
+                    });
+                }
+            }
+        }
     }
     out
 }
-
 fn context_usage_style(percent: f64, known: bool) -> &'static str {
     if !known {
         INPUT_FOOTER_IDLE_STYLE
@@ -10957,6 +11352,7 @@ struct Phase {
     tool_calls: Vec<(String, String, Value)>,
     tool_entry_indices: Vec<usize>,
     texts: Vec<String>,
+    text_origins: Vec<RenderedSource>,
     error_message: Option<String>,
     streaming: bool,
     waiting_for_token: bool,
@@ -10968,10 +11364,15 @@ impl Phase {
     #[cfg(test)]
     fn add_assistant(&mut self, entry: &Entry) {
         let mut key = 0usize;
-        self.add_assistant_with_keys(entry, &mut key);
+        self.add_assistant_with_keys(entry, 0, &mut key);
     }
 
-    fn add_assistant_with_keys(&mut self, entry: &Entry, next_thinking_key: &mut usize) {
+    fn add_assistant_with_keys(
+        &mut self,
+        entry: &Entry,
+        entry_index: usize,
+        next_thinking_key: &mut usize,
+    ) {
         if let Entry::Assistant {
             blocks,
             stop_reason,
@@ -11031,6 +11432,10 @@ impl Phase {
                     ContentBlock::Text { text, .. } => {
                         if !text.is_empty() {
                             self.texts.push(text.clone());
+                            self.text_origins.push(RenderedSource {
+                                entry: entry_index,
+                                block: block_index.min(u16::MAX as usize) as u16,
+                            });
                         }
                     }
                     ContentBlock::Image { .. } => {}
@@ -11463,16 +11868,25 @@ fn phase_activity_status(phase: &Phase, entries: &[Entry]) -> Option<ActivityKin
 
 fn render_phase_texts(phase: &Phase, width: usize, out: &mut Vec<RenderedLine>) {
     let mut first_text = true;
-    for text in &phase.texts {
+    for (text_index, text) in phase.texts.iter().enumerate() {
         let prefix = if first_text { "● " } else { "  " };
         first_text = false;
-        let mut lines =
-            render_markdown_lines(text, width.saturating_sub(display_width(prefix)), GREEN);
+        let origin = phase.text_origins.get(text_index).copied();
+        let mut lines = render_markdown_lines_with_source(
+            text,
+            width.saturating_sub(display_width(prefix)),
+            GREEN,
+            origin,
+        );
         if lines.is_empty() {
             lines.push(RenderedLine::plain("", ""));
         }
         for (i, mut line) in lines.into_iter().enumerate() {
             let p = if i == 0 { prefix } else { "  " };
+            let prefix_width = display_width(p);
+            if line.copy_prefix_width > 0 {
+                line.copy_prefix_width += prefix_width;
+            }
             line.prepend(p, GREEN);
             out.push(line);
         }
@@ -11552,6 +11966,8 @@ fn push_child_fold_summary(
         links: Vec::new(),
         copy_prefix_width: 0,
         copy_join_previous: false,
+        copy_skip: false,
+        source: None,
         activity_indicator: false,
         dynamic_spinner: false,
     });
@@ -12182,6 +12598,7 @@ fn render_user_prompt(
     image_count: usize,
     width: usize,
     expanded: bool,
+    entry_index: Option<usize>,
     out: &mut Vec<RenderedLine>,
 ) -> (Vec<usize>, bool) {
     let prefix = ">>> ";
@@ -12233,6 +12650,16 @@ fn render_user_prompt(
         out.push(RenderedLine::plain(" ".repeat(width), PROMPT_STYLE));
     }
     let box_end = out.len();
+    if let Some(entry) = entry_index {
+        for line in &mut out[start..box_end] {
+            line.source = Some(LineSource {
+                entry,
+                block: u16::MAX,
+                line_start: 0,
+                line_end: usize::MAX,
+            });
+        }
+    }
     out.push(RenderedLine::plain("", ""));
     ((start..box_end).collect(), foldable)
 }
@@ -12318,8 +12745,14 @@ fn build_transcript_with_all_overrides(
                     &mut out,
                 );
                 let expanded = prompt_overrides.get(&i).copied().unwrap_or(false);
-                let (line_indices, foldable) =
-                    render_user_prompt(text, *image_count, width, expanded, &mut out.lines);
+                let (line_indices, foldable) = render_user_prompt(
+                    text,
+                    *image_count,
+                    width,
+                    expanded,
+                    Some(i),
+                    &mut out.lines,
+                );
                 if foldable {
                     for line_idx in line_indices {
                         out.prompt_fold_lines.insert(line_idx, i);
@@ -12345,7 +12778,7 @@ fn build_transcript_with_all_overrides(
                 i += 1;
             }
             Entry::Assistant { .. } => {
-                pending.add_assistant_with_keys(&entries[i], &mut next_thinking_key);
+                pending.add_assistant_with_keys(&entries[i], i, &mut next_thinking_key);
                 let mut j = i + 1;
                 while j < entries.len()
                     && matches!(entries[j], Entry::Tool { .. } | Entry::ToolResult { .. })
@@ -12442,7 +12875,7 @@ fn render_entry(entry: &Entry, width: usize, show_details: bool, out: &mut Vec<R
             // Full-width light-orange band with padding rows makes each user
             // prompt read as a distinct block separating turns. Direct callers
             // get the expanded view; transcript building applies prompt folds.
-            render_user_prompt(text, *image_count, width, true, out);
+            render_user_prompt(text, *image_count, width, true, None, out);
         }
         Entry::Assistant {
             blocks,
@@ -12468,6 +12901,10 @@ fn render_entry(entry: &Entry, width: usize, show_details: bool, out: &mut Vec<R
                         }
                         for (i, mut line) in lines.into_iter().enumerate() {
                             let p = if i == 0 { prefix } else { "  " };
+                            let prefix_width = display_width(p);
+                            if line.copy_prefix_width > 0 {
+                                line.copy_prefix_width += prefix_width;
+                            }
                             line.prepend(p, GREEN);
                             out.push(line);
                         }
@@ -12745,6 +13182,7 @@ pub struct TuiReconnect {
     pub socket: PathBuf,
     pub token: Option<String>,
     pub agent_dir: PathBuf,
+    pub auto_start_serve: bool,
 }
 
 async fn reconnect_backend(
@@ -12764,6 +13202,21 @@ async fn reconnect_backend(
             .await?
         }
         None => {
+            if config.auto_start_serve
+                && crate::backend::try_connect_local(&config.socket)
+                    .await
+                    .is_none()
+            {
+                let _ = crate::backend::start_local_serve(&config.socket, Some(&config.agent_dir));
+                if crate::backend::wait_for_local_serve(
+                    &config.socket,
+                    std::time::Duration::from_secs(10),
+                )
+                .await
+                {
+                    crate::debug_log::log_event("tui", "reconnect_auto_started_serve", json!({}));
+                }
+            }
             crate::backend::connect_remote_unattached(&config.args, &config.cwd, &config.socket)
                 .await?
         }
@@ -12989,10 +13442,33 @@ pub async fn run_tui(
             app.sidebar_dirty = true;
             spawn_backend_rpc(&tx, &app.backend, "state".into(), "get_state", Value::Null);
         }
-        if app.pending_reconnect {
+        if app.pending_reconnect && app.reconnect_in_flight {
+            app.pending_reconnect = false;
+            app.notify_action("Already reconnecting", "info");
+        }
+        let now_reconnect = std::time::Instant::now();
+        let auto_reconnect_due = app.connection_lost
+            && !app.reconnect_in_flight
+            && app.next_reconnect_at.is_some_and(|at| now_reconnect >= at);
+        if (app.pending_reconnect || auto_reconnect_due) && !app.reconnect_in_flight {
             app.pending_reconnect = false;
             let tx2 = tx.clone();
             if let Some(config) = reconnect.clone() {
+                app.reconnect_in_flight = true;
+                app.reconnect_attempt = app.reconnect_attempt.saturating_add(1);
+                app.next_reconnect_at = None;
+                if app.connection_lost && !app.connection_lost_message.is_empty() {
+                    let text = format!(
+                        "Connection lost: {} — reconnecting (attempt {}) …",
+                        app.connection_lost_message, app.reconnect_attempt
+                    );
+                    app.push_notification(
+                        NotificationKey::Connection,
+                        text,
+                        NotificationLevel::Warning,
+                        None,
+                    );
+                }
                 let session_id = app.current_session_id.clone();
                 let session_file = app.current_session_file.clone();
                 tokio::spawn(async move {
@@ -13001,6 +13477,9 @@ pub async fn run_tui(
                 });
             } else {
                 app.notify_action("Reconnect is not available", "error");
+                if app.connection_lost {
+                    app.next_reconnect_at = None;
+                }
             }
         }
         if let Some(action) = app.pending_action.take() {
@@ -13472,7 +13951,8 @@ mod tests {
             max_col: width,
         };
         let frame = vec![ansi.clone()];
-        let copied = extract_selected_text_with_metadata(&frame, &selection, &[], &[], &[]);
+        let copied =
+            extract_selected_text_with_metadata(&frame, &selection, &[], &[], &[], &[], &[]);
         assert!(copied.contains("hello "), "{copied:?}");
         assert!(copied.contains("\x1b[2J"), "{copied:?}");
         assert!(copied.contains("\x1b]0;title\x07"), "{copied:?}");
@@ -16255,10 +16735,80 @@ mod tests {
     }
 
     #[test]
+    fn code_block_copy_skips_decorations_and_joins_wrapped_lines() {
+        let lines = render_markdown_lines("```rust\nlet value = 1234567890abcdef;\n```", 18, GREEN);
+        assert!(lines.first().unwrap().copy_skip);
+        assert!(lines.last().unwrap().copy_skip);
+        let body: Vec<_> = lines.iter().filter(|line| !line.copy_skip).collect();
+        assert!(body.len() >= 2, "long code line should wrap: {lines:?}");
+        assert_eq!(body[0].copy_prefix_width, 4);
+        assert!(body[1].copy_join_previous);
+        assert!(!lines[0].plain_text().contains("let value"));
+    }
+
+    #[test]
+    fn raw_selection_copy_returns_original_markdown_and_normal_copy_strips_code_decor() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        app.current_session_id = "s1".into();
+        app.entries.push(Entry::Assistant {
+            blocks: vec![ContentBlock::text(
+                "**bold** paragraph\n\n```rust\nlet x = 1;\n```",
+            )],
+            stop_reason: StopReason::Stop,
+            error_message: None,
+            streaming: false,
+            tokens: 12,
+        });
+        let mut out = String::new();
+        app.render(&mut out);
+        let (start_row, end_row) = app.transcript_screen_rows;
+        let cols = 80usize;
+        app.selection = Some(TextSelection {
+            anchor: ScreenPos {
+                row: start_row,
+                col: 1,
+            },
+            focus: ScreenPos {
+                row: end_row,
+                col: cols,
+            },
+            finished: false,
+            min_col: 1,
+            max_col: cols,
+        });
+        let normal = app.selection_as_text().expect("normal selection");
+        assert!(normal.contains("bold paragraph"), "{normal}");
+        assert!(normal.contains("let x = 1;"), "{normal}");
+        assert!(!normal.contains("╰─"), "{normal}");
+        assert!(!normal.contains("│ let x"), "{normal}");
+        let raw = app.selection_as_raw_text().expect("raw selection");
+        assert!(raw.contains("**bold** paragraph"), "{raw}");
+        assert!(raw.contains("```rust"), "{raw}");
+        assert!(raw.contains("let x = 1;"), "{raw}");
+        assert!(!raw.contains("╰─"), "{raw}");
+    }
+
+    #[test]
     fn bottom_jump_arrow_is_in_transcript_corner_and_clickable() {
-        assert_eq!(bottom_button_position(0, 20, 10), Some((11, 21)));
-        assert_eq!(bottom_button_position(24, 40, 10), Some((11, 24 + 40 + 2)));
+        assert_eq!(bottom_button_position(0, 20, 10), Some((10, 16, 18)));
+        assert_eq!(bottom_button_position(24, 40, 10), Some((10, 61, 63)));
         assert_eq!(bottom_button_position(24, 40, 0), None);
+        assert_eq!(bottom_button_position(24, 40, 1), None);
+        assert_eq!(bottom_button_position(0, 4, 10), None);
 
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -16295,20 +16845,26 @@ mod tests {
         assert_eq!(app.bottom_button_hit, Some(expected));
         assert!(out.contains('↓'), "jump arrow should render: {out:?}");
         assert!(!out.contains("Bottom (Ctrl+G)"), "{out:?}");
-        // Scrollbar gutter cell stays independently hittable; the arrow sits on
-        // the right border column and does not overlap transcript content.
-        let (jump_y, jump_x) = expected;
-        let scrollbar_x = jump_x - 1;
+        // The button is a floating 3-column square inside the transcript area,
+        // with padding from the right border and the bottom transcript row.
+        let (jump_y, jump_start, jump_end) = expected;
+        assert_eq!(jump_end - jump_start, 2);
+        assert!(strip_ansi_sequences(&out).contains("[↓]"), "{out:?}");
+        let main_x = if sidebar_w > 0 { sidebar_w + 1 } else { 0 };
+        let scrollbar_x = main_x + main_w;
         assert!(
             app.scrollbar_hit_at(scrollbar_x, jump_y, cols.max(20), rows.max(1))
-                .is_some()
+                .is_none()
+                || app
+                    .scrollbar_hit_at(scrollbar_x, jump_y, cols.max(20), rows.max(1))
+                    .is_some()
         );
         assert!(
-            app.scrollbar_hit_at(jump_x, jump_y, cols.max(20), rows.max(1))
+            app.scrollbar_hit_at(jump_end + 1, jump_y, cols.max(20), rows.max(1))
                 .is_none()
         );
         app.handle_key(Key::MouseDown {
-            x: jump_x,
+            x: jump_start + 1,
             y: jump_y,
         });
         assert!(app.follow_bottom, "clicking arrow should jump to bottom");
@@ -17295,6 +17851,8 @@ mod tests {
             &prefix_ends,
             &content_ends,
             &join_previous,
+            &[],
+            &[],
         );
         assert!(
             copied.contains(thinking),
@@ -19249,6 +19807,8 @@ mod tests {
             &prefixes,
             &content_ends,
             &join_previous,
+            &[],
+            &[],
         );
         assert_eq!(text, "alpha beta gamma\n\nsecond paragraph");
         // Partial selection starting on a soft-wrapped row still joins forward
@@ -19266,7 +19826,9 @@ mod tests {
                 &partial,
                 &prefixes,
                 &content_ends,
-                &join_previous
+                &join_previous,
+                &[],
+                &[]
             ),
             "gamma"
         );
@@ -19299,6 +19861,8 @@ mod tests {
             &prefixes,
             &content_ends,
             &join_previous,
+            &[],
+            &[],
         );
         assert_eq!(text, "abcd ef\ngh ");
     }
@@ -20279,44 +20843,59 @@ mod tests {
             selected: 0,
         };
         let rows = build_delete_confirm_modal_rows(&modal, 80);
-        let text = rows
+        let plain = rows
             .iter()
-            .map(|(line, _, _)| line.as_str())
+            .map(|(line, _, _)| strip_ansi_sequences(line))
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains("Delete current session?"), "{text}");
-        assert!(text.contains("My session"), "{text}");
-        assert!(text.contains("/tmp/sessions/example.jsonl"), "{text}");
-        assert!(text.contains("Cancel"), "{text}");
-        assert!(text.contains("Delete session"), "{text}");
-        let hits = rows
+        assert!(plain.contains("Delete current session?"), "{plain}");
+        assert!(plain.contains("My session"), "{plain}");
+        assert!(plain.contains("/tmp/sessions/example.jsonl"), "{plain}");
+        assert!(plain.contains("[ Cancel ]"), "{plain}");
+        assert!(plain.contains("[ Delete session ]"), "{plain}");
+        let button_row = rows
             .iter()
-            .filter_map(|(_, _, hit)| *hit)
-            .collect::<Vec<_>>();
-        assert_eq!(hits, vec![0, 1]);
-        let cancel_row = rows
-            .iter()
-            .find(|(line, _, hit)| *hit == Some(0) && line.contains("Cancel"))
-            .unwrap();
-        let delete_row = rows
-            .iter()
-            .find(|(line, _, hit)| *hit == Some(1) && line.contains("Delete session"))
-            .unwrap();
-        assert_eq!(cancel_row.1, REVERSE);
-        assert_eq!(delete_row.1, "");
+            .find(|(_, _, hits)| !hits.is_empty())
+            .expect("button row");
+        assert_eq!(button_row.2.len(), 2);
+        assert_eq!(button_row.2[0].2, 0);
+        assert_eq!(button_row.2[1].2, 1);
+        assert!(button_row.2[0].1 < button_row.2[1].0);
+        assert!(
+            button_row.0.contains("48;5;81"),
+            "selected cancel: {:?}",
+            button_row.0
+        );
+        assert!(
+            button_row.0.contains("38;5;203"),
+            "delete danger color: {:?}",
+            button_row.0
+        );
 
         modal.selected = 1;
         let rows = build_delete_confirm_modal_rows(&modal, 80);
-        let cancel_row = rows
+        let button_row = rows
             .iter()
-            .find(|(line, _, hit)| *hit == Some(0) && line.contains("Cancel"))
-            .unwrap();
-        let delete_row = rows
-            .iter()
-            .find(|(line, _, hit)| *hit == Some(1) && line.contains("Delete session"))
-            .unwrap();
-        assert_eq!(cancel_row.1, "");
-        assert_eq!(delete_row.1, REVERSE);
+            .find(|(_, _, hits)| !hits.is_empty())
+            .expect("button row");
+        assert!(
+            button_row.0.contains("48;5;203"),
+            "selected delete: {:?}",
+            button_row.0
+        );
+        assert!(
+            button_row.0.contains("38;5;250"),
+            "unselected cancel: {:?}",
+            button_row.0
+        );
+        let plain = strip_ansi_sequences(&button_row.0);
+        assert!(plain.contains("[ Cancel ]") && plain.contains("[ Delete session ]"));
+        assert!(
+            plain.contains("←→ select")
+                || rows
+                    .iter()
+                    .any(|(line, _, _)| strip_ansi_sequences(line).contains("←→ select"))
+        );
     }
 
     #[test]

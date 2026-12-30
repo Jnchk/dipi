@@ -118,40 +118,75 @@ pub fn ws_frame_masked(opcode: u8, payload: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Read one complete WebSocket frame from any async byte stream.
-pub async fn read_ws_frame<R: AsyncRead + Unpin>(stream: &mut R) -> Option<(bool, u8, Vec<u8>)> {
-    let mut head = [0u8; 2];
-    stream.read_exact(&mut head).await.ok()?;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WsReadError {
+    Io,
+    TooLarge,
+}
+
+/// Read one complete WebSocket frame with explicit close/oversize reasons.
+pub async fn read_ws_frame_checked<R: AsyncRead + Unpin>(
+    stream: &mut R,
+) -> Result<Option<(bool, u8, Vec<u8>)>, WsReadError> {
+    let mut first = [0u8; 1];
+    match stream.read_exact(&mut first).await {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(_) => return Err(WsReadError::Io),
+    }
+    let mut second = [0u8; 1];
+    stream
+        .read_exact(&mut second)
+        .await
+        .map_err(|_| WsReadError::Io)?;
+    let head = [first[0], second[0]];
     let fin = head[0] & 0x80 != 0;
     let opcode = head[0] & 0x0f;
     let masked = head[1] & 0x80 != 0;
     let mut len = (head[1] & 0x7f) as u64;
     if len == 126 {
         let mut ext = [0u8; 2];
-        stream.read_exact(&mut ext).await.ok()?;
+        stream
+            .read_exact(&mut ext)
+            .await
+            .map_err(|_| WsReadError::Io)?;
         len = u16::from_be_bytes(ext) as u64;
     } else if len == 127 {
         let mut ext = [0u8; 8];
-        stream.read_exact(&mut ext).await.ok()?;
+        stream
+            .read_exact(&mut ext)
+            .await
+            .map_err(|_| WsReadError::Io)?;
         len = u64::from_be_bytes(ext);
     }
     if len > MAX_WS_FRAGMENTED_BYTES as u64 {
-        return None;
+        return Err(WsReadError::TooLarge);
     }
     let mut mask = [0u8; 4];
     if masked {
-        stream.read_exact(&mut mask).await.ok()?;
+        stream
+            .read_exact(&mut mask)
+            .await
+            .map_err(|_| WsReadError::Io)?;
     }
     let mut payload = vec![0u8; len as usize];
     if len > 0 {
-        stream.read_exact(&mut payload).await.ok()?;
+        stream
+            .read_exact(&mut payload)
+            .await
+            .map_err(|_| WsReadError::Io)?;
     }
     if masked {
         for (i, b) in payload.iter_mut().enumerate() {
             *b ^= mask[i % 4];
         }
     }
-    Some((fin, opcode, payload))
+    Ok(Some((fin, opcode, payload)))
+}
+
+/// Read one complete WebSocket frame, returning `None` on EOF/error/oversize.
+pub async fn read_ws_frame<R: AsyncRead + Unpin>(stream: &mut R) -> Option<(bool, u8, Vec<u8>)> {
+    read_ws_frame_checked(stream).await.ok().flatten()
 }
 
 /// Parsed `--host` / `tui.json` `host` target.
@@ -312,7 +347,7 @@ async fn ws_reader_task<S>(
 {
     let mut fragmented: Vec<u8> = Vec::new();
     loop {
-        let Some((fin, opcode, payload)) = read_ws_frame(&mut read_half).await else {
+        let Ok(Some((fin, opcode, payload))) = read_ws_frame_checked(&mut read_half).await else {
             break;
         };
         match opcode {

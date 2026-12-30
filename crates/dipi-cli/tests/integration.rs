@@ -1002,9 +1002,7 @@ fn skills_prompt_injection_and_commands_and_mcp_agent_flow() {
         env.write_models(&mock.addr, "openai-completions");
         env.default_settings();
 
-        let (code, stdout, stderr) = env
-            .run_cli(&["-p", "/skill:test-skill please run"], None)
-            .await;
+        let (code, stdout, stderr) = env.run_cli(&["-p", "/test-skill please run"], None).await;
         assert_eq!(code, 0, "stderr: {stderr}");
         assert!(stdout.contains("MCP and skill complete"));
         let reqs = mock.requests();

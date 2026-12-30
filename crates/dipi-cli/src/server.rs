@@ -3,8 +3,10 @@ use crate::cli::CliArgs;
 use crate::local_ipc;
 use crate::modes;
 use crate::runtime;
+use crate::web_auth::{self, AuthState};
 use crate::ws;
 use dipi_ai::ThinkingLevel;
+use dipi_client::framing::{BoundedLineError, MAX_WIRE_FRAME_BYTES, read_bounded_line};
 use dipi_client::view_model::{
     SessionPatch, SessionSnapshot, SessionViewModel, VIEW_PROTOCOL_VERSION, ViewEffect, ViewOp,
 };
@@ -17,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 
@@ -62,7 +64,10 @@ Notes:
   daemon is listening. Remote TUI clients use `dipi --host <host:port> --token
   <token>` against the HTTP/WebSocket listener. HTTP/WebSocket is disabled unless
   --http is given. /health reports readiness and /ws speaks the JSON protocol
-  with token auth; no browser Web UI page is included. Bind to 127.0.0.1 and
+  with token auth; no browser Web UI page is included. Browser clients can
+  exchange the token for an HttpOnly session cookie via POST /auth/login
+  (12h sliding), probe/renew it via GET /auth/session, and clear it via
+  POST /auth/logout; /ws accepts Bearer, ?token=, or that cookie. Bind to 127.0.0.1 and
   use an SSH tunnel or TLS reverse proxy for remote access."
 }
 
@@ -110,6 +115,40 @@ fn set_private_permissions(path: &Path, mode: u32) {
 fn set_private_permissions(_path: &Path, _mode: u32) {}
 
 const OUT_QUEUE_CAPACITY: usize = 256;
+
+/// Serialize one server frame, never emitting more than the shared wire frame
+/// limit. Oversized responses turn into an explicit structured error instead
+/// of silently disconnecting WS clients or allocating unbounded UDS lines.
+fn serialize_server_frame(frame: Value) -> Option<String> {
+    let line = match serde_json::to_string(&frame) {
+        Ok(line) => line,
+        Err(_) => return None,
+    };
+    if line.len() <= MAX_WIRE_FRAME_BYTES {
+        return Some(line);
+    }
+    let id = frame.get("id").cloned();
+    let command = frame
+        .get("command")
+        .and_then(|v| v.as_str())
+        .unwrap_or("response")
+        .to_string();
+    crate::debug_log::log_event(
+        "serve",
+        "frame_too_large",
+        json!({"bytes": line.len(), "limit": MAX_WIRE_FRAME_BYTES, "command": command}),
+    );
+    let error = response_error(
+        id,
+        &command,
+        format!(
+            "Frame too large after serialization ({} > {} bytes); reduce payload or paginate",
+            line.len(),
+            MAX_WIRE_FRAME_BYTES
+        ),
+    );
+    serde_json::to_string(&error).ok()
+}
 const PUBLISHER_INPUT_CAPACITY: usize = 128;
 const PUBLISH_INTERVAL: Duration = Duration::from_millis(16);
 const MAX_WS_FRAGMENTED_BYTES: usize = 32 * 1024 * 1024;
@@ -145,15 +184,55 @@ impl Default for EventBroadcaster {
     }
 }
 
-fn snapshot_frame(snapshot: SessionSnapshot) -> Value {
+const SNAPSHOT_BATCH_BYTES: usize = 1024 * 1024;
+const SNAPSHOT_BATCH_ITEMS: usize = 256;
+
+/// Stream a snapshot in bounded batches so no single frame grows with session
+/// history. `snapshot_begin` carries the meta, `snapshot_items` carries item
+/// batches, and `snapshot_end` finalizes the atomic client swap.
+fn snapshot_frames(snapshot: SessionSnapshot) -> Vec<Value> {
     let session_id = snapshot.session_id.clone();
     let revision = snapshot.revision;
-    json!({
-        "type": "snapshot",
+    let mut frames = Vec::new();
+    frames.push(json!({
+        "type": "snapshot_begin",
         "sessionId": session_id,
         "revision": revision,
-        "snapshot": snapshot
-    })
+        "meta": snapshot.meta,
+    }));
+    let mut batch = Vec::new();
+    let mut batch_bytes = 0usize;
+    for item in snapshot.items {
+        let item_bytes = serde_json::to_string(&item).map(|v| v.len()).unwrap_or(0);
+        if !batch.is_empty()
+            && (batch.len() >= SNAPSHOT_BATCH_ITEMS
+                || batch_bytes.saturating_add(item_bytes) > SNAPSHOT_BATCH_BYTES)
+        {
+            frames.push(json!({
+                "type": "snapshot_items",
+                "sessionId": session_id,
+                "revision": revision,
+                "items": std::mem::take(&mut batch),
+            }));
+            batch_bytes = 0;
+        }
+        batch_bytes = batch_bytes.saturating_add(item_bytes);
+        batch.push(item);
+    }
+    if !batch.is_empty() {
+        frames.push(json!({
+            "type": "snapshot_items",
+            "sessionId": session_id,
+            "revision": revision,
+            "items": batch,
+        }));
+    }
+    frames.push(json!({
+        "type": "snapshot_end",
+        "sessionId": session_id,
+        "revision": revision,
+    }));
+    frames
 }
 
 fn patch_frame(patch: SessionPatch) -> Value {
@@ -322,8 +401,16 @@ fn publisher_tick(
             let state = state.lock().unwrap();
             state.model.snapshot()
         };
-        if out_tx.try_send(snapshot_frame(snapshot.clone())).is_ok() {
-            *last_sent = snapshot.revision;
+        let revision = snapshot.revision;
+        let mut all_sent = true;
+        for frame in snapshot_frames(snapshot) {
+            if out_tx.try_send(frame).is_err() {
+                all_sent = false;
+                break;
+            }
+        }
+        if all_sent {
+            *last_sent = revision;
             degraded.store(false, Ordering::SeqCst);
         }
         return;
@@ -443,7 +530,9 @@ impl EventBroadcaster {
         let mut state = self.state.lock().unwrap();
         let snapshot = state.model.snapshot();
         let initial_revision = snapshot.revision;
-        let _ = out_tx.try_send(snapshot_frame(snapshot));
+        for frame in snapshot_frames(snapshot) {
+            let _ = out_tx.try_send(frame);
+        }
         let id = self.next_sub_id.fetch_add(1, Ordering::SeqCst);
         let (input_tx, input_rx) = mpsc::channel(PUBLISHER_INPUT_CAPACITY);
         let degraded = Arc::new(AtomicBool::new(false));
@@ -891,6 +980,7 @@ struct ConnHandler {
     entry: Option<Arc<SessionEntry>>,
     launch_options: Option<CliArgs>,
     launch_cwd: Option<PathBuf>,
+    inflight: Arc<tokio::sync::Semaphore>,
 }
 
 impl Drop for ConnHandler {
@@ -912,6 +1002,7 @@ impl ConnHandler {
             entry: None,
             launch_options: None,
             launch_cwd: None,
+            inflight: Arc::new(tokio::sync::Semaphore::new(16)),
         }
     }
 
@@ -963,8 +1054,42 @@ impl ConnHandler {
         args
     }
 
-    fn send(&self, value: Value) {
-        let _ = self.out_tx.try_send(value);
+    async fn send(&self, value: Value) {
+        if tokio::time::timeout(std::time::Duration::from_secs(5), self.out_tx.send(value))
+            .await
+            .is_err()
+        {
+            crate::debug_log::log_event("serve", "slow_client_drop", json!({}));
+        }
+    }
+
+    async fn spawn_session_command(&self, id: Option<Value>, command: String, value: Value) {
+        let Some(entry) = self.entry.clone() else {
+            self.send(response_error(
+                id,
+                &command,
+                "No session attached; send create_session or attach_session first",
+            ))
+            .await;
+            return;
+        };
+        let Ok(permit) = self.inflight.clone().try_acquire_owned() else {
+            self.send(response_error(
+                id,
+                &command,
+                "Server busy: too many concurrent requests",
+            ))
+            .await;
+            return;
+        };
+        let out_tx = self.out_tx.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let response = match modes::dispatch_command(&entry.session, value).await {
+                Ok(response) | Err(response) => response,
+            };
+            let _ = out_tx.send(response).await;
+        });
     }
 
     fn switch_entry(&mut self, entry: Arc<SessionEntry>) {
@@ -994,12 +1119,38 @@ impl ConnHandler {
             .and_then(|v| v.as_str())
             .map(str::to_string)
         else {
-            self.send(response_error(id, "parse", "Missing command type"));
+            self.send(response_error(id, "parse", "Missing command type"))
+                .await;
             return;
         };
+        // Long/read-only session commands run concurrently so they never block
+        // control commands (abort/answer/ping) or unrelated RPCs on this connection.
+        if matches!(
+            command.as_str(),
+            "bash"
+                | "export_html"
+                | "get_state"
+                | "get_messages"
+                | "get_session_stats"
+                | "get_commands"
+                | "get_skills"
+                | "get_mcp"
+                | "get_available_models"
+                | "get_available_thinking_levels"
+                | "get_last_assistant_text"
+                | "get_session"
+                | "list_files"
+                | "search_files"
+                | "read_file"
+                | "read_attachment"
+        ) {
+            self.spawn_session_command(id, command, value).await;
+            return;
+        }
         match command.as_str() {
             "ping" => {
-                self.send(response_success(id, "ping", Some(json!({"pong": true}))));
+                self.send(response_success(id, "ping", Some(json!({"pong": true}))))
+                    .await;
             }
             "init_client" => {
                 let options = value.get("options").cloned().unwrap_or(Value::Null);
@@ -1013,7 +1164,8 @@ impl ConnHandler {
                                 id,
                                 "init_client",
                                 format!("Invalid options: {e}"),
-                            ));
+                            ))
+                            .await;
                             return;
                         }
                     }
@@ -1035,7 +1187,8 @@ impl ConnHandler {
                     id,
                     "init_client",
                     Some(json!({"cwd": cwd_path.to_string_lossy()})),
-                ));
+                ))
+                .await;
             }
             "create_session" => {
                 let options = value.get("options").cloned().unwrap_or(Value::Null);
@@ -1055,9 +1208,10 @@ impl ConnHandler {
                                 "messages": messages,
                                 "diagnostics": diagnostics,
                             })),
-                        ));
+                        ))
+                        .await;
                     }
-                    Err(e) => self.send(response_error(id, "create_session", e)),
+                    Err(e) => self.send(response_error(id, "create_session", e)).await,
                 }
             }
             "attach_session" => {
@@ -1083,25 +1237,31 @@ impl ConnHandler {
                                 "messages": messages_json,
                                 "diagnostics": Vec::<String>::new(),
                             })),
-                        ));
+                        ))
+                        .await;
                     }
-                    None => self.send(response_error(
-                        id,
-                        "attach_session",
-                        format!("No live session matching: {query}"),
-                    )),
+                    None => {
+                        self.send(response_error(
+                            id,
+                            "attach_session",
+                            format!("No live session matching: {query}"),
+                        ))
+                        .await
+                    }
                 }
             }
             "request_snapshot" => {
                 if let (Some(entry), Some(sub_id)) = (self.entry.clone(), self.subscription_id) {
                     entry.broadcaster.request_resync(sub_id);
-                    self.send(response_success(id, "request_snapshot", None));
+                    self.send(response_success(id, "request_snapshot", None))
+                        .await;
                 } else {
                     self.send(response_error(
                         id,
                         "request_snapshot",
                         "No session attached",
-                    ));
+                    ))
+                    .await;
                 }
             }
             "list_live_sessions" => {
@@ -1110,7 +1270,8 @@ impl ConnHandler {
                     id,
                     "list_live_sessions",
                     Some(json!({"sessions": sessions})),
-                ));
+                ))
+                .await;
             }
             "new_session" => {
                 let cwd_override = value
@@ -1129,7 +1290,7 @@ impl ConnHandler {
                             match SessionHub::resolve_working_dir(&base_cwd, raw) {
                                 Ok(cwd) => cwd,
                                 Err(e) => {
-                                    self.send(response_error(id, "new_session", e));
+                                    self.send(response_error(id, "new_session", e)).await;
                                     return;
                                 }
                             }
@@ -1143,7 +1304,8 @@ impl ConnHandler {
                                 id,
                                 "new_session",
                                 format!("serialize options: {e}"),
-                            ));
+                            ))
+                            .await;
                             return;
                         }
                     };
@@ -1163,9 +1325,10 @@ impl ConnHandler {
                                 "messages": messages,
                                 "diagnostics": diagnostics,
                             })),
-                        ));
+                        ))
+                        .await;
                     }
-                    Err(e) => self.send(response_error(id, "new_session", e)),
+                    Err(e) => self.send(response_error(id, "new_session", e)).await,
                 }
             }
             "switch_session" => {
@@ -1178,7 +1341,8 @@ impl ConnHandler {
                         id,
                         "switch_session",
                         "switch_session requires sessionPath",
-                    ));
+                    ))
+                    .await;
                     return;
                 };
                 let result = if let Some(entry) = self.entry.clone() {
@@ -1194,7 +1358,8 @@ impl ConnHandler {
                                 id,
                                 "switch_session",
                                 format!("serialize options: {e}"),
-                            ));
+                            ))
+                            .await;
                             return;
                         }
                     };
@@ -1214,9 +1379,10 @@ impl ConnHandler {
                                 "messages": messages,
                                 "diagnostics": diagnostics,
                             })),
-                        ));
+                        ))
+                        .await;
                     }
-                    Err(e) => self.send(response_error(id, "switch_session", e)),
+                    Err(e) => self.send(response_error(id, "switch_session", e)).await,
                 }
             }
             "list_sessions" => {
@@ -1308,7 +1474,7 @@ impl ConnHandler {
                         }
                     }
                 }
-                self.send(response);
+                self.send(response).await;
             }
             "rename_session" => {
                 let Some(entry) = self.entry.clone() else {
@@ -1316,7 +1482,8 @@ impl ConnHandler {
                         id,
                         &command,
                         "No session attached; send create_session or attach_session first",
-                    ));
+                    ))
+                    .await;
                     return;
                 };
                 let path = value
@@ -1345,12 +1512,12 @@ impl ConnHandler {
                     });
                 }
                 if let Some(response) = response {
-                    self.send(response);
+                    self.send(response).await;
                 } else {
                     let response = match modes::dispatch_command(&entry.session, value).await {
                         Ok(response) | Err(response) => response,
                     };
-                    self.send(response);
+                    self.send(response).await;
                 }
             }
             "delete_session" => {
@@ -1359,7 +1526,8 @@ impl ConnHandler {
                         id,
                         &command,
                         "No session attached; send create_session or attach_session first",
-                    ));
+                    ))
+                    .await;
                     return;
                 };
                 let requested = value
@@ -1375,7 +1543,25 @@ impl ConnHandler {
                 {
                     self.hub.remove_live_by_file(&path).await;
                 }
-                self.send(response);
+                self.send(response).await;
+            }
+            "abort" => {
+                let Some(entry) = self.entry.clone() else {
+                    self.send(response_error(
+                        id,
+                        &command,
+                        "No session attached; send create_session or attach_session first",
+                    ))
+                    .await;
+                    return;
+                };
+                entry.session.signal_abort();
+                self.send(response_success(
+                    id,
+                    "abort",
+                    Some(json!({"accepted": true})),
+                ))
+                .await;
             }
             "compact" => {
                 let Some(entry) = self.entry.clone() else {
@@ -1383,7 +1569,8 @@ impl ConnHandler {
                         id,
                         &command,
                         "No session attached; send create_session or attach_session first",
-                    ));
+                    ))
+                    .await;
                     return;
                 };
                 // Compaction performs a slow summarization LLM request. Run it in
@@ -1399,7 +1586,7 @@ impl ConnHandler {
             }
             "shutdown" => {
                 crate::debug_log::log_event("serve", "shutdown_requested", json!({}));
-                self.send(response_success(id, "shutdown", None));
+                self.send(response_success(id, "shutdown", None)).await;
                 let socket_path = self.hub.socket_path.clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -1413,13 +1600,14 @@ impl ConnHandler {
                         id,
                         &command,
                         "No session attached; send create_session or attach_session first",
-                    ));
+                    ))
+                    .await;
                     return;
                 };
                 let response = match modes::dispatch_command(&entry.session, value).await {
                     Ok(response) | Err(response) => response,
                 };
-                self.send(response);
+                self.send(response).await;
             }
         }
     }
@@ -1431,11 +1619,11 @@ where
 {
     let (read_half, mut write_half) = tokio::io::split(stream);
     let (out_tx, mut out_rx) = mpsc::channel::<Value>(OUT_QUEUE_CAPACITY);
+    let err_tx = out_tx.clone();
     let writer = tokio::spawn(async move {
         while let Some(frame) = out_rx.recv().await {
-            let line = match serde_json::to_string(&frame) {
-                Ok(line) => line,
-                Err(_) => continue,
+            let Some(line) = serialize_server_frame(frame) else {
+                continue;
             };
             if write_half.write_all(line.as_bytes()).await.is_err()
                 || write_half.write_all(b"\n").await.is_err()
@@ -1446,28 +1634,61 @@ where
         }
     });
     let mut reader = BufReader::new(read_half);
+    let mut line: Vec<u8> = Vec::new();
     let mut handler = ConnHandler::new(hub, out_tx);
-    let mut line = String::new();
+    let mut report_oversize = false;
     loop {
-        line.clear();
-        match reader.read_line(&mut line).await {
-            Ok(0) | Err(_) => break,
+        match read_bounded_line(&mut reader, &mut line, MAX_WIRE_FRAME_BYTES).await {
+            Ok(0) | Err(BoundedLineError::Io(_)) => break,
             Ok(_) => {}
+            Err(BoundedLineError::TooLarge { limit }) => {
+                crate::debug_log::log_event(
+                    "serve",
+                    "frame_too_large",
+                    json!({"limit": limit, "transport": "local"}),
+                );
+                report_oversize = true;
+                break;
+            }
         }
-        let trimmed = line.trim();
+        let trimmed = String::from_utf8_lossy(&line);
+        let trimmed = trimmed.trim();
         if trimmed.is_empty() {
             continue;
         }
         match serde_json::from_str::<Value>(trimmed) {
             Ok(value) => handler.handle_value(value).await,
-            Err(e) => handler.send(response_error(
-                None,
-                "parse",
-                format!("Failed to parse request: {e}"),
-            )),
+            Err(e) => {
+                handler
+                    .send(response_error(
+                        None,
+                        "parse",
+                        format!("Failed to parse request: {e}"),
+                    ))
+                    .await;
+            }
         }
     }
-    writer.abort();
+    if report_oversize {
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            err_tx.send(response_error(
+                None,
+                "parse",
+                format!("Frame too large (limit {MAX_WIRE_FRAME_BYTES} bytes)"),
+            )),
+        )
+        .await;
+    }
+    drop(handler);
+    drop(err_tx);
+    let mut writer = writer;
+    if tokio::time::timeout(std::time::Duration::from_millis(500), &mut writer)
+        .await
+        .is_err()
+    {
+        writer.abort();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1528,12 +1749,18 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
-async fn read_http_request(
-    stream: &mut TcpStream,
-) -> Result<(String, String, HashMap<String, String>), String> {
+struct HttpRequest {
+    method: String,
+    path: String,
+    headers: HashMap<String, String>,
+    /// Bytes already read past the header terminator (start of the body).
+    body_prefix: Vec<u8>,
+}
+
+async fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, String> {
     let mut buf = Vec::new();
     let mut tmp = [0u8; 1024];
-    loop {
+    let header_end = loop {
         let n = stream
             .read(&mut tmp)
             .await
@@ -1542,14 +1769,15 @@ async fn read_http_request(
             return Err("connection closed before HTTP headers".into());
         }
         buf.extend_from_slice(&tmp[..n]);
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-            break;
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
         }
         if buf.len() > 64 * 1024 {
             return Err("HTTP headers too large".into());
         }
-    }
-    let text = String::from_utf8_lossy(&buf);
+    };
+    let text = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+    let body_prefix = buf[header_end + 4..].to_vec();
     let mut lines = text.split("\r\n");
     let first = lines.next().unwrap_or("");
     let mut parts = first.split_whitespace();
@@ -1564,7 +1792,43 @@ async fn read_http_request(
             headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
         }
     }
-    Ok((method, path, headers))
+    Ok(HttpRequest {
+        method,
+        path,
+        headers,
+        body_prefix,
+    })
+}
+
+async fn read_http_body(
+    stream: &mut TcpStream,
+    req: &HttpRequest,
+    limit: usize,
+) -> Result<Vec<u8>, String> {
+    let len = req
+        .headers
+        .get("content-length")
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    if len > limit {
+        return Err("request body too large".into());
+    }
+    let mut body = req.body_prefix.clone();
+    if body.len() > len {
+        body.truncate(len);
+    }
+    while body.len() < len {
+        let mut tmp = vec![0u8; (len - body.len()).min(4096)];
+        let n = stream
+            .read(&mut tmp)
+            .await
+            .map_err(|e| format!("read HTTP body: {e}"))?;
+        if n == 0 {
+            return Err("connection closed before HTTP body".into());
+        }
+        body.extend_from_slice(&tmp[..n]);
+    }
+    Ok(body)
 }
 
 async fn write_http_response(
@@ -1573,10 +1837,28 @@ async fn write_http_response(
     content_type: &str,
     body: &str,
 ) -> std::io::Result<()> {
-    let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+    write_http_response_with_headers(stream, status, content_type, &[], body).await
+}
+
+async fn write_http_response_with_headers(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    extra_headers: &[(&str, &str)],
+    body: &str,
+) -> std::io::Result<()> {
+    let mut response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n",
         body.len()
     );
+    for (name, value) in extra_headers {
+        response.push_str(name);
+        response.push_str(": ");
+        response.push_str(value);
+        response.push_str("\r\n");
+    }
+    response.push_str("\r\n");
+    response.push_str(body);
     stream.write_all(response.as_bytes()).await
 }
 
@@ -1602,9 +1884,8 @@ async fn run_ws_connection(
     let writer_write = write_half.clone();
     let writer = tokio::spawn(async move {
         while let Some(frame) = out_rx.recv().await {
-            let text = match serde_json::to_string(&frame) {
-                Ok(text) => text,
-                Err(_) => continue,
+            let Some(text) = serialize_server_frame(frame) else {
+                continue;
             };
             let bytes = ws::ws_frame(0x1, text.as_bytes());
             let mut write = writer_write.lock().await;
@@ -1615,10 +1896,22 @@ async fn run_ws_connection(
     });
     let mut handler = ConnHandler::new(hub, out_tx.clone());
     let mut fragmented = Vec::new();
+    let mut report_oversize = false;
     loop {
-        let Some((fin, opcode, payload)) = ws::read_ws_frame(&mut read_half).await else {
-            break;
+        let frame = match ws::read_ws_frame_checked(&mut read_half).await {
+            Ok(Some(frame)) => frame,
+            Ok(None) | Err(ws::WsReadError::Io) => break,
+            Err(ws::WsReadError::TooLarge) => {
+                crate::debug_log::log_event(
+                    "serve",
+                    "frame_too_large",
+                    json!({"limit": MAX_WS_FRAGMENTED_BYTES, "transport": "websocket"}),
+                );
+                report_oversize = true;
+                break;
+            }
         };
+        let (fin, opcode, payload) = frame;
         match opcode {
             0x8 => {
                 let mut write = write_half.lock().await;
@@ -1671,27 +1964,41 @@ async fn run_ws_connection(
             _ => {}
         }
     }
-    writer.abort();
+    if report_oversize {
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            out_tx.send(response_error(
+                None,
+                "parse",
+                format!("Frame too large (limit {MAX_WS_FRAGMENTED_BYTES} bytes)"),
+            )),
+        )
+        .await;
+    }
+    drop(handler);
+    drop(out_tx);
+    let mut writer = writer;
+    if tokio::time::timeout(std::time::Duration::from_millis(500), &mut writer)
+        .await
+        .is_err()
+    {
+        writer.abort();
+    }
 }
 
-async fn handle_http_connection(mut stream: TcpStream, hub: Arc<SessionHub>, token: String) {
-    let (method, path, headers) = match read_http_request(&mut stream).await {
+async fn handle_http_connection(
+    mut stream: TcpStream,
+    hub: Arc<SessionHub>,
+    token: String,
+    auth: Arc<AuthState>,
+) {
+    let req = match read_http_request(&mut stream).await {
         Ok(req) => req,
         Err(_) => return,
     };
-    let route = path.split('?').next().unwrap_or("/");
-    if method != "GET" {
-        let _ = write_http_response(
-            &mut stream,
-            "405 Method Not Allowed",
-            "application/json",
-            r#"{"error":"method not allowed"}"#,
-        )
-        .await;
-        return;
-    }
-    match route {
-        "/health" => {
+    let route = req.path.split('?').next().unwrap_or("/");
+    match (req.method.as_str(), route) {
+        ("GET", "/health") => {
             let _ = write_http_response(
                 &mut stream,
                 "200 OK",
@@ -1700,13 +2007,25 @@ async fn handle_http_connection(mut stream: TcpStream, hub: Arc<SessionHub>, tok
             )
             .await;
         }
-        "/ws" => {
-            let query_tok = query_token(&path);
-            let auth_header_tok = headers
-                .get("authorization")
-                .and_then(|v| v.strip_prefix("Bearer ").map(|s| s.to_string()));
-            let given = query_tok.or(auth_header_tok).unwrap_or_default();
-            if given != token {
+        ("POST", "/auth/login") => {
+            let content_type = req.headers.get("content-type").cloned();
+            let body = match read_http_body(&mut stream, &req, web_auth::MAX_LOGIN_BODY_BYTES).await
+            {
+                Ok(body) => body,
+                Err(_) => {
+                    let _ = write_http_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json",
+                        r#"{"error":"bad request"}"#,
+                    )
+                    .await;
+                    return;
+                }
+            };
+            let given =
+                web_auth::parse_login_token(&body, content_type.as_deref()).unwrap_or_default();
+            if given.is_empty() || !web_auth::constant_time_eq(given.as_bytes(), token.as_bytes()) {
                 let _ = write_http_response(
                     &mut stream,
                     "401 Unauthorized",
@@ -1716,7 +2035,86 @@ async fn handle_http_connection(mut stream: TcpStream, hub: Arc<SessionHub>, tok
                 .await;
                 return;
             }
-            let Some(key) = headers.get("sec-websocket-key").cloned() else {
+            let ticket = auth.issue();
+            let cookie = web_auth::set_cookie_header(&ticket, web_auth::SESSION_TTL.as_secs());
+            let _ = write_http_response_with_headers(
+                &mut stream,
+                "200 OK",
+                "application/json",
+                &[("Set-Cookie", cookie.as_str())],
+                r#"{"ok":true}"#,
+            )
+            .await;
+        }
+        ("GET", "/auth/session") => {
+            let Some(ticket) = web_auth::session_ticket(&req.headers) else {
+                let _ = write_http_response(
+                    &mut stream,
+                    "401 Unauthorized",
+                    "application/json",
+                    r#"{"error":"unauthorized"}"#,
+                )
+                .await;
+                return;
+            };
+            if !auth.validate(&ticket) {
+                let _ = write_http_response_with_headers(
+                    &mut stream,
+                    "401 Unauthorized",
+                    "application/json",
+                    &[("Set-Cookie", web_auth::clear_cookie_header().as_str())],
+                    r#"{"error":"unauthorized"}"#,
+                )
+                .await;
+                return;
+            }
+            let cookie = web_auth::set_cookie_header(&ticket, web_auth::SESSION_TTL.as_secs());
+            let _ = write_http_response_with_headers(
+                &mut stream,
+                "200 OK",
+                "application/json",
+                &[("Set-Cookie", cookie.as_str())],
+                r#"{"ok":true}"#,
+            )
+            .await;
+        }
+        ("POST", "/auth/logout") => {
+            if let Some(ticket) = web_auth::session_ticket(&req.headers) {
+                auth.revoke(&ticket);
+            }
+            let _ = write_http_response_with_headers(
+                &mut stream,
+                "200 OK",
+                "application/json",
+                &[("Set-Cookie", web_auth::clear_cookie_header().as_str())],
+                r#"{"ok":true}"#,
+            )
+            .await;
+        }
+        ("GET", "/ws") => {
+            let bearer_tok = req
+                .headers
+                .get("authorization")
+                .and_then(|v| v.strip_prefix("Bearer ").map(str::to_string));
+            let query_tok = query_token(&req.path);
+            let token_ok = [bearer_tok, query_tok]
+                .into_iter()
+                .flatten()
+                .any(|given| web_auth::constant_time_eq(given.as_bytes(), token.as_bytes()));
+            let cookie_ok = web_auth::session_ticket(&req.headers)
+                .map(|ticket| auth.validate(&ticket))
+                .unwrap_or(false);
+            if !token_ok && !cookie_ok {
+                let _ = write_http_response(
+                    &mut stream,
+                    "401 Unauthorized",
+                    "application/json",
+                    r#"{"error":"invalid token"}"#,
+                )
+                .await;
+                return;
+            }
+            let Some(key) = req.headers.get("sec-websocket-key").cloned() else {
                 let _ = write_http_response(
                     &mut stream,
                     "400 Bad Request",
@@ -1736,6 +2134,15 @@ async fn handle_http_connection(mut stream: TcpStream, hub: Arc<SessionHub>, tok
             let _ = stream.flush().await;
             let (read_half, write_half) = stream.into_split();
             run_ws_connection(read_half, write_half, hub).await;
+        }
+        ("GET" | "POST", "/health" | "/auth/login" | "/auth/session" | "/auth/logout" | "/ws") => {
+            let _ = write_http_response(
+                &mut stream,
+                "405 Method Not Allowed",
+                "application/json",
+                r#"{"error":"method not allowed"}"#,
+            )
+            .await;
         }
         _ => {
             let _ = write_http_response(
@@ -1992,14 +2399,16 @@ pub async fn run_serve(args: &[String]) -> i32 {
         }
         let hub_http = hub.clone();
         let token_http = token.clone();
+        let auth_http: Arc<AuthState> = Arc::new(AuthState::new());
         tokio::spawn(async move {
             loop {
                 match listener.accept().await {
                     Ok((stream, _peer)) => {
                         let hub = hub_http.clone();
                         let token = token_http.clone();
+                        let auth = auth_http.clone();
                         tokio::spawn(async move {
-                            handle_http_connection(stream, hub, token).await;
+                            handle_http_connection(stream, hub, token, auth).await;
                         });
                     }
                     Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
@@ -2064,7 +2473,14 @@ mod tests {
             assert_eq!(broadcaster.active_subscriber_count(), 1);
             assert!(!broadcaster.is_idle_for(Duration::from_millis(1)));
             let first = rx.recv().await.unwrap();
-            assert_eq!(first["type"], "snapshot");
+            assert_eq!(first["type"], "snapshot_begin");
+            loop {
+                let frame = rx.recv().await.unwrap();
+                if frame["type"] == "snapshot_end" {
+                    break;
+                }
+                assert_eq!(frame["type"], "snapshot_items");
+            }
             broadcaster.unsubscribe(id);
             assert_eq!(broadcaster.subscriber_count(), 0);
             assert_eq!(broadcaster.active_subscriber_count(), 0);
@@ -2076,6 +2492,227 @@ mod tests {
             drop(rx);
             tokio::time::sleep(Duration::from_millis(2)).await;
             assert!(broadcaster.is_idle_for(Duration::from_millis(1)));
+        });
+    }
+
+    async fn spawn_test_http(token: &str) -> (std::net::SocketAddr, Arc<AuthState>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hub = Arc::new(SessionHub::new(None, PathBuf::from("dipi-test.sock")));
+        let auth = Arc::new(AuthState::new());
+        let token = token.to_string();
+        let auth_loop = auth.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let hub = hub.clone();
+                let token = token.clone();
+                let auth = auth_loop.clone();
+                tokio::spawn(async move {
+                    handle_http_connection(stream, hub, token, auth).await;
+                });
+            }
+        });
+        (addr, auth)
+    }
+
+    async fn send_raw(addr: std::net::SocketAddr, request: &str) -> String {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut buf = Vec::new();
+        stream.read_to_end(&mut buf).await.unwrap();
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    async fn read_head(addr: std::net::SocketAddr, request: &str) -> String {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut buf = vec![0u8; 4096];
+        let n = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        String::from_utf8_lossy(&buf[..n]).into_owned()
+    }
+
+    fn cookie_from(response: &str) -> String {
+        response
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix("Set-Cookie: ")
+                    .and_then(|v| v.split(';').next())
+                    .map(str::to_string)
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn http_auth_login_session_logout_and_cookie_hooks() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (addr, auth) = spawn_test_http("s3cret").await;
+
+            let health = send_raw(
+                addr,
+                "GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+            assert!(health.starts_with("HTTP/1.1 200 OK"), "{health}");
+            assert!(health.contains(r#"{"ok":true,"service":"dipi-serve"}"#));
+
+            let wrong = send_raw(
+                addr,
+                "POST /auth/login HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 16\r\nConnection: close\r\n\r\n{\"token\":\"nope\"}",
+            )
+            .await;
+            assert!(wrong.starts_with("HTTP/1.1 401 Unauthorized"), "{wrong}");
+            assert!(!wrong.contains("Set-Cookie"));
+            assert!(auth.is_empty());
+
+            let body = r#"{"token":"s3cret"}"#;
+            let login_req = format!(
+                "POST /auth/login HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let login = send_raw(addr, &login_req).await;
+            assert!(login.starts_with("HTTP/1.1 200 OK"), "{login}");
+            assert!(login.contains("HttpOnly"), "{login}");
+            assert!(login.contains("Secure"), "{login}");
+            assert!(login.contains("SameSite=Strict"), "{login}");
+            assert!(login.contains("Path=/"), "{login}");
+            assert!(login.contains("Max-Age=43200"), "{login}");
+            let cookie = cookie_from(&login);
+            assert!(cookie.starts_with("dipi_session="), "{login}");
+            assert_eq!(auth.len(), 1);
+
+            let session_req = format!(
+                "GET /auth/session HTTP/1.1\r\nHost: x\r\nCookie: theme=dark; {cookie}\r\nConnection: close\r\n\r\n"
+            );
+            let session = send_raw(addr, &session_req).await;
+            assert!(session.starts_with("HTTP/1.1 200 OK"), "{session}");
+            assert!(session.contains("Max-Age=43200"), "{session}");
+            assert!(
+                session.contains(&format!("dipi_session={}", cookie.split('=').nth(1).unwrap())),
+                "{session}"
+            );
+
+            let no_cookie = send_raw(
+                addr,
+                "GET /auth/session HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+            assert!(no_cookie.starts_with("HTTP/1.1 401 Unauthorized"), "{no_cookie}");
+
+            let bad_cookie = send_raw(
+                addr,
+                "GET /auth/session HTTP/1.1\r\nHost: x\r\nCookie: dipi_session=bogus\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+            assert!(bad_cookie.starts_with("HTTP/1.1 401 Unauthorized"), "{bad_cookie}");
+
+            let logout_req = format!(
+                "POST /auth/logout HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let logout = send_raw(addr, &logout_req).await;
+            assert!(logout.starts_with("HTTP/1.1 200 OK"), "{logout}");
+            assert!(logout.contains("Max-Age=0"), "{logout}");
+            assert!(auth.is_empty());
+
+            let after_logout = send_raw(addr, &session_req).await;
+            assert!(
+                after_logout.starts_with("HTTP/1.1 401 Unauthorized"),
+                "{after_logout}"
+            );
+
+            let unknown = send_raw(
+                addr,
+                "GET /nope HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+            assert!(unknown.starts_with("HTTP/1.1 404 Not Found"), "{unknown}");
+            let wrong_method = send_raw(
+                addr,
+                "GET /auth/login HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+            )
+            .await;
+            assert!(
+                wrong_method.starts_with("HTTP/1.1 405 Method Not Allowed"),
+                "{wrong_method}"
+            );
+        });
+    }
+
+    #[test]
+    fn ws_accepts_cookie_bearer_and_query_token() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (addr, _auth) = spawn_test_http("s3cret").await;
+            let login = send_raw(
+                addr,
+                "POST /auth/login HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{\"token\":\"s3cret\"}",
+            )
+            .await;
+            let cookie = cookie_from(&login);
+            assert!(cookie.starts_with("dipi_session="), "{login}");
+
+            let handshake = |extra: &str| {
+                format!(
+                    "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n{extra}\r\n"
+                )
+            };
+
+            let none = send_raw(addr, &handshake("")).await;
+            assert!(none.starts_with("HTTP/1.1 401 Unauthorized"), "{none}");
+
+            let forged = send_raw(addr, &handshake("Cookie: dipi_session=forged\r\n")).await;
+            assert!(forged.starts_with("HTTP/1.1 401 Unauthorized"), "{forged}");
+
+            let with_cookie = read_head(
+                addr,
+                &handshake(&format!("Cookie: theme=dark; {cookie}\r\n")),
+            )
+            .await;
+            assert!(
+                with_cookie.starts_with("HTTP/1.1 101 Switching Protocols"),
+                "{with_cookie}"
+            );
+            assert!(with_cookie.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
+
+            let with_bearer = read_head(addr, &handshake("Authorization: Bearer s3cret\r\n")).await;
+            assert!(
+                with_bearer.starts_with("HTTP/1.1 101 Switching Protocols"),
+                "{with_bearer}"
+            );
+
+            let with_query = read_head(addr, &handshake("")).await;
+            assert!(with_query.starts_with("HTTP/1.1 401 Unauthorized"));
+            let mut query_handshake = "GET /ws?token=s3cret HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n".to_string();
+            let with_query = read_head(addr, &query_handshake).await;
+            assert!(
+                with_query.starts_with("HTTP/1.1 101 Switching Protocols"),
+                "{with_query}"
+            );
+            query_handshake.clear();
+
+            // A revoked ticket no longer authorizes /ws.
+            let logout = send_raw(
+                addr,
+                &format!(
+                    "POST /auth/logout HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                ),
+            )
+            .await;
+            assert!(logout.starts_with("HTTP/1.1 200 OK"), "{logout}");
+            let after = send_raw(addr, &handshake(&format!("Cookie: {cookie}\r\n"))).await;
+            assert!(after.starts_with("HTTP/1.1 401 Unauthorized"), "{after}");
         });
     }
 

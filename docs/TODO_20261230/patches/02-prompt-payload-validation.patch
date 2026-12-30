@@ -1,0 +1,309 @@
+From eaebbd3c61da03b8b96e1acefc23fd29ddf89a9405db15930ed2cd0fbce7e33a Mon Sep 17 00:00:00 2001
+From: dipi-web <dipi-web@local>
+Date: Wed, 30 Dec 2026 17:07:34 +0800
+Subject: [PATCH 2/2] Validate prompt attachment sizes on the server
+
+---
+ DECISIONS.md                                  |  16 +++
+ PROGRESS.md                                   |  16 +++
+ README.md                                     |   6 +
+ SUMMARY.md                                    |   7 +
+ crates/dipi-client/src/modes.rs               |  30 +++++
+ .../src/presentation/attachments.rs           | 127 ++++++++++++++++++
+ 6 files changed, 202 insertions(+)
+
+diff --git a/DECISIONS.md b/DECISIONS.md
+index 585ac29..d52baad 100644
+--- a/DECISIONS.md
++++ b/DECISIONS.md
+@@ -872,3 +872,19 @@
+   (`/copy`, `/find`, `/find-next`, `/find-prev`) and aliases (`/rename`, `/file`,
+   `/exit`) are recorded in the catalog (hidden/non-completable) so the prior
+   three-way divergence between completion, dispatch, and `/help` is gone.
++
++
++## Server-side prompt payload validation (2026-12-30)
++
++- Attachment limits were enforced only in clients (`presentation::attachments`
++  `load_attachment` + TUI `validate_prompt_payload_size`); the server accepted any
++  image base64 up to the 32 MiB WebSocket frame cap, and embedded/UDS paths had no cap.
++- Added shared `presentation::attachments::{max_image_base64_len, base64_decoded_len,
++  validate_prompt_images, estimate_prompt_frame_bytes, validate_prompt_payload}` and
++  call `validate_prompt_payload` in `modes::dispatch_command` for `prompt`, `steer`, and
++  `follow_up` before `parse_images`/submit, covering WS/UDS serve, embedded backend, and
++  RPC mode. Limits unchanged (10 MiB raw image, 32 MiB - 64 KiB estimated frame); text
++  attachments remain client-side truncation (512 KiB) and are not re-checked on the
++  server because `message` cannot distinguish truncated attachment text from a long
++  prompt. Error wording: `Image attachment is too large (...)` (server has no client
++  filename); TUI keeps its richer client-side message with the filename.
+diff --git a/PROGRESS.md b/PROGRESS.md
+index dc34b75..b9f0cdf 100644
+--- a/PROGRESS.md
++++ b/PROGRESS.md
+@@ -1,5 +1,21 @@
+ # Progress
+ 
++## 2026-12-30 — server-side prompt payload validation
++
++- Shared validation helpers in `dipi-client::presentation::attachments`:
++  `max_image_base64_len`, `base64_decoded_len`, `validate_prompt_images`,
++  `estimate_prompt_frame_bytes`, `validate_prompt_payload` (image base64 > 10 MiB raw
++  limit, estimated prompt frame > `32 MiB - 64 KiB`).
++- `modes::dispatch_command` validates `prompt`, `steer`, and `follow_up` requests before
++  `parse_images`/submit (via `validate_prompt_request`), covering WS/UDS serve, embedded
++  backend, and RPC mode; errors keep the existing `response` error shape and the
++  session is not modified.
++- Tests: attachment unit tests for exact-boundary image, named/unnamed image error
++  text, base64 decoded-length math, missing/non-array images, oversized message; modes
++  unit test for `validate_prompt_request` and error response shape.
++- Verification: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets
++  --offline`, `cargo test --workspace --offline` (all pass).
++
+ ## 2026-12-30 — builtin command catalog single source
+ 
+ - Added `dipi-core/src/commands.rs`: single source for built-in slash command
+diff --git a/README.md b/README.md
+index be282c8..501a2ec 100644
+--- a/README.md
++++ b/README.md
+@@ -355,6 +355,12 @@ next prompt (text files as `<file name="...">` blocks before the message, images
+ and `/clear`. CLI `@path` arguments inject the same `<file name="...">` text
+ blocks and supported image content blocks.
+ 
++The server validates prompt payload sizes as well: `prompt`/`steer`/`follow_up`
++requests whose image base64 exceeds the 10 MiB raw limit, or whose estimated frame
++exceeds `32 MiB - 64 KiB`, are rejected with an error response before the prompt is
++queued (shared rules in `presentation::attachments`: `validate_prompt_payload`), so
++clients cannot bypass the client-side checks.
++
+ The built-in `ask_user` tool accepts a required non-empty `question` and optional
+ `options` (at most the first 8 non-empty strings or `{label}`/`{text}` objects).
+ Only one question may be pending; answers are trimmed non-empty text or an explicit
+diff --git a/SUMMARY.md b/SUMMARY.md
+index f3568bb..87fdc4c 100644
+--- a/SUMMARY.md
++++ b/SUMMARY.md
+@@ -869,3 +869,10 @@
+ - 新增 `dipi-core::commands`：内置命令目录（23 项补全命令 + dispatch-only 的 /copy、/find、/find-next、/find-prev，以及 /rename、/file、/exit 别名）与 `/help` 文案单一定义；`dipi-client::presentation::command_list` 改为引用它，TUI `/help` 输出来自同一函数（逐字保持原文案，单测锁定）。
+ - `get_commands` 响应：内置命令（`source: "builtin"`、`aliases`、`completable`）排在前面，并新增 `helpText`；旧客户端忽略新字段，TUI 本地兜底与按名去重保证新旧组合都完整。
+ - 验证：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --offline`、`cargo test --workspace --offline` 通过。
++
++
++## 2026-12-30 服务端提示词/附件大小校验
++
++- 新增共享校验 `presentation::attachments::{validate_prompt_images, estimate_prompt_frame_bytes, validate_prompt_payload}`；`modes::dispatch_command` 的 `prompt`/`steer`/`follow_up` 在 `parse_images`/入队前校验（覆盖 WS/UDS serve、embedded backend、RPC 模式）：单图 base64 超 10 MiB 原图上限或整帧估值超 32 MiB-64 KiB 直接返回错误响应（文案 `Image attachment is too large (...)` / `Prompt too large after base64 encoding ...`），会话不被污染。
++- 文本附件 512 KiB 截断仍由客户端处理（服务端无法从 message 区分截断附件与长 prompt，不新增 message 限制）。
++- 补单测（边界、命名/未命名图片、帧上限、modes 校验辅助与错误响应形状）；fmt/clippy/全量测试通过。
+diff --git a/crates/dipi-client/src/modes.rs b/crates/dipi-client/src/modes.rs
+index 73aa926..e0dd55f 100644
+--- a/crates/dipi-client/src/modes.rs
++++ b/crates/dipi-client/src/modes.rs
+@@ -204,6 +204,11 @@ pub fn response_error(id: Option<Value>, command: &str, error: impl Into<String>
+     Value::Object(map)
+ }
+ 
++/// Shared prompt payload size validation used by prompt/steer/follow_up.
++fn validate_prompt_request(message: &str, value: &Value) -> Result<(), String> {
++    crate::presentation::attachments::validate_prompt_payload(message, value.get("images"))
++}
++
+ fn parse_images(value: Option<&Value>) -> Result<Vec<ContentBlock>, String> {
+     let Some(images) = value.and_then(|v| v.as_array()) else {
+         return Ok(Vec::new());
+@@ -562,6 +567,9 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
+             let Some(message) = as_string(&value, "message") else {
+                 return Err(err("prompt requires message".into()));
+             };
++            if let Err(e) = validate_prompt_request(&message, &value) {
++                return Err(err(e));
++            }
+             let images = match parse_images(value.get("images")) {
+                 Ok(i) => i,
+                 Err(e) => return Err(err(e)),
+@@ -585,6 +593,9 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
+             let Some(message) = as_string(&value, "message") else {
+                 return Err(err("steer requires message".into()));
+             };
++            if let Err(e) = validate_prompt_request(&message, &value) {
++                return Err(err(e));
++            }
+             let images = match parse_images(value.get("images")) {
+                 Ok(i) => i,
+                 Err(e) => return Err(err(e)),
+@@ -611,6 +622,9 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
+             let Some(message) = as_string(&value, "message") else {
+                 return Err(err("follow_up requires message".into()));
+             };
++            if let Err(e) = validate_prompt_request(&message, &value) {
++                return Err(err(e));
++            }
+             let images = match parse_images(value.get("images")) {
+                 Ok(i) => i,
+                 Err(e) => return Err(err(e)),
+@@ -1290,4 +1304,20 @@ mod tests {
+         assert!(read_workspace_file(&dir, "binary.bin").is_err());
+         let _ = std::fs::remove_dir_all(&dir);
+     }
++
++    #[test]
++    fn prompt_request_validation_rejects_oversized_images() {
++        use crate::presentation::attachments::max_image_base64_len;
++        let max_b64 = max_image_base64_len();
++        let ok = json!({"type": "prompt", "message": "hi", "images": [{"data": "A".repeat(max_b64), "mimeType": "image/png"}]});
++        assert!(validate_prompt_request("hi", &ok).is_ok());
++        let bad = json!({"type": "prompt", "message": "hi", "images": [{"data": "A".repeat(max_b64 + 1), "mimeType": "image/png"}]});
++        let err = validate_prompt_request("hi", &bad).unwrap_err();
++        assert!(err.contains("too large"), "{err}");
++        let response = response_error(Some(json!(7)), "prompt", err);
++        assert_eq!(response["type"], "response");
++        assert_eq!(response["command"], "prompt");
++        assert_eq!(response["success"], false);
++        assert_eq!(response["id"], 7);
++    }
+ }
+diff --git a/crates/dipi-client/src/presentation/attachments.rs b/crates/dipi-client/src/presentation/attachments.rs
+index 1da5050..c38ec58 100644
+--- a/crates/dipi-client/src/presentation/attachments.rs
++++ b/crates/dipi-client/src/presentation/attachments.rs
+@@ -136,6 +136,108 @@ pub fn load_attachment(path: &Path) -> Result<LoadedAttachment, String> {
+     }))
+ }
+ 
++use crate::presentation::session_text::format_file_size;
++
++/// Maximum base64 length for one image (matches MAX_IMAGE_BYTES).
++pub fn max_image_base64_len() -> usize {
++    base64_encoded_len(MAX_IMAGE_BYTES)
++}
++
++/// Approximate decoded size of a base64 string (4 chars -> 3 bytes).
++pub fn base64_decoded_len(b64_len: usize) -> u64 {
++    let full = (b64_len / 4) * 3;
++    let extra = match b64_len % 4 {
++        2 => 1,
++        3 => 2,
++        _ => 0,
++    };
++    (full + extra) as u64
++}
++
++fn image_size_error(name: Option<&str>, b64_len: usize, max_b64: usize) -> String {
++    let label = match name {
++        Some(name) if !name.is_empty() => format!("Image {name} is too large"),
++        _ => "Image attachment is too large".to_string(),
++    };
++    format!(
++        "{label} (base64 {} / raw ~{}; max 10 MB raw, {} base64); compress or remove it before sending",
++        format_file_size(b64_len as u64),
++        format_file_size(base64_decoded_len(b64_len)),
++        format_file_size(max_b64 as u64),
++    )
++}
++
++/// Validates the `images` JSON value accepted by `prompt`/`steer`/`follow_up`.
++/// Non-array values or entries without a non-empty `data` string are skipped
++/// here (`parse_images` reports its existing error for malformed entries).
++pub fn validate_prompt_images(images: Option<&serde_json::Value>) -> Result<(), String> {
++    let Some(images) = images.and_then(|value| value.as_array()) else {
++        return Ok(());
++    };
++    let max_b64 = max_image_base64_len();
++    for image in images {
++        let Some(data) = image.get("data").and_then(|value| value.as_str()) else {
++            continue;
++        };
++        if data.is_empty() {
++            continue;
++        }
++        if data.len() > max_b64 {
++            let name = image.get("name").and_then(|value| value.as_str());
++            return Err(image_size_error(name, data.len(), max_b64));
++        }
++    }
++    Ok(())
++}
++
++/// Estimated serialized bytes for a prompt request (message + images).
++pub fn estimate_prompt_frame_bytes(message: &str, images: Option<&serde_json::Value>) -> usize {
++    let mut total = message.len().saturating_add(2048);
++    if let Some(images) = images.and_then(|value| value.as_array()) {
++        for image in images {
++            let data_len = image
++                .get("data")
++                .and_then(|value| value.as_str())
++                .map(str::len)
++                .unwrap_or(0);
++            let mime_len = image
++                .get("mimeType")
++                .or_else(|| image.get("mime_type"))
++                .and_then(|value| value.as_str())
++                .map(str::len)
++                .unwrap_or(0);
++            let name_len = image
++                .get("name")
++                .and_then(|value| value.as_str())
++                .map(str::len)
++                .unwrap_or(0);
++            total = total
++                .saturating_add(data_len)
++                .saturating_add(mime_len)
++                .saturating_add(name_len)
++                .saturating_add(128);
++        }
++    }
++    total
++}
++
++/// Server-side prompt payload validation shared by `prompt`/`steer`/`follow_up`.
++pub fn validate_prompt_payload(
++    message: &str,
++    images: Option<&serde_json::Value>,
++) -> Result<(), String> {
++    validate_prompt_images(images)?;
++    let estimated = estimate_prompt_frame_bytes(message, images);
++    if estimated > MAX_PROMPT_FRAME_BYTES {
++        return Err(format!(
++            "Prompt too large after base64 encoding (~{} > {}); compress or remove attachments",
++            format_file_size(estimated as u64),
++            format_file_size(MAX_PROMPT_FRAME_BYTES as u64)
++        ));
++    }
++    Ok(())
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -224,4 +326,29 @@ mod tests {
+         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+         assert_eq!(err, format!("permission denied: {}", file.display()));
+     }
++
++    #[test]
++    fn prompt_validation_enforces_limits() {
++        use serde_json::json;
++        let max_b64 = max_image_base64_len();
++        let ok = json!([{"data": "A".repeat(max_b64), "mimeType": "image/png"}]);
++        assert!(validate_prompt_payload("hi", Some(&ok)).is_ok());
++        let bad = json!([{"data": "A".repeat(max_b64 + 1), "mimeType": "image/png"}]);
++        let err = validate_prompt_payload("hi", Some(&bad)).unwrap_err();
++        assert!(err.contains("too large"), "{err}");
++        assert!(err.contains("Image attachment is too large"), "{err}");
++        let named =
++            json!([{"name": "a.png", "data": "A".repeat(max_b64 + 1), "mimeType": "image/png"}]);
++        let err = validate_prompt_payload("hi", Some(&named)).unwrap_err();
++        assert!(err.contains("Image a.png is too large"), "{err}");
++        assert_eq!(base64_decoded_len(4), 3);
++        assert_eq!(base64_decoded_len(8), 6);
++        assert_eq!(base64_decoded_len(2), 1);
++        assert_eq!(base64_decoded_len(3), 2);
++        assert!(validate_prompt_payload("hi", None).is_ok());
++        assert!(validate_prompt_payload("hi", Some(&json!("x"))).is_ok());
++        let big = "x".repeat(MAX_PROMPT_FRAME_BYTES + 1);
++        let err = validate_prompt_payload(&big, None).unwrap_err();
++        assert!(err.contains("Prompt too large"), "{err}");
++    }
+ }
+-- 
+2.47.3
+

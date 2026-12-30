@@ -5,7 +5,7 @@ use dipi_ai::CancelToken;
 use serde_json::{Value, json};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::process::Command;
 
 fn json_schema() -> Value {
@@ -123,19 +123,66 @@ fn resolve_configured_shell(raw: &str) -> Option<String> {
 const MAX_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
 const PREVIEW_TAIL_SLACK_BYTES: usize = 16 * 1024;
 
-fn record_capture(output: &Mutex<Vec<u8>>, chunk: &[u8], need_preview: bool) -> Option<String> {
+fn append_capture(output: &Mutex<Vec<u8>>, chunk: &[u8]) -> bool {
     let mut out = output.lock().unwrap();
     let remaining = MAX_CAPTURE_BYTES.saturating_sub(out.len());
-    if remaining > 0 {
-        out.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+    if remaining == 0 {
+        return false;
     }
-    if !need_preview {
-        return None;
-    }
+    out.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+    true
+}
+
+fn preview_text(output: &Mutex<Vec<u8>>) -> String {
+    let out = output.lock().unwrap();
     let start = out
         .len()
         .saturating_sub(DEFAULT_MAX_BYTES.saturating_add(PREVIEW_TAIL_SLACK_BYTES));
-    Some(String::from_utf8_lossy(&out[start..]).into_owned())
+    String::from_utf8_lossy(&out[start..]).into_owned()
+}
+
+/// Read newly appended bytes from the live output file. Using a regular file
+/// (instead of stdout/stderr pipes) means background grandchildren inheriting
+/// the shell's output handles can never block the tool waiting for EOF.
+async fn poll_capture(
+    reader: &mut tokio::fs::File,
+    offset: &mut u64,
+    output: &Arc<Mutex<Vec<u8>>>,
+    on_update: Option<&UpdateCallback>,
+) -> bool {
+    let mut changed = false;
+    let mut read_this_poll = 0usize;
+    loop {
+        if output.lock().unwrap().len() >= MAX_CAPTURE_BYTES || read_this_poll >= 256 * 1024 {
+            break;
+        }
+        if reader
+            .seek(std::io::SeekFrom::Start(*offset))
+            .await
+            .is_err()
+        {
+            break;
+        }
+        let mut buf = [0u8; 8192];
+        match reader.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                *offset = offset.saturating_add(n as u64);
+                read_this_poll += n;
+                append_capture(output, &buf[..n]);
+                changed = true;
+            }
+        }
+    }
+    if changed && let Some(cb) = on_update {
+        let text = preview_text(output);
+        let trunc = truncate_tail(&text, None, None);
+        cb(ToolResult {
+            content: vec![dipi_ai::ContentBlock::text(trunc.content)],
+            ..Default::default()
+        });
+    }
+    changed
 }
 
 pub struct BashTool;
@@ -212,12 +259,30 @@ impl crate::Tool for BashTool {
         };
 
         let (shell_exec, shell_args) = shell_invocation(&shell, &resolved_command);
+        let temp_dir = std::env::temp_dir();
+        let live_path = temp_dir.join(format!(
+            "dipi-bash-live-{}-{}.log",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let live_file = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&live_path)
+            .map_err(|e| format!("Failed to create bash output file: {e}"))?;
+        let stdout_file = live_file
+            .try_clone()
+            .map_err(|e| format!("Failed to clone bash output file: {e}"))?;
+        let stderr_file = live_file
+            .try_clone()
+            .map_err(|e| format!("Failed to clone bash output file: {e}"))?;
         let mut cmd = Command::new(&shell_exec);
         cmd.args(&shell_args)
             .current_dir(&cwd)
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stdout(Stdio::from(stdout_file))
+            .stderr(Stdio::from(stderr_file));
         #[cfg(unix)]
         {
             cmd.process_group(0);
@@ -262,63 +327,13 @@ impl crate::Tool for BashTool {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("Failed to start shell: {e}"))?;
+        drop(live_file);
         let pid = child.id();
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
         let output = Arc::new(Mutex::new(Vec::<u8>::new()));
-
-        let make_reader = |reader: Option<tokio::process::ChildStdout>,
-                           output: Arc<Mutex<Vec<u8>>>,
-                           on_update: Option<UpdateCallback>| {
-            async move {
-                if let Some(mut r) = reader {
-                    let mut buf = [0u8; 8192];
-                    loop {
-                        match r.read(&mut buf).await {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => {
-                                let preview =
-                                    record_capture(&output, &buf[..n], on_update.is_some());
-                                if let (Some(cb), Some(text)) = (&on_update, preview) {
-                                    let trunc = truncate_tail(&text, None, None);
-                                    cb(ToolResult {
-                                        content: vec![dipi_ai::ContentBlock::text(trunc.content)],
-                                        ..Default::default()
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        };
-        let make_err_reader = |reader: Option<tokio::process::ChildStderr>,
-                               output: Arc<Mutex<Vec<u8>>>,
-                               on_update: Option<UpdateCallback>| {
-            async move {
-                if let Some(mut r) = reader {
-                    let mut buf = [0u8; 8192];
-                    loop {
-                        match r.read(&mut buf).await {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => {
-                                let preview =
-                                    record_capture(&output, &buf[..n], on_update.is_some());
-                                if let (Some(cb), Some(text)) = (&on_update, preview) {
-                                    let trunc = truncate_tail(&text, None, None);
-                                    cb(ToolResult {
-                                        content: vec![dipi_ai::ContentBlock::text(trunc.content)],
-                                        ..Default::default()
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        };
-        let out_handle = tokio::spawn(make_reader(stdout, output.clone(), on_update.clone()));
-        let err_handle = tokio::spawn(make_err_reader(stderr, output.clone(), on_update.clone()));
+        let mut reader = tokio::fs::File::open(&live_path)
+            .await
+            .map_err(|e| format!("Failed to open bash output file: {e}"))?;
+        let mut read_offset = 0u64;
 
         let deadline = timeout_secs
             .map(|s| tokio::time::Instant::now() + std::time::Duration::from_secs_f64(s));
@@ -330,26 +345,62 @@ impl crate::Tool for BashTool {
             Aborted,
         }
         let wait_event = {
+            let mut ticker = tokio::time::interval(std::time::Duration::from_millis(40));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let cancel_fut = cancel.cancelled();
             futures_util::pin_mut!(cancel_fut);
-            let wait_fut = async {
+            let timeout_fut = async {
                 match deadline {
-                    Some(dl) => match tokio::time::timeout_at(dl, child.wait()).await {
-                        Ok(res) => WaitEvent::Done(res),
-                        Err(_) => WaitEvent::Timeout,
-                    },
-                    None => WaitEvent::Done(child.wait().await),
+                    Some(dl) => tokio::time::sleep_until(dl).await,
+                    None => std::future::pending::<()>().await,
                 }
             };
-            futures_util::pin_mut!(wait_fut);
-            match futures_util::future::select(wait_fut, cancel_fut).await {
-                futures_util::future::Either::Left((event, _)) => event,
-                futures_util::future::Either::Right((_, _)) => WaitEvent::Aborted,
+            futures_util::pin_mut!(timeout_fut);
+            let mut wait_fut = Box::pin(child.wait());
+            loop {
+                let tick_fut = ticker.tick();
+                futures_util::pin_mut!(tick_fut);
+                let wait_or_cancel =
+                    futures_util::future::select(wait_fut.as_mut(), cancel_fut.as_mut());
+                futures_util::pin_mut!(wait_or_cancel);
+                let with_timeout =
+                    futures_util::future::select(wait_or_cancel, timeout_fut.as_mut());
+                futures_util::pin_mut!(with_timeout);
+                let with_tick = futures_util::future::select(with_timeout, tick_fut);
+                futures_util::pin_mut!(with_tick);
+                match with_tick.await {
+                    futures_util::future::Either::Right(_) => {
+                        poll_capture(&mut reader, &mut read_offset, &output, on_update.as_ref())
+                            .await;
+                    }
+                    futures_util::future::Either::Left((
+                        futures_util::future::Either::Left((
+                            futures_util::future::Either::Left((res, _)),
+                            _,
+                        )),
+                        _,
+                    )) => break WaitEvent::Done(res),
+                    futures_util::future::Either::Left((
+                        futures_util::future::Either::Left((
+                            futures_util::future::Either::Right(_),
+                            _,
+                        )),
+                        _,
+                    )) => break WaitEvent::Aborted,
+                    futures_util::future::Either::Left((
+                        futures_util::future::Either::Right(_),
+                        _,
+                    )) => break WaitEvent::Timeout,
+                }
             }
         };
         let status = match wait_event {
             WaitEvent::Done(Ok(status)) => status,
-            WaitEvent::Done(Err(e)) => return Err(format!("Failed waiting for shell: {e}")),
+            WaitEvent::Done(Err(e)) => {
+                drop(reader);
+                let _ = std::fs::remove_file(&live_path);
+                return Err(format!("Failed waiting for shell: {e}"));
+            }
             WaitEvent::Timeout => {
                 timed_out = true;
                 kill_group(pid);
@@ -367,8 +418,15 @@ impl crate::Tool for BashTool {
                     .map_err(|e| format!("Failed waiting for shell: {e}"))?
             }
         };
-        let _ = out_handle.await;
-        let _ = err_handle.await;
+        // Final drain of whatever the top-level shell wrote before exiting.
+        while poll_capture(&mut reader, &mut read_offset, &output, on_update.as_ref()).await {
+            if output.lock().unwrap().len() >= MAX_CAPTURE_BYTES {
+                break;
+            }
+        }
+        drop(reader);
+        let _ = std::fs::remove_file(&live_path);
+        dipi_ai::util::prune_temp_outputs(&temp_dir, "dipi-bash-", 64);
 
         let raw = String::from_utf8_lossy(&output.lock().unwrap()).into_owned();
         let truncation = truncate_tail(&raw, Some(DEFAULT_MAX_LINES), Some(DEFAULT_MAX_BYTES));
@@ -552,6 +610,40 @@ impl crate::Tool for PowerShellTool {
 #[cfg(test)]
 mod shell_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn background_child_holding_stdout_does_not_hang_tool() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = std::env::temp_dir();
+        let ctx = ToolContext {
+            cwd: dir,
+            ..Default::default()
+        };
+        let started = std::time::Instant::now();
+        let result = rt.block_on(async {
+            crate::Tool::execute(
+                &BashTool,
+                json!({"command": "sleep 5 & echo ok"}),
+                &ctx,
+                dipi_ai::CancelToken::new(),
+                None,
+            )
+            .await
+        });
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_secs(2),
+            "elapsed {elapsed:?}"
+        );
+        let result = result.expect("tool result");
+        let text = result.content[0].as_text().unwrap_or("");
+        assert!(text.contains("ok"), "{text}");
+        assert!(!result.is_error, "{text}");
+    }
 
     #[test]
     fn shell_invocation_flags_follow_shell_flavor() {

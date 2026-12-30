@@ -128,10 +128,17 @@ impl ResourceLoader {
     }
 
     pub fn expand_input(&self, text: &str) -> String {
+        // Built-in commands are dispatched before this; prompt templates take
+        // precedence over skills with the same name, matching the command list
+        // deduplication order.
+        let templated = expand_prompt_template(text, &self.resources.prompt_templates);
+        if templated != text {
+            return templated;
+        }
         if let Some(expanded) = expand_skill_command(&self.resources.skills, text) {
             return expanded;
         }
-        expand_prompt_template(text, &self.resources.prompt_templates)
+        templated
     }
 
     pub fn commands_json(&self) -> Vec<Value> {
@@ -151,7 +158,7 @@ impl ResourceLoader {
         }
         for skill in &self.resources.skills {
             out.push(json!({
-                "name": format!("skill:{}", skill.name),
+                "name": skill.name,
                 "description": skill.description,
                 "source": "skill",
                 "sourceInfo": {
@@ -503,7 +510,7 @@ mod tests {
         assert_eq!(loader.resources.skills.len(), 2);
         let expanded = loader.expand_input("/greet Alice Bob");
         assert_eq!(expanded, "Hello Alice from Alice Bob");
-        let skill_expanded = loader.expand_input("/skill:user-skill with args");
+        let skill_expanded = loader.expand_input("/user-skill with args");
         assert!(skill_expanded.contains("<skill name=\"user-skill\""));
         assert!(skill_expanded.contains("User skill body"));
         assert!(skill_expanded.ends_with("with args"));

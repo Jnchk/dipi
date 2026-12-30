@@ -1,8 +1,9 @@
 use crate::cli::CliArgs;
+use crate::framing::{BoundedLineError, MAX_WIRE_FRAME_BYTES, read_bounded_line};
 pub use crate::local_ipc::LocalStream;
 use crate::local_ipc::{self, LocalListener};
 use crate::modes;
-use crate::view_model::{SessionPatch, SessionSnapshot};
+use crate::view_model::{SessionPatch, SessionSnapshot, VIEW_PROTOCOL_VERSION, ViewItem, ViewMeta};
 use crate::ws;
 use dipi_ai::types::AgentMessage;
 use dipi_core::agent::{AgentSession, EventBus};
@@ -14,7 +15,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
 /// Session event callback. The first argument is the session id carried by
@@ -35,6 +36,14 @@ struct PendingView {
     snapshot: Option<SessionSnapshot>,
     frames: Vec<ViewFrame>,
     needs_resync: bool,
+    partial_snapshot: Option<PartialSnapshot>,
+}
+
+struct PartialSnapshot {
+    session_id: String,
+    revision: u64,
+    meta: ViewMeta,
+    items: Vec<ViewItem>,
 }
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
 const REMOTE_OUTGOING_QUEUE_CAPACITY: usize = 256;
@@ -49,6 +58,37 @@ impl Drop for PendingRequestGuard {
         self.pending.lock().unwrap().remove(&self.id);
     }
 }
+/// Serialize a protocol frame, replacing oversized frames with an explicit
+/// error response so the wire never carries a frame over the shared limit.
+fn serialize_bounded_frame(frame: Value) -> Result<String, serde_json::Error> {
+    let line = serde_json::to_string(&frame)?;
+    if line.len() <= MAX_WIRE_FRAME_BYTES {
+        return Ok(line);
+    }
+    let id = frame.get("id").cloned();
+    let command = frame
+        .get("command")
+        .and_then(|v| v.as_str())
+        .unwrap_or("response")
+        .to_string();
+    let mut error = Map::new();
+    if let Some(id) = id {
+        error.insert("id".into(), id);
+    }
+    error.insert("type".into(), json!("response"));
+    error.insert("command".into(), json!(command));
+    error.insert("success".into(), json!(false));
+    error.insert(
+        "error".into(),
+        json!(format!(
+            "Frame too large after serialization ({} > {} bytes); reduce payload or paginate",
+            line.len(),
+            MAX_WIRE_FRAME_BYTES
+        )),
+    );
+    serde_json::to_string(&Value::Object(error))
+}
+
 type CloseCallback = Arc<dyn Fn(String) + Send + Sync>;
 type SharedCloseCallback = Arc<RwLock<Option<CloseCallback>>>;
 
@@ -76,11 +116,23 @@ impl RemoteSession {
     }
 
     fn notify_closed(closed: &Arc<AtomicBool>, close_callback: &SharedCloseCallback) {
+        Self::notify_closed_message(
+            closed,
+            close_callback,
+            "dipi serve connection closed".into(),
+        );
+    }
+
+    fn notify_closed_message(
+        closed: &Arc<AtomicBool>,
+        close_callback: &SharedCloseCallback,
+        message: String,
+    ) {
         if closed.swap(true, Ordering::SeqCst) {
             return;
         }
         if let Some(callback) = close_callback.read().unwrap().clone() {
-            callback("dipi serve connection closed".into());
+            callback(message);
         }
     }
 
@@ -112,6 +164,77 @@ impl RemoteSession {
                 if let Some(sender) = pending.lock().unwrap().remove(&id) {
                     let _ = sender.send(result);
                 }
+            }
+            Some("snapshot_begin") => {
+                let session_id = frame
+                    .get("sessionId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let revision = frame.get("revision").and_then(|v| v.as_u64()).unwrap_or(0);
+                let Some(meta) = frame
+                    .get("meta")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value::<ViewMeta>(v).ok())
+                else {
+                    return;
+                };
+                let mut pv = pending_view.lock().unwrap();
+                pv.snapshot = None;
+                pv.frames.clear();
+                pv.needs_resync = false;
+                pv.partial_snapshot = Some(PartialSnapshot {
+                    session_id,
+                    revision,
+                    meta,
+                    items: Vec::new(),
+                });
+            }
+            Some("snapshot_items") => {
+                let session_id = frame
+                    .get("sessionId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let revision = frame.get("revision").and_then(|v| v.as_u64()).unwrap_or(0);
+                let Some(items) = frame.get("items").cloned() else {
+                    return;
+                };
+                let Ok(items) = serde_json::from_value::<Vec<ViewItem>>(items) else {
+                    return;
+                };
+                let mut pv = pending_view.lock().unwrap();
+                let Some(partial) = pv.partial_snapshot.as_mut() else {
+                    return;
+                };
+                if partial.session_id != session_id || partial.revision != revision {
+                    return;
+                }
+                partial.items.extend(items);
+            }
+            Some("snapshot_end") => {
+                let session_id = frame
+                    .get("sessionId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let revision = frame.get("revision").and_then(|v| v.as_u64()).unwrap_or(0);
+                let partial = {
+                    let mut pv = pending_view.lock().unwrap();
+                    let Some(partial) = pv.partial_snapshot.take() else {
+                        return;
+                    };
+                    if partial.session_id != session_id || partial.revision != revision {
+                        return;
+                    }
+                    partial
+                };
+                let snapshot = SessionSnapshot {
+                    protocol_version: VIEW_PROTOCOL_VERSION,
+                    session_id: partial.session_id,
+                    revision: partial.revision,
+                    items: partial.items,
+                    meta: partial.meta,
+                };
+                Self::deliver_view(view_callback, pending_view, ViewFrame::Snapshot(snapshot));
             }
             Some("snapshot") => {
                 let Some(snapshot_value) = frame.get("snapshot") else {
@@ -203,7 +326,7 @@ impl RemoteSession {
         let close_cb_writer = session.close_callback.clone();
         tokio::spawn(async move {
             while let Some(frame) = rx.recv().await {
-                let line = match serde_json::to_string(&frame) {
+                let line = match serialize_bounded_frame(frame) {
                     Ok(line) => line,
                     Err(_) => continue,
                 };
@@ -225,14 +348,21 @@ impl RemoteSession {
         let close_cb_reader = session.close_callback.clone();
         tokio::spawn(async move {
             let mut reader = BufReader::new(read_half);
-            let mut line = String::new();
+            let mut line: Vec<u8> = Vec::new();
+            let mut close_message = "dipi serve connection closed".to_string();
             loop {
-                line.clear();
-                match reader.read_line(&mut line).await {
-                    Ok(0) | Err(_) => break,
+                match read_bounded_line(&mut reader, &mut line, MAX_WIRE_FRAME_BYTES).await {
+                    Ok(0) => break,
                     Ok(_) => {}
+                    Err(BoundedLineError::TooLarge { limit }) => {
+                        close_message =
+                            format!("incoming frame exceeds maximum size of {limit} bytes");
+                        break;
+                    }
+                    Err(BoundedLineError::Io(_)) => break,
                 }
-                let trimmed = line.trim();
+                let trimmed = String::from_utf8_lossy(&line);
+                let trimmed = trimmed.trim();
                 if trimmed.is_empty() {
                     continue;
                 }
@@ -246,8 +376,8 @@ impl RemoteSession {
                     &pending_view_reader,
                 );
             }
-            Self::fail_pending(&pending_reader, "dipi serve connection closed");
-            Self::notify_closed(&closed_reader, &close_cb_reader);
+            Self::fail_pending(&pending_reader, &close_message);
+            Self::notify_closed_message(&closed_reader, &close_cb_reader, close_message);
         });
         session
     }

@@ -42,6 +42,13 @@ impl TerminalCapabilities {
     where
         F: Fn(&str) -> Option<String>,
     {
+        Self::detect_with_platform(get, cfg!(windows))
+    }
+
+    fn detect_with_platform<F>(get: F, windows: bool) -> Self
+    where
+        F: Fn(&str) -> Option<String>,
+    {
         let term = get("TERM").unwrap_or_default().to_ascii_lowercase();
         let colorterm = get("COLORTERM").unwrap_or_default().to_ascii_lowercase();
         let dumb = term == "dumb";
@@ -56,6 +63,10 @@ impl TerminalCapabilities {
                 _ => None,
             }
         });
+        let windows_terminal = windows
+            && ["WT_SESSION", "WT_PROFILE_ID"]
+                .iter()
+                .any(|key| get(key).is_some_and(|value| !value.trim().is_empty()));
         let color_depth = if no_color {
             ColorDepth::Mono
         } else if let Some(depth) = env_depth {
@@ -65,6 +76,16 @@ impl TerminalCapabilities {
         } else if colorterm.contains("truecolor") || colorterm.contains("24bit") {
             ColorDepth::TrueColor
         } else if term.contains("256color") {
+            ColorDepth::Ansi256
+        } else if windows_terminal {
+            // Windows Terminal supports 24-bit SGR natively; the old TUI
+            // detection fell back to Ansi16 when TERM/COLORTERM were unset,
+            // stripping the 256-color model/thinking/footer palette.
+            ColorDepth::TrueColor
+        } else if windows {
+            // The Windows terminal layer enables VT processing and runs on
+            // Windows 10+ / Windows Terminal, which accept 256-color SGR
+            // without requiring the user to set TERM/COLORTERM.
             ColorDepth::Ansi256
         } else {
             ColorDepth::Ansi16
@@ -343,6 +364,41 @@ mod tests {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         TerminalCapabilities::detect_with(|key| map.get(key).cloned())
+    }
+
+    #[test]
+    fn windows_terminal_defaults_to_modern_colors_without_term_env() {
+        let wt = [("WT_SESSION", "1"), ("WT_PROFILE_ID", "{abc}")];
+        let map: BTreeMap<String, String> = wt
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let caps = TerminalCapabilities::detect_with_platform(|key| map.get(key).cloned(), true);
+        assert_eq!(caps.color_depth, ColorDepth::TrueColor);
+
+        let plain: BTreeMap<String, String> = BTreeMap::new();
+        let caps = TerminalCapabilities::detect_with_platform(|key| plain.get(key).cloned(), true);
+        assert_eq!(caps.color_depth, ColorDepth::Ansi256);
+
+        let no_color: BTreeMap<String, String> = [("NO_COLOR".to_string(), "1".to_string())]
+            .into_iter()
+            .collect();
+        let caps =
+            TerminalCapabilities::detect_with_platform(|key| no_color.get(key).cloned(), true);
+        assert_eq!(caps.color_depth, ColorDepth::Mono);
+
+        let forced: BTreeMap<String, String> = [
+            ("WT_SESSION".to_string(), "1".to_string()),
+            ("DIPI_COLOR_DEPTH".to_string(), "16".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        let caps = TerminalCapabilities::detect_with_platform(|key| forced.get(key).cloned(), true);
+        assert_eq!(caps.color_depth, ColorDepth::Ansi16);
+
+        // Non-Windows still falls back to Ansi16 without TERM/COLORTERM.
+        let caps = TerminalCapabilities::detect_with_platform(|_| None, false);
+        assert_eq!(caps.color_depth, ColorDepth::Ansi16);
     }
 
     #[test]

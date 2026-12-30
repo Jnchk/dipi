@@ -322,14 +322,14 @@ def main():
         tui.resize(30, 100)
         tui.pump(0.3)
 
-        # 8. Kill serve -> persistent Connection lost notice; restart + /reconnect.
+        # 8. Kill serve -> persistent Connection lost notice; restart and let the
+        # TUI auto-reconnect without a manual /reconnect.
         stop_serve(serve)
         serve = None
         tui.wait_for("Connection lost", timeout=8, desc="connection lost notice")
-        tui.wait_for("use /reconnect", timeout=4, desc="reconnect hint")
+        tui.wait_for("reconnecting", timeout=4, desc="reconnect hint")
         serve = start_serve(args.bin, args.agent_dir, args.home, args.cwd, args.socket, serve_log)
-        tui.send("/reconnect\r")
-        tui.wait_for("Reconnected", timeout=10, desc="reconnect success notice")
+        tui.wait_for("Reconnected", timeout=15, desc="auto reconnect success notice")
 
         # 9. Clean exit.
         tui.send("\x11")  # Ctrl+Q

@@ -1,5 +1,110 @@
 # Progress
 
+## 2026-12-30 — TUI/transport follow-up round
+
+- Integrated the four `dipi-for-web` patches (command catalog/`get_commands.helpText`,
+  server prompt payload validation, browser cookie auth `/auth/*`, `read_attachment`
+  RPC) after verifying clean ordered application onto `c696052`.
+- Windows color detection: `TerminalCapabilities::detect_with_platform` now defaults
+  Windows Terminal (`WT_SESSION`/`WT_PROFILE_ID`) to `TrueColor` and other Windows
+  consoles to `Ansi256` after `NO_COLOR`/`TERM=dumb`/`DIPI_COLOR_DEPTH`, so model/
+  thinking/footer colors work without setting `TERM`/`COLORTERM`.
+- Jump-to-bottom control: replaced the right-border `↓` cell with a standalone 3-column
+  `[↓]` floating button inside the chat area's bottom-right corner (bottom/right
+  padding, rectangular hit area, excluded from copy/selection and scrollbar/border
+  hit paths).
+- Skills: `commands_json`/completion now use the bare skill name with label
+  `name [skill]`; `/name [args]` loads the skill; `/skill:<name>` removed; prompt
+  templates/built-ins keep precedence on collisions.
+- Delete confirmation: side-by-side `[ Cancel ]` (default) and red
+  `[ Delete session ]` buttons with arrows/Up/Down/Tab, Enter, `y`/`n`/Esc, column
+  hit-testing for mouse activation, styled border/footer hint.
+- TUI auto reconnect: connection loss triggers capped exponential backoff auto-retry
+  (1s/2s/4s/8s/10s cap until success/exit), local `autoStartServe` daemon start when
+  needed, persistent Connection notification with attempt text, draft/attachment
+  preservation, manual `/reconnect` immediate retry, and `Reconnected` reload;
+  PTY smoke updated to verify automatic reconnect after serve restart.
+- Bash tool: capture moved from inherited stdout/stderr pipes to a private temp file
+  polled incrementally into the bounded 16 MiB buffer/preview. Top-level shell exit is
+  detected via `child.wait()` only, so background children holding output handles
+  cannot hang the tool; timeout/abort still kill the process group, and the temp file
+  is cleaned up (best-effort on Windows).
+- Copy behavior: added `RenderedLine.copy_skip`/`copy_prefix_width` handling for code
+  blocks (decor lines skipped, `│ ` prefix stripped including outer transcript indent,
+  wrapped code lines joined), `/copy selection raw` using rendered-line source mapping
+  (assistant Markdown source lines and user prompt text, mixed fallback to screen
+  text), plus a `line source` map populated during transcript rendering.
+- Server 06a: added shared `dipi_client::framing` (`MAX_WIRE_FRAME_BYTES = 32 MiB`,
+  bounded line reader); UDS/WS/named-pipe readers enforce caps while reading and
+  report oversize errors; writers replace oversized frames with structured errors;
+  snapshot frames stream as `snapshot_begin`/`snapshot_items`/`snapshot_end` batches
+  with client atomic reassembly; `get_messages` supports `limit`/`offset` with
+  `total`/`offset`/`hasMore`; long/read-only RPCs run on bounded per-connection tasks
+  while control commands stay immediate; server `abort` calls `signal_abort` and
+  returns `{"accepted":true}` immediately; async bounded sends replace silent
+  `try_send` response drops.
+- TUI meta-only patches avoid full transcript rebuilds unless visible items or
+  streaming phase changed, reducing waiting-for-model input stalls on large histories.
+- Tests added for Windows color detection, skill syntax, code copy decoration/raw
+  selection, bash background child non-hang, bounded line reader, delete modal layout,
+  snapshot chunking; docs synced (`README`, `AGENTS`, `DECISIONS`, `PROGRESS`,
+  `SUMMARY`, `docs/TODO_20261230/`).
+
+## 2026-12-30 — read_attachment RPC for Web `/attach`
+
+- Added `read_attachment_payload` + `read_attachment` command in
+  `crates/dipi-client/src/modes.rs` (reuses `load_attachment` limits/errors;
+  supports relative/tilde/absolute server paths resolved against the session
+  cwd). Unit test covers text/image/truncation-free small files/missing/dir/
+  binary/blank path. Validation: fmt/clippy/test/build as usual.
+
+## 2026-12-30 — browser session auth (2A)
+
+- Added `crates/dipi-cli/src/web_auth.rs` (`AuthState` memory ticket table capped at
+  1024, 12h sliding TTL, constant-time token compare, cookie parse/build, login body
+  parser for JSON and form encodings) and registered `pub mod web_auth` in `lib.rs`.
+- Extended `crates/dipi-cli/src/server.rs` HTTP handling: `read_http_request` now
+  returns a struct with leftover body bytes; added `read_http_body` (limit 8 KiB) and
+  response writer with extra headers; routes `POST /auth/login`, `GET /auth/session`,
+  `POST /auth/logout`; `/ws` accepts cookie in addition to Bearer/`?token=`; method
+  enforcement now returns 405 per known route, others 404. Updated `serve --help`.
+- Tests: `web_auth` unit tests (7) and `server::tests` integration tests for
+  login/session/logout/cookie behaviour and `/ws` cookie/Bearer/query acceptance plus
+  revoked-ticket rejection. Full validation: `cargo fmt --all -- --check`,
+  `cargo clippy --workspace --all-targets --offline`, `cargo test --workspace
+  --offline`, `cargo build --release --offline`.
+
+## 2026-12-30 — server-side prompt payload validation
+
+- Shared validation helpers in `dipi-client::presentation::attachments`:
+  `max_image_base64_len`, `base64_decoded_len`, `validate_prompt_images`,
+  `estimate_prompt_frame_bytes`, `validate_prompt_payload` (image base64 > 10 MiB raw
+  limit, estimated prompt frame > `32 MiB - 64 KiB`).
+- `modes::dispatch_command` validates `prompt`, `steer`, and `follow_up` requests before
+  `parse_images`/submit (via `validate_prompt_request`), covering WS/UDS serve, embedded
+  backend, and RPC mode; errors keep the existing `response` error shape and the
+  session is not modified.
+- Tests: attachment unit tests for exact-boundary image, named/unnamed image error
+  text, base64 decoded-length math, missing/non-array images, oversized message; modes
+  unit test for `validate_prompt_request` and error response shape.
+- Verification: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets
+  --offline`, `cargo test --workspace --offline` (all pass).
+
+## 2026-12-30 — builtin command catalog single source
+
+- Added `dipi-core/src/commands.rs`: single source for built-in slash command
+  metadata (`name`/`description`/`usage`/`aliases`/`completable`/`help_visible`) and
+  the `/help` text (`help_text()`), covering the 23 completable commands, `/copy`,
+  `/find`, `/find-next`, `/find-prev`, and the `/rename`, `/file`, `/exit` aliases.
+- `dipi-client::presentation::command_list` now maps the shared catalog (plus
+  `help_text()`); `tui.rs` `/help` prints the shared text (byte-identical, locked by a
+  unit test).
+- `dipi-core::agent::get_commands` prepends builtin entries (`source: "builtin"`,
+  `aliases`, `completable`) and `modes.rs` adds `helpText` to the `get_commands`
+  response; TUI dedupe/fallback keeps old/new serve combinations working.
+- Verification: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets
+  --offline`, `cargo test --workspace --offline` (all pass).
+
 ## 2026-12-30 — bounded transport, temp cleanup, compaction memory retention
 
 - WebSocket/remote backpressure: `WsStream` replaced unbounded mpsc channels with

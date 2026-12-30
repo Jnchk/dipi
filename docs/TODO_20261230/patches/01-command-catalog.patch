@@ -1,0 +1,545 @@
+From aa21081290ab130e0edb8f2cf4fd79435e365e32ae7a138f73cabead3597df73 Mon Sep 17 00:00:00 2001
+From: dipi-web <dipi-web@local>
+Date: Wed, 30 Dec 2026 17:05:38 +0800
+Subject: [PATCH 1/2] Centralize builtin command catalog and help text
+
+---
+ DECISIONS.md                                  |  16 +
+ PROGRESS.md                                   |  15 +
+ README.md                                     |   7 +
+ SUMMARY.md                                    |   7 +
+ crates/dipi-cli/src/tui.rs                    |   5 +-
+ crates/dipi-client/src/modes.rs               |   5 +-
+ .../src/presentation/command_list.rs          |  49 +--
+ crates/dipi-core/src/agent.rs                 |  14 +-
+ crates/dipi-core/src/commands.rs              | 303 ++++++++++++++++++
+ crates/dipi-core/src/lib.rs                   |   1 +
+ 10 files changed, 379 insertions(+), 43 deletions(-)
+ create mode 100644 crates/dipi-core/src/commands.rs
+
+diff --git a/DECISIONS.md b/DECISIONS.md
+index 3ac9c24..585ac29 100644
+--- a/DECISIONS.md
++++ b/DECISIONS.md
+@@ -856,3 +856,19 @@
+   model transcript from the projected post-compaction context carried in-process by
+   `CompactionResult.context_messages` (serde-skipped), aligning live memory with the
+   compacted working set.
++
++
++## Built-in command catalog single source (2026-12-30)
++
++- Built-in slash command metadata (name, description, usage, aliases, completable,
++  help_visible) and the `/help` text moved to `dipi-core::commands` so the server, TUI,
++  and non-Rust clients can share one definition without a core->client dependency.
++  `dipi-client::presentation::command_list` re-exports the completion list and
++  `help_text()`; TUI `/help` now prints the shared text.
++- `get_commands` prepends built-in entries (`source: "builtin"`, `aliases`,
++  `completable`) and adds `helpText` to its response. Existing clients ignore unknown
++  fields; the TUI keeps its local completion fallback and dedupes by value (old serve +
++  new TUI and new serve + old TUI both remain complete). Dispatch-only commands
++  (`/copy`, `/find`, `/find-next`, `/find-prev`) and aliases (`/rename`, `/file`,
++  `/exit`) are recorded in the catalog (hidden/non-completable) so the prior
++  three-way divergence between completion, dispatch, and `/help` is gone.
+diff --git a/PROGRESS.md b/PROGRESS.md
+index df78bb1..dc34b75 100644
+--- a/PROGRESS.md
++++ b/PROGRESS.md
+@@ -1,5 +1,20 @@
+ # Progress
+ 
++## 2026-12-30 — builtin command catalog single source
++
++- Added `dipi-core/src/commands.rs`: single source for built-in slash command
++  metadata (`name`/`description`/`usage`/`aliases`/`completable`/`help_visible`) and
++  the `/help` text (`help_text()`), covering the 23 completable commands, `/copy`,
++  `/find`, `/find-next`, `/find-prev`, and the `/rename`, `/file`, `/exit` aliases.
++- `dipi-client::presentation::command_list` now maps the shared catalog (plus
++  `help_text()`); `tui.rs` `/help` prints the shared text (byte-identical, locked by a
++  unit test).
++- `dipi-core::agent::get_commands` prepends builtin entries (`source: "builtin"`,
++  `aliases`, `completable`) and `modes.rs` adds `helpText` to the `get_commands`
++  response; TUI dedupe/fallback keeps old/new serve combinations working.
++- Verification: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets
++  --offline`, `cargo test --workspace --offline` (all pass).
++
+ ## 2026-12-30 — bounded transport, temp cleanup, compaction memory retention
+ 
+ - WebSocket/remote backpressure: `WsStream` replaced unbounded mpsc channels with
+diff --git a/README.md b/README.md
+index 698ea24..be282c8 100644
+--- a/README.md
++++ b/README.md
+@@ -428,6 +428,13 @@ handshake/control `ping`, `init_client`, `create_session`, `attach_session`, and
+ `followUp` / `follow_up`). Malformed JSON returns a `parse` error response; client
+ stdin EOF triggers orderly shutdown.
+ 
++`get_commands` includes the built-in slash commands (`source: "builtin"`, with
++`aliases` and `completable` fields) alongside prompt templates, skills, and MCP
++prompts, and returns a `helpText` field with the exact `/help` text. The built-in
++command catalog and `/help` text have a single definition in `dipi-core::commands`;
++TUI dispatch-only commands (`/copy`, `/find`, `/find-next`, `/find-prev`) and aliases
++(`/rename`, `/file`, `/exit`) are listed there as hidden/non-completable entries.
++
+ ### TUI
+ 
+ Serve/TUI sync uses an authoritative semantic `SessionViewModel` per live session:
+diff --git a/SUMMARY.md b/SUMMARY.md
+index c41efef..f3568bb 100644
+--- a/SUMMARY.md
++++ b/SUMMARY.md
+@@ -862,3 +862,10 @@
+ - 压缩后释放历史内存：SessionManager 将压缩保留窗口之前的 entry 从内存裁剪（完整 JSONL 仍在磁盘，tree/fork/entries 按需从磁盘重载；统计/消息数/模型/thinking/会话名保留聚合值）；CompactionResult 进程内携带投影后的上下文消息，view model/TUI 用压缩后的摘要+保留消息替换旧 transcript，活跃内存随压缩工作集收缩。
+ - 补充 MCP stdio 行读取期 16 MiB 上限、serve WS 分片总量 32 MiB 上限，修复旧环境变量前缀残留并强化检查脚本。
+ - fmt/clippy/全量测试/legacy brand 检查通过，musl release 重新部署。
++
++
++## 2026-12-30 内置命令目录与 /help 单一来源
++
++- 新增 `dipi-core::commands`：内置命令目录（23 项补全命令 + dispatch-only 的 /copy、/find、/find-next、/find-prev，以及 /rename、/file、/exit 别名）与 `/help` 文案单一定义；`dipi-client::presentation::command_list` 改为引用它，TUI `/help` 输出来自同一函数（逐字保持原文案，单测锁定）。
++- `get_commands` 响应：内置命令（`source: "builtin"`、`aliases`、`completable`）排在前面，并新增 `helpText`；旧客户端忽略新字段，TUI 本地兜底与按名去重保证新旧组合都完整。
++- 验证：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --offline`、`cargo test --workspace --offline` 通过。
+diff --git a/crates/dipi-cli/src/tui.rs b/crates/dipi-cli/src/tui.rs
+index 127c5bb..4fea071 100644
+--- a/crates/dipi-cli/src/tui.rs
++++ b/crates/dipi-cli/src/tui.rs
+@@ -5167,10 +5167,7 @@ impl TuiApp {
+         }
+         match command {
+             "/help" => {
+-                self.info(
+-                    "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /workspace-name [name|-] /attach <path> /detach [n] /session /skills /mcp [prompts] /mcp:<server>:<prompt> [key=value ...] /copy /reload /reconnect /quit\nHints: Enter send/steer · Ctrl+E queue · Ctrl+J newline · Ctrl+B sidebar · Ctrl+U next unread/streaming · Ctrl+F find · Ctrl+T select · Ctrl+N new session · Ctrl+R rename session · Ctrl+Z undo · Ctrl+Y redo · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit",
+-                    "info",
+-                );
++                self.info(dipi_client::presentation::command_list::help_text(), "info");
+             }
+             "/clear" => {
+                 self.entries.clear();
+diff --git a/crates/dipi-client/src/modes.rs b/crates/dipi-client/src/modes.rs
+index 2c44a81..73aa926 100644
+--- a/crates/dipi-client/src/modes.rs
++++ b/crates/dipi-client/src/modes.rs
+@@ -931,7 +931,10 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
+             Ok(response_success(
+                 id,
+                 "get_commands",
+-                Some(json!({"commands": commands})),
++                Some(json!({
++                    "commands": commands,
++                    "helpText": crate::presentation::command_list::help_text(),
++                })),
+             ))
+         }
+         "list_files" => {
+diff --git a/crates/dipi-client/src/presentation/command_list.rs b/crates/dipi-client/src/presentation/command_list.rs
+index 39532ad..66c4284 100644
+--- a/crates/dipi-client/src/presentation/command_list.rs
++++ b/crates/dipi-client/src/presentation/command_list.rs
+@@ -15,48 +15,23 @@ pub struct AutocompleteItem {
+ }
+ 
+ pub fn builtin_commands() -> Vec<AutocompleteItem> {
+-    let entries = [
+-        ("help", "Show available slash commands and hints"),
+-        ("clear", "Clear transcript and pending attachments"),
+-        ("new", "Start a new session, optionally in a directory"),
+-        ("cd", "Show cwd or start a new session in a directory"),
+-        ("cwd", "Show or change the working directory"),
+-        ("sessions", "List saved sessions"),
+-        ("resume", "Resume a session by number, id, or path"),
+-        (
+-            "delete",
+-            "Delete current (with confirmation) or saved session",
+-        ),
+-        ("model", "Switch model by query or cycle"),
+-        ("models", "List available models"),
+-        ("thinking", "Set or cycle thinking level"),
+-        ("compact", "Compact conversation context"),
+-        ("context", "Show context window usage"),
+-        ("name", "Set session display name"),
+-        ("workspace-name", "Set a workspace label for this session"),
+-        ("attach", "Attach an image or text file from a path"),
+-        ("detach", "Remove pending attachments"),
+-        ("session", "Show current session info"),
+-        ("skills", "List loaded skills"),
+-        ("mcp", "Show MCP servers, prompts, and usage"),
+-        ("reload", "Reload config, skills, and MCP resources"),
+-        (
+-            "reconnect",
+-            "Reconnect to the serve daemon and reload state",
+-        ),
+-        ("quit", "Quit dipi"),
+-    ];
+-    entries
+-        .into_iter()
+-        .map(|(name, description)| AutocompleteItem {
+-            value: name.to_string(),
+-            label: name.to_string(),
+-            description: description.to_string(),
++    dipi_core::commands::BUILTIN_COMMANDS
++        .iter()
++        .filter(|cmd| cmd.completable)
++        .map(|cmd| AutocompleteItem {
++            value: cmd.name.to_string(),
++            label: cmd.name.to_string(),
++            description: cmd.description.to_string(),
+             is_dir: false,
+         })
+         .collect()
+ }
+ 
++/// Same text as the TUI `/help` command shows; single source in dipi-core.
++pub fn help_text() -> String {
++    dipi_core::commands::help_text()
++}
++
+ pub fn fuzzy_score(haystack: &str, query: &str) -> Option<i32> {
+     if query.is_empty() {
+         return Some(0);
+diff --git a/crates/dipi-core/src/agent.rs b/crates/dipi-core/src/agent.rs
+index d4fb3fa..e8bfc47 100644
+--- a/crates/dipi-core/src/agent.rs
++++ b/crates/dipi-core/src/agent.rs
+@@ -2209,7 +2209,19 @@ impl AgentSession {
+     }
+ 
+     pub async fn get_commands(&self) -> Vec<Value> {
+-        let mut commands = self.resources.lock().await.commands_json();
++        let mut commands: Vec<Value> = crate::commands::BUILTIN_COMMANDS
++            .iter()
++            .map(|cmd| {
++                json!({
++                    "name": cmd.name,
++                    "description": cmd.description,
++                    "source": "builtin",
++                    "aliases": cmd.aliases,
++                    "completable": cmd.completable,
++                })
++            })
++            .collect();
++        commands.extend(self.resources.lock().await.commands_json());
+         let mcp = self.mcp_handle();
+         for prompt in &mcp.prompts {
+             let args: Vec<String> = prompt
+diff --git a/crates/dipi-core/src/commands.rs b/crates/dipi-core/src/commands.rs
+new file mode 100644
+index 0000000..885a88a
+--- /dev/null
++++ b/crates/dipi-core/src/commands.rs
+@@ -0,0 +1,303 @@
++//! Single source of truth for built-in slash commands and the /help text.
++//!
++//! Keeping the catalog in `dipi-core` lets the server expose it over RPC while
++//! the TUI and other clients share the same data without a `dipi-core` ->
++//! `dipi-client` dependency cycle.
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub struct BuiltinCommand {
++    /// Command name without the leading slash (e.g. "help").
++    pub name: &'static str,
++    pub description: &'static str,
++    /// Usage shown in /help output (e.g. "/new [dir]").
++    pub usage: &'static str,
++    /// Alternate names accepted by the dispatcher (without slash).
++    pub aliases: &'static [&'static str],
++    /// Appears in `/` autocomplete.
++    pub completable: bool,
++    /// Appears in the `/help` Commands: line.
++    pub help_visible: bool,
++}
++
++pub const HINTS_TEXT: &str = "Enter send/steer · Ctrl+E queue · Ctrl+J newline · Ctrl+B sidebar · Ctrl+U next unread/streaming · Ctrl+F find · Ctrl+T select · Ctrl+N new session · Ctrl+R rename session · Ctrl+Z undo · Ctrl+Y redo · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit";
++
++/// Usage text for the dynamic MCP prompt command; inserted into /help after /mcp.
++pub const MCP_PROMPT_USAGE: &str = "/mcp:<server>:<prompt> [key=value ...]";
++
++pub const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
++    BuiltinCommand {
++        name: "help",
++        description: "Show available slash commands and hints",
++        usage: "/help",
++        aliases: &[],
++        completable: true,
++        help_visible: true,
++    },
++    BuiltinCommand {
++        name: "clear",
++        description: "Clear transcript and pending attachments",
++        usage: "/clear",
++        aliases: &[],
++        completable: true,
++        help_visible: true,
++    },
++    BuiltinCommand {
++        name: "new",
++        description: "Start a new session, optionally in a directory",
++        usage: "/new [dir]",
++        aliases: &[],
++        completable: true,
++        help_visible: true,
++    },
++    BuiltinCommand {
++        name: "cd",
++        description: "Show cwd or start a new session in a directory",
++        usage: "/cd [dir]",
++        aliases: &[],
++        completable: true,
++        help_visible: true,
++    },
++    BuiltinCommand {
++        name: "cwd",
++        description: "Show or change the working directory",
++        usage: "/cwd",
++        aliases: &[],
++        completable: true,
++        help_visible: true,
++    },
++    BuiltinCommand {
++        name: "sessions",
++        description: "List saved sessions",
++        usage: "/sessions",
++        aliases: &[],
++        completable: true,
++        help_visible: true,
++    },
++    BuiltinCommand {
++        name: "resume",
++        description: "Resume a session by number, id, or path",
++        usage: "/resume [n|id|path]",
++        aliases: &[],
++        completable: true,
++        help_visible: true,
++    },
++    BuiltinCommand {
++        name: "delete",
++        description: "Delete current (with confirmation) or saved session",
++        usage: "/delete [n|id|path]",
++        aliases: &[],
++        completable: true,
++        help_visible: true,
++    },
++    BuiltinCommand {
++        name: "model",
++        description: "Switch model by query or cycle",
++        usage: "/model [pattern]",
++        aliases: &[],
++        completable: true,
++        help_visible: true,
++    },
++    BuiltinCommand {
++        name: "models",
++        description: "List available models",
++        usage: "/models",
++        aliases: &[],
++        completable: true,
++        help_visible: true,
++    },
++    BuiltinCommand {
++        name: "thinking",
++        description: "Set or cycle thinking level",
++        usage: "/thinking [level]",
++        aliases: &[],
++        completable: true,
++        help_visible: true,
++    },
++    BuiltinCommand {
++        name: "compact",
++        description: "Compact conversation context",
++        usage: "/compact [instructions]",
++        aliases: &[],
++        completable: true,
++        help_visible: true,
++    },
++    BuiltinCommand {
++        name: "context",
++        description: "Show context window usage",
++        usage: "/context",
++        aliases: &[],
++        completable: true,
++        help_visible: true,
++    },
++    BuiltinCommand {
++        name: "name",
++        description: "Set session display name",
++        usage: "/name <name>",
++        aliases: &["rename"],
++        completable: true,
++        help_visible: true,
++    },
++    BuiltinCommand {
++        name: "workspace-name",
++        description: "Set a workspace label for this session",
++        usage: "/workspace-name [name|-]",
++        aliases: &[],
++        completable: true,
++        help_visible: true,
++    },
++    BuiltinCommand {
++        name: "attach",
++        description: "Attach an image or text file from a path",
++        usage: "/attach <path>",
++        aliases: &["file"],
++        completable: true,
++        help_visible: true,
++    },
++    BuiltinCommand {
++        name: "detach",
++        description: "Remove pending attachments",
++        usage: "/detach [n]",
++        aliases: &[],
++        completable: true,
++        help_visible: true,
++    },
++    BuiltinCommand {
++        name: "session",
++        description: "Show current session info",
++        usage: "/session",
++        aliases: &[],
++        completable: true,
++        help_visible: true,
++    },
++    BuiltinCommand {
++        name: "skills",
++        description: "List loaded skills",
++        usage: "/skills",
++        aliases: &[],
++        completable: true,
++        help_visible: true,
++    },
++    BuiltinCommand {
++        name: "mcp",
++        description: "Show MCP servers, prompts, and usage",
++        usage: "/mcp [prompts]",
++        aliases: &[],
++        completable: true,
++        help_visible: true,
++    },
++    BuiltinCommand {
++        name: "copy",
++        description: "Copy a message or selection to the clipboard",
++        usage: "/copy",
++        aliases: &[],
++        completable: false,
++        help_visible: true,
++    },
++    BuiltinCommand {
++        name: "reload",
++        description: "Reload config, skills, and MCP resources",
++        usage: "/reload",
++        aliases: &[],
++        completable: true,
++        help_visible: true,
++    },
++    BuiltinCommand {
++        name: "reconnect",
++        description: "Reconnect to the serve daemon and reload state",
++        usage: "/reconnect",
++        aliases: &[],
++        completable: true,
++        help_visible: true,
++    },
++    BuiltinCommand {
++        name: "quit",
++        description: "Quit dipi",
++        usage: "/quit",
++        aliases: &["exit"],
++        completable: true,
++        help_visible: true,
++    },
++    // Dispatch-only local commands (not shown in /help or autocomplete,
++    // matching the existing TUI behavior).
++    BuiltinCommand {
++        name: "find",
++        description: "Search the transcript",
++        usage: "/find",
++        aliases: &[],
++        completable: false,
++        help_visible: false,
++    },
++    BuiltinCommand {
++        name: "find-next",
++        description: "Jump to the next search match",
++        usage: "/find-next",
++        aliases: &[],
++        completable: false,
++        help_visible: false,
++    },
++    BuiltinCommand {
++        name: "find-prev",
++        description: "Jump to the previous search match",
++        usage: "/find-prev",
++        aliases: &[],
++        completable: false,
++        help_visible: false,
++    },
++];
++
++pub fn builtin_commands() -> &'static [BuiltinCommand] {
++    BUILTIN_COMMANDS
++}
++
++/// Builds the exact `/help` text:
++///   Commands: /help /clear ... /mcp [prompts] /mcp:<server>:<prompt> [key=value ...] /copy /reload /reconnect /quit
++///   Hints: <HINTS_TEXT>
++pub fn help_text() -> String {
++    let mut parts: Vec<&str> = Vec::new();
++    for cmd in BUILTIN_COMMANDS.iter().filter(|c| c.help_visible) {
++        parts.push(cmd.usage);
++        if cmd.name == "mcp" {
++            parts.push(MCP_PROMPT_USAGE);
++        }
++    }
++    format!("Commands: {}\nHints: {}", parts.join(" "), HINTS_TEXT)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn catalog_matches_expected_completion_entries() {
++        let names: Vec<&str> = BUILTIN_COMMANDS
++            .iter()
++            .filter(|c| c.completable)
++            .map(|c| c.name)
++            .collect();
++        assert_eq!(names.len(), 23);
++        assert!(names.contains(&"help"));
++        assert!(names.contains(&"reconnect"));
++        assert!(!names.contains(&"copy"));
++        assert!(!names.contains(&"find"));
++        assert!(BUILTIN_COMMANDS.iter().all(|c| !c.description.is_empty()));
++        assert!(BUILTIN_COMMANDS.iter().all(|c| c.usage.starts_with('/')));
++    }
++
++    #[test]
++    fn help_text_is_byte_identical_to_previous_tui_string() {
++        let expected = "Commands: /help /clear /new [dir] /cd [dir] /cwd /sessions /resume [n|id|path] /delete [n|id|path] /model [pattern] /models /thinking [level] /compact [instructions] /context /name <name> /workspace-name [name|-] /attach <path> /detach [n] /session /skills /mcp [prompts] /mcp:<server>:<prompt> [key=value ...] /copy /reload /reconnect /quit\nHints: Enter send/steer · Ctrl+E queue · Ctrl+J newline · Ctrl+B sidebar · Ctrl+U next unread/streaming · Ctrl+F find · Ctrl+T select · Ctrl+N new session · Ctrl+R rename session · Ctrl+Z undo · Ctrl+Y redo · Ctrl+P cycle model · Shift+Tab cycle thinking · PgUp/PgDn scroll · Up/Down history · Esc abort · Ctrl+O toggle visible folds · Ctrl+Q quit";
++        assert_eq!(help_text(), expected);
++    }
++
++    #[test]
++    fn aliases_do_not_collide_with_primary_names() {
++        for cmd in BUILTIN_COMMANDS {
++            for alias in cmd.aliases {
++                assert!(
++                    !BUILTIN_COMMANDS.iter().any(|c| c.name == *alias),
++                    "alias {alias} collides with a command name"
++                );
++            }
++        }
++    }
++}
+diff --git a/crates/dipi-core/src/lib.rs b/crates/dipi-core/src/lib.rs
+index 3b1710c..ae8ddcb 100644
+--- a/crates/dipi-core/src/lib.rs
++++ b/crates/dipi-core/src/lib.rs
+@@ -1,4 +1,5 @@
+ pub mod agent;
++pub mod commands;
+ pub mod compaction;
+ pub mod config;
+ pub mod context;
+-- 
+2.47.3
+

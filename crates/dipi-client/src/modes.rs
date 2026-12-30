@@ -204,6 +204,11 @@ pub fn response_error(id: Option<Value>, command: &str, error: impl Into<String>
     Value::Object(map)
 }
 
+/// Shared prompt payload size validation used by prompt/steer/follow_up.
+fn validate_prompt_request(message: &str, value: &Value) -> Result<(), String> {
+    crate::presentation::attachments::validate_prompt_payload(message, value.get("images"))
+}
+
 fn parse_images(value: Option<&Value>) -> Result<Vec<ContentBlock>, String> {
     let Some(images) = value.and_then(|v| v.as_array()) else {
         return Ok(Vec::new());
@@ -439,6 +444,38 @@ pub fn read_workspace_file(cwd: &Path, requested: &str) -> Result<Value, String>
     }))
 }
 
+/// Load an attachment for the Web UI `/attach <path>` command using the shared
+/// `presentation::attachments` rules (images <= 10 MiB as base64, text files
+/// truncated to 512 KiB, binary/oversized/directory errors verbatim).
+pub fn read_attachment_payload(cwd: &Path, requested: &str) -> Result<Value, String> {
+    let requested = requested.trim();
+    if requested.is_empty() {
+        return Err("read_attachment requires path".into());
+    }
+    let base = if cwd.as_os_str().is_empty() {
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    } else {
+        cwd.to_path_buf()
+    };
+    let resolved = dipi_core::config::normalize_path(Path::new(requested), &base);
+    match crate::presentation::attachments::load_attachment(&resolved)? {
+        crate::presentation::attachments::LoadedAttachment::Image(image) => Ok(json!({
+            "kind": "image",
+            "name": image.name,
+            "mimeType": image.mime_type,
+            "data": image.data,
+            "size": image.size,
+        })),
+        crate::presentation::attachments::LoadedAttachment::Text(file) => Ok(json!({
+            "kind": "text",
+            "name": file.name,
+            "content": file.content,
+            "size": file.size,
+            "truncated": file.truncated,
+        })),
+    }
+}
+
 async fn validate_session_file(session: &AgentSession, requested: &str) -> Result<PathBuf, String> {
     let requested = requested.trim();
     if requested.is_empty() {
@@ -562,6 +599,9 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
             let Some(message) = as_string(&value, "message") else {
                 return Err(err("prompt requires message".into()));
             };
+            if let Err(e) = validate_prompt_request(&message, &value) {
+                return Err(err(e));
+            }
             let images = match parse_images(value.get("images")) {
                 Ok(i) => i,
                 Err(e) => return Err(err(e)),
@@ -585,6 +625,9 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
             let Some(message) = as_string(&value, "message") else {
                 return Err(err("steer requires message".into()));
             };
+            if let Err(e) = validate_prompt_request(&message, &value) {
+                return Err(err(e));
+            }
             let images = match parse_images(value.get("images")) {
                 Ok(i) => i,
                 Err(e) => return Err(err(e)),
@@ -611,6 +654,9 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
             let Some(message) = as_string(&value, "message") else {
                 return Err(err("follow_up requires message".into()));
             };
+            if let Err(e) = validate_prompt_request(&message, &value) {
+                return Err(err(e));
+            }
             let images = match parse_images(value.get("images")) {
                 Ok(i) => i,
                 Err(e) => return Err(err(e)),
@@ -679,13 +725,32 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
         )),
         "get_messages" => {
             let (messages, live) = session.get_messages_and_live_state().await;
+            let total = messages.len();
+            let offset = value.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let limit = value
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize);
+            let paged: Vec<_> = if value.get("offset").is_some() || limit.is_some() {
+                messages
+                    .into_iter()
+                    .skip(offset)
+                    .take(limit.unwrap_or(usize::MAX))
+                    .collect()
+            } else {
+                messages
+            };
+            let has_more = offset.saturating_add(paged.len()) < total;
             Ok(response_success(
                 id,
                 "get_messages",
                 Some(json!({
-                    "messages": serde_json::to_value(messages).unwrap_or(json!([])),
+                    "messages": serde_json::to_value(paged).unwrap_or(json!([])),
                     "liveState": serde_json::to_value(live).unwrap_or(Value::Null),
                     "isStreaming": session.is_streaming(),
+                    "total": total,
+                    "offset": offset,
+                    "hasMore": has_more,
                 })),
             ))
         }
@@ -931,7 +996,10 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
             Ok(response_success(
                 id,
                 "get_commands",
-                Some(json!({"commands": commands})),
+                Some(json!({
+                    "commands": commands,
+                    "helpText": crate::presentation::command_list::help_text(),
+                })),
             ))
         }
         "list_files" => {
@@ -957,6 +1025,16 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
             let cwd = session.cwd().await;
             match read_workspace_file(&cwd, &path) {
                 Ok(data) => Ok(response_success(id, "read_file", Some(data))),
+                Err(e) => Err(err(e)),
+            }
+        }
+        "read_attachment" => {
+            let Some(path) = as_string(&value, "path") else {
+                return Err(err("read_attachment requires path".into()));
+            };
+            let cwd = session.cwd().await;
+            match read_attachment_payload(&cwd, &path) {
+                Ok(data) => Ok(response_success(id, "read_attachment", Some(data))),
                 Err(e) => Err(err(e)),
             }
         }
@@ -1286,5 +1364,55 @@ mod tests {
         std::fs::write(dir.join("binary.bin"), [0u8, 1, 2, 3]).unwrap();
         assert!(read_workspace_file(&dir, "binary.bin").is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prompt_request_validation_rejects_oversized_images() {
+        use crate::presentation::attachments::max_image_base64_len;
+        let max_b64 = max_image_base64_len();
+        let ok = json!({"type": "prompt", "message": "hi", "images": [{"data": "A".repeat(max_b64), "mimeType": "image/png"}]});
+        assert!(validate_prompt_request("hi", &ok).is_ok());
+        let bad = json!({"type": "prompt", "message": "hi", "images": [{"data": "A".repeat(max_b64 + 1), "mimeType": "image/png"}]});
+        let err = validate_prompt_request("hi", &bad).unwrap_err();
+        assert!(err.contains("too large"), "{err}");
+        let response = response_error(Some(json!(7)), "prompt", err);
+        assert_eq!(response["type"], "response");
+        assert_eq!(response["command"], "prompt");
+        assert_eq!(response["success"], false);
+        assert_eq!(response["id"], 7);
+    }
+
+    #[test]
+    fn read_attachment_payload_loads_text_and_images_with_shared_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        // Use a distinctive root to exercise relative path resolution.
+        std::fs::write(dir.path().join("notes.txt"), "hello\n").unwrap();
+        let png = b"\x89PNG\r\n\x1a\n_test";
+        std::fs::write(dir.path().join("pic.png"), png).unwrap();
+        let text = read_attachment_payload(dir.path(), "notes.txt").unwrap();
+        assert_eq!(text["kind"], "text");
+        assert_eq!(text["name"], "notes.txt");
+        assert_eq!(text["content"], "hello\n");
+        assert_eq!(text["size"], 6);
+        assert_eq!(text["truncated"], false);
+
+        let image = read_attachment_payload(dir.path(), "pic.png").unwrap();
+        assert_eq!(image["kind"], "image");
+        assert_eq!(image["name"], "pic.png");
+        assert_eq!(image["mimeType"], "image/png");
+        assert_eq!(image["size"], png.len() as u64);
+        assert!(image["data"].as_str().unwrap().starts_with("iVBORw0KGg"));
+
+        let missing = read_attachment_payload(dir.path(), "missing.txt").unwrap_err();
+        assert!(missing.starts_with("file not found:"), "{missing}");
+        let dir_err = read_attachment_payload(dir.path(), ".").unwrap_err();
+        assert!(dir_err.starts_with("is a directory:"), "{dir_err}");
+        std::fs::write(dir.path().join("bin.dat"), [0u8, 1, 2]).unwrap();
+        let bin_err = read_attachment_payload(dir.path(), "bin.dat").unwrap_err();
+        assert!(
+            bin_err.starts_with("binary file not supported:"),
+            "{bin_err}"
+        );
+        assert!(read_attachment_payload(dir.path(), "  ").is_err());
     }
 }

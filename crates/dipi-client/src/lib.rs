@@ -5,6 +5,7 @@
 
 pub mod backend;
 pub mod cli;
+pub mod framing;
 pub mod local_ipc;
 pub mod modes;
 pub mod presentation;

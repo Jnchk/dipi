@@ -862,3 +862,44 @@
 - 压缩后释放历史内存：SessionManager 将压缩保留窗口之前的 entry 从内存裁剪（完整 JSONL 仍在磁盘，tree/fork/entries 按需从磁盘重载；统计/消息数/模型/thinking/会话名保留聚合值）；CompactionResult 进程内携带投影后的上下文消息，view model/TUI 用压缩后的摘要+保留消息替换旧 transcript，活跃内存随压缩工作集收缩。
 - 补充 MCP stdio 行读取期 16 MiB 上限、serve WS 分片总量 32 MiB 上限，修复旧环境变量前缀残留并强化检查脚本。
 - fmt/clippy/全量测试/legacy brand 检查通过，musl release 重新部署。
+
+
+## 2026-12-30 内置命令目录与 /help 单一来源
+
+- 新增 `dipi-core::commands`：内置命令目录（23 项补全命令 + dispatch-only 的 /copy、/find、/find-next、/find-prev，以及 /rename、/file、/exit 别名）与 `/help` 文案单一定义；`dipi-client::presentation::command_list` 改为引用它，TUI `/help` 输出来自同一函数（逐字保持原文案，单测锁定）。
+- `get_commands` 响应：内置命令（`source: "builtin"`、`aliases`、`completable`）排在前面，并新增 `helpText`；旧客户端忽略新字段，TUI 本地兜底与按名去重保证新旧组合都完整。
+- 验证：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets --offline`、`cargo test --workspace --offline` 通过。
+
+
+## 2026-12-30 服务端提示词/附件大小校验
+
+- 新增共享校验 `presentation::attachments::{validate_prompt_images, estimate_prompt_frame_bytes, validate_prompt_payload}`；`modes::dispatch_command` 的 `prompt`/`steer`/`follow_up` 在 `parse_images`/入队前校验（覆盖 WS/UDS serve、embedded backend、RPC 模式）：单图 base64 超 10 MiB 原图上限或整帧估值超 32 MiB-64 KiB 直接返回错误响应（文案 `Image attachment is too large (...)` / `Prompt too large after base64 encoding ...`），会话不被污染。
+- 文本附件 512 KiB 截断仍由客户端处理（服务端无法从 message 区分截断附件与长 prompt，不新增 message 限制）。
+- 补单测（边界、命名/未命名图片、帧上限、modes 校验辅助与错误响应形状）；fmt/clippy/全量测试通过。
+
+
+## 2026-12-30 浏览器会话鉴权（2A：token → HttpOnly cookie）
+
+- `crates/dipi-cli/src/web_auth.rs`（新增）：内存票据表（最多 1024 张，12h 不活动过期，滑动续期）、常量时间 token 比较、cookie 解析、JSON/form 登录体解析、`Set-Cookie` 构造；`MAX_LOGIN_BODY_BYTES = 8 KiB`。
+- `crates/dipi-cli/src/server.rs`：HTTP 路由改为按 `(method, route)` 分派；新增 `POST /auth/login`（200 + `Set-Cookie: dipi_session=...; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=43200`，错 token 401 无 cookie）、`GET /auth/session`（有效则续期并重发 cookie，否则 401）、`POST /auth/logout`（吊销 + 清 cookie）；`/ws` 鉴权顺序 Bearer → `?token=` → cookie；请求解析保留头部之后的 body 字节。
+- 其他行为不变：`/health` 免鉴权、未匹配 404、方法不符 405、UDS 不受影响、Bearer/`?token=` 继续可用、serve 不托管静态页面。
+- 测试：`web_auth` 7 个单测（常量时间比较、票据签发/校验/吊销、过期与滑动续期、容量淘汰、混合 cookie 解析、Set-Cookie 文案、JSON/form 登录体）+ `server.rs` 两个 HTTP 集成测试（登录/会话/登出/cookie/404/405 与 `/ws` cookie/Bearer/query/吊销后 401）。
+
+
+## 2026-12-30 `read_attachment` RPC（dipi-web `/attach <路径>`）
+
+- `crates/dipi-client/src/modes.rs` 新增 `read_attachment_payload(cwd, path)` 与 `read_attachment` 命令：按会话 cwd 解析（支持 `~`）后复用 `presentation::attachments::load_attachment`；图片返回 `{kind:"image", name, mimeType, data, size}`，文本返回 `{kind:"text", name, content, size, truncated}`；错误文案与客户端一致（`file not found:`、`is a directory:`、`binary file not supported:`、`image too large (max 10 MB):`）。
+- 单测 `read_attachment_payload_loads_text_and_images_with_shared_limits` 覆盖文本/图片/缺失/目录/二进制/空路径。
+
+## 2026-12-30 TUI/传输后续修复
+
+- 合并 01–04 补丁：内置命令目录/`helpText`、服务端 prompt 大小校验、浏览器 HttpOnly cookie 鉴权路由、`read_attachment` RPC。
+- Windows 颜色：Windows Terminal 默认 TrueColor、其它 Windows 控制台默认 Ansi256（保留 NO_COLOR/dumb/DIPI_COLOR_DEPTH 覆盖），无需手动设置 TERM/COLORTERM。
+- 跳底按钮：改为聊天窗口内部右下角独立 3 列 `[↓]` 浮层按钮（右侧/底部留白），不再占用右边框；命中区分列，不与滚动条/边框/折叠冲突。
+- Skill 命令：补全显示 `name [skill]`，执行语法改为 `/name [args]`（移除 `/skill:<name>`），内置命令/模板重名优先。
+- `/delete` 弹窗：左右并排 `[ Cancel ]` / 红色 `[ Delete session ]`，默认 Cancel，方向键/Tab/Enter、y/n/Esc，鼠标按列点击直接执行，样式优化。
+- TUI 自动重连：断线后无限指数退避（1s/2s/4s/8s/10s 上限）重试，本地 serve 缺失且 autoStartServe 开启时自动拉起，保留草稿/附件，合并 Connection 通知，手动 `/reconnect` 可立即重试；PTY smoke 验证自动重连。
+- Bash 后台管道挂死根治：stdout/stderr 改为私有临时文件增量轮询捕获，不再等管道 EOF；后台子进程持有输出句柄时顶层 shell 退出即返回，超时/abort 仍杀进程组，临时文件清理（Windows best-effort）。
+- 复制：拖选复制跳过代码块装饰行、剥离 `│ ` 前缀（含外层缩进）并拼回软换行；新增 `/copy selection raw`，按渲染行→源行映射复制原始 Markdown/用户原文，未映射行回退屏幕文本。
+- Serve/传输：统一 32 MiB 帧上限与读取期有界检查（UDS/WS/管道），超限明确报错而非静默断连；出帧超限转结构化错误；snapshot 分块 `snapshot_begin/items/end` 客户端原子重组；`get_messages` 支持 limit/offset 分页；长/只读 RPC 并发执行不阻塞控制命令；`abort` 立即返回 accepted；响应发送改异步带超时背压不再静默丢包；TUI meta-only patch 避免无谓重建 transcript，缓解等待首个 token 时卡顿。
+- 验证：fmt、clippy（零警告）、全量测试（含新单测与 PTY 自动重连）、legacy brand、Windows cross-check、musl release 构建部署。

@@ -564,10 +564,10 @@ pub fn resolve_path(path: impl AsRef<Path>, cwd: &Path) -> PathBuf {
     }
 }
 
-/// Load the skill instructions for `/skill:name` invocation.
+/// Load the skill instructions for `/name [args]` invocation.
 pub fn expand_skill_command(skills: &[Skill], input: &str) -> Option<String> {
     let trimmed = input.trim_start();
-    let rest = trimmed.strip_prefix("/skill:")?;
+    let rest = trimmed.strip_prefix('/')?;
     let (name, args) = match rest.find(char::is_whitespace) {
         Some(i) => (&rest[..i], rest[i..].trim()),
         None => (rest, ""),
@@ -876,7 +876,7 @@ mod tests {
         assert_eq!(res.skills.len(), 1);
         assert_eq!(res.skills[0].name, "ext");
         assert!(res.diagnostics.iter().any(|d| d.kind == "collision"));
-        let expanded = expand_skill_command(&res.skills, "/skill:ext do it").unwrap();
+        let expanded = expand_skill_command(&res.skills, "/ext do it").unwrap();
         assert!(expanded.contains("<skill name=\"ext\""));
         assert!(expanded.ends_with("do it"));
         let _ = std::fs::remove_dir_all(root);

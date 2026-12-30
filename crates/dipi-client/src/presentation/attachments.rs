@@ -136,6 +136,108 @@ pub fn load_attachment(path: &Path) -> Result<LoadedAttachment, String> {
     }))
 }
 
+use crate::presentation::session_text::format_file_size;
+
+/// Maximum base64 length for one image (matches MAX_IMAGE_BYTES).
+pub fn max_image_base64_len() -> usize {
+    base64_encoded_len(MAX_IMAGE_BYTES)
+}
+
+/// Approximate decoded size of a base64 string (4 chars -> 3 bytes).
+pub fn base64_decoded_len(b64_len: usize) -> u64 {
+    let full = (b64_len / 4) * 3;
+    let extra = match b64_len % 4 {
+        2 => 1,
+        3 => 2,
+        _ => 0,
+    };
+    (full + extra) as u64
+}
+
+fn image_size_error(name: Option<&str>, b64_len: usize, max_b64: usize) -> String {
+    let label = match name {
+        Some(name) if !name.is_empty() => format!("Image {name} is too large"),
+        _ => "Image attachment is too large".to_string(),
+    };
+    format!(
+        "{label} (base64 {} / raw ~{}; max 10 MB raw, {} base64); compress or remove it before sending",
+        format_file_size(b64_len as u64),
+        format_file_size(base64_decoded_len(b64_len)),
+        format_file_size(max_b64 as u64),
+    )
+}
+
+/// Validates the `images` JSON value accepted by `prompt`/`steer`/`follow_up`.
+/// Non-array values or entries without a non-empty `data` string are skipped
+/// here (`parse_images` reports its existing error for malformed entries).
+pub fn validate_prompt_images(images: Option<&serde_json::Value>) -> Result<(), String> {
+    let Some(images) = images.and_then(|value| value.as_array()) else {
+        return Ok(());
+    };
+    let max_b64 = max_image_base64_len();
+    for image in images {
+        let Some(data) = image.get("data").and_then(|value| value.as_str()) else {
+            continue;
+        };
+        if data.is_empty() {
+            continue;
+        }
+        if data.len() > max_b64 {
+            let name = image.get("name").and_then(|value| value.as_str());
+            return Err(image_size_error(name, data.len(), max_b64));
+        }
+    }
+    Ok(())
+}
+
+/// Estimated serialized bytes for a prompt request (message + images).
+pub fn estimate_prompt_frame_bytes(message: &str, images: Option<&serde_json::Value>) -> usize {
+    let mut total = message.len().saturating_add(2048);
+    if let Some(images) = images.and_then(|value| value.as_array()) {
+        for image in images {
+            let data_len = image
+                .get("data")
+                .and_then(|value| value.as_str())
+                .map(str::len)
+                .unwrap_or(0);
+            let mime_len = image
+                .get("mimeType")
+                .or_else(|| image.get("mime_type"))
+                .and_then(|value| value.as_str())
+                .map(str::len)
+                .unwrap_or(0);
+            let name_len = image
+                .get("name")
+                .and_then(|value| value.as_str())
+                .map(str::len)
+                .unwrap_or(0);
+            total = total
+                .saturating_add(data_len)
+                .saturating_add(mime_len)
+                .saturating_add(name_len)
+                .saturating_add(128);
+        }
+    }
+    total
+}
+
+/// Server-side prompt payload validation shared by `prompt`/`steer`/`follow_up`.
+pub fn validate_prompt_payload(
+    message: &str,
+    images: Option<&serde_json::Value>,
+) -> Result<(), String> {
+    validate_prompt_images(images)?;
+    let estimated = estimate_prompt_frame_bytes(message, images);
+    if estimated > MAX_PROMPT_FRAME_BYTES {
+        return Err(format!(
+            "Prompt too large after base64 encoding (~{} > {}); compress or remove attachments",
+            format_file_size(estimated as u64),
+            format_file_size(MAX_PROMPT_FRAME_BYTES as u64)
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,5 +325,30 @@ mod tests {
         };
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(err, format!("permission denied: {}", file.display()));
+    }
+
+    #[test]
+    fn prompt_validation_enforces_limits() {
+        use serde_json::json;
+        let max_b64 = max_image_base64_len();
+        let ok = json!([{"data": "A".repeat(max_b64), "mimeType": "image/png"}]);
+        assert!(validate_prompt_payload("hi", Some(&ok)).is_ok());
+        let bad = json!([{"data": "A".repeat(max_b64 + 1), "mimeType": "image/png"}]);
+        let err = validate_prompt_payload("hi", Some(&bad)).unwrap_err();
+        assert!(err.contains("too large"), "{err}");
+        assert!(err.contains("Image attachment is too large"), "{err}");
+        let named =
+            json!([{"name": "a.png", "data": "A".repeat(max_b64 + 1), "mimeType": "image/png"}]);
+        let err = validate_prompt_payload("hi", Some(&named)).unwrap_err();
+        assert!(err.contains("Image a.png is too large"), "{err}");
+        assert_eq!(base64_decoded_len(4), 3);
+        assert_eq!(base64_decoded_len(8), 6);
+        assert_eq!(base64_decoded_len(2), 1);
+        assert_eq!(base64_decoded_len(3), 2);
+        assert!(validate_prompt_payload("hi", None).is_ok());
+        assert!(validate_prompt_payload("hi", Some(&json!("x"))).is_ok());
+        let big = "x".repeat(MAX_PROMPT_FRAME_BYTES + 1);
+        let err = validate_prompt_payload(&big, None).unwrap_err();
+        assert!(err.contains("Prompt too large"), "{err}");
     }
 }

@@ -335,7 +335,11 @@ uses `shellPath` if it exists else `/bin/bash` then `sh`, prepends
 `shellCommandPrefix` on its own line, provides `DIPI_SESSION_ID`/`DIPI_SESSION_FILE`/
 `DIPI_PROVIDER`/`DIPI_MODEL`/`DIPI_REASONING_LEVEL`, accepts a finite positive timeout up
 to 2147483.647 seconds (no default), kills the process group on timeout/abort, and
-returns an error result for nonzero exits. `grep` supports regex/literal/ignoreCase/
+returns an error result for nonzero exits. stdout/stderr are captured to a private
+temp file (incrementally polled into the bounded 16 MiB memory buffer/preview) rather
+than inherited pipes, so background children holding the output handles can never
+hang the tool after the top-level shell exits; the temp file is removed/best-effort
+cleaned on Windows. `grep` supports regex/literal/ignoreCase/
 glob/context/limit and respects the gitignore approximation; `find` respects
 gitignore and does not follow symlinks.
 
@@ -355,6 +359,12 @@ next prompt (text files as `<file name="...">` blocks before the message, images
 and `/clear`. CLI `@path` arguments inject the same `<file name="...">` text
 blocks and supported image content blocks.
 
+The server validates prompt payload sizes as well: `prompt`/`steer`/`follow_up`
+requests whose image base64 exceeds the 10 MiB raw limit, or whose estimated frame
+exceeds `32 MiB - 64 KiB`, are rejected with an error response before the prompt is
+queued (shared rules in `presentation::attachments`: `validate_prompt_payload`), so
+clients cannot bypass the client-side checks.
+
 The built-in `ask_user` tool accepts a required non-empty `question` and optional
 `options` (at most the first 8 non-empty strings or `{label}`/`{text}` objects).
 Only one question may be pending; answers are trimmed non-empty text or an explicit
@@ -371,8 +381,11 @@ Skills follow the Agent Skills `SKILL.md` frontmatter format (`name`,
 `description`, optional `disable-model-invocation`). Discovery covers
 `<agent-dir>/skills`, `<cwd>/.dipi/skills`, `~/.agents/skills`, ancestor
 `.agents/skills`, and explicit `--skill` paths. Available skills are injected as
-XML `<available_skills>` into the system prompt; `/skill:<name> [args]` loads the
-full instructions as a user message. Prompt templates expand `/name args` with
+XML `<available_skills>` into the system prompt; `/name [args]` loads the skill's
+full instructions as a user message (the skill's own name is the command; the old
+`/skill:<name>` form is no longer accepted). Slash completion shows skill entries as
+`name [skill]`; if a skill collides with a built-in command or prompt template, the
+built-in/template wins. Prompt templates also expand `/name args` with
 `$1`, `$@`, `$ARGUMENTS`, `${N:-default}`, `${@:N:L}` placeholders.
 
 ### Sessions
@@ -416,24 +429,41 @@ JSONL commands on stdin, responses and events on stdout (see
 `prompt`, `steer`, `follow_up`, `abort`, `clear_queue`, `cancel_queue_item`,
 `answer_question`, `new_session`, `switch_session`, `fork`, `clone`, `delete_session`,
 `rename_session`, `resolve_session`, `list_sessions`, `list_live_sessions`,
-`get_state`, `get_messages`, `get_session_stats`, `get_entries`, `get_tree`,
+`get_state`, `get_messages` (optional `limit`/`offset` pagination with `total`,
+`offset`, `hasMore`), `get_session_stats`, `get_entries`, `get_tree`,
 `get_fork_messages`, `get_last_assistant_text`, `set_session_name`, `set_cwd`,
 `set_model`, `cycle_model`, `get_available_models`, `set_thinking_level`,
 `cycle_thinking_level`, `get_available_thinking_levels`, `set_steering_mode`,
 `set_follow_up_mode`, `set_auto_compaction`, `set_auto_retry`, `abort_retry`,
 `compact`, `bash`, `abort_bash`, `export_html`, `get_commands`, `get_skills`,
-`get_mcp`, `reload_resources`, `list_files`, `read_file`, `search_files`, plus serve
+`get_mcp`, `reload_resources`, `list_files`, `read_file`, `read_attachment`, `search_files`, plus serve
 handshake/control `ping`, `init_client`, `create_session`, `attach_session`, and
 `shutdown` (the TUI labels follow-up queue behavior as `queue`; wire names remain
 `followUp` / `follow_up`). Malformed JSON returns a `parse` error response; client
 stdin EOF triggers orderly shutdown.
 
+`get_commands` includes the built-in slash commands (`source: "builtin"`, with
+`aliases` and `completable` fields) alongside prompt templates, skills (with their
+bare name, `source: "skill"`), and MCP prompts, and returns a `helpText` field with
+the exact `/help` text. The built-in
+command catalog and `/help` text have a single definition in `dipi-core::commands`;
+TUI dispatch-only commands (`/copy`, `/find`, `/find-next`, `/find-prev`) and aliases
+(`/rename`, `/file`, `/exit`) are listed there as hidden/non-completable entries.
+
 ### TUI
 
 Serve/TUI sync uses an authoritative semantic `SessionViewModel` per live session:
-`snapshot` frames (`sessionId`, `revision`, `items[]`, `meta`) on attach/create/switch
-and revisioned `patch` frames (`base_revision`, `revision`, `ops[]`, `effects[]`) for
-updates. Streaming assistant/tool text travels as linear delta ops (never a full
+snapshots are streamed in bounded batches (`snapshot_begin` with `sessionId`/
+`revision`/`meta`, one or more `snapshot_items` batches, `snapshot_end`; the client
+assembles them atomically before swapping) on attach/create/switch, followed by
+revisioned `patch` frames (`base_revision`, `revision`, `ops[]`, `effects[]`) for
+updates. The server runs long/read-only RPCs (`bash`, `export_html`,
+`get_state`/`get_messages`, file reads, etc.) concurrently on the connection while
+control commands stay immediate; `abort` signals cancellation and returns
+`{"accepted":true}` immediately. All transports share a 32 MiB wire frame limit with
+bounded readers and explicit oversize errors instead of silent disconnects; the
+outbound queue applies backpressure with a timeout instead of silently dropping
+responses. Streaming assistant/tool text travels as linear delta ops (never a full
 message per token); each client has a bounded publisher queue with 16ms coalescing
 (30–60Hz) and slow clients degrade to a fresh snapshot without blocking the agent.
 Clients reject stale-session patches and request a fresh snapshot on revision gaps;
@@ -443,8 +473,12 @@ switches replace state from snapshots without duplicate `get_messages`, and idle
 prompt submissions show a local optimistic user entry reconciled when the
 authoritative item arrives (failed prompts remove it and notify). On connection loss
 pending requests fail with `dipi serve connection closed`, the TUI shows a persistent
-`Connection lost` notification and stops polling rather than looping; `/reconnect`
-reattaches and reloads a snapshot. Aborting a run stops the current assistant
+`Connection lost: ... — reconnecting …` notification and automatically retries with
+capped exponential backoff (1s, 2s, 4s, 8s, then 10s cap, continuing until success or
+exit) while keeping drafts/attachments; when the local serve is gone and
+`autoStartServe` allows it the reconnect attempt also starts a detached local serve.
+Manual `/reconnect` triggers an immediate retry. Reconnecting reattaches the current
+session and reloads the snapshot/state. Aborting a run stops the current assistant
 turn/tool, then continues queued steering (first) and follow-up prompts with fresh
 cancel tokens; the final settled state still reports `aborted: true` if any abort
 occurred.
@@ -468,6 +502,9 @@ settle/compaction/prune. HTTP request headers are capped at 64 KiB and WebSocket
 payloads at 32 MiB; file RPCs cap `list_files`/`search_files` at 2000 entries
 (skipping `.git`, `node_modules`, `target`, `.dipi`, `dist`, `build`, `.next`, and
 `__pycache__`) and `read_file` at 512 KiB while rejecting cwd escapes and binary files.
+`read_attachment` resolves a server path against the session cwd and reuses the shared
+attachment rules (images up to 10 MiB returned as base64, text truncated at 512 KiB,
+binary/directory/missing errors verbatim) for Web UI `/attach <path>`.
 
 The interactive terminal UI is implemented directly with ANSI escapes and raw input
 (no external TUI crate): POSIX `termios`/`poll` on Linux/macOS and Windows Console
@@ -573,10 +610,11 @@ platforms. It provides:
   (wheel over the sidebar scrolls sessions by 3 instead). Scrolling up pins the
   absolute viewport top so new streaming lines grow below without moving visible
   content; scrolling back to the bottom resumes follow-bottom. `Ctrl+G` or `Ctrl+End`
-  and clicking the `↓` jump arrow at the bottom-right corner of the transcript border
-  (shown only while scrolled up, outside transcript text/scrollbar/fold hit areas;
-  the old footer `↓ Bottom (Ctrl+G)` text button was removed) jump to the latest
-  output; sending a prompt, new/switch session, `/clear`, and scrollbar
+  and clicking the standalone `[↓]` button floating inside the chat window at the
+  bottom-right (3 cells wide, padded from the right border and bottom transcript row,
+  shown only while scrolled up and suppressed under modals/autocomplete; it is not
+  part of the scrollbar gutter, transcript text, or vertical border) jump to the
+  latest output; sending a prompt, new/switch session, `/clear`, and scrollbar
   drag-to-bottom also restore follow-bottom.
 - New fixed **input footer** belongs to the input box: it sits directly below the
   editor and one blank gap row above the key-hints footer (that gap row is reserved in
@@ -798,10 +836,14 @@ platforms. It provides:
   `/workspace-name [name|-]`,
   `/attach` (`/file`), `/detach [n]`, `/session`, `/skills`, `/mcp`,
   `/mcp:<server>:<prompt> [key=value ...|JSON]`, `/copy [selection|message|prompt|code|tool] [n]`, `/reload`, `/reconnect`,
-  `/quit` (`/exit`), plus `/skill:<name>` and prompt templates. `/copy` copies the
+  `/quit` (`/exit`), plus skills (`/name`) and prompt templates. `/copy` copies the
   current selection if present or the latest assistant message by default; `n` picks
   the nth item from the latest (assistant messages, user prompts, fenced code blocks
-  without fences, or tool outputs), and copying uses OSC 52 with a Copied notification.
+  without fences, or tool outputs); `/copy selection raw` copies the original
+  Markdown/text source for source-mapped assistant/user rows (falling back to screen
+  text for unmapped rows). Normal drag/selection copy skips code block decoration
+  rows (`╰─ … ─`), strips the `│ ` code prefix, and rejoins wrapped code lines;
+  copying uses OSC 52 with a Copied notification.
   `/reconnect` re-establishes the local IPC or remote `--host` connection, reattaches
   the current session, and reloads messages/live state (including pending queues). `/clear` clears
   transcript, pending attachments, fold overrides, and selection and jumps to bottom;
@@ -820,12 +862,13 @@ platforms. It provides:
   and
   `Ctrl+Q` quits/detaches; `DIPI_TUI_ESC_TIMEOUT` sets the positive Esc disambiguation
   timeout (default 60ms), and bracketed paste accepts up to 10 MiB.
-  `/delete` with no argument asks for confirmation (`Cancel` is selected by default;
-  `←→/↑↓/Tab` or mouse picks `Delete session`, `Enter` confirms, `Esc`/`Ctrl+C`/`n`
-  cancels, `y` confirms directly), deletes the current session, and automatically
-  switches to the most recently active other session (or starts a fresh empty session
-  if none remain); `/delete <n|id|path>` keeps deleting an explicit saved session
-  directly.
+  `/delete` with no argument asks for confirmation in a styled box with side-by-side
+  buttons `[ Cancel ]` and a red `[ Delete session ]` (`Cancel` selected by default;
+  `←→/↑↓/Tab` selects, `Enter` activates, `Esc`/`Ctrl+C`/`n` cancels, `y` confirms
+  directly; clicking a button selects and activates it), deletes the current session,
+  and automatically switches to the most recently active other session (or starts a
+  fresh empty session if none remain); `/delete <n|id|path>` keeps deleting an explicit
+  saved session directly.
 - `Esc`/`Ctrl+C` cancel generation while streaming; when idle `Esc` does nothing
   (it no longer clears the draft, avoiding accidental follow-up aborts), `Ctrl+C`
   clears a non-empty draft, and `Ctrl+Q` or empty `Ctrl+C` quits
@@ -891,7 +934,12 @@ platforms. It provides:
   other clients/reconnecting clients are unaffected; `Esc`/`Ctrl+C` explicitly aborts.
 - Protocol is transport-neutral JSON frames: requests `{id,type,...}` -> responses
   `{type:"response",id,success,data|error}` and session events
-  `{type:"event",event:<serialized SessionEvent>}`. Connections may start unattached
+  `{type:"event",event:<serialized SessionEvent>}`. All transports (UDS, Windows
+  named pipe, WebSocket) enforce the same 32 MiB logical frame limit while reading
+  and writing; oversize input returns an explicit error then closes, and oversize
+  output becomes a structured error rather than a silent disconnect. View snapshots
+  are streamed as bounded `snapshot_begin`/`snapshot_items`/`snapshot_end` batches;
+  `get_messages` accepts `limit`/`offset` and returns `total`/`offset`/`hasMore`. Connections may start unattached
   with `init_client {"options": {...}, "cwd": "..."}` (stored launch options/cwd, no
   session created), then use pre-attach `list_sessions`, `new_session` (defaults to
   launch cwd), and `switch_session` (opens an existing session with its persisted
@@ -912,6 +960,15 @@ platforms. It provides:
     (masked text frames, fragmentation, ping/pong, close; auth also accepts
     `Authorization: Bearer <token>`);
   - `GET /` and `/index.html` return `404 Not Found` — no HTML/Web UI is served;
+  - browser session auth (for a static Web UI fronted by nginx): `POST /auth/login`
+    with JSON `{"token":"..."}` (or form `token=...`) compares the token in constant
+    time and sets `Set-Cookie: dipi_session=<ticket>; HttpOnly; Secure;
+    SameSite=Strict; Path=/; Max-Age=43200`; `GET /auth/session` validates and
+    renews the cookie (12h sliding expiry, re-issues `Set-Cookie`, `401` when
+    missing/expired); `POST /auth/logout` revokes the ticket and clears the cookie.
+    `/ws` accepts `Authorization: Bearer <token>`, `?token=<token>`, or the
+    `dipi_session` cookie (checked in that order); tickets live in memory only, so
+    a serve restart logs browsers out, and the table is capped at 1024 entries;
   - `--token` / `DIPI_SERVE_TOKEN` / persisted `<socket>.token` (`0600`) supplies
     the auth token. Without an explicit token a random token is generated and written
     to `<socket>.token`; startup prints the HTTP/WebSocket health URL and, when
@@ -981,8 +1038,8 @@ resource. See `assets/README.md`.
 (mock LLM via the agent directory) and verifies startup/unattached hints, Ctrl+N
 session creation, streaming prompt + tool call/response, fold expand/collapse via
 Ctrl+O, PgUp/PgDn/Ctrl+G scrolling, `/find` search/clear, `/copy message` OSC 52
-sequence, terminal resize redraw, serve disconnect (`Connection lost` / `/reconnect`
-after restart), and clean Ctrl+Q exit. It runs as part of
+sequence, terminal resize redraw, serve disconnect (`Connection lost` / automatic
+reconnect after restart), and clean Ctrl+Q exit. It runs as part of
 `cargo test --workspace` on Unix
 (`pty_smoke_tui_startup_stream_scroll_fold_search_copy_resize_reconnect`) and can be
 invoked manually with `--bin`, `--agent-dir`, `--home`, `--cwd`, and `--socket`.
@@ -1002,9 +1059,12 @@ Terminal capabilities are detected at TUI startup from `TERM`, `COLORTERM`, and
 
 - **Color depth**: `NO_COLOR` (non-empty) or `TERM=dumb` disables color; `COLORTERM`
   containing `truecolor`/`24bit` selects true-color; `TERM` containing `256color`
-  uses 256 colors; other terminals map 256/true-color SGR to the nearest ANSI 16
-  palette; monochrome strips color SGR but keeps bold/dim/reverse/italic/underline.
-  Override with `DIPI_COLOR_DEPTH=mono|16|256|truecolor`.
+  uses 256 colors; on Windows, Windows Terminal (`WT_SESSION`/`WT_PROFILE_ID`)
+  defaults to true-color and other Windows consoles default to 256 colors without
+  requiring `TERM`/`COLORTERM`; other non-Windows terminals map 256/true-color SGR
+  to the nearest ANSI 16 palette; monochrome strips color SGR but keeps
+  bold/dim/reverse/italic/underline. Override with
+  `DIPI_COLOR_DEPTH=mono|16|256|truecolor`.
 - **Synchronized output**: emitted (`ESC[?2026h/l`) only when detected/overridden;
   `DIPI_SYNC_OUTPUT=0` disables it.
 - **Bracketed paste** (`ESC[?2004h/l`) and **mouse tracking** (`1000/1002/1003/1006`):
@@ -1027,7 +1087,7 @@ sequences are normalized in the parser (see the key compatibility matrix).
 | Linux: xterm, foot, kitty, alacritty, wezterm, gnome-terminal, konsole | 256/true-color | supported by modern versions; ignored if unsupported | yes | OSC 8 yes; OSC 52 if terminal policy allows clipboard | Primary supported Linux targets; modified arrows/Home/End/PgUp/PgDn and CSI-u/modifyOtherKeys Enter variants parsed |
 | macOS: iTerm2 / WezTerm / kitty | 256/true-color | yes (modern) | yes | OSC 8 yes; OSC 52 must be enabled in profile if disabled | Full modifier-key support |
 | macOS: Terminal.app | 256 colors | ignored if unsupported | paste/mouse yes; bracketed paste depends version | OSC 8 okay; OSC 52 not supported | Use `Ctrl+E` for queueing and `Ctrl+J` for newline; use `DIPI_OSC52=0` to suppress copy warning |
-| Windows Terminal (Windows 10+) | 256/true-color | yes (modern) | yes | OSC 8 yes; OSC 52 policy/version dependent | Bind `ctrl+enter`/`shift+enter` to `sendInput` (`ESC[13;5u`/`ESC[13;2u`) when not forwarded natively; native Windows Console without VT is rejected with a clear error |
+| Windows Terminal (Windows 10+) | 256/true-color (auto-detected from `WT_SESSION`, no env setup needed) | yes (modern) | yes | OSC 8 yes; OSC 52 policy/version dependent | Bind `ctrl+enter`/`shift+enter` to `sendInput` (`ESC[13;5u`/`ESC[13;2u`) when not forwarded natively; native Windows Console without VT is rejected with a clear error |
 | SSH / remote `--host` | server terminal's capabilities; set `TERM=xterm-256color` | depends on local terminal | depends on local terminal | OSC 52 must be allowed locally (ssh forwards output) | Use `--host` WebSocket with token or tunnel; tmux/screen inside SSH should enable extended keys |
 | tmux | 256/true-color with `terminal-features`/`terminal-overrides` | recent tmux honors it; older tmux ignores | enable `set -g mouse on`; bracketed paste supported | OSC 52 requires `set -g set-clipboard on` (and local terminal support) | `Ctrl+E`/`Ctrl+J` work without extended keys; extended sequences for Ctrl+Enter are optional compatibility aliases |
 | Dumb / `NO_COLOR` | mono (SGR colors stripped) | off | off when `TERM=dumb` | off when `TERM=dumb`; override with `DIPI_*` flags | Useful overrides: `DIPI_COLOR_DEPTH=16`, `DIPI_MOUSE=0`, `DIPI_BRACKETED_PASTE=0`, `DIPI_OSC52=1` |

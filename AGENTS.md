@@ -206,13 +206,14 @@ changes in this repository unless the user explicitly overrides them.
   top (`scroll_pin_top`) so newly arriving transcript content grows below without
   moving the visible lines; scrolling down to or past the maximum top restores
   follow-bottom mode. `Ctrl+G` or `Ctrl+End` (CSI `1;5F` or `1;5~`) and clicking the
-  `↓` arrow at the bottom-right corner of the transcript border (the rightmost main
-  border cell at the last transcript row, rendered only while not following and
-  suppressed under modals/autocomplete) jump to bottom and resume following. The
-  corner cell is outside transcript content, the scrollbar gutter, and fold hit
-  rows, and clicking it takes precedence over the right-divider drag at that single
-  cell. Submitting a prompt, creating/switching sessions, `/clear`, and scrollbar
-  drag-to-bottom also restore follow-bottom mode.
+  standalone `[↓]` button floating inside the chat window at the bottom-right
+  (3 columns wide, 1 cell bottom padding and at least 2 cells right padding from the
+  right border; rendered only while not following and suppressed under
+  modals/autocomplete) jump to bottom and resume following. The button is outside
+  transcript text, the scrollbar gutter, the right border, and fold hit rows; its
+  rectangular hit area is column-exact and clicks there take precedence over
+  transcript selection/fold hits. Submitting a prompt, creating/switching sessions,
+  `/clear`, and scrollbar drag-to-bottom also restore follow-bottom mode.
 - **Main content width and right reserve**: the right sidebar region defaults to
   **32 columns including its vertical border** (no longer a hard cap — users may drag
   it wider while the main content floor is preserved); all remaining available width
@@ -313,7 +314,11 @@ changes in this repository unless the user explicitly overrides them.
   `dipi_client::terminal_caps::{TerminalCapabilities, ColorDepth, degrade_ansi_colors}`
   detects `TERM`/`COLORTERM`/`NO_COLOR` with `DIPI_COLOR_DEPTH`, `DIPI_SYNC_OUTPUT`,
   `DIPI_BRACKETED_PASTE`, `DIPI_MOUSE`, `DIPI_OSC52`, and `DIPI_OSC8` overrides
-  (`TERM=dumb` disables color/sync/paste/mouse/OSC52/OSC8). When `osc8=false`,
+  (`TERM=dumb` disables color/sync/paste/mouse/OSC52/OSC8). On Windows, after
+  `NO_COLOR`/`TERM=dumb`/`DIPI_COLOR_DEPTH` handling, Windows Terminal
+  (`WT_SESSION`/`WT_PROFILE_ID`) defaults to `TrueColor` and other Windows consoles
+  default to `Ansi256`, so model/thinking/footer colors work without setting
+  `TERM`/`COLORTERM`. When `osc8=false`,
   rendered frames strip OSC 8 sequences while preserving visible plain link text. TerminalGuard setup/teardown only emits
   bracket-paste/mouse modes when enabled; render omits synchronized-output escapes
   when disabled, degrades SGR colors to ANSI16 or strips color for mono while
@@ -360,7 +365,9 @@ changes in this repository unless the user explicitly overrides them.
   `Ctrl+P` cycles the model, `Shift+Tab` cycles thinking level, `Ctrl+R` pre-fills
   `/name `, `Ctrl+N` starts a new session, `Ctrl+G`/`Ctrl+End` jumps to bottom,
   `Ctrl+O` toggles visible folds, and `Ctrl+Q` quits/detaches. `Tab` outside an active
-  autocomplete inserts two spaces.
+  autocomplete inserts two spaces. Skill slash commands use the skill's bare name
+  (`/name [args]`; completion label `name [skill]`); `/skill:<name>` is no longer
+  accepted, and built-in commands/prompt templates win name collisions.
   `Esc` aborts generation only while streaming; when idle `Esc` is a no-op and must not
   clear/cancel the editor input (still closes autocomplete and cancels modal dialogs).
   Idle `Ctrl+C` clears a non-empty draft; empty `Ctrl+C` quits. The idle footer omits
@@ -390,7 +397,12 @@ changes in this repository unless the user explicitly overrides them.
   `<session name> [<workspace name>]` when set (no suffix when unset; legacy
   sessions default empty); `/compact [instructions]`
   runs the RPC in the background; `/clear` clears transcript, pending attachments,
-  fold overrides, and selection and jumps to bottom; `/model [pattern]` cycles with no
+  fold overrides, and selection and jumps to bottom; `/copy selection raw` copies the
+  original Markdown/text source for source-mapped assistant/user transcript rows
+  (falling back to screen text for unmapped rows); normal selection copy skips code
+  block decoration rows (`╰─ code ─`/`╰─ end code ─`), strips the 4-column `  │ `
+  copy prefix (including outer transcript prefix width), and joins wrapped code
+  continuation rows with `copy_join_previous`; `/model [pattern]` cycles with no
   argument or matches `provider/id`, id substring, or name substring; `/thinking
   [level]` cycles or validates/clamps; `/detach [n]` uses 1-based image-then-text
   numbering. `/models` prints at most 40 models plus a remaining count.
@@ -635,7 +647,9 @@ changes in this repository unless the user explicitly overrides them.
   inline with the same icon-column-6 / name-column-8 headers and 10-space output body. Thinking bodies are
   the exception: their first-line `·` dot aligns with the icon column and body text with
   the label column as described above; command/MCP output bodies still have no bar.
-- **Clean text copy for thinking/output**: selection copy strips UI decoration prefixes
+- **Clean text copy for code/thinking/output**: selection copy strips UI decoration
+  prefixes (code block fence rows carry `copy_skip` and are omitted; code content
+  rows carry `copy_prefix_width` including the outer `● `/`  ` prefix),
   from thinking and tool output rows (indent/bar/prefix tracked per rendered line via
   `copy_prefix_width`), preserving the content's own internal indentation; copied text
   must be plain content, not UI scaffolding. Thinking content soft-wrapped by terminal
@@ -759,7 +773,9 @@ changes in this repository unless the user explicitly overrides them.
   `DIPI_SESSION_ID`/`DIPI_SESSION_FILE`/`DIPI_PROVIDER`/`DIPI_MODEL`/`DIPI_REASONING_LEVEL`,
   supports a finite positive `timeout` up to 2147483.647 seconds with no default, kills
   the process group on timeout/abort, and returns `is_error=true` for nonzero exit
-  codes. `grep`/`find` honor the repo's gitignore approximation and `grep` supports
+  codes. stdout/stderr are captured to a private temp file and polled incrementally
+  into the bounded preview/capture (no pipe EOF wait), so a background child holding
+  output handles cannot hang the tool; clean up the temp file best-effort (Windows). `grep`/`find` honor the repo's gitignore approximation and `grep` supports
   regex/literal/ignoreCase/glob/context/limit; `ls` includes dotfiles and sorts
   case-insensitively.
 - **Attachments**: `/attach <path>` (alias `/file`) takes exactly one path per call:
@@ -909,8 +925,10 @@ changes in this repository unless the user explicitly overrides them.
   apply to the embedded/local backend). Remote connections detect EOF/transport
   close once, fail pending requests with `dipi serve connection closed`, and emit a
   `ConnectionClosed` message so the TUI shows a persistent Connection notification
-  and stops polling instead of looping silently; `/reconnect` reconnects/reattaches
-  and reloads the snapshot; attach/reconnect performs a full snapshot
+  and enters capped exponential auto-reconnect (1s,2s,4s,8s,10s cap, retrying until
+  success/exit; local `autoStartServe` may start a detached serve; drafts/attachments
+  are preserved; manual `/reconnect` retries immediately) and restores the snapshot
+  on success; attach/reconnect performs a full snapshot
   reload (`get_messages` messages + `liveState` including partial assistant, active
   tools, question, compaction status, and `steering`/`follow_up` queues), which is
   the fallback when incremental replay is unavailable. Compaction progress/results are tracked in
@@ -944,9 +962,10 @@ changes in this repository unless the user explicitly overrides them.
   `Request was aborted`. New sessions inherit the current dynamic cwd unless `/new
   <dir>` overrides it. TUI discards queued stale events when session id changes.
 - **Delete current session (`/delete`)**: `/delete` with no argument opens a
-  confirmation modal for the current session (`Cancel` selected by default; arrows/
-  Tab/mouse select, Enter activates, Esc/Ctrl+C/`n` cancels, `y` confirms) — never
-  delete immediately. On confirm, abort current generation if streaming, refresh
+  confirmation modal for the current session with side-by-side buttons `[ Cancel ]`
+  and a red `[ Delete session ]` (`Cancel` selected by default; arrows/Up/Down/Tab
+  switch, Enter activates, Esc/Ctrl+C/`n` cancels, `y` confirms, mouse clicks a
+  button's column range and activates it immediately) — never delete immediately. On confirm, abort current generation if streaming, refresh
   `list_sessions` (newest-first), switch to the most recently active other session via
   `switch_session` (or `new_session` if none remains), then call `delete_session` for
   the old path so the server never deletes an active entry. Remove the old session's
@@ -1025,6 +1044,16 @@ changes in this repository unless the user explicitly overrides them.
   optimistic entry is reconciled by text/op tracking and removed to avoid duplicates
   (streaming steer/queue prompts rely on the pending strips, avoiding double display).
   Prompt failures remove the optimistic entry and show an error notification.
+- Server wire framing and dispatch: UDS, Windows named pipe, and WebSocket share
+  `dipi_client::framing::MAX_WIRE_FRAME_BYTES` (32 MiB); readers enforce it while
+  reading (incremental bounded line reader / checked WS frames), oversize requests
+  get an explicit error then close, and oversize responses become structured errors.
+  View snapshot updates use `snapshot_begin`/`snapshot_items`/`snapshot_end` batches;
+  `get_messages` supports `limit`/`offset` with `total`/`offset`/`hasMore`.
+  `dipi serve` dispatches long/read-only RPCs on bounded per-connection tasks so
+  control commands (ping/abort/answer/request_snapshot) and other reads are not
+  head-of-line blocked; `abort` signals cancellation and returns `accepted:true`
+  immediately; responses use async bounded sends rather than silent `try_send` drops.
 - Memory/backpressure invariants: local and remote protocol streams apply bounded
   buffering end-to-end. `dipi-client::ws::WsStream` bridges the socket to bounded
   duplex pipes (256 KiB each way) so a slow consumer stops reading the socket and a

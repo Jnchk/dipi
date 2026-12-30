@@ -1,0 +1,192 @@
+From 30f4c0ce6538c78ea6cd98a4af3c39635fbbdc9124fd2fc95f71d5623f542c50 Mon Sep 17 00:00:00 2001
+From: dipi-web <dipi-web@local>
+Date: Wed, 30 Dec 2026 17:49:20 +0800
+Subject: [PATCH] Add read_attachment RPC for Web path attachments
+
+---
+ DECISIONS.md                    | 14 ++++++
+ PROGRESS.md                     |  8 ++++
+ README.md                       |  5 ++-
+ SUMMARY.md                      |  6 +++
+ crates/dipi-client/src/modes.rs | 76 +++++++++++++++++++++++++++++++++
+ 5 files changed, 108 insertions(+), 1 deletion(-)
+
+diff --git a/DECISIONS.md b/DECISIONS.md
+index 036477d..a301b6f 100644
+--- a/DECISIONS.md
++++ b/DECISIONS.md
+@@ -910,3 +910,17 @@
+   404/405, and serve does not host static files. Request parsing now keeps bytes read
+   past the header terminator and reads bodies up to 8 KiB only for `/auth/login`
+   (oversized bodies get `400`).
++
++
++## Web `/attach` server-path loader RPC (2026-12-30)
++
++- The Web UI's `/attach <path>` resolves server paths (session cwd) and needs
++  images/outside-cwd text, which `read_file` cannot provide (it rejects binaries,
++  paths outside cwd, and limits to 512 KiB text). Added `read_attachment {path}`
++  to `modes::dispatch_command`, backed by `read_attachment_payload(cwd, path)`
++  which reuses `presentation::attachments::load_attachment` (same 10 MiB image
++  limit, 512 KiB text truncation, binary/directory/missing errors verbatim) and
++  returns `{kind:"image", name, mimeType, data, size}` or
++  `{kind:"text", name, content, size, truncated}`.
++- Browser-local files still load entirely client-side (File API) with the same
++  limits; `read_file` remains unchanged for workspace browsing.
+diff --git a/PROGRESS.md b/PROGRESS.md
+index c4456c3..1e30f44 100644
+--- a/PROGRESS.md
++++ b/PROGRESS.md
+@@ -1,5 +1,13 @@
+ # Progress
+ 
++## 2026-12-30 — read_attachment RPC for Web `/attach`
++
++- Added `read_attachment_payload` + `read_attachment` command in
++  `crates/dipi-client/src/modes.rs` (reuses `load_attachment` limits/errors;
++  supports relative/tilde/absolute server paths resolved against the session
++  cwd). Unit test covers text/image/truncation-free small files/missing/dir/
++  binary/blank path. Validation: fmt/clippy/test/build as usual.
++
+ ## 2026-12-30 — browser session auth (2A)
+ 
+ - Added `crates/dipi-cli/src/web_auth.rs` (`AuthState` memory ticket table capped at
+diff --git a/README.md b/README.md
+index d5381c9..e0ab6c0 100644
+--- a/README.md
++++ b/README.md
+@@ -428,7 +428,7 @@ JSONL commands on stdin, responses and events on stdout (see
+ `cycle_thinking_level`, `get_available_thinking_levels`, `set_steering_mode`,
+ `set_follow_up_mode`, `set_auto_compaction`, `set_auto_retry`, `abort_retry`,
+ `compact`, `bash`, `abort_bash`, `export_html`, `get_commands`, `get_skills`,
+-`get_mcp`, `reload_resources`, `list_files`, `read_file`, `search_files`, plus serve
++`get_mcp`, `reload_resources`, `list_files`, `read_file`, `read_attachment`, `search_files`, plus serve
+ handshake/control `ping`, `init_client`, `create_session`, `attach_session`, and
+ `shutdown` (the TUI labels follow-up queue behavior as `queue`; wire names remain
+ `followUp` / `follow_up`). Malformed JSON returns a `parse` error response; client
+@@ -481,6 +481,9 @@ settle/compaction/prune. HTTP request headers are capped at 64 KiB and WebSocket
+ payloads at 32 MiB; file RPCs cap `list_files`/`search_files` at 2000 entries
+ (skipping `.git`, `node_modules`, `target`, `.dipi`, `dist`, `build`, `.next`, and
+ `__pycache__`) and `read_file` at 512 KiB while rejecting cwd escapes and binary files.
++`read_attachment` resolves a server path against the session cwd and reuses the shared
++attachment rules (images up to 10 MiB returned as base64, text truncated at 512 KiB,
++binary/directory/missing errors verbatim) for Web UI `/attach <path>`.
+ 
+ The interactive terminal UI is implemented directly with ANSI escapes and raw input
+ (no external TUI crate): POSIX `termios`/`poll` on Linux/macOS and Windows Console
+diff --git a/SUMMARY.md b/SUMMARY.md
+index ae09f90..69e3d15 100644
+--- a/SUMMARY.md
++++ b/SUMMARY.md
+@@ -884,3 +884,9 @@
+ - `crates/dipi-cli/src/server.rs`：HTTP 路由改为按 `(method, route)` 分派；新增 `POST /auth/login`（200 + `Set-Cookie: dipi_session=...; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=43200`，错 token 401 无 cookie）、`GET /auth/session`（有效则续期并重发 cookie，否则 401）、`POST /auth/logout`（吊销 + 清 cookie）；`/ws` 鉴权顺序 Bearer → `?token=` → cookie；请求解析保留头部之后的 body 字节。
+ - 其他行为不变：`/health` 免鉴权、未匹配 404、方法不符 405、UDS 不受影响、Bearer/`?token=` 继续可用、serve 不托管静态页面。
+ - 测试：`web_auth` 7 个单测（常量时间比较、票据签发/校验/吊销、过期与滑动续期、容量淘汰、混合 cookie 解析、Set-Cookie 文案、JSON/form 登录体）+ `server.rs` 两个 HTTP 集成测试（登录/会话/登出/cookie/404/405 与 `/ws` cookie/Bearer/query/吊销后 401）。
++
++
++## 2026-12-30 `read_attachment` RPC（dipi-web `/attach <路径>`）
++
++- `crates/dipi-client/src/modes.rs` 新增 `read_attachment_payload(cwd, path)` 与 `read_attachment` 命令：按会话 cwd 解析（支持 `~`）后复用 `presentation::attachments::load_attachment`；图片返回 `{kind:"image", name, mimeType, data, size}`，文本返回 `{kind:"text", name, content, size, truncated}`；错误文案与客户端一致（`file not found:`、`is a directory:`、`binary file not supported:`、`image too large (max 10 MB):`）。
++- 单测 `read_attachment_payload_loads_text_and_images_with_shared_limits` 覆盖文本/图片/缺失/目录/二进制/空路径。
+diff --git a/crates/dipi-client/src/modes.rs b/crates/dipi-client/src/modes.rs
+index e0dd55f..08bd932 100644
+--- a/crates/dipi-client/src/modes.rs
++++ b/crates/dipi-client/src/modes.rs
+@@ -444,6 +444,38 @@ pub fn read_workspace_file(cwd: &Path, requested: &str) -> Result<Value, String>
+     }))
+ }
+ 
++/// Load an attachment for the Web UI `/attach <path>` command using the shared
++/// `presentation::attachments` rules (images <= 10 MiB as base64, text files
++/// truncated to 512 KiB, binary/oversized/directory errors verbatim).
++pub fn read_attachment_payload(cwd: &Path, requested: &str) -> Result<Value, String> {
++    let requested = requested.trim();
++    if requested.is_empty() {
++        return Err("read_attachment requires path".into());
++    }
++    let base = if cwd.as_os_str().is_empty() {
++        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
++    } else {
++        cwd.to_path_buf()
++    };
++    let resolved = dipi_core::config::normalize_path(Path::new(requested), &base);
++    match crate::presentation::attachments::load_attachment(&resolved)? {
++        crate::presentation::attachments::LoadedAttachment::Image(image) => Ok(json!({
++            "kind": "image",
++            "name": image.name,
++            "mimeType": image.mime_type,
++            "data": image.data,
++            "size": image.size,
++        })),
++        crate::presentation::attachments::LoadedAttachment::Text(file) => Ok(json!({
++            "kind": "text",
++            "name": file.name,
++            "content": file.content,
++            "size": file.size,
++            "truncated": file.truncated,
++        })),
++    }
++}
++
+ async fn validate_session_file(session: &AgentSession, requested: &str) -> Result<PathBuf, String> {
+     let requested = requested.trim();
+     if requested.is_empty() {
+@@ -977,6 +1009,16 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
+                 Err(e) => Err(err(e)),
+             }
+         }
++        "read_attachment" => {
++            let Some(path) = as_string(&value, "path") else {
++                return Err(err("read_attachment requires path".into()));
++            };
++            let cwd = session.cwd().await;
++            match read_attachment_payload(&cwd, &path) {
++                Ok(data) => Ok(response_success(id, "read_attachment", Some(data))),
++                Err(e) => Err(err(e)),
++            }
++        }
+         "delete_session" => {
+             let Some(path) = as_string(&value, "sessionPath").or_else(|| as_string(&value, "path"))
+             else {
+@@ -1320,4 +1362,38 @@ mod tests {
+         assert_eq!(response["success"], false);
+         assert_eq!(response["id"], 7);
+     }
++
++    #[test]
++    fn read_attachment_payload_loads_text_and_images_with_shared_limits() {
++        let dir = tempfile::tempdir().unwrap();
++        // Use a distinctive root to exercise relative path resolution.
++        std::fs::write(dir.path().join("notes.txt"), "hello\n").unwrap();
++        let png = b"\x89PNG\r\n\x1a\n_test";
++        std::fs::write(dir.path().join("pic.png"), png).unwrap();
++        let text = read_attachment_payload(dir.path(), "notes.txt").unwrap();
++        assert_eq!(text["kind"], "text");
++        assert_eq!(text["name"], "notes.txt");
++        assert_eq!(text["content"], "hello\n");
++        assert_eq!(text["size"], 6);
++        assert_eq!(text["truncated"], false);
++
++        let image = read_attachment_payload(dir.path(), "pic.png").unwrap();
++        assert_eq!(image["kind"], "image");
++        assert_eq!(image["name"], "pic.png");
++        assert_eq!(image["mimeType"], "image/png");
++        assert_eq!(image["size"], png.len() as u64);
++        assert!(image["data"].as_str().unwrap().starts_with("iVBORw0KGg"));
++
++        let missing = read_attachment_payload(dir.path(), "missing.txt").unwrap_err();
++        assert!(missing.starts_with("file not found:"), "{missing}");
++        let dir_err = read_attachment_payload(dir.path(), ".").unwrap_err();
++        assert!(dir_err.starts_with("is a directory:"), "{dir_err}");
++        std::fs::write(dir.path().join("bin.dat"), [0u8, 1, 2]).unwrap();
++        let bin_err = read_attachment_payload(dir.path(), "bin.dat").unwrap_err();
++        assert!(
++            bin_err.starts_with("binary file not supported:"),
++            "{bin_err}"
++        );
++        assert!(read_attachment_payload(dir.path(), "  ").is_err());
++    }
+ }
+-- 
+2.47.3
+

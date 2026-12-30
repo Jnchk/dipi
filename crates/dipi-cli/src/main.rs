@@ -166,6 +166,7 @@ async fn async_main() -> i32 {
         for diag in &token_diags {
             eprintln!("Warning: {}", dipi_ai::redact::redact_sensitive(diag));
         }
+        let auto_local = tui_config.should_auto_start_local(host.is_some());
         let reconnect = tui::TuiReconnect {
             args: args.clone(),
             cwd: cwd.clone(),
@@ -173,6 +174,7 @@ async fn async_main() -> i32 {
             socket: socket.clone(),
             token: token.clone(),
             agent_dir: agent_dir.clone(),
+            auto_start_serve: auto_local,
         };
         if let Some(host) = host.as_deref()
             && let Err(e) = dipi_cli::ws::parse_host_url(host)
@@ -190,7 +192,6 @@ async fn async_main() -> i32 {
         let has_initial_prompt =
             plan.initial_message.is_some() || !plan.additional_messages.is_empty();
         let attached = explicit_session || has_initial_prompt;
-        let auto_local = tui_config.should_auto_start_local(host.is_some());
         if let Some(host) = host.as_deref() {
             if auto_local
                 && backend::try_connect_local(&socket).await.is_none()

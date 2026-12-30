@@ -1,0 +1,1003 @@
+diff --git a/DECISIONS.md b/DECISIONS.md
+index d52baad..036477d 100644
+--- a/DECISIONS.md
++++ b/DECISIONS.md
+@@ -888,3 +888,25 @@
+   server because `message` cannot distinguish truncated attachment text from a long
+   prompt. Error wording: `Image attachment is too large (...)` (server has no client
+   filename); TUI keeps its richer client-side message with the filename.
++
++
++## Browser session auth for the HTTP listener (2A, 2026-12-30)
++
++- Browsers cannot set `Authorization` on `WebSocket` connections and the static Web
++  UI is served by nginx, so `dipi serve --http` gains a minimal token→cookie exchange
++  (new module `crates/dipi-cli/src/web_auth.rs`, wired in `server.rs`):
++  `POST /auth/login`, `GET /auth/session`, `POST /auth/logout`, and `/ws` also accepts
++  the `dipi_session` cookie.
++- Tickets are 32 random bytes (hex), stored in memory only (serve restart invalidates
++  all browser sessions), table capped at 1024 entries with oldest-eviction, and expire
++  after 12 hours of inactivity with sliding renewal (validated requests touch
++  `last_seen`; `/auth/session` re-issues the cookie's Max-Age). Token comparison is
++  constant-time.
++- Cookie: `dipi_session=<ticket>; HttpOnly; Secure; SameSite=Strict; Path=/;
++  Max-Age=43200`. `/auth/logout` always clears the cookie (`Max-Age=0`) and revokes
++  the ticket if present.
++- Unchanged: Bearer and `?token=` remain accepted (Windows remote TUI unaffected),
++  UDS serves keep their own auth, `/health` stays unauthenticated, other paths still
++  404/405, and serve does not host static files. Request parsing now keeps bytes read
++  past the header terminator and reads bodies up to 8 KiB only for `/auth/login`
++  (oversized bodies get `400`).
+diff --git a/PROGRESS.md b/PROGRESS.md
+index b9f0cdf..c4456c3 100644
+--- a/PROGRESS.md
++++ b/PROGRESS.md
+@@ -1,5 +1,21 @@
+ # Progress
+ 
++## 2026-12-30 — browser session auth (2A)
++
++- Added `crates/dipi-cli/src/web_auth.rs` (`AuthState` memory ticket table capped at
++  1024, 12h sliding TTL, constant-time token compare, cookie parse/build, login body
++  parser for JSON and form encodings) and registered `pub mod web_auth` in `lib.rs`.
++- Extended `crates/dipi-cli/src/server.rs` HTTP handling: `read_http_request` now
++  returns a struct with leftover body bytes; added `read_http_body` (limit 8 KiB) and
++  response writer with extra headers; routes `POST /auth/login`, `GET /auth/session`,
++  `POST /auth/logout`; `/ws` accepts cookie in addition to Bearer/`?token=`; method
++  enforcement now returns 405 per known route, others 404. Updated `serve --help`.
++- Tests: `web_auth` unit tests (7) and `server::tests` integration tests for
++  login/session/logout/cookie behaviour and `/ws` cookie/Bearer/query acceptance plus
++  revoked-ticket rejection. Full validation: `cargo fmt --all -- --check`,
++  `cargo clippy --workspace --all-targets --offline`, `cargo test --workspace
++  --offline`, `cargo build --release --offline`.
++
+ ## 2026-12-30 — server-side prompt payload validation
+ 
+ - Shared validation helpers in `dipi-client::presentation::attachments`:
+diff --git a/README.md b/README.md
+index 501a2ec..d5381c9 100644
+--- a/README.md
++++ b/README.md
+@@ -925,6 +925,15 @@ platforms. It provides:
+     (masked text frames, fragmentation, ping/pong, close; auth also accepts
+     `Authorization: Bearer <token>`);
+   - `GET /` and `/index.html` return `404 Not Found` — no HTML/Web UI is served;
++  - browser session auth (for a static Web UI fronted by nginx): `POST /auth/login`
++    with JSON `{"token":"..."}` (or form `token=...`) compares the token in constant
++    time and sets `Set-Cookie: dipi_session=<ticket>; HttpOnly; Secure;
++    SameSite=Strict; Path=/; Max-Age=43200`; `GET /auth/session` validates and
++    renews the cookie (12h sliding expiry, re-issues `Set-Cookie`, `401` when
++    missing/expired); `POST /auth/logout` revokes the ticket and clears the cookie.
++    `/ws` accepts `Authorization: Bearer <token>`, `?token=<token>`, or the
++    `dipi_session` cookie (checked in that order); tickets live in memory only, so
++    a serve restart logs browsers out, and the table is capped at 1024 entries;
+   - `--token` / `DIPI_SERVE_TOKEN` / persisted `<socket>.token` (`0600`) supplies
+     the auth token. Without an explicit token a random token is generated and written
+     to `<socket>.token`; startup prints the HTTP/WebSocket health URL and, when
+diff --git a/SUMMARY.md b/SUMMARY.md
+index 87fdc4c..ae09f90 100644
+--- a/SUMMARY.md
++++ b/SUMMARY.md
+@@ -876,3 +876,11 @@
+ - 新增共享校验 `presentation::attachments::{validate_prompt_images, estimate_prompt_frame_bytes, validate_prompt_payload}`；`modes::dispatch_command` 的 `prompt`/`steer`/`follow_up` 在 `parse_images`/入队前校验（覆盖 WS/UDS serve、embedded backend、RPC 模式）：单图 base64 超 10 MiB 原图上限或整帧估值超 32 MiB-64 KiB 直接返回错误响应（文案 `Image attachment is too large (...)` / `Prompt too large after base64 encoding ...`），会话不被污染。
+ - 文本附件 512 KiB 截断仍由客户端处理（服务端无法从 message 区分截断附件与长 prompt，不新增 message 限制）。
+ - 补单测（边界、命名/未命名图片、帧上限、modes 校验辅助与错误响应形状）；fmt/clippy/全量测试通过。
++
++
++## 2026-12-30 浏览器会话鉴权（2A：token → HttpOnly cookie）
++
++- `crates/dipi-cli/src/web_auth.rs`（新增）：内存票据表（最多 1024 张，12h 不活动过期，滑动续期）、常量时间 token 比较、cookie 解析、JSON/form 登录体解析、`Set-Cookie` 构造；`MAX_LOGIN_BODY_BYTES = 8 KiB`。
++- `crates/dipi-cli/src/server.rs`：HTTP 路由改为按 `(method, route)` 分派；新增 `POST /auth/login`（200 + `Set-Cookie: dipi_session=...; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=43200`，错 token 401 无 cookie）、`GET /auth/session`（有效则续期并重发 cookie，否则 401）、`POST /auth/logout`（吊销 + 清 cookie）；`/ws` 鉴权顺序 Bearer → `?token=` → cookie；请求解析保留头部之后的 body 字节。
++- 其他行为不变：`/health` 免鉴权、未匹配 404、方法不符 405、UDS 不受影响、Bearer/`?token=` 继续可用、serve 不托管静态页面。
++- 测试：`web_auth` 7 个单测（常量时间比较、票据签发/校验/吊销、过期与滑动续期、容量淘汰、混合 cookie 解析、Set-Cookie 文案、JSON/form 登录体）+ `server.rs` 两个 HTTP 集成测试（登录/会话/登出/cookie/404/405 与 `/ws` cookie/Bearer/query/吊销后 401）。
+diff --git a/crates/dipi-cli/src/lib.rs b/crates/dipi-cli/src/lib.rs
+index 31ed740..729917c 100644
+--- a/crates/dipi-cli/src/lib.rs
++++ b/crates/dipi-cli/src/lib.rs
+@@ -9,3 +9,4 @@ pub mod doctor;
+ pub mod runtime;
+ pub mod server;
+ pub mod tui;
++pub mod web_auth;
+diff --git a/crates/dipi-cli/src/server.rs b/crates/dipi-cli/src/server.rs
+index 7370ffb..b9a53fb 100644
+--- a/crates/dipi-cli/src/server.rs
++++ b/crates/dipi-cli/src/server.rs
+@@ -3,6 +3,7 @@ use crate::cli::CliArgs;
+ use crate::local_ipc;
+ use crate::modes;
+ use crate::runtime;
++use crate::web_auth::{self, AuthState};
+ use crate::ws;
+ use dipi_ai::ThinkingLevel;
+ use dipi_client::view_model::{
+@@ -62,7 +63,10 @@ Notes:
+   daemon is listening. Remote TUI clients use `dipi --host <host:port> --token
+   <token>` against the HTTP/WebSocket listener. HTTP/WebSocket is disabled unless
+   --http is given. /health reports readiness and /ws speaks the JSON protocol
+-  with token auth; no browser Web UI page is included. Bind to 127.0.0.1 and
++  with token auth; no browser Web UI page is included. Browser clients can
++  exchange the token for an HttpOnly session cookie via POST /auth/login
++  (12h sliding), probe/renew it via GET /auth/session, and clear it via
++  POST /auth/logout; /ws accepts Bearer, ?token=, or that cookie. Bind to 127.0.0.1 and
+   use an SSH tunnel or TLS reverse proxy for remote access."
+ }
+ 
+@@ -1528,12 +1532,18 @@ fn percent_decode(input: &str) -> String {
+     String::from_utf8_lossy(&out).to_string()
+ }
+ 
+-async fn read_http_request(
+-    stream: &mut TcpStream,
+-) -> Result<(String, String, HashMap<String, String>), String> {
++struct HttpRequest {
++    method: String,
++    path: String,
++    headers: HashMap<String, String>,
++    /// Bytes already read past the header terminator (start of the body).
++    body_prefix: Vec<u8>,
++}
++
++async fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, String> {
+     let mut buf = Vec::new();
+     let mut tmp = [0u8; 1024];
+-    loop {
++    let header_end = loop {
+         let n = stream
+             .read(&mut tmp)
+             .await
+@@ -1542,14 +1552,15 @@ async fn read_http_request(
+             return Err("connection closed before HTTP headers".into());
+         }
+         buf.extend_from_slice(&tmp[..n]);
+-        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+-            break;
++        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
++            break pos;
+         }
+         if buf.len() > 64 * 1024 {
+             return Err("HTTP headers too large".into());
+         }
+-    }
+-    let text = String::from_utf8_lossy(&buf);
++    };
++    let text = String::from_utf8_lossy(&buf[..header_end]).into_owned();
++    let body_prefix = buf[header_end + 4..].to_vec();
+     let mut lines = text.split("\r\n");
+     let first = lines.next().unwrap_or("");
+     let mut parts = first.split_whitespace();
+@@ -1564,7 +1575,43 @@ async fn read_http_request(
+             headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
+         }
+     }
+-    Ok((method, path, headers))
++    Ok(HttpRequest {
++        method,
++        path,
++        headers,
++        body_prefix,
++    })
++}
++
++async fn read_http_body(
++    stream: &mut TcpStream,
++    req: &HttpRequest,
++    limit: usize,
++) -> Result<Vec<u8>, String> {
++    let len = req
++        .headers
++        .get("content-length")
++        .and_then(|v| v.trim().parse::<usize>().ok())
++        .unwrap_or(0);
++    if len > limit {
++        return Err("request body too large".into());
++    }
++    let mut body = req.body_prefix.clone();
++    if body.len() > len {
++        body.truncate(len);
++    }
++    while body.len() < len {
++        let mut tmp = vec![0u8; (len - body.len()).min(4096)];
++        let n = stream
++            .read(&mut tmp)
++            .await
++            .map_err(|e| format!("read HTTP body: {e}"))?;
++        if n == 0 {
++            return Err("connection closed before HTTP body".into());
++        }
++        body.extend_from_slice(&tmp[..n]);
++    }
++    Ok(body)
+ }
+ 
+ async fn write_http_response(
+@@ -1573,10 +1620,28 @@ async fn write_http_response(
+     content_type: &str,
+     body: &str,
+ ) -> std::io::Result<()> {
+-    let response = format!(
+-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
++    write_http_response_with_headers(stream, status, content_type, &[], body).await
++}
++
++async fn write_http_response_with_headers(
++    stream: &mut TcpStream,
++    status: &str,
++    content_type: &str,
++    extra_headers: &[(&str, &str)],
++    body: &str,
++) -> std::io::Result<()> {
++    let mut response = format!(
++        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n",
+         body.len()
+     );
++    for (name, value) in extra_headers {
++        response.push_str(name);
++        response.push_str(": ");
++        response.push_str(value);
++        response.push_str("\r\n");
++    }
++    response.push_str("\r\n");
++    response.push_str(body);
+     stream.write_all(response.as_bytes()).await
+ }
+ 
+@@ -1674,24 +1739,19 @@ async fn run_ws_connection(
+     writer.abort();
+ }
+ 
+-async fn handle_http_connection(mut stream: TcpStream, hub: Arc<SessionHub>, token: String) {
+-    let (method, path, headers) = match read_http_request(&mut stream).await {
++async fn handle_http_connection(
++    mut stream: TcpStream,
++    hub: Arc<SessionHub>,
++    token: String,
++    auth: Arc<AuthState>,
++) {
++    let req = match read_http_request(&mut stream).await {
+         Ok(req) => req,
+         Err(_) => return,
+     };
+-    let route = path.split('?').next().unwrap_or("/");
+-    if method != "GET" {
+-        let _ = write_http_response(
+-            &mut stream,
+-            "405 Method Not Allowed",
+-            "application/json",
+-            r#"{"error":"method not allowed"}"#,
+-        )
+-        .await;
+-        return;
+-    }
+-    match route {
+-        "/health" => {
++    let route = req.path.split('?').next().unwrap_or("/");
++    match (req.method.as_str(), route) {
++        ("GET", "/health") => {
+             let _ = write_http_response(
+                 &mut stream,
+                 "200 OK",
+@@ -1700,13 +1760,104 @@ async fn handle_http_connection(mut stream: TcpStream, hub: Arc<SessionHub>, tok
+             )
+             .await;
+         }
+-        "/ws" => {
+-            let query_tok = query_token(&path);
+-            let auth_header_tok = headers
++        ("POST", "/auth/login") => {
++            let content_type = req.headers.get("content-type").cloned();
++            let body = match read_http_body(&mut stream, &req, web_auth::MAX_LOGIN_BODY_BYTES).await
++            {
++                Ok(body) => body,
++                Err(_) => {
++                    let _ = write_http_response(
++                        &mut stream,
++                        "400 Bad Request",
++                        "application/json",
++                        r#"{"error":"bad request"}"#,
++                    )
++                    .await;
++                    return;
++                }
++            };
++            let given =
++                web_auth::parse_login_token(&body, content_type.as_deref()).unwrap_or_default();
++            if given.is_empty() || !web_auth::constant_time_eq(given.as_bytes(), token.as_bytes()) {
++                let _ = write_http_response(
++                    &mut stream,
++                    "401 Unauthorized",
++                    "application/json",
++                    r#"{"error":"invalid token"}"#,
++                )
++                .await;
++                return;
++            }
++            let ticket = auth.issue();
++            let cookie = web_auth::set_cookie_header(&ticket, web_auth::SESSION_TTL.as_secs());
++            let _ = write_http_response_with_headers(
++                &mut stream,
++                "200 OK",
++                "application/json",
++                &[("Set-Cookie", cookie.as_str())],
++                r#"{"ok":true}"#,
++            )
++            .await;
++        }
++        ("GET", "/auth/session") => {
++            let Some(ticket) = web_auth::session_ticket(&req.headers) else {
++                let _ = write_http_response(
++                    &mut stream,
++                    "401 Unauthorized",
++                    "application/json",
++                    r#"{"error":"unauthorized"}"#,
++                )
++                .await;
++                return;
++            };
++            if !auth.validate(&ticket) {
++                let _ = write_http_response_with_headers(
++                    &mut stream,
++                    "401 Unauthorized",
++                    "application/json",
++                    &[("Set-Cookie", web_auth::clear_cookie_header().as_str())],
++                    r#"{"error":"unauthorized"}"#,
++                )
++                .await;
++                return;
++            }
++            let cookie = web_auth::set_cookie_header(&ticket, web_auth::SESSION_TTL.as_secs());
++            let _ = write_http_response_with_headers(
++                &mut stream,
++                "200 OK",
++                "application/json",
++                &[("Set-Cookie", cookie.as_str())],
++                r#"{"ok":true}"#,
++            )
++            .await;
++        }
++        ("POST", "/auth/logout") => {
++            if let Some(ticket) = web_auth::session_ticket(&req.headers) {
++                auth.revoke(&ticket);
++            }
++            let _ = write_http_response_with_headers(
++                &mut stream,
++                "200 OK",
++                "application/json",
++                &[("Set-Cookie", web_auth::clear_cookie_header().as_str())],
++                r#"{"ok":true}"#,
++            )
++            .await;
++        }
++        ("GET", "/ws") => {
++            let bearer_tok = req
++                .headers
+                 .get("authorization")
+-                .and_then(|v| v.strip_prefix("Bearer ").map(|s| s.to_string()));
+-            let given = query_tok.or(auth_header_tok).unwrap_or_default();
+-            if given != token {
++                .and_then(|v| v.strip_prefix("Bearer ").map(str::to_string));
++            let query_tok = query_token(&req.path);
++            let token_ok = [bearer_tok, query_tok]
++                .into_iter()
++                .flatten()
++                .any(|given| web_auth::constant_time_eq(given.as_bytes(), token.as_bytes()));
++            let cookie_ok = web_auth::session_ticket(&req.headers)
++                .map(|ticket| auth.validate(&ticket))
++                .unwrap_or(false);
++            if !token_ok && !cookie_ok {
+                 let _ = write_http_response(
+                     &mut stream,
+                     "401 Unauthorized",
+@@ -1716,7 +1867,7 @@ async fn handle_http_connection(mut stream: TcpStream, hub: Arc<SessionHub>, tok
+                 .await;
+                 return;
+             }
+-            let Some(key) = headers.get("sec-websocket-key").cloned() else {
++            let Some(key) = req.headers.get("sec-websocket-key").cloned() else {
+                 let _ = write_http_response(
+                     &mut stream,
+                     "400 Bad Request",
+@@ -1737,6 +1888,15 @@ async fn handle_http_connection(mut stream: TcpStream, hub: Arc<SessionHub>, tok
+             let (read_half, write_half) = stream.into_split();
+             run_ws_connection(read_half, write_half, hub).await;
+         }
++        ("GET" | "POST", "/health" | "/auth/login" | "/auth/session" | "/auth/logout" | "/ws") => {
++            let _ = write_http_response(
++                &mut stream,
++                "405 Method Not Allowed",
++                "application/json",
++                r#"{"error":"method not allowed"}"#,
++            )
++            .await;
++        }
+         _ => {
+             let _ = write_http_response(
+                 &mut stream,
+@@ -1992,14 +2152,16 @@ pub async fn run_serve(args: &[String]) -> i32 {
+         }
+         let hub_http = hub.clone();
+         let token_http = token.clone();
++        let auth_http: Arc<AuthState> = Arc::new(AuthState::new());
+         tokio::spawn(async move {
+             loop {
+                 match listener.accept().await {
+                     Ok((stream, _peer)) => {
+                         let hub = hub_http.clone();
+                         let token = token_http.clone();
++                        let auth = auth_http.clone();
+                         tokio::spawn(async move {
+-                            handle_http_connection(stream, hub, token).await;
++                            handle_http_connection(stream, hub, token, auth).await;
+                         });
+                     }
+                     Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
+@@ -2079,6 +2241,227 @@ mod tests {
+         });
+     }
+ 
++    async fn spawn_test_http(token: &str) -> (std::net::SocketAddr, Arc<AuthState>) {
++        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let addr = listener.local_addr().unwrap();
++        let hub = Arc::new(SessionHub::new(None, PathBuf::from("dipi-test.sock")));
++        let auth = Arc::new(AuthState::new());
++        let token = token.to_string();
++        let auth_loop = auth.clone();
++        tokio::spawn(async move {
++            loop {
++                let Ok((stream, _)) = listener.accept().await else {
++                    break;
++                };
++                let hub = hub.clone();
++                let token = token.clone();
++                let auth = auth_loop.clone();
++                tokio::spawn(async move {
++                    handle_http_connection(stream, hub, token, auth).await;
++                });
++            }
++        });
++        (addr, auth)
++    }
++
++    async fn send_raw(addr: std::net::SocketAddr, request: &str) -> String {
++        let mut stream = TcpStream::connect(addr).await.unwrap();
++        stream.write_all(request.as_bytes()).await.unwrap();
++        let mut buf = Vec::new();
++        stream.read_to_end(&mut buf).await.unwrap();
++        String::from_utf8_lossy(&buf).into_owned()
++    }
++
++    async fn read_head(addr: std::net::SocketAddr, request: &str) -> String {
++        let mut stream = TcpStream::connect(addr).await.unwrap();
++        stream.write_all(request.as_bytes()).await.unwrap();
++        let mut buf = vec![0u8; 4096];
++        let n = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf))
++            .await
++            .unwrap()
++            .unwrap();
++        String::from_utf8_lossy(&buf[..n]).into_owned()
++    }
++
++    fn cookie_from(response: &str) -> String {
++        response
++            .lines()
++            .find_map(|line| {
++                line.strip_prefix("Set-Cookie: ")
++                    .and_then(|v| v.split(';').next())
++                    .map(str::to_string)
++            })
++            .unwrap_or_default()
++    }
++
++    #[test]
++    fn http_auth_login_session_logout_and_cookie_hooks() {
++        let rt = tokio::runtime::Builder::new_current_thread()
++            .enable_all()
++            .build()
++            .unwrap();
++        rt.block_on(async {
++            let (addr, auth) = spawn_test_http("s3cret").await;
++
++            let health = send_raw(
++                addr,
++                "GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
++            )
++            .await;
++            assert!(health.starts_with("HTTP/1.1 200 OK"), "{health}");
++            assert!(health.contains(r#"{"ok":true,"service":"dipi-serve"}"#));
++
++            let wrong = send_raw(
++                addr,
++                "POST /auth/login HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 16\r\nConnection: close\r\n\r\n{\"token\":\"nope\"}",
++            )
++            .await;
++            assert!(wrong.starts_with("HTTP/1.1 401 Unauthorized"), "{wrong}");
++            assert!(!wrong.contains("Set-Cookie"));
++            assert!(auth.is_empty());
++
++            let body = r#"{"token":"s3cret"}"#;
++            let login_req = format!(
++                "POST /auth/login HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
++                body.len()
++            );
++            let login = send_raw(addr, &login_req).await;
++            assert!(login.starts_with("HTTP/1.1 200 OK"), "{login}");
++            assert!(login.contains("HttpOnly"), "{login}");
++            assert!(login.contains("Secure"), "{login}");
++            assert!(login.contains("SameSite=Strict"), "{login}");
++            assert!(login.contains("Path=/"), "{login}");
++            assert!(login.contains("Max-Age=43200"), "{login}");
++            let cookie = cookie_from(&login);
++            assert!(cookie.starts_with("dipi_session="), "{login}");
++            assert_eq!(auth.len(), 1);
++
++            let session_req = format!(
++                "GET /auth/session HTTP/1.1\r\nHost: x\r\nCookie: theme=dark; {cookie}\r\nConnection: close\r\n\r\n"
++            );
++            let session = send_raw(addr, &session_req).await;
++            assert!(session.starts_with("HTTP/1.1 200 OK"), "{session}");
++            assert!(session.contains("Max-Age=43200"), "{session}");
++            assert!(
++                session.contains(&format!("dipi_session={}", cookie.split('=').nth(1).unwrap())),
++                "{session}"
++            );
++
++            let no_cookie = send_raw(
++                addr,
++                "GET /auth/session HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
++            )
++            .await;
++            assert!(no_cookie.starts_with("HTTP/1.1 401 Unauthorized"), "{no_cookie}");
++
++            let bad_cookie = send_raw(
++                addr,
++                "GET /auth/session HTTP/1.1\r\nHost: x\r\nCookie: dipi_session=bogus\r\nConnection: close\r\n\r\n",
++            )
++            .await;
++            assert!(bad_cookie.starts_with("HTTP/1.1 401 Unauthorized"), "{bad_cookie}");
++
++            let logout_req = format!(
++                "POST /auth/logout HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
++            );
++            let logout = send_raw(addr, &logout_req).await;
++            assert!(logout.starts_with("HTTP/1.1 200 OK"), "{logout}");
++            assert!(logout.contains("Max-Age=0"), "{logout}");
++            assert!(auth.is_empty());
++
++            let after_logout = send_raw(addr, &session_req).await;
++            assert!(
++                after_logout.starts_with("HTTP/1.1 401 Unauthorized"),
++                "{after_logout}"
++            );
++
++            let unknown = send_raw(
++                addr,
++                "GET /nope HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
++            )
++            .await;
++            assert!(unknown.starts_with("HTTP/1.1 404 Not Found"), "{unknown}");
++            let wrong_method = send_raw(
++                addr,
++                "GET /auth/login HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
++            )
++            .await;
++            assert!(
++                wrong_method.starts_with("HTTP/1.1 405 Method Not Allowed"),
++                "{wrong_method}"
++            );
++        });
++    }
++
++    #[test]
++    fn ws_accepts_cookie_bearer_and_query_token() {
++        let rt = tokio::runtime::Builder::new_current_thread()
++            .enable_all()
++            .build()
++            .unwrap();
++        rt.block_on(async {
++            let (addr, _auth) = spawn_test_http("s3cret").await;
++            let login = send_raw(
++                addr,
++                "POST /auth/login HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{\"token\":\"s3cret\"}",
++            )
++            .await;
++            let cookie = cookie_from(&login);
++            assert!(cookie.starts_with("dipi_session="), "{login}");
++
++            let handshake = |extra: &str| {
++                format!(
++                    "GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n{extra}\r\n"
++                )
++            };
++
++            let none = send_raw(addr, &handshake("")).await;
++            assert!(none.starts_with("HTTP/1.1 401 Unauthorized"), "{none}");
++
++            let forged = send_raw(addr, &handshake("Cookie: dipi_session=forged\r\n")).await;
++            assert!(forged.starts_with("HTTP/1.1 401 Unauthorized"), "{forged}");
++
++            let with_cookie = read_head(
++                addr,
++                &handshake(&format!("Cookie: theme=dark; {cookie}\r\n")),
++            )
++            .await;
++            assert!(
++                with_cookie.starts_with("HTTP/1.1 101 Switching Protocols"),
++                "{with_cookie}"
++            );
++            assert!(with_cookie.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
++
++            let with_bearer = read_head(addr, &handshake("Authorization: Bearer s3cret\r\n")).await;
++            assert!(
++                with_bearer.starts_with("HTTP/1.1 101 Switching Protocols"),
++                "{with_bearer}"
++            );
++
++            let with_query = read_head(addr, &handshake("")).await;
++            assert!(with_query.starts_with("HTTP/1.1 401 Unauthorized"));
++            let mut query_handshake = "GET /ws?token=s3cret HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n".to_string();
++            let with_query = read_head(addr, &query_handshake).await;
++            assert!(
++                with_query.starts_with("HTTP/1.1 101 Switching Protocols"),
++                "{with_query}"
++            );
++            query_handshake.clear();
++
++            // A revoked ticket no longer authorizes /ws.
++            let logout = send_raw(
++                addr,
++                &format!(
++                    "POST /auth/logout HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
++                ),
++            )
++            .await;
++            assert!(logout.starts_with("HTTP/1.1 200 OK"), "{logout}");
++            let after = send_raw(addr, &handshake(&format!("Cookie: {cookie}\r\n"))).await;
++            assert!(after.starts_with("HTTP/1.1 401 Unauthorized"), "{after}");
++        });
++    }
++
+     #[test]
+     fn sha1_and_websocket_accept_match_rfc_examples() {
+         let digest = ws::sha1(b"abc");
+diff --git a/crates/dipi-cli/src/web_auth.rs b/crates/dipi-cli/src/web_auth.rs
+new file mode 100644
+index 0000000..9c52b3c
+--- /dev/null
++++ b/crates/dipi-cli/src/web_auth.rs
+@@ -0,0 +1,336 @@
++//! Browser session auth for the HTTP listener (2A: token -> HttpOnly cookie).
++//!
++//! Browsers cannot set an `Authorization` header on `WebSocket` connections and
++//! the static Web UI is served by nginx, so a browser first exchanges the serve
++//! token for an HttpOnly session cookie via `POST /auth/login`. Tickets live in
++//! memory only (a serve restart invalidates them) and expire after 12 hours of
++//! inactivity (sliding renewal on cookie-authenticated requests).
++
++use std::collections::HashMap;
++use std::sync::Mutex;
++use std::time::{Duration, Instant};
++
++use serde_json::Value;
++
++pub const SESSION_COOKIE: &str = "dipi_session";
++pub const SESSION_TTL: Duration = Duration::from_secs(12 * 60 * 60);
++/// Maximum number of live browser tickets kept in memory.
++pub const MAX_TICKETS: usize = 1024;
++/// Largest accepted `/auth/login` request body.
++pub const MAX_LOGIN_BODY_BYTES: usize = 8 * 1024;
++
++/// In-memory ticket table keyed by opaque session ticket.
++#[derive(Debug)]
++pub struct AuthState {
++    ttl: Duration,
++    tickets: Mutex<HashMap<String, Instant>>,
++}
++
++impl Default for AuthState {
++    fn default() -> Self {
++        Self::new()
++    }
++}
++
++impl AuthState {
++    pub fn new() -> Self {
++        Self::with_ttl(SESSION_TTL)
++    }
++
++    pub fn with_ttl(ttl: Duration) -> Self {
++        Self {
++            ttl,
++            tickets: Mutex::new(HashMap::new()),
++        }
++    }
++
++    /// Create a new session ticket (32 random bytes as hex), pruning expired
++    /// entries and evicting the least recently used ticket when at capacity.
++    pub fn issue(&self) -> String {
++        self.issue_at(Instant::now())
++    }
++
++    pub fn issue_at(&self, now: Instant) -> String {
++        let ticket = new_ticket();
++        let mut tickets = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
++        self.prune_locked(&mut tickets, now);
++        if tickets.len() >= MAX_TICKETS
++            && let Some(oldest) = tickets
++                .iter()
++                .min_by_key(|(_, last_seen)| **last_seen)
++                .map(|(key, _)| key.clone())
++        {
++            tickets.remove(&oldest);
++        }
++        tickets.insert(ticket.clone(), now);
++        ticket
++    }
++
++    /// Validate a ticket and slide its expiry forward.
++    pub fn validate(&self, ticket: &str) -> bool {
++        self.validate_at(ticket, Instant::now())
++    }
++
++    pub fn validate_at(&self, ticket: &str, now: Instant) -> bool {
++        let mut tickets = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
++        let Some(&last_seen) = tickets.get(ticket) else {
++            return false;
++        };
++        if now.saturating_duration_since(last_seen) >= self.ttl {
++            tickets.remove(ticket);
++            return false;
++        }
++        tickets.insert(ticket.to_string(), now);
++        true
++    }
++
++    /// Remove a ticket (logout).
++    pub fn revoke(&self, ticket: &str) {
++        let mut tickets = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
++        tickets.remove(ticket);
++    }
++
++    pub fn len(&self) -> usize {
++        let tickets = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
++        tickets.len()
++    }
++
++    pub fn is_empty(&self) -> bool {
++        self.len() == 0
++    }
++
++    fn prune_locked(&self, tickets: &mut HashMap<String, Instant>, now: Instant) {
++        tickets.retain(|_, last_seen| now.saturating_duration_since(*last_seen) < self.ttl);
++    }
++}
++
++/// 32 random bytes rendered as 64 lowercase hex characters.
++fn new_ticket() -> String {
++    let mut out = String::with_capacity(64);
++    for _ in 0..2 {
++        out.push_str(&uuid::Uuid::new_v4().simple().to_string());
++    }
++    out
++}
++
++/// Length-aware constant-time byte comparison.
++pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
++    let mut diff = (a.len() ^ b.len()) as u8;
++    let max = a.len().max(b.len());
++    for i in 0..max {
++        let x = a.get(i).copied().unwrap_or(0);
++        let y = b.get(i).copied().unwrap_or(0);
++        diff |= x ^ y;
++    }
++    diff == 0
++}
++
++/// Extract a cookie value from a `Cookie` request header.
++pub fn cookie_value(header: &str, name: &str) -> Option<String> {
++    for part in header.split(';') {
++        let part = part.trim();
++        let Some((key, value)) = part.split_once('=') else {
++            continue;
++        };
++        if key.trim() == name {
++            let value = value.trim();
++            if !value.is_empty() {
++                return Some(value.to_string());
++            }
++        }
++    }
++    None
++}
++
++/// Session ticket from the request headers (`Cookie: dipi_session=...`).
++pub fn session_ticket(headers: &HashMap<String, String>) -> Option<String> {
++    headers
++        .get("cookie")
++        .and_then(|header| cookie_value(header, SESSION_COOKIE))
++}
++
++/// `Set-Cookie` value that issues/refreshes the browser session ticket.
++pub fn set_cookie_header(ticket: &str, max_age_secs: u64) -> String {
++    format!(
++        "{SESSION_COOKIE}={ticket}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age={max_age_secs}"
++    )
++}
++
++/// `Set-Cookie` value that clears the browser session cookie.
++pub fn clear_cookie_header() -> String {
++    format!("{SESSION_COOKIE}=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0")
++}
++
++/// Pull the `token` field out of a JSON or form-encoded login body.
++pub fn parse_login_token(body: &[u8], content_type: Option<&str>) -> Result<String, String> {
++    let is_form = content_type
++        .map(|ct| {
++            ct.to_ascii_lowercase()
++                .contains("application/x-www-form-urlencoded")
++        })
++        .unwrap_or(false);
++    if is_form {
++        let text = std::str::from_utf8(body).map_err(|_| "invalid form body".to_string())?;
++        for pair in text.split('&') {
++            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
++            if key == "token" {
++                let token = form_decode(value);
++                if token.is_empty() {
++                    return Err("missing token".to_string());
++                }
++                return Ok(token);
++            }
++        }
++        return Err("missing token".to_string());
++    }
++    let value: Value = serde_json::from_slice(body).map_err(|_| "invalid JSON body".to_string())?;
++    let token = value
++        .get("token")
++        .and_then(Value::as_str)
++        .map(str::trim)
++        .unwrap_or("");
++    if token.is_empty() {
++        return Err("missing token".to_string());
++    }
++    Ok(token.to_string())
++}
++
++fn form_decode(input: &str) -> String {
++    let bytes = input.as_bytes();
++    let mut out = Vec::with_capacity(bytes.len());
++    let mut i = 0;
++    while i < bytes.len() {
++        match bytes[i] {
++            b'+' => {
++                out.push(b' ');
++                i += 1;
++            }
++            b'%' if i + 2 < bytes.len() => {
++                let hi = (bytes[i + 1] as char).to_digit(16);
++                let lo = (bytes[i + 2] as char).to_digit(16);
++                if let (Some(hi), Some(lo)) = (hi, lo) {
++                    out.push((hi * 16 + lo) as u8);
++                    i += 3;
++                } else {
++                    out.push(bytes[i]);
++                    i += 1;
++                }
++            }
++            other => {
++                out.push(other);
++                i += 1;
++            }
++        }
++    }
++    String::from_utf8_lossy(&out).to_string()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn constant_time_eq_compares_values_and_lengths() {
++        assert!(constant_time_eq(b"secret-token", b"secret-token"));
++        assert!(!constant_time_eq(b"secret-token", b"secret-tokeN"));
++        assert!(!constant_time_eq(b"secret-token", b"secret-token-longer"));
++        assert!(constant_time_eq(b"", b""));
++        assert!(!constant_time_eq(b"", b"x"));
++    }
++
++    #[test]
++    fn tickets_issue_validate_and_revoke() {
++        let auth = AuthState::new();
++        let first = auth.issue();
++        let second = auth.issue();
++        assert_eq!(first.len(), 64);
++        assert_ne!(first, second);
++        assert!(auth.validate(&first));
++        assert!(auth.validate(&second));
++        assert!(!auth.validate("not-a-ticket"));
++        auth.revoke(&first);
++        assert!(!auth.validate(&first));
++        assert!(auth.validate(&second));
++        assert_eq!(auth.len(), 1);
++    }
++
++    #[test]
++    fn tickets_expire_after_ttl_and_touch_slides_window() {
++        let auth = AuthState::with_ttl(Duration::from_secs(60));
++        let start = Instant::now();
++        let ticket = auth.issue_at(start);
++        assert!(auth.validate_at(&ticket, start + Duration::from_secs(59)));
++        // Sliding renewal: last_seen moved to +59s, so +100s is still inside.
++        assert!(auth.validate_at(&ticket, start + Duration::from_secs(100)));
++        // Idle for >= ttl expires and removes the ticket.
++        assert!(!auth.validate_at(&ticket, start + Duration::from_secs(160)));
++        assert!(auth.is_empty());
++    }
++
++    #[test]
++    fn ticket_table_is_bounded_and_evicts_oldest() {
++        let auth = AuthState::with_ttl(Duration::from_secs(60));
++        let start = Instant::now();
++        let mut tickets = Vec::new();
++        for i in 0..(MAX_TICKETS + 5) {
++            tickets.push(auth.issue_at(start + Duration::from_millis(i as u64)));
++        }
++        assert_eq!(auth.len(), MAX_TICKETS);
++        assert!(!auth.validate_at(&tickets[0], start + Duration::from_secs(1)));
++        let newest = tickets.last().unwrap();
++        assert!(auth.validate_at(newest, start + Duration::from_secs(1)));
++    }
++
++    #[test]
++    fn cookie_parsing_handles_mixed_cookies_and_whitespace() {
++        assert_eq!(
++            cookie_value("foo=1; dipi_session=abc123; bar=2", SESSION_COOKIE),
++            Some("abc123".to_string())
++        );
++        assert_eq!(
++            cookie_value("dipi_session=first; dipi_session=second", SESSION_COOKIE),
++            Some("first".to_string())
++        );
++        assert_eq!(cookie_value("foo=1; bar=2", SESSION_COOKIE), None);
++        assert_eq!(cookie_value("dipi_session=", SESSION_COOKIE), None);
++        let mut headers = HashMap::new();
++        headers.insert(
++            "cookie".to_string(),
++            "theme=dark; dipi_session=ticket-value".to_string(),
++        );
++        assert_eq!(session_ticket(&headers), Some("ticket-value".to_string()));
++    }
++
++    #[test]
++    fn set_cookie_attributes_match_spec() {
++        let header = set_cookie_header("abc", 43_200);
++        assert_eq!(
++            header,
++            "dipi_session=abc; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=43200"
++        );
++        assert_eq!(
++            clear_cookie_header(),
++            "dipi_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0"
++        );
++    }
++
++    #[test]
++    fn login_body_parses_json_and_form() {
++        assert_eq!(
++            parse_login_token(br#"{"token":"s3cret"}"#, Some("application/json")).unwrap(),
++            "s3cret"
++        );
++        assert_eq!(
++            parse_login_token(
++                b"token=s3cret%2B1&x=2",
++                Some("application/x-www-form-urlencoded")
++            )
++            .unwrap(),
++            "s3cret+1"
++        );
++        assert!(parse_login_token(br#"{"token":""}"#, Some("application/json")).is_err());
++        assert!(parse_login_token(b"{}", None).is_err());
++        assert!(parse_login_token(b"not json", None).is_err());
++        assert!(parse_login_token(b"x=1", Some("application/x-www-form-urlencoded")).is_err());
++    }
++}

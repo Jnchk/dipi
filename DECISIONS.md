@@ -856,3 +856,93 @@
   model transcript from the projected post-compaction context carried in-process by
   `CompactionResult.context_messages` (serde-skipped), aligning live memory with the
   compacted working set.
+
+
+## Built-in command catalog single source (2026-12-30)
+
+- Built-in slash command metadata (name, description, usage, aliases, completable,
+  help_visible) and the `/help` text moved to `dipi-core::commands` so the server, TUI,
+  and non-Rust clients can share one definition without a core->client dependency.
+  `dipi-client::presentation::command_list` re-exports the completion list and
+  `help_text()`; TUI `/help` now prints the shared text.
+- `get_commands` prepends built-in entries (`source: "builtin"`, `aliases`,
+  `completable`) and adds `helpText` to its response. Existing clients ignore unknown
+  fields; the TUI keeps its local completion fallback and dedupes by value (old serve +
+  new TUI and new serve + old TUI both remain complete). Dispatch-only commands
+  (`/copy`, `/find`, `/find-next`, `/find-prev`) and aliases (`/rename`, `/file`,
+  `/exit`) are recorded in the catalog (hidden/non-completable) so the prior
+  three-way divergence between completion, dispatch, and `/help` is gone.
+
+
+## Server-side prompt payload validation (2026-12-30)
+
+- Attachment limits were enforced only in clients (`presentation::attachments`
+  `load_attachment` + TUI `validate_prompt_payload_size`); the server accepted any
+  image base64 up to the 32 MiB WebSocket frame cap, and embedded/UDS paths had no cap.
+- Added shared `presentation::attachments::{max_image_base64_len, base64_decoded_len,
+  validate_prompt_images, estimate_prompt_frame_bytes, validate_prompt_payload}` and
+  call `validate_prompt_payload` in `modes::dispatch_command` for `prompt`, `steer`, and
+  `follow_up` before `parse_images`/submit, covering WS/UDS serve, embedded backend, and
+  RPC mode. Limits unchanged (10 MiB raw image, 32 MiB - 64 KiB estimated frame); text
+  attachments remain client-side truncation (512 KiB) and are not re-checked on the
+  server because `message` cannot distinguish truncated attachment text from a long
+  prompt. Error wording: `Image attachment is too large (...)` (server has no client
+  filename); TUI keeps its richer client-side message with the filename.
+
+
+## Browser session auth for the HTTP listener (2A, 2026-12-30)
+
+- Browsers cannot set `Authorization` on `WebSocket` connections and the static Web
+  UI is served by nginx, so `dipi serve --http` gains a minimal token→cookie exchange
+  (new module `crates/dipi-cli/src/web_auth.rs`, wired in `server.rs`):
+  `POST /auth/login`, `GET /auth/session`, `POST /auth/logout`, and `/ws` also accepts
+  the `dipi_session` cookie.
+- Tickets are 32 random bytes (hex), stored in memory only (serve restart invalidates
+  all browser sessions), table capped at 1024 entries with oldest-eviction, and expire
+  after 12 hours of inactivity with sliding renewal (validated requests touch
+  `last_seen`; `/auth/session` re-issues the cookie's Max-Age). Token comparison is
+  constant-time.
+- Cookie: `dipi_session=<ticket>; HttpOnly; Secure; SameSite=Strict; Path=/;
+  Max-Age=43200`. `/auth/logout` always clears the cookie (`Max-Age=0`) and revokes
+  the ticket if present.
+- Unchanged: Bearer and `?token=` remain accepted (Windows remote TUI unaffected),
+  UDS serves keep their own auth, `/health` stays unauthenticated, other paths still
+  404/405, and serve does not host static files. Request parsing now keeps bytes read
+  past the header terminator and reads bodies up to 8 KiB only for `/auth/login`
+  (oversized bodies get `400`).
+
+
+## Web `/attach` server-path loader RPC (2026-12-30)
+
+- The Web UI's `/attach <path>` resolves server paths (session cwd) and needs
+  images/outside-cwd text, which `read_file` cannot provide (it rejects binaries,
+  paths outside cwd, and limits to 512 KiB text). Added `read_attachment {path}`
+  to `modes::dispatch_command`, backed by `read_attachment_payload(cwd, path)`
+  which reuses `presentation::attachments::load_attachment` (same 10 MiB image
+  limit, 512 KiB text truncation, binary/directory/missing errors verbatim) and
+  returns `{kind:"image", name, mimeType, data, size}` or
+  `{kind:"text", name, content, size, truncated}`.
+- Browser-local files still load entirely client-side (File API) with the same
+  limits; `read_file` remains unchanged for workspace browsing.
+
+- 2026-12-30 follow-up round: adopted four upstream web-fix patches (command catalog
+  single source, server prompt payload validation, browser HttpOnly cookie auth,
+  `read_attachment` RPC) preserving protocol compatibility. Windows color detection
+  now keys off `WT_SESSION`/`WT_PROFILE_ID` (TrueColor) vs other Windows consoles
+  (Ansi256) instead of falling back to Ansi16 when TERM/COLORTERM are unset. The
+  jump-to-bottom control is a floating 3-column `[↓]` button inside the transcript
+  corner instead of a border glyph, with reserved padding and a rectangular hit box.
+  Skill slash commands use the bare skill name (`/name [args]`, completion label
+  `name [skill]`) with built-in/template precedence; `/skill:<name>` is removed.
+  Delete confirmation uses side-by-side buttons (Cancel default, red Delete, direct
+  mouse activation). TUI reconnection is automatic with capped exponential backoff
+  (1s..10s cap, local autoStartServe support, drafts preserved). Bash output capture
+  uses a polled temp file instead of inherited pipes to eliminate pipe-EOF hangs from
+  background children. Selection copy strips code-block decoration/prefix and adds
+  `/copy selection raw` via line-level source mapping (mixed fallback to screen text;
+  character-level mapping intentionally not implemented). Server transport enforces
+  a symmetric 32 MiB frame cap, streams chunked snapshots, paginates `get_messages`,
+  dispatches long/read-only RPCs concurrently while keeping control commands
+  immediate, makes `abort` return immediately, and replaces silent response drops
+  with async bounded sends. Meta-only view patches skip full transcript rebuilds to
+  reduce waiting-for-model stalls.

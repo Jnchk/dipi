@@ -15,46 +15,21 @@ pub struct AutocompleteItem {
 }
 
 pub fn builtin_commands() -> Vec<AutocompleteItem> {
-    let entries = [
-        ("help", "Show available slash commands and hints"),
-        ("clear", "Clear transcript and pending attachments"),
-        ("new", "Start a new session, optionally in a directory"),
-        ("cd", "Show cwd or start a new session in a directory"),
-        ("cwd", "Show or change the working directory"),
-        ("sessions", "List saved sessions"),
-        ("resume", "Resume a session by number, id, or path"),
-        (
-            "delete",
-            "Delete current (with confirmation) or saved session",
-        ),
-        ("model", "Switch model by query or cycle"),
-        ("models", "List available models"),
-        ("thinking", "Set or cycle thinking level"),
-        ("compact", "Compact conversation context"),
-        ("context", "Show context window usage"),
-        ("name", "Set session display name"),
-        ("workspace-name", "Set a workspace label for this session"),
-        ("attach", "Attach an image or text file from a path"),
-        ("detach", "Remove pending attachments"),
-        ("session", "Show current session info"),
-        ("skills", "List loaded skills"),
-        ("mcp", "Show MCP servers, prompts, and usage"),
-        ("reload", "Reload config, skills, and MCP resources"),
-        (
-            "reconnect",
-            "Reconnect to the serve daemon and reload state",
-        ),
-        ("quit", "Quit dipi"),
-    ];
-    entries
-        .into_iter()
-        .map(|(name, description)| AutocompleteItem {
-            value: name.to_string(),
-            label: name.to_string(),
-            description: description.to_string(),
+    dipi_core::commands::BUILTIN_COMMANDS
+        .iter()
+        .filter(|cmd| cmd.completable)
+        .map(|cmd| AutocompleteItem {
+            value: cmd.name.to_string(),
+            label: cmd.name.to_string(),
+            description: cmd.description.to_string(),
             is_dir: false,
         })
         .collect()
+}
+
+/// Same text as the TUI `/help` command shows; single source in dipi-core.
+pub fn help_text() -> String {
+    dipi_core::commands::help_text()
 }
 
 pub fn fuzzy_score(haystack: &str, query: &str) -> Option<i32> {
@@ -85,11 +60,7 @@ pub fn filter_command_items(items: &[AutocompleteItem], prefix: &str) -> Vec<Aut
     let query = prefix.trim_start_matches('/');
     let mut scored: Vec<(i32, usize, AutocompleteItem)> = Vec::new();
     for (idx, item) in items.iter().enumerate() {
-        let score = fuzzy_score(&item.value, query).or_else(|| {
-            item.value
-                .strip_prefix("skill:")
-                .and_then(|bare| fuzzy_score(bare, query))
-        });
+        let score = fuzzy_score(&item.value, query);
         if let Some(score) = score {
             scored.push((score, idx, item.clone()));
         }

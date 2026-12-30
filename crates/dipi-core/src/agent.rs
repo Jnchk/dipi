@@ -732,7 +732,10 @@ impl AgentSession {
         self.run_loop_with_prompt(Some(prompt)).await
     }
 
-    pub async fn abort(&self) {
+    /// Signal cancellation to the active run/compaction/bash tool without
+    /// waiting for it to settle. Callers that need quiescence await
+    /// [`AgentSession::wait_until_idle`] or use [`AgentSession::abort`].
+    pub fn signal_abort(&self) {
         if let Some(token) = self.abort_slot.lock().unwrap().clone() {
             token.cancel();
         }
@@ -742,6 +745,10 @@ impl AgentSession {
         if let Some(token) = self.abort_retry_slot.lock().unwrap().clone() {
             token.cancel();
         }
+    }
+
+    pub async fn abort(&self) {
+        self.signal_abort();
         // Wait for the active run (or compaction) to settle.
         while self.is_streaming() || self.is_compacting.load(Ordering::SeqCst) {
             self.idle_notify.notified().await;
@@ -2209,7 +2216,19 @@ impl AgentSession {
     }
 
     pub async fn get_commands(&self) -> Vec<Value> {
-        let mut commands = self.resources.lock().await.commands_json();
+        let mut commands: Vec<Value> = crate::commands::BUILTIN_COMMANDS
+            .iter()
+            .map(|cmd| {
+                json!({
+                    "name": cmd.name,
+                    "description": cmd.description,
+                    "source": "builtin",
+                    "aliases": cmd.aliases,
+                    "completable": cmd.completable,
+                })
+            })
+            .collect();
+        commands.extend(self.resources.lock().await.commands_json());
         let mcp = self.mcp_handle();
         for prompt in &mcp.prompts {
             let args: Vec<String> = prompt
