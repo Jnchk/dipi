@@ -3470,7 +3470,6 @@ impl TuiApp {
         self.dirty = true;
     }
 
-    #[cfg(test)]
     fn handle_message_history(&mut self, msg: AgentMessage) {
         match msg {
             AgentMessage::User(u) => {
@@ -3742,11 +3741,36 @@ impl TuiApp {
                     error_message: error_message.clone(),
                 });
                 if let Some(result) = result {
-                    self.entries.push(Entry::CompactionSummary {
-                        summary: result.summary,
-                        tokens_before: result.tokens_before,
-                        tokens_after: result.estimated_tokens_after,
-                    });
+                    if !result.context_messages.is_empty() {
+                        self.entries.clear();
+                        self.view_entry_indices.clear();
+                        self.current_assistant = None;
+                        self.fold_overrides.clear();
+                        self.tool_overrides.clear();
+                        self.thinking_overrides.clear();
+                        self.prompt_overrides.clear();
+                        for message in result.context_messages.clone() {
+                            self.handle_message_history(message);
+                        }
+                        for entry in &mut self.entries {
+                            if let Entry::CompactionSummary {
+                                tokens_before,
+                                tokens_after,
+                                ..
+                            } = entry
+                            {
+                                *tokens_before = result.tokens_before;
+                                *tokens_after = result.estimated_tokens_after;
+                                break;
+                            }
+                        }
+                    } else {
+                        self.entries.push(Entry::CompactionSummary {
+                            summary: result.summary,
+                            tokens_before: result.tokens_before,
+                            tokens_after: result.estimated_tokens_after,
+                        });
+                    }
                     self.transcript_dirty = true;
                 }
                 self.compaction_status_dirty = true;
@@ -21611,6 +21635,13 @@ mod tests {
                 estimated_tokens_after: Some(900),
                 usage: None,
                 details: None,
+                context_messages: vec![AgentMessage::CompactionSummary(
+                    dipi_ai::types::CompactionSummaryMessage {
+                        summary: "## Goal\nShip the compaction status UI".into(),
+                        tokens_before: 12_000,
+                        timestamp: 1,
+                    },
+                )],
             }),
             aborted: false,
             will_retry: false,

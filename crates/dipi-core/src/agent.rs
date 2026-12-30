@@ -2360,8 +2360,8 @@ impl AgentSession {
         self.abort().await;
         let _ = self.clear_queue().await;
         let mut session = self.session.lock().await;
-        let text = session
-            .get_entries()
+        let entries = session.get_entries();
+        let text = entries
             .iter()
             .find(|e| e.id == entry_id)
             .and_then(|e| e.message())

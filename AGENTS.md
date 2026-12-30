@@ -1025,6 +1025,19 @@ changes in this repository unless the user explicitly overrides them.
   optimistic entry is reconciled by text/op tracking and removed to avoid duplicates
   (streaming steer/queue prompts rely on the pending strips, avoiding double display).
   Prompt failures remove the optimistic entry and show an error notification.
+- Memory/backpressure invariants: local and remote protocol streams apply bounded
+  buffering end-to-end. `dipi-client::ws::WsStream` bridges the socket to bounded
+  duplex pipes (256 KiB each way) so a slow consumer stops reading the socket and a
+  blocked socket backpressures writers instead of queuing unbounded frames;
+  `RemoteSession` uses a bounded outgoing request queue (256) with a drop-guard
+  pending map. MCP stdio lines are capped at 16 MiB while reading, serve WebSocket
+  fragmented messages at 32 MiB total, bash captures at 16 MiB in memory with a
+  bounded tail preview per chunk, and truncated tool/MCP temp outputs prune to the
+  64 newest files. After compaction, `SessionManager` prunes pre-retention entries
+  from memory (full JSONL history remains on disk and is lazily loaded for
+  tree/fork/entry queries), and the view model replaces old transcript items with
+  the projected post-compaction context messages so live server/TUI memory follows
+  the compacted working set.
 - `dipi-client/src/view_model.rs` is the pure shared model (TUI/GUI reuse); TUI folds
   snapshot/patch items into its existing `Entry`/fold/selection/search rendering
   cache, while unit tests/embedded mode keep `SessionEvent` handling. Snapshot/patch

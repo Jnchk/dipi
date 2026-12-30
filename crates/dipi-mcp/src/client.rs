@@ -1293,7 +1293,9 @@ pub fn call_result_to_content(
     let removed_chars = combined[head_end..tail_start].chars().count();
     let truncated = format!("{head}…{removed_chars} chars truncated…{tail}");
     let total_lines = combined.lines().count();
-    let path = std::env::temp_dir().join(format!(
+    let temp_dir = std::env::temp_dir();
+    dipi_ai::util::prune_temp_outputs(&temp_dir, "dipi-mcp-", 64);
+    let path = temp_dir.join(format!(
         "dipi-mcp-{}-{}.txt",
         std::process::id(),
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)

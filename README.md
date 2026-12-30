@@ -208,7 +208,10 @@ Markdown compaction summary (the summary is automatically injected into subseque
 model context from the persisted `compaction` entry; no manual re-injection is
 needed). Live failures/cancellations append one chronological `✗   Compaction failed:
 ...` / `⊘   Compaction cancelled` transcript entry, which scrolls up above later
-output and is not re-pinned at the bottom on session reload.
+output and is not re-pinned at the bottom on session reload. The live transcript/view
+model is replaced with the projected post-compaction context (summary plus retained
+recent context); full history stays in the session JSONL and is lazily reloaded for
+tree/fork/entry queries so active memory follows the compacted working set.
 
 Command/MCP and file tools (`write`/`edit`/`read`) tool calls/results are folded
 per-call by default in the TUI regardless of command/output length (summary shows
@@ -305,7 +308,10 @@ a truncation marker, and save the full output to a temp file. Default server tim
 is 60s; stdio lines are capped at 16 MiB; stdio stderr is discarded (no MCP log
 files). HTTP requests receiving `404` (lost session) clear the session id and
 reinitialize at most once before retrying the request once. Server `instructions`
-are injected bounded/redacted/sanitized into the MCP system prompt.
+are injected bounded/redacted/sanitized into the MCP system prompt. Truncated
+tool/MCP full outputs in the temp directory are pruned to the newest 64 files;
+MCP stdio line caps and serve WebSocket fragment caps are enforced while reading,
+and remote WebSocket transport uses bounded duplex buffers for backpressure.
 
 MCP prompts:
 - `/mcp` lists servers and available prompts with argument names/required markers.

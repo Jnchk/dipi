@@ -843,3 +843,16 @@
   WebSocket client channels remain unbounded for AsyncWrite compatibility and
   session history retains full JSONL entries while attached (idle session eviction
   bounds unauthenticated/abandoned sessions).
+
+- 2026-12-30 transport/memory hardening: `WsStream` now uses bounded duplex pipes
+  between the socket and protocol layers instead of unbounded channels, and
+  `RemoteSession` uses a bounded outgoing queue with pending-request drop guards so
+  slow peers apply backpressure without unbounded memory. Bash streaming preview
+  reads only a bounded tail slice per chunk and drops dead `latest_result` clones;
+  truncated bash/MCP temp outputs are pruned to the newest 64 files; MCP stdio
+  lines and serve WebSocket fragments enforce caps during reading. Compaction now
+  prunes the pre-retention `SessionManager` prefix from memory (disk JSONL remains
+  authoritative and is lazily loaded for tree/fork/entries) and rebuilds the view
+  model transcript from the projected post-compaction context carried in-process by
+  `CompactionResult.context_messages` (serde-skipped), aligning live memory with the
+  compacted working set.

@@ -9,9 +9,12 @@ use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf};
+use tokio::io::{
+    AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream,
+    ReadHalf, WriteHalf,
+};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio_rustls::TlsConnector;
 use uuid::Uuid;
 
@@ -132,7 +135,7 @@ pub async fn read_ws_frame<R: AsyncRead + Unpin>(stream: &mut R) -> Option<(bool
         stream.read_exact(&mut ext).await.ok()?;
         len = u64::from_be_bytes(ext);
     }
-    if len > 32 * 1024 * 1024 {
+    if len > MAX_WS_FRAGMENTED_BYTES as u64 {
         return None;
     }
     let mut mask = [0u8; 4];
@@ -255,19 +258,17 @@ pub fn parse_host_url(raw: &str) -> Result<HostTarget, String> {
     })
 }
 
-enum WsOutgoing {
-    Text(Vec<u8>),
-    Pong(Vec<u8>),
-    Close,
-}
+const WS_IO_BUFFER_BYTES: usize = 256 * 1024;
+const MAX_WS_FRAGMENTED_BYTES: usize = 32 * 1024 * 1024;
 
 /// Newline-delimited JSON byte stream carried over WebSocket text frames.
 /// `RemoteSession::from_stream` can use this exactly like a local socket/pipe.
+/// Incoming socket frames are written into a bounded duplex pipe (stopping the
+/// socket reader under backpressure), and outgoing bytes are framed by a task
+/// reading from a bounded duplex pipe, so neither direction can grow unbounded.
 pub struct WsStream {
-    incoming: mpsc::UnboundedReceiver<Vec<u8>>,
-    pending: Vec<u8>,
-    outgoing: mpsc::UnboundedSender<WsOutgoing>,
-    write_buf: Vec<u8>,
+    incoming: DuplexStream,
+    outgoing: DuplexStream,
 }
 
 impl WsStream {
@@ -275,41 +276,37 @@ impl WsStream {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        let (read_half, mut write_half) = tokio::io::split(stream);
-        let (in_tx, in_rx) = mpsc::unbounded_channel::<Vec<u8>>();
-        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<WsOutgoing>();
-        let out_for_reader = out_tx.clone();
-        tokio::spawn(async move {
-            ws_reader_task(read_half, in_tx, out_for_reader).await;
-        });
-        tokio::spawn(async move {
-            while let Some(msg) = out_rx.recv().await {
-                let frame = match msg {
-                    WsOutgoing::Text(payload) => ws_frame_masked(0x1, &payload),
-                    WsOutgoing::Pong(payload) => ws_frame_masked(0xA, &payload),
-                    WsOutgoing::Close => ws_frame_masked(0x8, &[]),
-                };
-                if write_half.write_all(&frame).await.is_err() {
-                    break;
-                }
-                if write_half.flush().await.is_err() {
-                    break;
-                }
-            }
-        });
+        let (read_half, write_half) = tokio::io::split(stream);
+        let (in_read, in_write) = tokio::io::duplex(WS_IO_BUFFER_BYTES);
+        let (out_read, out_write) = tokio::io::duplex(WS_IO_BUFFER_BYTES);
+        let shared_write = Arc::new(AsyncMutex::new(write_half));
+        tokio::spawn(ws_reader_task(read_half, in_write, shared_write.clone()));
+        tokio::spawn(ws_writer_task(out_read, shared_write));
         Self {
-            incoming: in_rx,
-            pending: Vec::new(),
-            outgoing: out_tx,
-            write_buf: Vec::new(),
+            incoming: in_read,
+            outgoing: out_write,
         }
     }
 }
 
+async fn write_ws_frame<S>(
+    write: &AsyncMutex<WriteHalf<S>>,
+    opcode: u8,
+    payload: &[u8],
+) -> io::Result<()>
+where
+    S: AsyncWrite + Unpin,
+{
+    let frame = ws_frame_masked(opcode, payload);
+    let mut guard = write.lock().await;
+    guard.write_all(&frame).await?;
+    guard.flush().await
+}
+
 async fn ws_reader_task<S>(
     mut read_half: ReadHalf<S>,
-    in_tx: mpsc::UnboundedSender<Vec<u8>>,
-    out_tx: mpsc::UnboundedSender<WsOutgoing>,
+    mut in_write: DuplexStream,
+    out_write: Arc<AsyncMutex<WriteHalf<S>>>,
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
@@ -321,31 +318,42 @@ async fn ws_reader_task<S>(
         match opcode {
             0x1 | 0x2 => {
                 if fin {
-                    if opcode == 0x1 && in_tx.send(payload).is_err() {
+                    if payload.is_empty() {
+                        continue;
+                    }
+                    if in_write.write_all(&payload).await.is_err()
+                        || in_write.write_all(b"\n").await.is_err()
+                    {
                         break;
                     }
                 } else {
+                    if payload.len() > MAX_WS_FRAGMENTED_BYTES {
+                        break;
+                    }
                     fragmented = payload;
                 }
             }
             0x0 => {
-                if fragmented.len().saturating_add(payload.len()) > 32 * 1024 * 1024 {
+                if fragmented.len().saturating_add(payload.len()) > MAX_WS_FRAGMENTED_BYTES {
                     break;
                 }
                 fragmented.extend_from_slice(&payload);
                 if fin {
                     let text = std::mem::take(&mut fragmented);
-                    if in_tx.send(text).is_err() {
+                    if !text.is_empty()
+                        && (in_write.write_all(&text).await.is_err()
+                            || in_write.write_all(b"\n").await.is_err())
+                    {
                         break;
                     }
                 }
             }
             0x8 => {
-                let _ = out_tx.send(WsOutgoing::Close);
+                let _ = write_ws_frame(&out_write, 0x8, &[]).await;
                 break;
             }
             0x9 => {
-                let _ = out_tx.send(WsOutgoing::Pong(payload));
+                let _ = write_ws_frame(&out_write, 0xA, &payload).await;
             }
             0xA => {}
             _ => {}
@@ -353,69 +361,64 @@ async fn ws_reader_task<S>(
     }
 }
 
+async fn ws_writer_task<S>(out_read: DuplexStream, out_write: Arc<AsyncMutex<WriteHalf<S>>>)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let mut reader = BufReader::new(out_read);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        if line.last() == Some(&b'\n') {
+            line.pop();
+        }
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+        if line.is_empty() {
+            continue;
+        }
+        if line.len() > MAX_WS_FRAGMENTED_BYTES {
+            break;
+        }
+        if write_ws_frame(&out_write, 0x1, &line).await.is_err() {
+            break;
+        }
+    }
+    // Mirror AsyncWrite shutdown/EOF with a close frame; ignore failures if the
+    // peer already closed.
+    let _ = write_ws_frame(&out_write, 0x8, &[]).await;
+}
+
 impl AsyncRead for WsStream {
     fn poll_read(
-        self: Pin<&mut Self>,
+        mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        let this = self.get_mut();
-        while this.pending.is_empty() {
-            match this.incoming.poll_recv(cx) {
-                Poll::Ready(Some(mut data)) => {
-                    if data.is_empty() {
-                        continue;
-                    }
-                    data.push(b'\n');
-                    this.pending = data;
-                }
-                Poll::Ready(None) => return Poll::Ready(Ok(())),
-                Poll::Pending => return Poll::Pending,
-            }
-        }
-        let n = this.pending.len().min(buf.remaining());
-        if n > 0 {
-            buf.put_slice(&this.pending[..n]);
-            this.pending.drain(..n);
-        }
-        Poll::Ready(Ok(()))
+        Pin::new(&mut self.incoming).poll_read(cx, buf)
     }
 }
 
 impl AsyncWrite for WsStream {
     fn poll_write(
-        self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        let this = self.get_mut();
-        this.write_buf.extend_from_slice(buf);
-        while let Some(pos) = this.write_buf.iter().position(|b| *b == b'\n') {
-            let mut line: Vec<u8> = this.write_buf.drain(..=pos).collect();
-            if line.last() == Some(&b'\n') {
-                line.pop();
-            }
-            if line.last() == Some(&b'\r') {
-                line.pop();
-            }
-            if line.is_empty() {
-                continue;
-            }
-            if this.outgoing.send(WsOutgoing::Text(line)).is_err() {
-                return Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe)));
-            }
-        }
-        Poll::Ready(Ok(buf.len()))
+        Pin::new(&mut self.outgoing).poll_write(cx, buf)
     }
 
-    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.outgoing).poll_flush(cx)
     }
 
-    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let this = self.get_mut();
-        let _ = this.outgoing.send(WsOutgoing::Close);
-        Poll::Ready(Ok(()))
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.outgoing).poll_shutdown(cx)
     }
 }
 

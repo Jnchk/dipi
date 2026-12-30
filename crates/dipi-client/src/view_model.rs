@@ -1129,16 +1129,25 @@ impl SessionViewModel {
                 });
                 self.push_meta(&mut ops);
                 if let Some(result) = result {
-                    let item_id = self.alloc_id();
-                    let item = self.bump_or_insert(
-                        item_id,
-                        ViewItemKind::CompactionSummary {
-                            summary: result.summary.clone(),
-                            tokens_before: result.tokens_before,
-                            tokens_after: result.estimated_tokens_after,
-                        },
-                    );
-                    self.push_upsert(item, &mut ops);
+                    if !result.context_messages.is_empty() {
+                        self.replace_items_from_messages(
+                            &result.context_messages,
+                            result.tokens_before,
+                            result.estimated_tokens_after,
+                            &mut ops,
+                        );
+                    } else {
+                        let item_id = self.alloc_id();
+                        let item = self.bump_or_insert(
+                            item_id,
+                            ViewItemKind::CompactionSummary {
+                                summary: result.summary.clone(),
+                                tokens_before: result.tokens_before,
+                                tokens_after: result.estimated_tokens_after,
+                            },
+                        );
+                        self.push_upsert(item, &mut ops);
+                    }
                 }
                 effects.push(ViewEffect::CompactionChanged);
             }
@@ -1197,6 +1206,42 @@ impl SessionViewModel {
             _ => {}
         }
         (ops, effects)
+    }
+
+    fn replace_items_from_messages(
+        &mut self,
+        messages: &[AgentMessage],
+        tokens_before: u64,
+        tokens_after: Option<u64>,
+        ops: &mut Vec<ViewOp>,
+    ) {
+        for item in &self.items {
+            ops.push(ViewOp::Remove {
+                item_id: item.id.clone(),
+            });
+        }
+        let mut items = Vec::new();
+        for (idx, message) in messages.iter().enumerate() {
+            if let Some(mut item) = message_to_view_item(message, idx + 1) {
+                if let ViewItemKind::CompactionSummary {
+                    tokens_before: before,
+                    tokens_after: after,
+                    ..
+                } = &mut item.kind
+                {
+                    *before = tokens_before;
+                    *after = tokens_after;
+                }
+                items.push(item);
+            }
+        }
+        self.next_seq = messages.len() as u64 + 1;
+        self.active_assistant = None;
+        self.last_tool_preview.clear();
+        self.items = items;
+        for item in &self.items {
+            ops.push(ViewOp::Upsert { item: item.clone() });
+        }
     }
 
     fn record_tool_result(&mut self, r: &dipi_ai::types::ToolResultMessage, ops: &mut Vec<ViewOp>) {
@@ -1383,6 +1428,7 @@ mod tests {
             estimated_tokens_after: Some(900),
             usage: None,
             details: None,
+            context_messages: Vec::new(),
         };
         let (ops, effects) = view.record_event(&SessionEvent::CompactionEnd {
             reason: "manual".into(),
@@ -1416,6 +1462,103 @@ mod tests {
             _ => unreachable!(),
         }
         assert!(ops.iter().any(|op| matches!(op, ViewOp::Upsert { .. })));
+    }
+
+    #[test]
+    fn compaction_replaces_view_items_with_projected_context() {
+        let model = dipi_ai::models::builtin_models()
+            .into_iter()
+            .next()
+            .unwrap();
+        let mut view = SessionViewModel::new("s-trim");
+        view.record_event(&SessionEvent::MessageStart {
+            message: AgentMessage::User(dipi_ai::types::UserMessage::text("old question")),
+        });
+        let mut old_assistant = dipi_ai::types::AssistantMessage::empty(&model);
+        old_assistant.content.push(ContentBlock::text("old answer"));
+        view.record_event(&SessionEvent::MessageEnd {
+            message: AgentMessage::Assistant(old_assistant),
+        });
+        view.record_event(&SessionEvent::CompactionStart {
+            reason: "manual".into(),
+        });
+        let context = vec![
+            AgentMessage::CompactionSummary(dipi_ai::types::CompactionSummaryMessage {
+                summary: "## Goal\ncompact summary".into(),
+                tokens_before: 12_000,
+                timestamp: 1,
+            }),
+            AgentMessage::User(dipi_ai::types::UserMessage::text("kept question")),
+        ];
+        let result = dipi_core::compaction::CompactionResult {
+            summary: "## Goal\ncompact summary".into(),
+            first_kept_entry_id: "e1".into(),
+            tokens_before: 12_000,
+            estimated_tokens_after: Some(900),
+            usage: None,
+            details: None,
+            context_messages: context,
+        };
+        let (ops, _) = view.record_event(&SessionEvent::CompactionEnd {
+            reason: "manual".into(),
+            result: Some(result),
+            aborted: false,
+            will_retry: false,
+            error_message: None,
+        });
+        assert_eq!(view.items.len(), 2);
+        assert!(
+            !view.items.iter().any(
+                |i| matches!(&i.kind, ViewItemKind::User { text, .. } if text == "old question")
+            )
+        );
+        assert!(matches!(
+            &view.items[0].kind,
+            ViewItemKind::CompactionSummary {
+                tokens_before: 12000,
+                tokens_after: Some(900),
+                summary,
+            } if summary.contains("compact summary")
+        ));
+        assert!(matches!(
+            &view.items[1].kind,
+            ViewItemKind::User { text, .. } if text == "kept question"
+        ));
+        // Old item removals and replacement upserts are both shipped.
+        assert!(ops.iter().any(|op| matches!(op, ViewOp::Remove { .. })));
+        let mut client = SessionViewModel::from_snapshot(SessionSnapshot {
+            protocol_version: VIEW_PROTOCOL_VERSION,
+            session_id: "s-trim".into(),
+            revision: 0,
+            items: vec![
+                ViewItem {
+                    id: "m:1".into(),
+                    version: 1,
+                    kind: ViewItemKind::User {
+                        text: "old question".into(),
+                        image_count: 0,
+                    },
+                },
+                ViewItem {
+                    id: "m:2".into(),
+                    version: 1,
+                    kind: ViewItemKind::Info { text: "old".into() },
+                },
+            ],
+            meta: ViewMeta::default(),
+        })
+        .unwrap();
+        view.revision = 1;
+        let patch = SessionPatch {
+            protocol_version: VIEW_PROTOCOL_VERSION,
+            session_id: "s-trim".into(),
+            base_revision: 0,
+            revision: 1,
+            ops,
+            effects: Vec::new(),
+        };
+        client.apply_patch(&patch).unwrap();
+        assert_eq!(model_fingerprint(&view), model_fingerprint(&client));
     }
 
     #[test]

@@ -54,3 +54,70 @@ pub fn shell_command(command: &str) -> std::process::Command {
         cmd
     }
 }
+
+/// Keep only the newest `keep_newest` temporary output files with `prefix` in
+/// `dir`, deleting older ones. Used for truncated tool/MCP outputs so repeated
+/// large outputs do not accumulate unbounded temp files.
+pub fn prune_temp_outputs(dir: &Path, prefix: &str, keep_newest: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !name.starts_with(prefix) {
+                return None;
+            }
+            let metadata = entry.metadata().ok()?;
+            if !metadata.is_file() {
+                return None;
+            }
+            let modified = metadata
+                .modified()
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            Some((modified, entry.path()))
+        })
+        .collect();
+    if files.len() <= keep_newest {
+        return;
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let remove_count = files.len().saturating_sub(keep_newest);
+    for (_, path) in files.into_iter().take(remove_count) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prune_temp_outputs_keeps_newest_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-util-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut paths = Vec::new();
+        for i in 0..5 {
+            let path = dir.join(format!("dipi-test-{i}.log"));
+            std::fs::write(&path, format!("{i}")).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            paths.push(path);
+        }
+        prune_temp_outputs(&dir, "dipi-test-", 2);
+        let remaining: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(remaining.len(), 2, "{remaining:?}");
+        assert!(remaining.contains(&"dipi-test-3.log".to_string()));
+        assert!(remaining.contains(&"dipi-test-4.log".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -1,5 +1,28 @@
 # Progress
 
+## 2026-12-30 — bounded transport, temp cleanup, compaction memory retention
+
+- WebSocket/remote backpressure: `WsStream` replaced unbounded mpsc channels with
+  bounded 256 KiB duplex pipes in both directions (reader task awaits bounded pipe
+  writes; writer task reads newline-delimited requests from a bounded pipe and
+  frames them), and `RemoteSession` uses a bounded 256-entry outgoing request queue.
+- Bash/MCP memory and disk cleanup: streaming capture caps at exactly 16 MiB and
+  builds each preview from only the bounded tail slice; dead `latest_result`
+  clones removed; truncated full-output temp files (`dipi-bash-*`, `dipi-mcp-*`)
+  prune to the newest 64 via `dipi_ai::util::prune_temp_outputs` (unit tested).
+- Compaction memory retention: `SessionManager` prunes pre-retention entries from
+  memory after compaction while preserving full JSONL on disk and lazily loading
+  full history for tree/fork/get_entries/fork-message queries; stats/message
+  counts/model/thinking/session name keep pruned aggregates. `CompactionResult`
+  carries projected `context_messages` in-process (serde-skipped), and the view
+  model/TUI replace old transcript items with the compacted context (summary +
+  retained messages), bounding live memory to the working set; tests cover pruned
+  memory, full-history reload on demand, view-model replacement patch sync, and
+  TUI completion through real context messages.
+- Verification: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets`
+  (zero warnings), `cargo test --workspace`, `scripts/check_legacy_brand.sh`, Linux
+  musl release build/deploy and service restart.
+
 ## 2026-12-30 — memory/leak audit fixes
 
 - Removed a real memory leak in `truncate_tail`: partial final lines were

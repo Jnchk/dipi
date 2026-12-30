@@ -854,3 +854,11 @@
 - MCP stdio 读取在读取过程中强制 16 MiB 行上限，避免超长行先无界分配再检查；serve WS 分片消息累计强制 32 MiB 上限并及时释放分片缓冲。
 - 移除 bash tool guideline 中残留的 旧环境变量通配前缀 文案，并强化 legacy brand 脚本/测试对通配环境变量前缀的检查。
 - fmt/clippy/全量测试/legacy brand 检查通过，musl release 重新部署。
+
+## 2026-12-30 彻底内存/背压修复
+
+- WebSocket 客户端与 RemoteSession 改为有界背压：WsStream 双向 256 KiB duplex 管道，替代无界 channel；RemoteSession 出站请求队列有界 256，慢客户端/写阻塞不再无限堆内存。
+- Bash 流式预览只读取有界尾部切片（不在每个 chunk 复制整个 16 MiB 缓冲），移除无用的 latest_result 克隆；Bash/MCP 截断输出临时文件自动保留最新 64 个并清理旧文件（带单测）。
+- 压缩后释放历史内存：SessionManager 将压缩保留窗口之前的 entry 从内存裁剪（完整 JSONL 仍在磁盘，tree/fork/entries 按需从磁盘重载；统计/消息数/模型/thinking/会话名保留聚合值）；CompactionResult 进程内携带投影后的上下文消息，view model/TUI 用压缩后的摘要+保留消息替换旧 transcript，活跃内存随压缩工作集收缩。
+- 补充 MCP stdio 行读取期 16 MiB 上限、serve WS 分片总量 32 MiB 上限，修复旧环境变量前缀残留并强化检查脚本。
+- fmt/clippy/全量测试/legacy brand 检查通过，musl release 重新部署。

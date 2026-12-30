@@ -32,6 +32,10 @@ pub struct CompactionResult {
     pub usage: Option<Usage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<Value>,
+    /// Projected post-compaction context used in-process to trim live
+    /// transcript/view-model items; not serialized into persisted results/events.
+    #[serde(skip)]
+    pub context_messages: Vec<AgentMessage>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -582,6 +586,7 @@ pub fn finalize_compaction(
         .get_str("firstKeptEntryId")
         .unwrap_or(&entry.id)
         .to_string();
+    session.prune_history_before(&first_kept);
     let context = session.build_session_context(None);
     let estimated_after = estimate_context_tokens(&context.messages);
     Ok(CompactionResult {
@@ -591,6 +596,7 @@ pub fn finalize_compaction(
         estimated_tokens_after: Some(estimated_after),
         usage: Some(outcome.usage),
         details: Some(details),
+        context_messages: context.messages,
     })
 }
 

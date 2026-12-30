@@ -622,6 +622,91 @@ pub struct SessionInfo {
     pub first_message: String,
 }
 
+fn accumulate_usage(tokens: &mut Usage, u: &Usage) {
+    tokens.input += u.input;
+    tokens.output += u.output;
+    tokens.cache_read += u.cache_read;
+    tokens.cache_write += u.cache_write;
+    tokens.total_tokens += u.total();
+    tokens.cost.input += u.cost.input;
+    tokens.cost.output += u.cost.output;
+    tokens.cost.cache_read += u.cost.cache_read;
+    tokens.cost.cache_write += u.cost.cache_write;
+    tokens.cost.total += u.cost.total;
+}
+
+#[derive(Debug, Clone, Default)]
+struct HistoryAggregate {
+    user_messages: u64,
+    assistant_messages: u64,
+    tool_calls: u64,
+    tool_results: u64,
+    total_messages: u64,
+    tokens: Usage,
+}
+
+fn accumulate_entry_stats(entry: &SessionEntry, stats: &mut HistoryAggregate) {
+    match entry.kind.as_str() {
+        "message" => {
+            if let Some(msg) = entry.get("message") {
+                stats.total_messages += 1;
+                match message_value_role(msg).unwrap_or("") {
+                    "user" => stats.user_messages += 1,
+                    "assistant" => {
+                        stats.assistant_messages += 1;
+                        stats.tool_calls += msg
+                            .get("content")
+                            .and_then(Value::as_array)
+                            .map(|blocks| {
+                                blocks
+                                    .iter()
+                                    .filter(|b| {
+                                        matches!(
+                                            b.get("type").and_then(Value::as_str),
+                                            Some("toolCall" | "tool_call")
+                                        )
+                                    })
+                                    .count()
+                            })
+                            .unwrap_or(0) as u64;
+                        if let Some(usage) = msg.get("usage")
+                            && let Ok(parsed) = serde_json::from_value::<Usage>(usage.clone())
+                        {
+                            accumulate_usage(&mut stats.tokens, &parsed);
+                        }
+                    }
+                    "toolResult" => {
+                        stats.tool_results += 1;
+                        if let Some(usage) = msg.get("usage")
+                            && let Ok(parsed) = serde_json::from_value::<Usage>(usage.clone())
+                        {
+                            accumulate_usage(&mut stats.tokens, &parsed);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        "compaction" | "branch_summary" => {
+            if let Some(u) = entry
+                .get("usage")
+                .and_then(|v| serde_json::from_value::<Usage>(v.clone()).ok())
+            {
+                accumulate_usage(&mut stats.tokens, &u);
+            }
+        }
+        "usage" => {
+            if let Some(u) = entry
+                .get("usage")
+                .and_then(|v| serde_json::from_value::<Usage>(v.clone()).ok())
+            {
+                accumulate_usage(&mut stats.tokens, &u);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub struct SessionManager {
     pub cwd: PathBuf,
     pub session_dir: PathBuf,
@@ -635,6 +720,11 @@ pub struct SessionManager {
     pub migrated: bool,
     pub agent_dir: PathBuf,
     pub custom_session_dir: Option<PathBuf>,
+    pruned_entries: bool,
+    pruned_stats: HistoryAggregate,
+    pruned_thinking_level: Option<String>,
+    pruned_model: Option<(String, String)>,
+    pruned_session_name: Option<Option<String>>,
 }
 
 impl SessionManager {
@@ -682,6 +772,11 @@ impl SessionManager {
             migrated: false,
             agent_dir: agent_dir.to_path_buf(),
             custom_session_dir: custom,
+            pruned_entries: false,
+            pruned_stats: HistoryAggregate::default(),
+            pruned_thinking_level: None,
+            pruned_model: None,
+            pruned_session_name: None,
         };
         manager.persist_new_header()?;
         Ok(manager)
@@ -742,6 +837,11 @@ impl SessionManager {
             migrated,
             agent_dir: agent_dir.to_path_buf(),
             custom_session_dir: custom,
+            pruned_entries: false,
+            pruned_stats: HistoryAggregate::default(),
+            pruned_thinking_level: None,
+            pruned_model: None,
+            pruned_session_name: None,
         })
     }
 
@@ -794,14 +894,98 @@ impl SessionManager {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
+        let full_entries;
+        let entries: &[SessionEntry] = if self.pruned_entries {
+            full_entries = self.load_all_entries();
+            &full_entries
+        } else {
+            &self.entries
+        };
         let mut out = String::new();
         out.push_str(&serde_json::to_string(&self.header.to_value()).unwrap_or_default());
         out.push('\n');
-        for entry in &self.entries {
+        for entry in entries {
             out.push_str(&serde_json::to_string(&entry.to_value()).unwrap_or_default());
             out.push('\n');
         }
         std::fs::write(path, out).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    fn load_all_entries(&self) -> Vec<SessionEntry> {
+        if !self.pruned_entries {
+            return self.entries.clone();
+        }
+        let Some(path) = &self.session_file else {
+            return self.entries.clone();
+        };
+        let Ok(values) = load_raw_entries(path) else {
+            return self.entries.clone();
+        };
+        let mut full: Vec<SessionEntry> = values
+            .into_iter()
+            .skip(1)
+            .filter_map(SessionEntry::from_value_owned)
+            .collect();
+        for entry in &self.entries {
+            if let Some(slot) = full.iter_mut().find(|candidate| candidate.id == entry.id) {
+                *slot = entry.clone();
+            } else {
+                full.push(entry.clone());
+            }
+        }
+        full
+    }
+
+    /// Drop entries before the compaction retention window from memory while
+    /// keeping them on disk for branching/fork/tree recovery on demand. This
+    /// bounds in-memory history to the post-compaction working set.
+    pub fn prune_history_before(&mut self, first_kept_id: &str) {
+        if !self.persist || self.session_file.is_none() {
+            return;
+        }
+        let Some(cut) = self.entries.iter().position(|e| e.id == first_kept_id) else {
+            return;
+        };
+        if cut == 0 {
+            return;
+        }
+        let removed: Vec<SessionEntry> = self.entries.drain(..cut).collect();
+        for entry in &removed {
+            accumulate_entry_stats(entry, &mut self.pruned_stats);
+            match entry.kind.as_str() {
+                "session_info" => {
+                    self.pruned_session_name = Some(
+                        entry
+                            .get_str("name")
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string),
+                    );
+                }
+                "thinking_level_change" => {
+                    if let Some(level) = entry.get_str("thinkingLevel") {
+                        self.pruned_thinking_level = Some(level.to_string());
+                    }
+                }
+                "model_change" => {
+                    if let Some(provider) = entry.get_str("provider")
+                        && let Some(model_id) = entry.get_str("modelId")
+                    {
+                        self.pruned_model = Some((provider.to_string(), model_id.to_string()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.pruned_entries = true;
+    }
+
+    fn reset_pruned_state(&mut self) {
+        self.pruned_entries = false;
+        self.pruned_stats = HistoryAggregate::default();
+        self.pruned_thinking_level = None;
+        self.pruned_model = None;
+        self.pruned_session_name = None;
     }
 
     fn persist_entry(&mut self, entry: &SessionEntry) -> Result<(), String> {
@@ -1008,22 +1192,23 @@ impl SessionManager {
         self.leaf_id = None;
         self.flushed = false;
         self.migrated = false;
+        self.reset_pruned_state();
         self.persist_new_header()?;
         Ok(())
     }
 
-    fn build_path_refs(&self, leaf_id: Option<&str>) -> Vec<&SessionEntry> {
-        let index: HashMap<&str, &SessionEntry> = self
-            .entries
+    fn build_path_refs_in<'a>(
+        entries: &'a [SessionEntry],
+        leaf_id: Option<&str>,
+        default_leaf: Option<&str>,
+    ) -> Vec<&'a SessionEntry> {
+        let index: HashMap<&str, &SessionEntry> = entries
             .iter()
             .map(|entry| (entry.id.as_str(), entry))
             .collect();
         let leaf = match leaf_id {
             Some(id) => index.get(id).copied(),
-            None => self
-                .leaf_id
-                .as_deref()
-                .and_then(|id| index.get(id).copied()),
+            None => default_leaf.and_then(|id| index.get(id).copied()),
         };
         let mut path = Vec::new();
         let mut current = leaf;
@@ -1043,11 +1228,22 @@ impl SessionManager {
         path
     }
 
+    fn build_path_refs(&self, leaf_id: Option<&str>) -> Vec<&SessionEntry> {
+        Self::build_path_refs_in(&self.entries, leaf_id, self.leaf_id.as_deref())
+    }
+
     pub fn build_path(&self, leaf_id: Option<&str>) -> Vec<SessionEntry> {
         self.build_path_refs(leaf_id).into_iter().cloned().collect()
     }
 
     pub fn get_branch(&self, leaf_id: &str) -> Vec<SessionEntry> {
+        if self.pruned_entries {
+            let entries = self.load_all_entries();
+            return Self::build_path_refs_in(&entries, Some(leaf_id), self.leaf_id.as_deref())
+                .into_iter()
+                .cloned()
+                .collect();
+        }
         self.build_path(Some(leaf_id))
     }
 
@@ -1198,8 +1394,11 @@ impl SessionManager {
         leaf_id: Option<&str>,
     ) -> (Vec<AgentMessage>, String, Option<(String, String)>) {
         let path = self.build_path_refs(leaf_id);
-        let mut thinking_level = "off".to_string();
-        let mut model: Option<(String, String)> = None;
+        let mut thinking_level = self
+            .pruned_thinking_level
+            .clone()
+            .unwrap_or_else(|| "off".to_string());
+        let mut model: Option<(String, String)> = self.pruned_model.clone();
         for entry in &path {
             match entry.kind.as_str() {
                 "thinking_level_change" => {
@@ -1292,8 +1491,8 @@ impl SessionManager {
         }
     }
 
-    pub fn get_entries(&self) -> &[SessionEntry] {
-        &self.entries
+    pub fn get_entries(&self) -> Vec<SessionEntry> {
+        self.load_all_entries()
     }
 
     pub fn get_leaf_id(&self) -> Option<&str> {
@@ -1301,7 +1500,8 @@ impl SessionManager {
     }
 
     pub fn get_tree_value(&self) -> Value {
-        let entries = &self.entries;
+        let all_entries = self.load_all_entries();
+        let entries = &all_entries;
         let ids: HashSet<&str> = entries.iter().map(|e| e.id.as_str()).collect();
         let mut children: HashMap<Option<String>, Vec<&SessionEntry>> = HashMap::new();
         for entry in entries {
@@ -1364,13 +1564,18 @@ impl SessionManager {
         let mut name = None;
         for entry in &self.entries {
             if entry.kind == "session_info" {
-                name = entry
-                    .get_str("name")
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty());
+                name = Some(
+                    entry
+                        .get_str("name")
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty()),
+                );
             }
         }
-        name
+        match name {
+            Some(name) => name,
+            None => self.pruned_session_name.clone().flatten(),
+        }
     }
 
     /// Session-scoped workspace label persisted in the JSONL header as
@@ -1400,7 +1605,14 @@ impl SessionManager {
     }
 
     pub fn get_last_assistant_text(&self) -> Option<String> {
-        let path = self.build_path(None);
+        let all_entries;
+        let entries: &[SessionEntry] = if self.pruned_entries {
+            all_entries = self.load_all_entries();
+            &all_entries
+        } else {
+            &self.entries
+        };
+        let path = Self::build_path_refs_in(entries, None, self.leaf_id.as_deref());
         for entry in path.iter().rev() {
             if entry.kind == "message"
                 && let Some(AgentMessage::Assistant(a)) = entry.message()
@@ -1415,7 +1627,14 @@ impl SessionManager {
     }
 
     pub fn get_fork_messages(&self) -> Vec<(String, String)> {
-        let path = self.build_path(None);
+        let all_entries;
+        let entries: &[SessionEntry] = if self.pruned_entries {
+            all_entries = self.load_all_entries();
+            &all_entries
+        } else {
+            &self.entries
+        };
+        let path = Self::build_path_refs_in(entries, None, self.leaf_id.as_deref());
         let mut out = Vec::new();
         for entry in path {
             if entry.kind == "message"
@@ -1428,91 +1647,21 @@ impl SessionManager {
     }
 
     pub fn message_count(&self) -> usize {
-        self.entries.iter().filter(|e| e.kind == "message").count()
+        self.pruned_stats.total_messages as usize
+            + self.entries.iter().filter(|e| e.kind == "message").count()
     }
 
     pub fn compute_stats(&self, context_tokens: Option<u64>, context_window: Option<u64>) -> Value {
-        let mut user_messages = 0u64;
-        let mut assistant_messages = 0u64;
-        let mut tool_calls = 0u64;
-        let mut tool_results = 0u64;
-        let mut total_messages = 0u64;
-        let mut tokens = Usage::default();
-        let add_usage = |tokens: &mut Usage, u: &Usage| {
-            tokens.input += u.input;
-            tokens.output += u.output;
-            tokens.cache_read += u.cache_read;
-            tokens.cache_write += u.cache_write;
-            tokens.total_tokens += u.total();
-            tokens.cost.input += u.cost.input;
-            tokens.cost.output += u.cost.output;
-            tokens.cost.cache_read += u.cost.cache_read;
-            tokens.cost.cache_write += u.cost.cache_write;
-            tokens.cost.total += u.cost.total;
-        };
+        let mut stats = self.pruned_stats.clone();
         for entry in &self.entries {
-            match entry.kind.as_str() {
-                "message" => {
-                    if let Some(msg) = entry.get("message") {
-                        total_messages += 1;
-                        match message_value_role(msg).unwrap_or("") {
-                            "user" => user_messages += 1,
-                            "assistant" => {
-                                assistant_messages += 1;
-                                tool_calls +=
-                                    msg.get("content")
-                                        .and_then(Value::as_array)
-                                        .map(|blocks| {
-                                            blocks
-                                                .iter()
-                                                .filter(|b| {
-                                                    matches!(
-                                                        b.get("type").and_then(Value::as_str),
-                                                        Some("toolCall" | "tool_call")
-                                                    )
-                                                })
-                                                .count()
-                                        })
-                                        .unwrap_or(0) as u64;
-                                if let Some(usage) = msg.get("usage")
-                                    && let Ok(parsed) =
-                                        serde_json::from_value::<Usage>(usage.clone())
-                                {
-                                    add_usage(&mut tokens, &parsed);
-                                }
-                            }
-                            "toolResult" => {
-                                tool_results += 1;
-                                if let Some(usage) = msg.get("usage")
-                                    && let Ok(parsed) =
-                                        serde_json::from_value::<Usage>(usage.clone())
-                                {
-                                    add_usage(&mut tokens, &parsed);
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                "compaction" | "branch_summary" => {
-                    if let Some(u) = entry
-                        .get("usage")
-                        .and_then(|v| serde_json::from_value::<Usage>(v.clone()).ok())
-                    {
-                        add_usage(&mut tokens, &u);
-                    }
-                }
-                "usage" => {
-                    if let Some(u) = entry
-                        .get("usage")
-                        .and_then(|v| serde_json::from_value::<Usage>(v.clone()).ok())
-                    {
-                        add_usage(&mut tokens, &u);
-                    }
-                }
-                _ => {}
-            }
+            accumulate_entry_stats(entry, &mut stats);
         }
+        let user_messages = stats.user_messages;
+        let assistant_messages = stats.assistant_messages;
+        let tool_calls = stats.tool_calls;
+        let tool_results = stats.tool_results;
+        let total_messages = stats.total_messages;
+        let tokens = stats.tokens;
         let mut out = Map::new();
         out.insert(
             "sessionFile".into(),
@@ -1602,6 +1751,7 @@ impl SessionManager {
         self.leaf_id = self.entries.last().map(|e| e.id.clone());
         self.flushed = false;
         self.migrated = false;
+        self.reset_pruned_state();
         if self.persist && self.has_conversation() {
             self.rewrite_file()?;
             self.flushed = true;
@@ -1669,6 +1819,11 @@ impl SessionManager {
             migrated: false,
             agent_dir: agent_dir.to_path_buf(),
             custom_session_dir: custom,
+            pruned_entries: false,
+            pruned_stats: HistoryAggregate::default(),
+            pruned_thinking_level: None,
+            pruned_model: None,
+            pruned_session_name: None,
         })
     }
 }
@@ -2120,6 +2275,91 @@ mod tests {
                 .any(|entry| matches!(entry.message(), Some(AgentMessage::User(_))))
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn compaction_prunes_in_memory_prefix_but_keeps_full_history_on_demand() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent_dir = dir.path().join("agent");
+        let cwd = dir.path().join("project");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let mut mgr =
+            SessionManager::create(&cwd, &agent_dir, None, true, Some("prune-test"), None).unwrap();
+        mgr.append_session_info(Some("old name")).unwrap();
+        mgr.append_message(&AgentMessage::User(UserMessage::text("old question")))
+            .unwrap();
+        let mut assistant = AssistantMessage::empty(&dipi_ai::models::builtin_models()[0]);
+        assistant.content.push(ContentBlock::text("old answer"));
+        assistant.stop_reason = dipi_ai::StopReason::Stop;
+        assistant.usage.total_tokens = 500;
+        mgr.append_message(&AgentMessage::Assistant(assistant))
+            .unwrap();
+        let old_user_id = mgr.entries[1].id.clone();
+        let old_path = mgr.path_string().unwrap();
+        let compaction = mgr
+            .append_compaction_retain_none(
+                "## Goal\ncompact summary",
+                500,
+                None,
+                Some(json!({"readFiles": [], "modifiedFiles": []})),
+                None,
+            )
+            .unwrap();
+        let first_kept = compaction
+            .get_str("firstKeptEntryId")
+            .unwrap_or(&compaction.id)
+            .to_string();
+        mgr.prune_history_before(&first_kept);
+        assert_eq!(
+            mgr.entries.len(),
+            1,
+            "old prefix must be dropped from memory"
+        );
+        assert!(mgr.pruned_entries);
+        let ctx = mgr.build_session_context(None);
+        assert!(ctx.messages.iter().any(|m| matches!(
+            m,
+            AgentMessage::CompactionSummary(c) if c.summary.contains("compact summary")
+        )));
+        assert!(!ctx.messages.iter().any(|m| matches!(
+            m,
+            AgentMessage::User(u) if u.content.text() == "old question"
+        )));
+        assert_eq!(mgr.get_session_name().as_deref(), Some("old name"));
+        assert_eq!(mgr.message_count(), 2);
+        let stats = mgr.compute_stats(None, None);
+        assert_eq!(stats["userMessages"], 1);
+        assert_eq!(stats["assistantMessages"], 1);
+        assert_eq!(stats["totalMessages"], 2);
+        assert_eq!(stats["tokens"]["total"], 500);
+        // Full history remains on disk and is available to branch/tree/fork APIs.
+        let full = mgr.get_entries();
+        assert!(full.iter().any(|e| e.id == old_user_id));
+        assert!(!mgr.get_tree_value().as_array().unwrap().is_empty());
+        assert!(
+            mgr.get_fork_messages()
+                .iter()
+                .any(|(_, text)| text == "old question")
+        );
+        let raw = std::fs::read_to_string(&old_path).unwrap();
+        assert!(raw.contains("old question"));
+        assert!(raw.contains("old answer"));
+        // Persisted rewrite (header metadata update) preserves the pruned disk prefix.
+        mgr.set_workspace_name(Some("ws")).unwrap();
+        mgr.persist_snapshot().unwrap();
+        let raw = std::fs::read_to_string(&old_path).unwrap();
+        assert!(raw.contains("old question"));
+        assert!(raw.contains("workspaceName"));
+        // New appends after pruning still advance the persisted leaf.
+        mgr.append_message(&AgentMessage::User(UserMessage::text("new question")))
+            .unwrap();
+        let loaded = SessionManager::open(Path::new(&old_path), &agent_dir, None, false).unwrap();
+        let loaded_ctx = loaded.build_session_context(None);
+        assert!(loaded_ctx.messages.iter().any(|m| matches!(
+            m,
+            AgentMessage::User(u) if u.content.text() == "new question"
+        )));
     }
 
     #[test]

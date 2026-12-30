@@ -120,6 +120,24 @@ fn resolve_configured_shell(raw: &str) -> Option<String> {
     None
 }
 
+const MAX_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
+const PREVIEW_TAIL_SLACK_BYTES: usize = 16 * 1024;
+
+fn record_capture(output: &Mutex<Vec<u8>>, chunk: &[u8], need_preview: bool) -> Option<String> {
+    let mut out = output.lock().unwrap();
+    let remaining = MAX_CAPTURE_BYTES.saturating_sub(out.len());
+    if remaining > 0 {
+        out.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
+    }
+    if !need_preview {
+        return None;
+    }
+    let start = out
+        .len()
+        .saturating_sub(DEFAULT_MAX_BYTES.saturating_add(PREVIEW_TAIL_SLACK_BYTES));
+    Some(String::from_utf8_lossy(&out[start..]).into_owned())
+}
+
 pub struct BashTool;
 
 #[async_trait]
@@ -248,12 +266,10 @@ impl crate::Tool for BashTool {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let output = Arc::new(Mutex::new(Vec::<u8>::new()));
-        let latest_result = Arc::new(Mutex::new(ToolResult::default()));
 
         let make_reader = |reader: Option<tokio::process::ChildStdout>,
                            output: Arc<Mutex<Vec<u8>>>,
-                           on_update: Option<UpdateCallback>,
-                           latest_result: Arc<Mutex<ToolResult>>| {
+                           on_update: Option<UpdateCallback>| {
             async move {
                 if let Some(mut r) = reader {
                     let mut buf = [0u8; 8192];
@@ -261,22 +277,14 @@ impl crate::Tool for BashTool {
                         match r.read(&mut buf).await {
                             Ok(0) | Err(_) => break,
                             Ok(n) => {
-                                {
-                                    let mut out = output.lock().unwrap();
-                                    if out.len() < 16 * 1024 * 1024 {
-                                        out.extend_from_slice(&buf[..n]);
-                                    }
-                                }
-                                if let Some(cb) = &on_update {
-                                    let text = String::from_utf8_lossy(&output.lock().unwrap())
-                                        .into_owned();
+                                let preview =
+                                    record_capture(&output, &buf[..n], on_update.is_some());
+                                if let (Some(cb), Some(text)) = (&on_update, preview) {
                                     let trunc = truncate_tail(&text, None, None);
-                                    let result = ToolResult {
+                                    cb(ToolResult {
                                         content: vec![dipi_ai::ContentBlock::text(trunc.content)],
                                         ..Default::default()
-                                    };
-                                    *latest_result.lock().unwrap() = result.clone();
-                                    cb(result);
+                                    });
                                 }
                             }
                         }
@@ -284,55 +292,33 @@ impl crate::Tool for BashTool {
                 }
             }
         };
-        let make_err_reader =
-            |reader: Option<tokio::process::ChildStderr>,
-             output: Arc<Mutex<Vec<u8>>>,
-             on_update: Option<UpdateCallback>,
-             latest_result: Arc<Mutex<ToolResult>>| {
-                async move {
-                    if let Some(mut r) = reader {
-                        let mut buf = [0u8; 8192];
-                        loop {
-                            match r.read(&mut buf).await {
-                                Ok(0) | Err(_) => break,
-                                Ok(n) => {
-                                    {
-                                        let mut out = output.lock().unwrap();
-                                        if out.len() < 16 * 1024 * 1024 {
-                                            out.extend_from_slice(&buf[..n]);
-                                        }
-                                    }
-                                    if let Some(cb) = &on_update {
-                                        let text = String::from_utf8_lossy(&output.lock().unwrap())
-                                            .into_owned();
-                                        let trunc = truncate_tail(&text, None, None);
-                                        let result = ToolResult {
-                                            content: vec![dipi_ai::ContentBlock::text(
-                                                trunc.content,
-                                            )],
-                                            ..Default::default()
-                                        };
-                                        *latest_result.lock().unwrap() = result.clone();
-                                        cb(result);
-                                    }
+        let make_err_reader = |reader: Option<tokio::process::ChildStderr>,
+                               output: Arc<Mutex<Vec<u8>>>,
+                               on_update: Option<UpdateCallback>| {
+            async move {
+                if let Some(mut r) = reader {
+                    let mut buf = [0u8; 8192];
+                    loop {
+                        match r.read(&mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                let preview =
+                                    record_capture(&output, &buf[..n], on_update.is_some());
+                                if let (Some(cb), Some(text)) = (&on_update, preview) {
+                                    let trunc = truncate_tail(&text, None, None);
+                                    cb(ToolResult {
+                                        content: vec![dipi_ai::ContentBlock::text(trunc.content)],
+                                        ..Default::default()
+                                    });
                                 }
                             }
                         }
                     }
                 }
-            };
-        let out_handle = tokio::spawn(make_reader(
-            stdout,
-            output.clone(),
-            on_update.clone(),
-            latest_result.clone(),
-        ));
-        let err_handle = tokio::spawn(make_err_reader(
-            stderr,
-            output.clone(),
-            on_update.clone(),
-            latest_result.clone(),
-        ));
+            }
+        };
+        let out_handle = tokio::spawn(make_reader(stdout, output.clone(), on_update.clone()));
+        let err_handle = tokio::spawn(make_err_reader(stderr, output.clone(), on_update.clone()));
 
         let deadline = timeout_secs
             .map(|s| tokio::time::Instant::now() + std::time::Duration::from_secs_f64(s));
@@ -390,7 +376,9 @@ impl crate::Tool for BashTool {
         let mut full_output_error = None;
         let mut output_text = truncation.content.clone();
         if truncation.truncated {
-            let path = std::env::temp_dir().join(format!(
+            let temp_dir = std::env::temp_dir();
+            dipi_ai::util::prune_temp_outputs(&temp_dir, "dipi-bash-", 64);
+            let path = temp_dir.join(format!(
                 "dipi-bash-{}-{}.log",
                 std::process::id(),
                 chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)

@@ -37,6 +37,7 @@ struct PendingView {
     needs_resync: bool,
 }
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
+const REMOTE_OUTGOING_QUEUE_CAPACITY: usize = 256;
 
 struct PendingRequestGuard {
     pending: PendingMap,
@@ -52,7 +53,7 @@ type CloseCallback = Arc<dyn Fn(String) + Send + Sync>;
 type SharedCloseCallback = Arc<RwLock<Option<CloseCallback>>>;
 
 pub struct RemoteSession {
-    pub tx: mpsc::UnboundedSender<Value>,
+    pub tx: mpsc::Sender<Value>,
     pending: PendingMap,
     next_id: AtomicU64,
     view_callback: Arc<RwLock<Option<ViewCallback>>>,
@@ -62,7 +63,7 @@ pub struct RemoteSession {
 }
 
 impl RemoteSession {
-    fn new(tx: mpsc::UnboundedSender<Value>) -> Arc<Self> {
+    fn new(tx: mpsc::Sender<Value>) -> Arc<Self> {
         Arc::new(Self {
             tx,
             pending: Arc::new(Mutex::new(HashMap::new())),
@@ -194,7 +195,7 @@ impl RemoteSession {
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
         let (read_half, mut write_half) = tokio::io::split(stream);
-        let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
+        let (tx, mut rx) = mpsc::channel::<Value>(REMOTE_OUTGOING_QUEUE_CAPACITY);
         let session = Self::new(tx);
 
         let pending_writer = session.pending.clone();
@@ -300,7 +301,7 @@ impl RemoteSession {
             pending: self.pending.clone(),
             id,
         };
-        if self.tx.send(Value::Object(frame)).is_err() {
+        if self.tx.send(Value::Object(frame)).await.is_err() {
             drop(guard);
             return Err("dipi serve connection closed".to_string());
         }
