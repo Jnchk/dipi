@@ -9315,3 +9315,140 @@ fn live_session_list_includes_last_assistant_text_preview() {
         let _ = child.start_kill();
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn user_inbox_list_owner_filter_semantics() {
+    run_async(async {
+        let env = TestEnv::new("inbox_owner_filter");
+        let mock_a = MockLlm::start(vec![Scenario::text("answer from a")]).await;
+        let mock_b = MockLlm::start(vec![Scenario::text("answer from b")]).await;
+        write_multi_mock_models(&env, &[("mock-a", &mock_a.addr), ("mock-b", &mock_b.addr)]);
+        env.write_settings(json!({
+            "defaultProvider": "mock-a",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false}
+        }));
+        let socket = env.root.join("inbox-owner.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": env.cwd.to_string_lossy()}),
+        )
+        .await;
+        let create_a = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-a", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid_a = create_a["data"]["sessionId"].as_str().unwrap().to_string();
+        let create_b = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-b", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid_b = create_b["data"]["sessionId"].as_str().unwrap().to_string();
+        // Owner B receives a reply from target A.
+        let req_b = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({
+                "type": "session_request",
+                "sessionId": sid_a,
+                "message": "for owner b",
+                "ownerSessionId": sid_b,
+                "notify": "none",
+                "timeoutMs": 5000
+            }),
+        )
+        .await;
+        assert_eq!(req_b["success"], true, "{req_b}");
+        // Owner A receives a reply from target B.
+        let req_a = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({
+                "type": "session_request",
+                "sessionId": sid_b,
+                "message": "for owner a",
+                "ownerSessionId": sid_a,
+                "notify": "none",
+                "timeoutMs": 5000
+            }),
+        )
+        .await;
+        assert_eq!(req_a["success"], true, "{req_a}");
+        let mut all_msgs = Vec::new();
+        for _ in 0..200 {
+            let list = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                200,
+                json!({"type": "session_inbox_list"}),
+            )
+            .await;
+            all_msgs = list["data"]["messages"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let has_a = all_msgs
+                .iter()
+                .any(|m| m["ownerSessionId"] == sid_a.as_str());
+            let has_b = all_msgs
+                .iter()
+                .any(|m| m["ownerSessionId"] == sid_b.as_str());
+            if has_a && has_b {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(
+            all_msgs
+                .iter()
+                .any(|m| m["ownerSessionId"] == sid_a.as_str()),
+            "unfiltered User list missing owner A message: {all_msgs:?}"
+        );
+        assert!(
+            all_msgs
+                .iter()
+                .any(|m| m["ownerSessionId"] == sid_b.as_str()),
+            "unfiltered User list missing owner B message: {all_msgs:?}"
+        );
+        let filtered = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            6,
+            json!({"type": "session_inbox_list", "ownerSessionId": sid_b}),
+        )
+        .await;
+        let filtered_msgs = filtered["data"]["messages"].as_array().unwrap();
+        assert!(!filtered_msgs.is_empty(), "{filtered}");
+        assert!(
+            filtered_msgs
+                .iter()
+                .all(|m| m["ownerSessionId"] == sid_b.as_str()),
+            "owner filter leaked other owner messages: {filtered}"
+        );
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}

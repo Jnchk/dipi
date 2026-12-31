@@ -1221,6 +1221,9 @@ impl SessionControl for Hub {
                 }
                 Some(session_id.clone())
             }
+            // Authenticated User callers may inspect the whole inbox or
+            // explicitly filter to one owner; Agent callers are always pinned
+            // to their own session above.
             Requester::User => filter.owner_session_id.clone(),
         };
         let snapshot = self.inner.store.snapshot();
