@@ -8238,3 +8238,167 @@ fn session_delete_rejects_viewed_session_prefix() {
         let _ = child.start_kill();
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn session_abort_scopes_distinguish_turn_and_compaction() {
+    run_async(async {
+        let env = TestEnv::new("abort_scopes");
+        let mock = MockLlm::start(vec![
+            // 1) slow turn for compaction-scope no-op check
+            Scenario::SlowHeaders {
+                ms: 900,
+                text: "turn reply".into(),
+            },
+            // 2) slow compaction summary for turn-scope no-op check
+            Scenario::SlowHeaders {
+                ms: 1200,
+                text: "## Goal\nscope summary".into(),
+            },
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let socket = env.root.join("abort-scopes.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": env.cwd.to_string_lossy()}),
+        )
+        .await;
+        let create = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid = create["data"]["sessionId"].as_str().unwrap().to_string();
+        let send = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({"type": "session_send", "sessionId": sid, "message": "slow turn", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(send["success"], true, "{send}");
+        // Compaction scope must not cancel an active turn.
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({"type": "session_abort", "sessionId": sid, "scope": "compaction"}),
+        )
+        .await;
+        let inspect = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({"type": "session_inspect", "sessionId": sid}),
+        )
+        .await;
+        assert_eq!(
+            inspect["data"]["isStreaming"], true,
+            "compaction abort cancelled turn: {inspect}"
+        );
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            6,
+            json!({"type": "session_abort", "sessionId": sid, "scope": "turn"}),
+        )
+        .await;
+        for _ in 0..200 {
+            let st = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                200,
+                json!({"type": "session_inspect", "sessionId": sid}),
+            )
+            .await;
+            if st["data"]["isStreaming"] == false && st["data"]["isCompacting"] == false {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        // Start slow compaction; turn-scope abort must leave it running.
+        let compact = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            7,
+            json!({"type": "session_compact", "sessionId": sid}),
+        )
+        .await;
+        assert_eq!(compact["success"], true, "{compact}");
+        let mut compacting = false;
+        for _ in 0..100 {
+            let st = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                201,
+                json!({"type": "session_inspect", "sessionId": sid}),
+            )
+            .await;
+            if st["data"]["isCompacting"] == true {
+                compacting = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(compacting, "compaction did not start");
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            8,
+            json!({"type": "session_abort", "sessionId": sid, "scope": "turn"}),
+        )
+        .await;
+        let during = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            9,
+            json!({"type": "session_inspect", "sessionId": sid}),
+        )
+        .await;
+        assert_eq!(
+            during["data"]["isCompacting"], true,
+            "turn abort cancelled compaction: {during}"
+        );
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            10,
+            json!({"type": "session_abort", "sessionId": sid, "scope": "compaction"}),
+        )
+        .await;
+        let mut cancelled = false;
+        for _ in 0..200 {
+            let st = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                202,
+                json!({"type": "session_inspect", "sessionId": sid}),
+            )
+            .await;
+            if st["data"]["isCompacting"] == false
+                && st["data"]["compaction"]["status"] == "cancelled"
+            {
+                cancelled = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(cancelled, "compaction abort did not cancel compaction");
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}

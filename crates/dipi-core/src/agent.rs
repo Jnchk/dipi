@@ -1109,6 +1109,34 @@ impl AgentSession {
         }
     }
 
+    /// Cancel only the active turn (including its tools/retry); no-op when
+    /// no turn is running. Unlike compaction scope this never relies on a
+    /// shared all-cancel behavior.
+    pub fn signal_turn_abort(&self) {
+        if !self.is_streaming() {
+            return;
+        }
+        if let Some(token) = self.abort_slot.lock().unwrap().clone() {
+            token.cancel();
+        }
+        if let Some(token) = self.bash_abort_slot.lock().unwrap().clone() {
+            token.cancel();
+        }
+        if let Some(token) = self.abort_retry_slot.lock().unwrap().clone() {
+            token.cancel();
+        }
+    }
+
+    /// Cancel only a running compaction; leaves a normal turn running.
+    pub fn signal_compaction_abort(&self) {
+        if !self.is_compacting.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(token) = self.abort_slot.lock().unwrap().clone() {
+            token.cancel();
+        }
+    }
+
     pub async fn abort(&self) {
         self.signal_abort();
         // Wait for the active run (or compaction) to settle.
@@ -2308,6 +2336,7 @@ impl AgentSession {
             None => Err("Compaction failed: Nothing to compact (session too small)".to_string()),
             Some(prep) => {
                 let cancel = dipi_ai::CancelToken::new();
+                let previous_abort = self.abort_slot.lock().unwrap().clone();
                 *self.abort_slot.lock().unwrap() = Some(cancel.clone());
                 // Run the summarization HTTP request without holding the session
                 // mutex, so stats/state/messages RPCs stay responsive and the TUI
@@ -2368,7 +2397,7 @@ impl AgentSession {
                 if retry_attempt > 0 {
                     self.emit(SessionEvent::SummarizationRetryFinished);
                 }
-                *self.abort_slot.lock().unwrap() = None;
+                *self.abort_slot.lock().unwrap() = previous_abort;
                 match outcome {
                     Ok(outcome) => {
                         let mut session = self.session.lock().await;

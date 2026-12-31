@@ -599,9 +599,9 @@ impl SessionControl for Hub {
             .check_target(req, "abort", &target.session_id, true)
             .await?;
         match scope {
-            AbortScope::All | AbortScope::Turn | AbortScope::Compaction => {
-                entry.session.signal_abort()
-            }
+            AbortScope::All => entry.session.signal_abort(),
+            AbortScope::Turn => entry.session.signal_turn_abort(),
+            AbortScope::Compaction => entry.session.signal_compaction_abort(),
             AbortScope::Bash => entry.session.abort_bash(),
             AbortScope::Retry => entry.session.abort_retry(),
         }
