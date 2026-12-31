@@ -7849,3 +7849,83 @@ fn session_request_acl_distinguishes_requester_from_owner() {
         let _ = child.start_kill();
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn session_create_merges_partial_options_with_launch_defaults() {
+    run_async(async {
+        let env = TestEnv::new("session_create_merge");
+        let mock = MockLlm::start(vec![Scenario::text("merge reply")]).await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let socket = env.root.join("merge.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let init = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({
+                "type": "init_client",
+                "options": {
+                    "provider": "mock",
+                    "model": "mock-model",
+                    "tools": ["read"],
+                    "no_mcp": true,
+                    "no_approve": true
+                },
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(init["success"], true, "{init}");
+        // Mirrors TUI /new payload: partial options only override model/thinking.
+        let create = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock", "model": "mock-model", "thinking": "off"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(create["success"], true, "{create}");
+        let sid = create["data"]["sessionId"].as_str().unwrap().to_string();
+        let send = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({"type": "session_send", "sessionId": sid, "message": "merge test", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(send["success"], true, "{send}");
+        let mut verified = false;
+        for _ in 0..200 {
+            let msgs = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                200,
+                json!({"type": "session_messages", "sessionId": sid, "limit": 20}),
+            )
+            .await;
+            if msgs.to_string().contains("merge reply") {
+                let text = msgs.to_string();
+                assert!(text.contains("- read:"), "{msgs}");
+                assert!(
+                    !text.contains("- bash:"),
+                    "launch tools option was lost: {msgs}"
+                );
+                verified = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert!(verified, "merged session never replied");
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}

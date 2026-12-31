@@ -295,13 +295,18 @@ pub async fn dispatch_rpc(
         "session_create" => {
             let options = value.get("options").cloned().unwrap_or(Value::Null);
             let cwd_override = as_str(&value, "cwd").map(str::to_string);
-            let mut args = if options.is_null() {
-                launch.options.clone().unwrap_or_default()
-            } else {
-                match serde_json::from_value::<CliArgs>(options) {
-                    Ok(args) => args,
-                    Err(e) => return err("invalid_argument", format!("Invalid options: {e}")),
+            let base_options = launch.options.clone().unwrap_or_default();
+            let mut merged_options =
+                serde_json::to_value(&base_options).unwrap_or_else(|_| json!({}));
+            if !options.is_null() {
+                if !options.is_object() {
+                    return err("invalid_argument", "options must be a JSON object".into());
                 }
+                dipi_core::config::deep_merge(&mut merged_options, &options);
+            }
+            let mut args = match serde_json::from_value::<CliArgs>(merged_options) {
+                Ok(args) => args,
+                Err(e) => return err("invalid_argument", format!("Invalid options: {e}")),
             };
             args.session = None;
             args.session_id = None;
