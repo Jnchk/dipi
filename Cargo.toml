@@ -6,6 +6,8 @@ members = [
     "crates/dipi-mcp",
     "crates/dipi-skills",
     "crates/dipi-tools",
+    "crates/dipi-session-api",
+    "crates/dipi-hub",
     "crates/dipi-client",
     "crates/dipi-cli",
 ]
@@ -19,7 +21,7 @@ license = "MIT"
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "io-util", "sync", "time", "process", "fs", "signal", "io-std"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "io-util", "sync", "time", "process", "fs", "signal", "io-std", "macros"] }
 futures-util = "0.3"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }

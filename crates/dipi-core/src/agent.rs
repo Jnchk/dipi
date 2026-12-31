@@ -57,10 +57,139 @@ impl EventBus {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PromptOrigin {
+    #[serde(rename = "sessionId")]
+    pub session_id: String,
+    #[serde(
+        rename = "sessionName",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub session_name: Option<String>,
+    #[serde(
+        rename = "sourceToolCallId",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub source_tool_call_id: Option<String>,
+    #[serde(default)]
+    pub chain: Vec<String>,
+    #[serde(default)]
+    pub depth: u32,
+    #[serde(
+        rename = "callbackId",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub callback_id: Option<String>,
+    #[serde(rename = "callbackHops", default)]
+    pub callback_hops: u32,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    #[serde(rename = "groupId", default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
+    #[serde(rename = "watchId", default, skip_serializing_if = "Option::is_none")]
+    pub watch_id: Option<String>,
+    #[serde(rename = "inboxId", default, skip_serializing_if = "Option::is_none")]
+    pub inbox_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+impl PromptOrigin {
+    pub fn new(session_id: impl Into<String>) -> Self {
+        Self {
+            session_id: session_id.into(),
+            session_name: None,
+            source_tool_call_id: None,
+            chain: Vec::new(),
+            depth: 0,
+            callback_id: None,
+            callback_hops: 0,
+            request_id: None,
+            group_id: None,
+            watch_id: None,
+            inbox_id: None,
+            kind: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PendingPromptInfo {
+    pub id: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<PromptOrigin>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct QueuedPrompt {
+    #[serde(default)]
+    pub id: String,
     pub text: String,
     pub images: Vec<ContentBlock>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<PromptOrigin>,
+}
+
+impl QueuedPrompt {
+    pub fn new(text: String, images: Vec<ContentBlock>) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            text,
+            images,
+            origin: None,
+        }
+    }
+    pub fn with_origin(mut self, origin: PromptOrigin) -> Self {
+        self.origin = Some(origin);
+        self
+    }
+    pub fn info(&self) -> PendingPromptInfo {
+        PendingPromptInfo {
+            id: self.id.clone(),
+            text: self.text.clone(),
+            origin: self.origin.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptSendMode {
+    Auto,
+    Prompt,
+    Steer,
+    FollowUp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptSendOutcome {
+    Started,
+    WaitingCompaction,
+    Steered,
+    Queued,
+}
+
+impl PromptSendOutcome {
+    pub fn disposition(self) -> &'static str {
+        match self {
+            Self::Started => "started",
+            Self::WaitingCompaction => "waiting_compaction",
+            Self::Steered => "steered",
+            Self::Queued => "queued",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LastRunSummary {
+    pub last_assistant_text: String,
+    pub error_message: Option<String>,
+    pub aborted: bool,
+    pub finished: bool,
+    pub message_count: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,11 +275,11 @@ pub struct LiveState {
     /// recovered after switching sessions or restarting serve.
     #[serde(default)]
     pub compaction: Option<CompactionStatus>,
-    /// Pending queued prompts included in live attach snapshots.
-    #[serde(default)]
-    pub steering: Vec<String>,
-    #[serde(default)]
-    pub follow_up: Vec<String>,
+    /// Pending queued prompts included in live snapshots (stable ids + origin).
+    #[serde(rename = "steeringItems", default)]
+    pub steering_items: Vec<PendingPromptInfo>,
+    #[serde(rename = "followUpItems", default)]
+    pub follow_up_items: Vec<PendingPromptInfo>,
 }
 
 #[derive(Debug)]
@@ -203,6 +332,14 @@ pub struct AgentSession {
     pub bash_abort_slot: StdMutex<Option<dipi_ai::CancelToken>>,
     pub abort_retry_slot: StdMutex<Option<dipi_ai::CancelToken>>,
     pub idle_notify: Notify,
+    pub dispatch_lock: Mutex<()>,
+    pub active_origin: StdMutex<Option<PromptOrigin>>,
+    pub session_control: StdMutex<Option<Arc<dyn dipi_session_api::SessionControl>>>,
+    pub last_run: StdMutex<LastRunSummary>,
+    pub event_revision: std::sync::atomic::AtomicU64,
+    pub error_seq: std::sync::atomic::AtomicU64,
+    pub abort_seq: std::sync::atomic::AtomicU64,
+    pub max_pending_prompts: std::sync::atomic::AtomicUsize,
     pub steering: Mutex<VecDeque<QueuedPrompt>>,
     pub follow_up: Mutex<VecDeque<QueuedPrompt>>,
     pub steering_mode: StdMutex<String>,
@@ -250,6 +387,14 @@ impl AgentSession {
             bash_abort_slot: StdMutex::new(None),
             abort_retry_slot: StdMutex::new(None),
             idle_notify: Notify::new(),
+            dispatch_lock: Mutex::new(()),
+            active_origin: StdMutex::new(None),
+            session_control: StdMutex::new(None),
+            last_run: StdMutex::new(LastRunSummary::default()),
+            event_revision: std::sync::atomic::AtomicU64::new(0),
+            error_seq: std::sync::atomic::AtomicU64::new(0),
+            abort_seq: std::sync::atomic::AtomicU64::new(0),
+            max_pending_prompts: std::sync::atomic::AtomicUsize::new(5),
             steering: Mutex::new(VecDeque::new()),
             follow_up: Mutex::new(VecDeque::new()),
             steering_mode: StdMutex::new(steering_mode),
@@ -269,7 +414,16 @@ impl AgentSession {
         *self.events.lock().unwrap() = events;
     }
 
+    pub fn set_session_control(&self, control: Option<Arc<dyn dipi_session_api::SessionControl>>) {
+        *self.session_control.lock().unwrap() = control;
+    }
+
+    pub fn session_control(&self) -> Option<Arc<dyn dipi_session_api::SessionControl>> {
+        self.session_control.lock().unwrap().clone()
+    }
+
     pub fn emit(&self, event: SessionEvent) {
+        self.event_revision.fetch_add(1, Ordering::SeqCst);
         self.record_live_event(&event);
         if let Ok(bus) = self.events.lock() {
             bus.emit(event);
@@ -463,19 +617,19 @@ impl AgentSession {
             live.assistant = None;
         }
         drop(session);
-        live.steering = self
+        live.steering_items = self
             .steering
             .lock()
             .await
             .iter()
-            .map(|p| p.text.clone())
+            .map(|p| p.info())
             .collect();
-        live.follow_up = self
+        live.follow_up_items = self
             .follow_up
             .lock()
             .await
             .iter()
-            .map(|p| p.text.clone())
+            .map(|p| p.info())
             .collect();
         (messages, live)
     }
@@ -517,6 +671,41 @@ impl AgentSession {
         self.idle_notify.notify_waiters();
     }
 
+    pub fn set_max_pending_prompts(&self, limit: usize) {
+        self.max_pending_prompts
+            .store(limit.max(1), Ordering::SeqCst);
+    }
+
+    pub fn max_pending_prompts(&self) -> usize {
+        self.max_pending_prompts.load(Ordering::SeqCst)
+    }
+
+    pub async fn try_push_steering(&self, prompt: QueuedPrompt) -> Result<(), String> {
+        {
+            let steering = self.steering.lock().await;
+            let follow_up = self.follow_up.lock().await;
+            if steering.len() + follow_up.len() >= self.max_pending_prompts() {
+                return Err("queue_full".into());
+            }
+        }
+        self.steering.lock().await.push_back(prompt);
+        self.emit_queue_update().await;
+        Ok(())
+    }
+
+    pub async fn try_push_follow_up(&self, prompt: QueuedPrompt) -> Result<(), String> {
+        {
+            let steering = self.steering.lock().await;
+            let follow_up = self.follow_up.lock().await;
+            if steering.len() + follow_up.len() >= self.max_pending_prompts() {
+                return Err("queue_full".into());
+            }
+        }
+        self.follow_up.lock().await.push_back(prompt);
+        self.emit_queue_update().await;
+        Ok(())
+    }
+
     pub async fn push_steering(&self, prompt: QueuedPrompt) {
         self.steering.lock().await.push_back(prompt);
         self.emit_queue_update().await;
@@ -528,23 +717,23 @@ impl AgentSession {
     }
 
     async fn emit_queue_update(&self) {
-        let steering = self
+        let steering_items = self
             .steering
             .lock()
             .await
             .iter()
-            .map(|p| p.text.clone())
+            .map(|p| p.info())
             .collect();
-        let follow_up = self
+        let follow_up_items = self
             .follow_up
             .lock()
             .await
             .iter()
-            .map(|p| p.text.clone())
+            .map(|p| p.info())
             .collect();
         self.emit(SessionEvent::QueueUpdate {
-            steering,
-            follow_up,
+            steering_items,
+            follow_up_items,
         });
     }
 
@@ -565,6 +754,37 @@ impl AgentSession {
             .collect();
         self.emit_queue_update().await;
         (steering, follow_up)
+    }
+
+    pub async fn clear_queue_items(&self, kind: &str) -> Vec<PendingPromptInfo> {
+        let mut out = Vec::new();
+        if kind == "all" || kind == "steer" {
+            out.extend(self.steering.lock().await.drain(..).map(|p| p.info()));
+        }
+        if kind == "all" || kind == "follow_up" || kind == "queue" || kind == "followUp" {
+            out.extend(self.follow_up.lock().await.drain(..).map(|p| p.info()));
+        }
+        if !out.is_empty() {
+            self.emit_queue_update().await;
+        }
+        out
+    }
+
+    pub async fn cancel_queued_by_id(&self, steering: bool, id: &str) -> Option<PendingPromptInfo> {
+        let queue = if steering {
+            &self.steering
+        } else {
+            &self.follow_up
+        };
+        let removed = {
+            let mut lock = queue.lock().await;
+            let pos = lock.iter().position(|prompt| prompt.id == id)?;
+            lock.remove(pos).map(|prompt| prompt.info())
+        };
+        if removed.is_some() {
+            self.emit_queue_update().await;
+        }
+        removed
     }
 
     pub async fn pending_count(&self) -> usize {
@@ -655,7 +875,7 @@ impl AgentSession {
     ) -> Result<String, String> {
         let (text, extra_images) = self.resolve_input(&raw_text).await?;
         images.extend(extra_images);
-        let prompt = QueuedPrompt { text, images };
+        let prompt = QueuedPrompt::new(text, images);
         if self.is_streaming.load(Ordering::SeqCst) {
             return match behavior {
                 Some(StreamingBehavior::Steer) => {
@@ -696,6 +916,122 @@ impl AgentSession {
         Ok("started".into())
     }
 
+    /// Control-plane send with explicit target-state semantics:
+    /// - auto: idle->prompt, streaming->steer, compacting->wait for compaction then start
+    /// - prompt: refuse streaming, wait for compaction
+    /// - steer/follow_up: refuse when not streaming (never strand a queued prompt)
+    pub async fn send_with_mode(
+        self: &Arc<Self>,
+        prompt: QueuedPrompt,
+        mode: PromptSendMode,
+    ) -> Result<PromptSendOutcome, String> {
+        let _dispatch = self.dispatch_lock.lock().await;
+        let streaming = self.is_streaming();
+        let compacting = self.is_compacting.load(Ordering::SeqCst);
+        if streaming {
+            return match mode {
+                PromptSendMode::Auto | PromptSendMode::Steer => {
+                    self.try_push_steering(prompt).await?;
+                    Ok(PromptSendOutcome::Steered)
+                }
+                PromptSendMode::FollowUp => {
+                    self.try_push_follow_up(prompt).await?;
+                    Ok(PromptSendOutcome::Queued)
+                }
+                PromptSendMode::Prompt => Err("already_streaming".into()),
+            };
+        }
+        match mode {
+            PromptSendMode::Steer | PromptSendMode::FollowUp => Err("not_streaming".into()),
+            PromptSendMode::Prompt | PromptSendMode::Auto => {
+                if self
+                    .is_streaming
+                    .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+                {
+                    return Err("already_streaming".into());
+                }
+                let clone = self.clone();
+                tokio::spawn(async move {
+                    while clone.is_compacting.load(Ordering::SeqCst) {
+                        let notified = clone.idle_notify.notified();
+                        tokio::pin!(notified);
+                        notified.as_mut().enable();
+                        if !clone.is_compacting.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        notified.await;
+                    }
+                    clone.run_loop_with_prompt(Some(prompt)).await;
+                });
+                Ok(if compacting {
+                    PromptSendOutcome::WaitingCompaction
+                } else {
+                    PromptSendOutcome::Started
+                })
+            }
+        }
+    }
+
+    /// Atomically start a prompt only when the target is live and idle.
+    /// Used by `session_ask` and durable request dispatch.
+    pub async fn try_start_if_idle(self: &Arc<Self>, prompt: QueuedPrompt) -> Result<(), String> {
+        let _dispatch = self.dispatch_lock.lock().await;
+        if self.is_streaming() {
+            return Err("busy_streaming".into());
+        }
+        if self.is_compacting.load(Ordering::SeqCst) {
+            return Err("busy_compacting".into());
+        }
+        if self
+            .is_streaming
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err("busy_streaming".into());
+        }
+        let clone = self.clone();
+        tokio::spawn(async move {
+            clone.run_loop_with_prompt(Some(prompt)).await;
+        });
+        Ok(())
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.event_revision.load(Ordering::SeqCst)
+    }
+
+    pub fn error_seq(&self) -> u64 {
+        self.error_seq.load(Ordering::SeqCst)
+    }
+
+    pub fn abort_seq(&self) -> u64 {
+        self.abort_seq.load(Ordering::SeqCst)
+    }
+
+    pub fn current_origin(&self) -> Option<PromptOrigin> {
+        self.active_origin.lock().ok().and_then(|o| o.clone())
+    }
+
+    pub fn last_run_summary(&self) -> LastRunSummary {
+        self.last_run.lock().unwrap().clone()
+    }
+
+    pub async fn has_inbox_marker(&self, inbox_id: &str) -> bool {
+        let marker = format!("[dipi inbox {inbox_id}]");
+        let session = self.session.lock().await;
+        session
+            .build_session_context(None)
+            .messages
+            .iter()
+            .rev()
+            .take(200)
+            .any(|m| match m {
+                AgentMessage::User(u) => u.content.text().contains(&marker),
+                _ => false,
+            })
+    }
+
     /// Run a prompt to completion and return the generated messages.
     pub async fn prompt(
         self: &Arc<Self>,
@@ -719,7 +1055,7 @@ impl AgentSession {
         };
         let mut images = images;
         images.extend(extra_images);
-        let prompt = QueuedPrompt { text, images };
+        let prompt = QueuedPrompt::new(text, images);
         if self
             .is_streaming
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -1361,6 +1697,29 @@ impl AgentSession {
         }
 
         let aborted = any_aborted || run_aborted.load(Ordering::SeqCst);
+        let last_text = result
+            .last_assistant
+            .as_ref()
+            .map(|a| a.text())
+            .unwrap_or_default();
+        let error_message = result.error.clone();
+        if aborted {
+            self.abort_seq.fetch_add(1, Ordering::SeqCst);
+        } else if error_message.is_some() {
+            self.error_seq.fetch_add(1, Ordering::SeqCst);
+        }
+        if let Ok(mut last) = self.last_run.lock() {
+            *last = LastRunSummary {
+                last_assistant_text: last_text,
+                error_message,
+                aborted,
+                finished: true,
+                message_count: result.messages.len(),
+            };
+        }
+        if let Ok(mut origin) = self.active_origin.lock() {
+            *origin = None;
+        }
         self.emit(SessionEvent::AgentEnd {
             messages: new_messages.clone(),
             will_retry: false,
@@ -1382,8 +1741,15 @@ impl AgentSession {
         prompt: &QueuedPrompt,
         new_messages: &mut Vec<AgentMessage>,
     ) -> Result<(), String> {
-        let user = user_message_from_prompt(&prompt.text, &prompt.images);
+        let mut user = user_message_from_prompt(&prompt.text, &prompt.images);
+        user.source = prompt
+            .origin
+            .as_ref()
+            .and_then(|origin| serde_json::to_value(origin).ok());
         let message = AgentMessage::User(user);
+        if let Ok(mut current) = self.active_origin.lock() {
+            *current = prompt.origin.clone();
+        }
         {
             let mut session = self.session.lock().await;
             session.append_message(&message)?;
@@ -1464,6 +1830,7 @@ impl AgentSession {
         let session = self.session.lock().await;
         let model = self.model.read().await.clone();
         let thinking = *self.thinking_level.read().await;
+        let origin = self.current_origin();
         let ctx = ToolContext {
             cwd: session.cwd.clone(),
             session_id: Some(session.session_id.clone()),
@@ -1474,6 +1841,11 @@ impl AgentSession {
             shell_path: self.settings.shell_path.clone(),
             shell_command_prefix: self.settings.shell_command_prefix.clone(),
             model_supports_images: model.supports_images(),
+            session_control: self.session_control(),
+            origin_chain: origin.as_ref().map(|o| o.chain.clone()).unwrap_or_default(),
+            origin_depth: origin.as_ref().map(|o| o.depth).unwrap_or(0),
+            callback_hops: origin.as_ref().map(|o| o.callback_hops).unwrap_or(0),
+            active_request_id: origin.as_ref().and_then(|o| o.request_id.clone()),
         };
         drop(session);
         let event_bus = self.events.lock().unwrap().clone();
@@ -1992,6 +2364,15 @@ impl AgentSession {
                 error_message: Some(err.clone()),
             }),
         }
+        match &result {
+            Ok(_) => {}
+            Err(err) if err.contains("cancelled") => {
+                self.abort_seq.fetch_add(1, Ordering::SeqCst);
+            }
+            Err(_) => {
+                self.error_seq.fetch_add(1, Ordering::SeqCst);
+            }
+        }
         self.persist_latest_compaction_status(&compaction_session_id)
             .await;
         self.is_compacting.store(false, Ordering::SeqCst);
@@ -2470,6 +2851,11 @@ impl AgentSession {
             shell_path: self.settings.shell_path.clone(),
             shell_command_prefix: self.settings.shell_command_prefix.clone(),
             model_supports_images: model.supports_images(),
+            session_control: self.session_control(),
+            origin_chain: Vec::new(),
+            origin_depth: 0,
+            callback_hops: 0,
+            active_request_id: self.current_origin().and_then(|o| o.request_id),
         };
         drop(session);
         let last_text = Arc::new(StdMutex::new(String::new()));

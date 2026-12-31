@@ -336,6 +336,7 @@ impl QueueKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PendingPrompt {
+    id: String,
     kind: QueueKind,
     text: String,
 }
@@ -3420,7 +3421,8 @@ impl TuiApp {
         if let Some(status) = live.compaction.clone() {
             self.apply_compaction_status(&status);
         }
-        self.pending_prompts = merge_pending_prompts(&[], &live.steering, &live.follow_up);
+        self.pending_prompts =
+            merge_pending_prompts(&[], &live.steering_items, &live.follow_up_items);
         let completed_tools: BTreeSet<String> = messages
             .iter()
             .filter_map(|message| match message {
@@ -3864,11 +3866,11 @@ impl TuiApp {
                 }
             }
             SessionEvent::QueueUpdate {
-                steering,
-                follow_up,
+                steering_items,
+                follow_up_items,
             } => {
                 self.pending_prompts =
-                    merge_pending_prompts(&self.pending_prompts, &steering, &follow_up);
+                    merge_pending_prompts(&self.pending_prompts, &steering_items, &follow_up_items);
                 if self.status_message.starts_with("Pending:") {
                     self.status_message.clear();
                 }
@@ -4033,8 +4035,11 @@ impl TuiApp {
         if let Some(name) = &meta.session_name {
             self.current_session_label = name.clone();
         }
-        self.pending_prompts =
-            merge_pending_prompts(&self.pending_prompts, &meta.steering, &meta.follow_up);
+        self.pending_prompts = merge_pending_prompts(
+            &self.pending_prompts,
+            &meta.steering_items,
+            &meta.follow_up_items,
+        );
         self.set_compaction_status(meta.compaction.clone());
         if previous_question != meta.question {
             self.apply_question_meta(meta.question);
@@ -4278,8 +4283,11 @@ impl TuiApp {
             self.view.meta.cwd.clone()
         };
         self.streaming = self.view.meta.streaming;
-        self.pending_prompts =
-            merge_pending_prompts(&[], &self.view.meta.steering, &self.view.meta.follow_up);
+        self.pending_prompts = merge_pending_prompts(
+            &[],
+            &self.view.meta.steering_items,
+            &self.view.meta.follow_up_items,
+        );
         self.question_modal = None;
         self.question_hit_rows.clear();
         self.apply_question_meta(self.view.meta.question.clone());
@@ -4483,8 +4491,99 @@ impl TuiApp {
             self.bg_context.remove(&tag);
             return false;
         };
-        spawn_backend_rpc(&tx, &self.backend, tag, command, args);
+        spawn_backend_rpc_v2(
+            &tx,
+            &self.backend,
+            tag,
+            command,
+            args,
+            &self.current_session_id,
+        );
         true
+    }
+
+    fn start_new_session(&mut self, cwd: Option<String>) {
+        let tag = self.new_bg_tag("slash_new", None);
+        let Some(tx) = self.out_tx.clone() else {
+            self.bg_context.remove(&tag);
+            return;
+        };
+        let backend = self.backend.clone();
+        let cwd = cwd.or_else(|| {
+            if self.workspace_cwd.trim().is_empty() {
+                None
+            } else {
+                Some(self.workspace_cwd.clone())
+            }
+        });
+        let mut init_options = serde_json::Map::new();
+        if let Some(model) = self.view.meta.model.as_ref() {
+            if let Some(provider) = model.get("provider").and_then(Value::as_str)
+                && !provider.is_empty()
+            {
+                init_options.insert("provider".into(), json!(provider));
+            }
+            if let Some(id) = model.get("id").and_then(Value::as_str)
+                && !id.is_empty()
+            {
+                init_options.insert("model".into(), json!(id));
+            }
+        }
+        if !self.current_thinking.trim().is_empty() {
+            init_options.insert("thinking".into(), json!(self.current_thinking));
+        }
+        tokio::spawn(async move {
+            let mut args = json!({});
+            if let Some(cwd) = cwd.filter(|c| !c.trim().is_empty()) {
+                args["cwd"] = json!(cwd);
+            }
+            if !init_options.is_empty() {
+                args["options"] = Value::Object(init_options);
+            }
+            let result = async {
+                let data = backend.request("session_create", args).await?;
+                let sid = data
+                    .get("sessionId")
+                    .or_else(|| data.get("state").and_then(|s| s.get("sessionId")))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "session_create did not return a sessionId".to_string())?
+                    .to_string();
+                backend
+                    .request("session_view_subscribe", json!({"sessionId": sid}))
+                    .await?;
+                Ok(data)
+            }
+            .await;
+            let _ = tx.send(TuiMsg::Rpc { tag, result });
+        });
+    }
+
+    fn start_switch_session(&mut self, query: Value) {
+        let tag = self.new_bg_tag("slash_switch", None);
+        let Some(tx) = self.out_tx.clone() else {
+            self.bg_context.remove(&tag);
+            return;
+        };
+        let backend = self.backend.clone();
+        tokio::spawn(async move {
+            let result = async {
+                let data = backend.request("session_open", query).await?;
+                let sid = data
+                    .get("sessionId")
+                    .or_else(|| data.get("state").and_then(|s| s.get("sessionId")))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| "session_open did not return a sessionId".to_string())?
+                    .to_string();
+                backend
+                    .request("session_view_subscribe", json!({"sessionId": sid}))
+                    .await?;
+                Ok(data)
+            }
+            .await;
+            let _ = tx.send(TuiMsg::Rpc { tag, result });
+        });
     }
 
     fn attach_file_async(&mut self, raw: &str) {
@@ -4606,11 +4705,8 @@ impl TuiApp {
                     self.sidebar_sessions = sessions.clone();
                     if let Some(target) = sessions.first().cloned() {
                         self.save_current_session_draft();
-                        self.spawn_bg(
-                            "slash_switch",
-                            "switch_session",
+                        self.start_switch_session(
                             json!({"sessionPath": target.path.to_string_lossy()}),
-                            None,
                         );
                     } else {
                         self.status_message = "No saved sessions to resume".into();
@@ -4754,12 +4850,7 @@ impl TuiApp {
                     if let Some(path) = data.get("path").and_then(|v| v.as_str()) {
                         self.save_current_session_draft();
                         let path = PathBuf::from(path);
-                        self.spawn_bg(
-                            "slash_switch",
-                            "switch_session",
-                            json!({"sessionPath": path.to_string_lossy()}),
-                            None,
-                        );
+                        self.start_switch_session(json!({"sessionPath": path.to_string_lossy()}));
                     } else {
                         self.notify_action(
                             "No matching session. Run /sessions to list sessions.",
@@ -5261,12 +5352,12 @@ impl TuiApp {
             }
             "/new" => {
                 self.save_current_session_draft();
-                let args = if arg.is_empty() {
-                    Value::Null
+                let cwd = if arg.is_empty() {
+                    None
                 } else {
-                    json!({"cwd": arg})
+                    Some(arg.to_string())
                 };
-                self.spawn_bg("slash_new", "new_session", args, None);
+                self.start_new_session(cwd);
             }
             "/cd" | "/cwd" => {
                 if arg.is_empty() {
@@ -5440,12 +5531,7 @@ impl TuiApp {
                 match target {
                     Some(path) => {
                         self.save_current_session_draft();
-                        self.spawn_bg(
-                            "slash_switch",
-                            "switch_session",
-                            json!({"sessionPath": path.to_string_lossy()}),
-                            None,
-                        );
+                        self.start_switch_session(json!({"sessionPath": path.to_string_lossy()}));
                     }
                     None => {
                         if self.spawn_bg(
@@ -5595,12 +5681,19 @@ impl TuiApp {
                 self.spawn_bg("slash_context", "get_session_stats", Value::Null, None);
             }
             "/compact" => {
-                let instructions = if arg.is_empty() { None } else { Some(arg) };
+                let instructions = if arg.is_empty() {
+                    None
+                } else {
+                    Some(arg.to_string())
+                };
                 self.dirty = true;
+                let session_id = self.current_session_id.clone();
                 let backend = self.backend.clone();
-                let args = json!({"customInstructions": instructions});
+                let args = json!({"sessionId": session_id, "customInstructions": instructions});
                 tokio::spawn(async move {
-                    let _ = backend.request("compact", args).await;
+                    if !args["sessionId"].as_str().unwrap_or("").is_empty() {
+                        let _ = backend.request("session_compact", args).await;
+                    }
                 });
             }
             "/name" | "/rename" => {
@@ -6042,8 +6135,15 @@ impl TuiApp {
             return;
         }
         let backend = self.backend.clone();
+        let session_id = self.current_session_id.clone();
+        let mut v2_payload = payload.clone();
+        if let Some(obj) = v2_payload.as_object_mut() {
+            obj.insert("sessionId".into(), json!(session_id));
+            obj.insert("mode".into(), json!("auto"));
+            obj.remove("streamingBehavior");
+        }
         tokio::spawn(async move {
-            let _ = backend.request("prompt", payload).await;
+            let _ = backend.request("session_send", v2_payload).await;
         });
     }
 
@@ -6397,8 +6497,14 @@ impl TuiApp {
             Key::CtrlC => {
                 if self.streaming {
                     let backend = self.backend.clone();
+                    let session_id = self.current_session_id.clone();
                     tokio::spawn(async move {
-                        let _ = backend.request("abort", Value::Null).await;
+                        let _ = backend
+                            .request(
+                                "session_abort",
+                                json!({"sessionId": session_id, "scope": "all"}),
+                            )
+                            .await;
                     });
                     self.status_message = "Cancelling generation …".into();
                 } else if !self.editor.is_empty() {
@@ -6411,8 +6517,14 @@ impl TuiApp {
             Key::Esc => {
                 if self.streaming {
                     let backend = self.backend.clone();
+                    let session_id = self.current_session_id.clone();
                     tokio::spawn(async move {
-                        let _ = backend.request("abort", Value::Null).await;
+                        let _ = backend
+                            .request(
+                                "session_abort",
+                                json!({"sessionId": session_id, "scope": "all"}),
+                            )
+                            .await;
                     });
                     self.status_message = "Cancelling generation …".into();
                 }
@@ -6919,12 +7031,15 @@ impl TuiApp {
             return;
         };
         let backend = self.backend.clone();
+        let session_id = self.current_session_id.clone();
         let args = json!({
-            "kind": prompt.kind.rpc_kind(),
-            "text": prompt.text,
+            "sessionId": session_id,
+            "action": "cancel",
+            "kind": if prompt.kind.rpc_kind() == "steer" { "steer" } else { "follow_up" },
+            "id": prompt.id,
         });
         tokio::spawn(async move {
-            let _ = backend.request("cancel_queue_item", args).await;
+            let _ = backend.request("session_queue", args).await;
         });
     }
 
@@ -9070,40 +9185,24 @@ fn editor_visual_text(line: &[char], visual: &EditorVisualLine) -> String {
 }
 
 fn merge_pending_prompts(
-    old: &[PendingPrompt],
-    steering: &[String],
-    follow_up: &[String],
+    _old: &[PendingPrompt],
+    steering: &[dipi_core::agent::PendingPromptInfo],
+    follow_up: &[dipi_core::agent::PendingPromptInfo],
 ) -> Vec<PendingPrompt> {
-    let mut counts: HashMap<(QueueKind, String), usize> = HashMap::new();
-    for text in steering {
-        *counts.entry((QueueKind::Steer, text.clone())).or_default() += 1;
-    }
-    for text in follow_up {
-        *counts.entry((QueueKind::Queue, text.clone())).or_default() += 1;
-    }
     let mut merged = Vec::new();
-    for prompt in old {
-        let key = (prompt.kind, prompt.text.clone());
-        if let Some(count) = counts.get_mut(&key)
-            && *count > 0
-        {
-            *count -= 1;
-            merged.push(prompt.clone());
-        }
+    for prompt in steering {
+        merged.push(PendingPrompt {
+            id: prompt.id.clone(),
+            kind: QueueKind::Steer,
+            text: prompt.text.clone(),
+        });
     }
-    for (kind, texts) in [(QueueKind::Steer, steering), (QueueKind::Queue, follow_up)] {
-        for text in texts {
-            let key = (kind, text.clone());
-            if let Some(count) = counts.get_mut(&key)
-                && *count > 0
-            {
-                *count -= 1;
-                merged.push(PendingPrompt {
-                    kind,
-                    text: text.clone(),
-                });
-            }
-        }
+    for prompt in follow_up {
+        merged.push(PendingPrompt {
+            id: prompt.id.clone(),
+            kind: QueueKind::Queue,
+            text: prompt.text.clone(),
+        });
     }
     merged
 }
@@ -13225,31 +13324,43 @@ async fn reconnect_backend(
         }
     };
     let backend = init.backend;
+    let mut open_query = Value::Null;
     if !session_id.is_empty() {
-        if backend
-            .request(
-                "attach_session",
-                serde_json::json!({"sessionId": session_id}),
-            )
-            .await
-            .is_err()
-        {
-            if session_file.is_empty() {
+        open_query = json!({"sessionId": session_id});
+    } else if !session_file.is_empty() {
+        open_query = json!({"sessionPath": session_file});
+    }
+    if !open_query.is_null() {
+        let open_result = backend.request("session_open", open_query.clone()).await;
+        if open_result.is_err() {
+            if !session_file.is_empty() && !session_id.is_empty() {
+                backend
+                    .request("session_open", json!({"sessionPath": session_file}))
+                    .await?;
+            } else if open_result.is_err() {
                 return Err("Previous session is no longer available".into());
             }
-            backend
-                .request(
-                    "switch_session",
-                    serde_json::json!({"sessionPath": session_file}),
-                )
-                .await?;
         }
+    }
+    let opened_id = if !session_id.is_empty() {
+        session_id.to_string()
     } else if !session_file.is_empty() {
+        // Resolve the opened id from the snapshot target by opening via query.
+        let data = backend
+            .request("session_open", json!({"sessionPath": session_file}))
+            .await
+            .unwrap_or(Value::Null);
+        data.get("sessionId")
+            .or_else(|| data.get("state").and_then(|s| s.get("sessionId")))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    } else {
+        String::new()
+    };
+    if !opened_id.is_empty() {
         backend
-            .request(
-                "switch_session",
-                serde_json::json!({"sessionPath": session_file}),
-            )
+            .request("session_view_subscribe", json!({"sessionId": opened_id}))
             .await?;
     }
     let view_tx = tx.clone();
@@ -13267,37 +13378,315 @@ async fn reconnect_backend(
     Ok(backend)
 }
 
+async fn open_and_subscribe(backend: &SessionBackend, query: Value) -> Result<String, String> {
+    let data = backend.request("session_open", query).await?;
+    let sid = data
+        .get("sessionId")
+        .or_else(|| data.get("state").and_then(|s| s.get("sessionId")))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "session_open did not return a sessionId".to_string())?
+        .to_string();
+    backend
+        .request("session_view_subscribe", json!({"sessionId": sid}))
+        .await?;
+    Ok(sid)
+}
+
+async fn create_and_subscribe(backend: &SessionBackend, args: Value) -> Result<String, String> {
+    let data = backend.request("session_create", args).await?;
+    let sid = data
+        .get("sessionId")
+        .or_else(|| data.get("state").and_then(|s| s.get("sessionId")))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "session_create did not return a sessionId".to_string())?
+        .to_string();
+    backend
+        .request("session_view_subscribe", json!({"sessionId": sid}))
+        .await?;
+    Ok(sid)
+}
+
 async fn run_delete_current_session_flow(
     backend: SessionBackend,
     path: String,
     was_streaming: bool,
+    current_id: String,
 ) -> Result<Value, String> {
-    if was_streaming {
-        let _ = backend.request("abort", Value::Null).await;
+    if was_streaming && !current_id.is_empty() {
+        let _ = backend
+            .request(
+                "session_abort",
+                json!({"sessionId": current_id, "scope": "all"}),
+            )
+            .await;
     }
-    let list = backend.request("list_sessions", Value::Null).await?;
+    let list = backend
+        .request("session_list", json!({"limit": 200}))
+        .await?;
     let sessions: Vec<SessionChoice> = list
         .get("sessions")
         .cloned()
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
-    let current_id = String::new();
     let current_file = path.clone();
     let fallback = next_active_session_after_delete(&sessions, &current_id, &current_file);
     if let Some(target) = fallback {
-        backend
-            .request(
-                "switch_session",
-                json!({"sessionPath": target.path.to_string_lossy()}),
-            )
-            .await?;
+        let _ = open_and_subscribe(
+            &backend,
+            json!({"sessionPath": target.path.to_string_lossy()}),
+        )
+        .await?;
     } else {
-        backend.request("new_session", Value::Null).await?;
+        let _ = create_and_subscribe(&backend, json!({})).await?;
     }
     backend
-        .request("delete_session", json!({"sessionPath": path}))
+        .request(
+            "session_delete",
+            json!({"sessionPath": path, "sessionId": current_id}),
+        )
         .await?;
     Ok(Value::Null)
+}
+
+fn tui_v2_command(command: &str, args: Value, session_id: &str) -> Option<(String, Value)> {
+    let mut obj = match args {
+        Value::Null => serde_json::Map::new(),
+        Value::Object(map) => map,
+        _ => return None,
+    };
+    let add_sid = |obj: &mut serde_json::Map<String, Value>| -> bool {
+        if obj.contains_key("sessionId") {
+            return true;
+        }
+        if session_id.is_empty() {
+            return false;
+        }
+        obj.insert("sessionId".into(), json!(session_id));
+        true
+    };
+    let needs_sid =
+        |obj: &mut serde_json::Map<String, Value>, sid: &str| -> Option<(String, Value)> {
+            if add_sid(obj) {
+                Some((String::new(), Value::Object(obj.clone())))
+            } else {
+                let _ = sid;
+                None
+            }
+        };
+    let _ = needs_sid;
+    let simple_target =
+        |new_name: &str, obj: &mut serde_json::Map<String, Value>| -> Option<(String, Value)> {
+            if add_sid(obj) {
+                Some((new_name.to_string(), Value::Object(obj.clone())))
+            } else {
+                None
+            }
+        };
+    match command {
+        "get_state" => simple_target("session_inspect", &mut obj),
+        "get_messages" => simple_target("session_messages", &mut obj),
+        "get_session_stats" => simple_target("session_stats", &mut obj),
+        "get_commands" => simple_target("session_commands", &mut obj),
+        "get_skills" => simple_target("session_skills", &mut obj),
+        "get_mcp" => simple_target("session_mcp", &mut obj),
+        "get_mcp_prompt" => simple_target("session_mcp_prompt", &mut obj),
+        "reload_resources" => simple_target("session_reload_resources", &mut obj),
+        "get_available_models" => simple_target("session_models", &mut obj),
+        "set_model" => simple_target("session_set_model", &mut obj),
+        "cycle_model" => simple_target("session_cycle_model", &mut obj),
+        "get_available_thinking_levels" => simple_target("session_thinking_levels", &mut obj),
+        "set_thinking_level" => {
+            if let Some(level) = obj.remove("level") {
+                obj.insert("level".into(), level);
+            }
+            simple_target("session_set_thinking", &mut obj)
+        }
+        "cycle_thinking_level" => simple_target("session_cycle_thinking", &mut obj),
+        "set_auto_compaction" => simple_target("session_set_auto_compaction", &mut obj),
+        "set_auto_retry" => simple_target("session_set_auto_retry", &mut obj),
+        "set_steering_mode" => simple_target("session_set_steering_mode", &mut obj),
+        "set_follow_up_mode" => simple_target("session_set_follow_up_mode", &mut obj),
+        "set_cwd" | "set_workspace_name" => {
+            let name = if command == "set_cwd" {
+                "session_set_cwd"
+            } else {
+                "session_set_workspace_name"
+            };
+            simple_target(name, &mut obj)
+        }
+        "set_session_name" => simple_target("session_rename", &mut obj),
+        "rename_session" => Some(("session_rename".into(), Value::Object(obj))),
+        "delete_session" => {
+            if !obj.contains_key("sessionId")
+                && !obj.contains_key("sessionPath")
+                && !obj.contains_key("path")
+                && !session_id.is_empty()
+            {
+                obj.insert("sessionId".into(), json!(session_id));
+            }
+            Some(("session_delete".into(), Value::Object(obj)))
+        }
+        "list_sessions" => {
+            obj.entry("limit".to_string()).or_insert_with(|| json!(200));
+            Some(("session_list".into(), Value::Object(obj)))
+        }
+        "list_live_sessions" => {
+            obj.insert("liveOnly".into(), json!(true));
+            obj.entry("limit".to_string()).or_insert_with(|| json!(500));
+            Some(("session_list".into(), Value::Object(obj)))
+        }
+        "resolve_session" => Some(("session_resolve".into(), Value::Object(obj))),
+        "prompt" => {
+            if !obj.contains_key("sessionId") {
+                if session_id.is_empty() {
+                    return None;
+                }
+                obj.insert("sessionId".into(), json!(session_id));
+            }
+            let mode = match obj
+                .remove("streamingBehavior")
+                .and_then(|v| v.as_str().map(str::to_string))
+            {
+                Some(m) if m == "steer" => "steer",
+                Some(m) if m == "followUp" || m == "follow_up" => "follow_up",
+                _ => "auto",
+            };
+            obj.insert("mode".into(), json!(mode));
+            Some(("session_send".into(), Value::Object(obj)))
+        }
+        "steer" | "follow_up" => {
+            if !obj.contains_key("sessionId") {
+                if session_id.is_empty() {
+                    return None;
+                }
+                obj.insert("sessionId".into(), json!(session_id));
+            }
+            obj.insert(
+                "mode".into(),
+                json!(if command == "steer" {
+                    "steer"
+                } else {
+                    "follow_up"
+                }),
+            );
+            Some(("session_send".into(), Value::Object(obj)))
+        }
+        "abort" | "abort_bash" | "abort_retry" => {
+            if !add_sid(&mut obj) {
+                return None;
+            }
+            let scope = match command {
+                "abort_bash" => "bash",
+                "abort_retry" => "retry",
+                _ => "all",
+            };
+            obj.insert("scope".into(), json!(scope));
+            Some(("session_abort".into(), Value::Object(obj)))
+        }
+        "compact" => simple_target("session_compact", &mut obj),
+        "answer_question" => simple_target("session_answer_question", &mut obj),
+        "clear_queue" => {
+            if !add_sid(&mut obj) {
+                return None;
+            }
+            obj.insert("action".into(), json!("clear"));
+            obj.insert("kind".into(), json!("all"));
+            Some(("session_queue".into(), Value::Object(obj)))
+        }
+        "cancel_queue_item" => {
+            if !add_sid(&mut obj) {
+                return None;
+            }
+            let kind = match obj
+                .remove("kind")
+                .and_then(|v| v.as_str().map(str::to_string))
+            {
+                Some(k) if k == "steer" => "steer",
+                _ => "follow_up",
+            };
+            obj.insert("action".into(), json!("cancel"));
+            obj.insert("kind".into(), json!(kind));
+            if !obj.contains_key("id")
+                && let Some(text) = obj
+                    .remove("text")
+                    .and_then(|v| v.as_str().map(str::to_string))
+            {
+                obj.insert("text".into(), json!(text));
+            }
+            Some(("session_queue".into(), Value::Object(obj)))
+        }
+        "request_snapshot" => {
+            if session_id.is_empty() {
+                return None;
+            }
+            obj.insert("sessionId".into(), json!(session_id));
+            Some(("session_view_request_snapshot".into(), Value::Object(obj)))
+        }
+        "list_files" => simple_target("session_list_files", &mut obj),
+        "search_files" => simple_target("session_search_files", &mut obj),
+        "read_file" => simple_target("session_read_file", &mut obj),
+        "read_attachment" => simple_target("session_read_attachment", &mut obj),
+        "bash" => simple_target("session_bash", &mut obj),
+        "export_html" => simple_target("session_export_html", &mut obj),
+        "new_session" | "switch_session" | "attach_session" | "fork" | "clone" => None,
+        other if other.starts_with("session_") => {
+            if matches!(
+                other,
+                "session_view_request_snapshot"
+                    | "session_view_subscribe"
+                    | "session_view_unsubscribe"
+            ) {
+                Some((other.to_string(), Value::Object(obj)))
+            } else {
+                let requires_target = matches!(
+                    other,
+                    "session_inspect"
+                        | "session_messages"
+                        | "session_send"
+                        | "session_abort"
+                        | "session_queue"
+                        | "session_compact"
+                        | "session_answer_question"
+                        | "session_models"
+                        | "session_set_model"
+                        | "session_cycle_model"
+                        | "session_thinking_levels"
+                        | "session_set_thinking"
+                        | "session_cycle_thinking"
+                        | "session_set_auto_compaction"
+                        | "session_set_auto_retry"
+                        | "session_set_steering_mode"
+                        | "session_set_follow_up_mode"
+                        | "session_commands"
+                        | "session_skills"
+                        | "session_mcp"
+                        | "session_mcp_prompt"
+                        | "session_reload_resources"
+                        | "session_bash"
+                        | "session_list_files"
+                        | "session_search_files"
+                        | "session_read_file"
+                        | "session_read_attachment"
+                        | "session_stats"
+                        | "session_entries"
+                        | "session_tree"
+                        | "session_fork_messages"
+                        | "session_last_assistant_text"
+                        | "session_export_html"
+                        | "session_rename"
+                        | "session_set_workspace_name"
+                        | "session_set_cwd"
+                );
+                if requires_target && !add_sid(&mut obj) {
+                    return None;
+                }
+                Some((other.to_string(), Value::Object(obj)))
+            }
+        }
+        _ => None,
+    }
 }
 
 fn spawn_backend_rpc(
@@ -13307,10 +13696,26 @@ fn spawn_backend_rpc(
     command: &str,
     args: Value,
 ) {
+    spawn_backend_rpc_v2(tx, backend, tag, command, args, "");
+}
+
+fn spawn_backend_rpc_v2(
+    tx: &mpsc::UnboundedSender<TuiMsg>,
+    backend: &SessionBackend,
+    tag: String,
+    command: &str,
+    args: Value,
+    session_id: &str,
+) {
+    let Some((command, args)) = tui_v2_command(command, args, session_id) else {
+        if let Some(context) = command.strip_prefix("__") {
+            let _ = context;
+        }
+        return;
+    };
     let tx = tx.clone();
     let backend = backend.clone();
     let tag = tag.to_string();
-    let command = command.to_string();
     tokio::spawn(async move {
         let result = backend.request(&command, args).await;
         let _ = tx.send(TuiMsg::Rpc { tag, result });
@@ -13352,45 +13757,24 @@ pub async fn run_tui(
     app.terminal_caps = terminal_caps;
     app.clipboard_command = clipboard_command_from_env();
     app.out_tx = Some(tx.clone());
-    // Kick off initial loads as background requests; the render loop keeps
-    // processing input while responses/snapshots arrive.
-    spawn_backend_rpc(&tx, &backend, "state".into(), "get_state", Value::Null);
-    spawn_backend_rpc(
-        &tx,
-        &backend,
-        "stats".into(),
-        "get_session_stats",
-        Value::Null,
-    );
-    spawn_backend_rpc(
-        &tx,
-        &backend,
-        "commands".into(),
-        "get_commands",
-        Value::Null,
-    );
-    spawn_backend_rpc(&tx, &backend, "files".into(), "search_files", Value::Null);
+    // Kick off sidebar listing; session-scoped loads start once the first
+    // snapshot identifies the viewed session.
     spawn_backend_rpc(
         &tx,
         &backend,
         "sessions".into(),
-        "list_sessions",
-        Value::Null,
+        "session_list",
+        json!({"limit": 200}),
     );
     if attached {
-        let tag = app.new_bg_tag("request_snapshot", None);
-        spawn_backend_rpc(&tx, &backend, tag, "request_snapshot", Value::Null);
+        app.needs_snapshot = false;
     } else {
         app.sidebar_dirty = false;
         app.dirty = true;
     }
-    if let Some(initial) = plan.initial_message {
-        app.streaming = true;
-        app.dirty = true;
-        let images = serde_json::to_value(&plan.initial_images).unwrap_or_else(|_| json!([]));
-        let payload = json!({"message": initial, "images": images});
-        app.spawn_bg("prompt", "prompt", payload, None);
-    }
+    let mut initial_prompt: Option<(String, Vec<dipi_ai::types::ContentBlock>)> = plan
+        .initial_message
+        .map(|m| (m, plan.initial_images.clone()));
     let mut next_render = std::time::Instant::now();
     let mut next_sidebar_live = std::time::Instant::now() + std::time::Duration::from_millis(800);
     let animation_interval = std::time::Duration::from_millis(ACTIVITY_FRAME_MS);
@@ -13415,35 +13799,52 @@ pub async fn run_tui(
         if app.should_quit {
             break;
         }
+        if initial_prompt.is_some() && !app.current_session_id.is_empty() && !app.connection_lost {
+            let (initial, images) = initial_prompt.take().unwrap();
+            app.streaming = true;
+            app.dirty = true;
+            let images = serde_json::to_value(&images).unwrap_or_else(|_| json!([]));
+            let payload = json!({"message": initial, "images": images});
+            app.spawn_bg("prompt", "prompt", payload, None);
+        }
         if app.needs_snapshot && !app.connection_lost {
             app.needs_snapshot = false;
             app.spawn_bg("request_snapshot", "request_snapshot", Value::Null, None);
         }
         if app.compaction_status_dirty && app.has_session() && !app.connection_lost {
             app.compaction_status_dirty = false;
-            spawn_backend_rpc(
+            spawn_backend_rpc_v2(
                 &tx,
                 &app.backend,
                 "compaction".into(),
                 "get_state",
                 Value::Null,
+                &app.current_session_id,
             );
         }
         if app.context_dirty && app.has_session() && !app.connection_lost {
             app.context_dirty = false;
-            spawn_backend_rpc(
+            spawn_backend_rpc_v2(
                 &tx,
                 &app.backend,
                 "stats".into(),
                 "get_session_stats",
                 Value::Null,
+                &app.current_session_id,
             );
         }
         if let Some(slash) = app.pending_slash.take() {
             app.handle_slash_command(&slash);
             app.transcript_dirty = true;
             app.sidebar_dirty = true;
-            spawn_backend_rpc(&tx, &app.backend, "state".into(), "get_state", Value::Null);
+            spawn_backend_rpc_v2(
+                &tx,
+                &app.backend,
+                "state".into(),
+                "get_state",
+                Value::Null,
+                &app.current_session_id,
+            );
         }
         if app.pending_reconnect && app.reconnect_in_flight {
             app.pending_reconnect = false;
@@ -13489,16 +13890,11 @@ pub async fn run_tui(
             match action {
                 SidebarAction::SwitchSession(path) => {
                     app.save_current_session_draft();
-                    app.spawn_bg(
-                        "slash_switch",
-                        "switch_session",
-                        json!({"sessionPath": path.to_string_lossy()}),
-                        None,
-                    );
+                    app.start_switch_session(json!({"sessionPath": path.to_string_lossy()}));
                 }
                 SidebarAction::NewSession => {
                     app.save_current_session_draft();
-                    app.spawn_bg("slash_new", "new_session", Value::Null, None);
+                    app.start_new_session(None);
                 }
                 SidebarAction::ResumeRecent => {
                     app.spawn_bg("resume_recent", "list_sessions", Value::Null, None);
@@ -13518,9 +13914,15 @@ pub async fn run_tui(
                 let tx2 = tx.clone();
                 let streaming = app.streaming;
                 let path_for_flow = path_str.clone();
+                let current_id = app.current_session_id.clone();
                 tokio::spawn(async move {
-                    let result =
-                        run_delete_current_session_flow(backend, path_for_flow, streaming).await;
+                    let result = run_delete_current_session_flow(
+                        backend,
+                        path_for_flow,
+                        streaming,
+                        current_id,
+                    )
+                    .await;
                     let _ = tx2.send(TuiMsg::Rpc { tag, result });
                 });
             } else if app
@@ -13562,23 +13964,37 @@ pub async fn run_tui(
                 &tx,
                 &app.backend,
                 "live".into(),
-                "list_live_sessions",
-                Value::Null,
+                "session_list",
+                json!({"liveOnly": true, "limit": 500}),
             );
         }
         if app.sidebar_dirty && !app.connection_lost {
             app.sidebar_dirty = false;
             let commands_tag = app.new_bg_tag("commands", None);
-            spawn_backend_rpc(&tx, &app.backend, commands_tag, "get_commands", Value::Null);
+            spawn_backend_rpc_v2(
+                &tx,
+                &app.backend,
+                commands_tag,
+                "get_commands",
+                Value::Null,
+                &app.current_session_id,
+            );
             let files_tag = app.new_bg_tag("files", None);
-            spawn_backend_rpc(&tx, &app.backend, files_tag, "search_files", Value::Null);
+            spawn_backend_rpc_v2(
+                &tx,
+                &app.backend,
+                files_tag,
+                "search_files",
+                Value::Null,
+                &app.current_session_id,
+            );
             let sessions_tag = app.new_bg_tag("sessions", None);
             spawn_backend_rpc(
                 &tx,
                 &app.backend,
                 sessions_tag,
-                "list_sessions",
-                Value::Null,
+                "session_list",
+                json!({"limit": 200}),
             );
         }
         let animate_spinner = app.streaming || app.any_sidebar_streaming() || app.is_compacting();
@@ -13645,10 +14061,16 @@ pub async fn run_tui(
     }
     // Embedded sessions cancel active work on exit; shared serve sessions keep
     // running in the background so other clients/reconnecting TUIs are unaffected.
-    if app.streaming && !backend.is_remote() {
+    if app.streaming && !backend.is_remote() && !app.current_session_id.is_empty() {
         let backend = backend.clone();
+        let session_id = app.current_session_id.clone();
         let _ = tokio::time::timeout(std::time::Duration::from_millis(500), async move {
-            let _ = backend.request("abort", Value::Null).await;
+            let _ = backend
+                .request(
+                    "session_abort",
+                    json!({"sessionId": session_id, "scope": "all"}),
+                )
+                .await;
         })
         .await;
     }
@@ -17457,8 +17879,8 @@ mod tests {
                     "liveState": {
                         "streaming": true,
                         "tools": [],
-                        "steering": ["queued steer"],
-                        "follow_up": ["queued queue"]
+                        "steeringItems": [{"id": "s1", "text": "queued steer"}],
+                        "followUpItems": [{"id": "q1", "text": "queued queue"}]
                     },
                     "isStreaming": true
                 }
@@ -17480,10 +17902,12 @@ mod tests {
             app.pending_prompts,
             vec![
                 PendingPrompt {
+                    id: "s1".into(),
                     kind: QueueKind::Steer,
                     text: "queued steer".into()
                 },
                 PendingPrompt {
+                    id: "q1".into(),
                     kind: QueueKind::Queue,
                     text: "queued queue".into()
                 }
@@ -18615,53 +19039,62 @@ mod tests {
 
     #[test]
     fn pending_prompts_merge_newest_bottom_and_cancel_hits() {
-        let old = vec![
-            PendingPrompt {
-                kind: QueueKind::Queue,
-                text: "first queue".into(),
-            },
-            PendingPrompt {
-                kind: QueueKind::Steer,
-                text: "second steer".into(),
-            },
-        ];
+        use dipi_core::agent::PendingPromptInfo;
+        let info = |id: &str, text: &str| PendingPromptInfo {
+            id: id.into(),
+            text: text.into(),
+            origin: None,
+        };
+        let old: Vec<PendingPrompt> = vec![PendingPrompt {
+            id: "old".into(),
+            kind: QueueKind::Queue,
+            text: "old".into(),
+        }];
         let merged = merge_pending_prompts(
             &old,
-            &["second steer".into(), "third steer".into()],
-            &["first queue".into(), "fourth queue".into()],
+            &[info("s2", "second steer"), info("s3", "third steer")],
+            &[info("q1", "first queue"), info("q4", "fourth queue")],
         );
         assert_eq!(
             merged,
             vec![
                 PendingPrompt {
-                    kind: QueueKind::Queue,
-                    text: "first queue".into()
-                },
-                PendingPrompt {
+                    id: "s2".into(),
                     kind: QueueKind::Steer,
                     text: "second steer".into()
                 },
                 PendingPrompt {
+                    id: "s3".into(),
                     kind: QueueKind::Steer,
                     text: "third steer".into()
                 },
                 PendingPrompt {
+                    id: "q1".into(),
+                    kind: QueueKind::Queue,
+                    text: "first queue".into()
+                },
+                PendingPrompt {
+                    id: "q4".into(),
                     kind: QueueKind::Queue,
                     text: "fourth queue".into()
                 },
             ]
         );
-        // Drained items disappear while remaining order is preserved.
-        let trimmed =
-            merge_pending_prompts(&merged, &["third steer".into()], &["fourth queue".into()]);
+        let trimmed = merge_pending_prompts(
+            &merged,
+            &[info("s3", "third steer")],
+            &[info("q4", "fourth queue")],
+        );
         assert_eq!(
             trimmed,
             vec![
                 PendingPrompt {
+                    id: "s3".into(),
                     kind: QueueKind::Steer,
                     text: "third steer".into()
                 },
                 PendingPrompt {
+                    id: "q4".into(),
                     kind: QueueKind::Queue,
                     text: "fourth queue".into()
                 },
@@ -18670,10 +19103,12 @@ mod tests {
 
         let prompts = vec![
             PendingPrompt {
+                id: String::new(),
                 kind: QueueKind::Steer,
                 text: "short steer".into(),
             },
             PendingPrompt {
+                id: String::new(),
                 kind: QueueKind::Queue,
                 text: "a much longer queued prompt that will wrap across several rows in a narrow main pane".into(),
             },
@@ -18716,6 +19151,7 @@ mod tests {
         // Only the first 5 pending prompts are rendered.
         let six: Vec<PendingPrompt> = (0..6)
             .map(|idx| PendingPrompt {
+                id: String::new(),
                 kind: QueueKind::Steer,
                 text: format!("prompt {idx}"),
             })
@@ -22147,9 +22583,10 @@ mod tests {
             .expect("request written")
             .unwrap();
             let frame: Value = serde_json::from_str(line.trim()).unwrap();
-            assert_eq!(frame["type"], "prompt");
+            assert_eq!(frame["type"], "session_send");
+            assert_eq!(frame["sessionId"], "s");
             assert_eq!(frame["message"], "queued prompt");
-            assert_eq!(frame["streamingBehavior"], "followUp");
+            assert_eq!(frame["mode"], "follow_up");
         });
     }
 

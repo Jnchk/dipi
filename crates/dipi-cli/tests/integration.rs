@@ -104,6 +104,12 @@ impl MockLlm {
     fn headers(&self) -> Vec<BTreeMap<String, String>> {
         self.state.lock().unwrap().headers.clone()
     }
+    #[cfg(unix)]
+    fn set_scenarios(&self, scenarios: Vec<Scenario>) {
+        let mut state = self.state.lock().unwrap();
+        state.scenarios = scenarios;
+        state.next = 0;
+    }
 }
 
 async fn handle_llm_conn(
@@ -225,6 +231,54 @@ async fn write_sse_stream(
     send_kind_scenario(writer, kind, scenario, request, true).await;
 }
 
+fn latest_request_id_from_body(request: &Value) -> Option<String> {
+    let text = request.to_string();
+    let mut latest: Option<String> = None;
+    for marker in ["[dipi request ", "[dipi ask "] {
+        let mut search_from = 0usize;
+        while let Some(pos) = text[search_from..].find(marker) {
+            let start = search_from + pos + marker.len();
+            let Some(rest) = text.get(start..) else {
+                break;
+            };
+            let id: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+                .collect();
+            if !id.is_empty() {
+                latest = Some(id);
+            }
+            search_from = start;
+        }
+    }
+    latest
+}
+
+fn materialize_scenario(scenario: Scenario, request: &Value) -> Scenario {
+    match scenario {
+        Scenario::ToolCalls(calls) => {
+            let Some(id) = latest_request_id_from_body(request) else {
+                return Scenario::ToolCalls(calls);
+            };
+            let calls = calls
+                .into_iter()
+                .map(|mut call| {
+                    let raw = serde_json::to_string(&call.args).unwrap_or_default();
+                    if raw.contains("{{requestId}}") {
+                        let replaced = raw.replace("{{requestId}}", &id);
+                        if let Ok(args) = serde_json::from_str(&replaced) {
+                            call.args = args;
+                        }
+                    }
+                    call
+                })
+                .collect();
+            Scenario::ToolCalls(calls)
+        }
+        other => other,
+    }
+}
+
 async fn send_kind_scenario(
     writer: &mut tokio::net::tcp::OwnedWriteHalf,
     kind: &str,
@@ -232,6 +286,7 @@ async fn send_kind_scenario(
     request: &Value,
     finish: bool,
 ) {
+    let scenario = materialize_scenario(scenario, request);
     match kind {
         "openai" => send_openai(writer, scenario, finish).await,
         "anthropic" => send_anthropic(writer, scenario, finish).await,
@@ -1318,7 +1373,7 @@ impl RpcClient {
         self.stdin.flush().await.unwrap();
     }
     async fn recv(&mut self) -> Value {
-        let line = tokio::time::timeout(std::time::Duration::from_secs(10), self.lines.next_line())
+        let line = tokio::time::timeout(std::time::Duration::from_secs(30), self.lines.next_line())
             .await
             .expect("rpc read timeout")
             .unwrap()
@@ -3673,22 +3728,29 @@ fn tui_remote_host_websocket_client_and_auto_start_serve() {
         )
         .await
         .unwrap();
+        let sid = init
+            .session_id
+            .clone()
+            .expect("session_create returns session id");
         let state = init
             .backend
-            .request("get_state", Value::Null)
+            .request("session_inspect", json!({"sessionId": sid}))
             .await
             .unwrap();
         assert!(state["sessionId"].is_string(), "{state}");
         let prompt = init
             .backend
-            .request("prompt", json!({"message": "hello remote"}))
+            .request(
+                "session_send",
+                json!({"sessionId": sid, "message": "hello remote", "mode": "auto"}),
+            )
             .await;
         assert!(prompt.is_ok(), "{prompt:?}");
         let mut found = false;
         for _ in 0..100 {
             let messages = init
                 .backend
-                .request("get_messages", Value::Null)
+                .request("session_messages", json!({"sessionId": sid, "limit": 50}))
                 .await
                 .unwrap();
             if messages.to_string().contains("remote host reply") {
@@ -3823,7 +3885,8 @@ fn serve_compaction_result_survives_session_switch_and_restart() {
             .write_all(
                 serde_json::to_string(&json!({
                     "id": 10,
-                    "type": "compact",
+                    "type": "session_compact",
+                    "sessionId": session_a_id,
                     "customInstructions": null
                 }))
                 .unwrap()
@@ -4252,13 +4315,13 @@ fn live_attach_snapshot_includes_partial_assistant_and_queues() {
         assert_eq!(messages["success"], true, "{messages}");
         let live = &messages["data"]["liveState"];
         assert_eq!(
-            live["steering"],
-            json!(["queued steer"]),
+            live["steeringItems"][0]["text"],
+            json!("queued steer"),
             "missing steering queue in live snapshot: {messages}"
         );
         assert_eq!(
-            live["follow_up"],
-            json!(["queued follow"]),
+            live["followUpItems"][0]["text"],
+            json!("queued follow"),
             "missing follow-up queue in live snapshot: {messages}"
         );
         assert!(
@@ -4337,12 +4400,12 @@ fn abort_continues_queued_steer_and_follow_up_messages() {
         assert!(text.contains("steer continuation reply"), "{messages}");
         assert!(text.contains("follow continuation reply"), "{messages}");
         assert_eq!(
-            messages["data"]["liveState"]["steering"],
+            messages["data"]["liveState"]["steeringItems"],
             json!([]),
             "{messages}"
         );
         assert_eq!(
-            messages["data"]["liveState"]["follow_up"],
+            messages["data"]["liveState"]["followUpItems"],
             json!([]),
             "{messages}"
         );
@@ -4456,15 +4519,23 @@ fn serve_bash_does_not_block_control_and_disconnect_cancels_it() {
         )
         .await;
         assert_eq!(create["success"], true, "{create}");
+        let session_id = create["data"]["state"]["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
 
         write_json_frame(
             &mut writer,
-            json!({"id": 10, "type": "bash", "command": "sleep 1.5; echo slow-done"}),
+            json!({"id": 10, "type": "session_bash", "sessionId": session_id, "command": "sleep 1.5; echo slow-done"}),
         )
         .await;
         let started = std::time::Instant::now();
         write_json_frame(&mut writer, json!({"id": 11, "type": "ping"})).await;
-        write_json_frame(&mut writer, json!({"id": 12, "type": "get_state"})).await;
+        write_json_frame(
+            &mut writer,
+            json!({"id": 12, "type": "session_inspect", "sessionId": session_id}),
+        )
+        .await;
         let mut got_ping = None;
         let mut got_state = None;
         while got_ping.is_none() || got_state.is_none() {
@@ -4505,7 +4576,8 @@ fn serve_bash_does_not_block_control_and_disconnect_cancels_it() {
             &mut writer,
             json!({
                 "id": 13,
-                "type": "bash",
+                "type": "session_bash",
+                "sessionId": session_id,
                 "command": format!("sleep 2; echo leaked > '{}'", marker.display())
             }),
         )
@@ -4577,17 +4649,26 @@ fn serve_orders_new_session_then_prompt_and_returns_compact_and_abort_immediatel
         .await;
         assert_eq!(create["success"], true, "{create}");
 
-        // Pipeline new_session -> prompt without waiting: dispatcher ordering keeps
-        // them in arrival order and responses arrive in that order.
-        write_json_frame(&mut writer, json!({"id": 2, "type": "new_session"})).await;
+        // Pipeline session_create -> session_list without waiting: the ordered
+        // dispatcher completes them in arrival order.
         write_json_frame(
             &mut writer,
-            json!({"id": 3, "type": "prompt", "message": "hello"}),
+            json!({
+                "id": 2,
+                "type": "session_create",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        write_json_frame(
+            &mut writer,
+            json!({"id": 3, "type": "session_list", "limit": 200}),
         )
         .await;
         let mut order = Vec::new();
         let mut new_response = None;
-        let mut prompt_response = None;
+        let mut list_response = None;
         while order.len() < 2 {
             let frame = read_json_line(&mut reader).await;
             if frame["type"] == "response" && matches!(frame["id"].as_u64(), Some(2) | Some(3)) {
@@ -4595,17 +4676,40 @@ fn serve_orders_new_session_then_prompt_and_returns_compact_and_abort_immediatel
                 if frame["id"] == 2 {
                     new_response = Some(frame);
                 } else {
-                    prompt_response = Some(frame);
+                    list_response = Some(frame);
                 }
             }
         }
-        assert_eq!(order, vec![2, 3], "new_session must complete before prompt");
-        assert_eq!(new_response.unwrap()["success"], true);
-        assert_eq!(prompt_response.unwrap()["success"], true);
+        assert_eq!(
+            order,
+            vec![2, 3],
+            "session_create must complete before session_list"
+        );
+        assert_eq!(new_response.as_ref().unwrap()["success"], true);
+        assert_eq!(list_response.as_ref().unwrap()["success"], true);
+        let new_id = new_response.as_ref().unwrap()["data"]["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let prompt = uds_rpc(
+            &mut reader,
+            &mut writer,
+            30,
+            json!({"type": "session_send", "sessionId": new_id, "message": "hello", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(prompt["success"], true, "{prompt}");
 
         // Abort responds immediately instead of waiting for the slow model.
         let abort_started = std::time::Instant::now();
-        let abort = uds_rpc(&mut reader, &mut writer, 4, json!({"type": "abort"})).await;
+        let abort = uds_rpc(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({"type": "session_abort", "sessionId": new_id, "scope": "all"}),
+        )
+        .await;
         assert_eq!(abort["success"], true, "{abort}");
         assert_eq!(abort["data"]["accepted"], true, "{abort}");
         assert!(
@@ -4621,7 +4725,7 @@ fn serve_orders_new_session_then_prompt_and_returns_compact_and_abort_immediatel
                 &mut reader,
                 &mut writer,
                 100 + attempt,
-                json!({"type": "get_state"}),
+                json!({"type": "session_inspect", "sessionId": new_id}),
             )
             .await;
             if state["data"]["isStreaming"].as_bool() == Some(false) {
@@ -4633,7 +4737,13 @@ fn serve_orders_new_session_then_prompt_and_returns_compact_and_abort_immediatel
 
         // Compact starts in the background and responds immediately.
         let compact_started = std::time::Instant::now();
-        let compact = uds_rpc(&mut reader, &mut writer, 5, json!({"type": "compact"})).await;
+        let compact = uds_rpc(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({"type": "session_compact", "sessionId": new_id}),
+        )
+        .await;
         assert_eq!(compact["success"], true, "{compact}");
         assert_eq!(compact["data"]["started"], true, "{compact}");
         assert!(
@@ -4648,7 +4758,7 @@ fn serve_orders_new_session_then_prompt_and_returns_compact_and_abort_immediatel
                 &mut reader,
                 &mut writer,
                 200 + attempt,
-                json!({"type": "get_state"}),
+                json!({"type": "session_inspect", "sessionId": new_id}),
             )
             .await;
             let status = state["data"]["compaction"]["status"].as_str().unwrap_or("");
@@ -4913,7 +5023,382 @@ fn serve_allows_concurrent_compaction_across_sessions() {
     });
 }
 
+#[derive(Default, Clone)]
+struct LegacyUdsState {
+    current: Option<String>,
+    last_options: Option<Value>,
+    last_cwd: Option<Value>,
+    aux_id: u64,
+}
+
+fn uds_state_map() -> &'static Mutex<std::collections::HashMap<(usize, usize), LegacyUdsState>> {
+    static MAP: std::sync::OnceLock<
+        Mutex<std::collections::HashMap<(usize, usize), LegacyUdsState>>,
+    > = std::sync::OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Integration tests historically spoke the attach-style RPC names; translate
+/// them at the test boundary to the v2 explicit-target protocol so regression
+/// coverage exercises the production v2 server. New protocol tests call
+/// `session_*` directly and bypass this translator.
+fn translate_legacy_frame(frame: &Value, state: &mut LegacyUdsState) -> (String, Value, bool) {
+    let original = frame
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let mut obj = frame.as_object().cloned().unwrap_or_default();
+    let passthrough = original.starts_with("session_")
+        || matches!(original.as_str(), "ping" | "shutdown" | "init_client");
+    if passthrough {
+        if original == "init_client" {
+            if let Some(opts) = obj.get("options").cloned() {
+                state.last_options = Some(opts);
+            }
+            if let Some(cwd) = obj.get("cwd").cloned() {
+                state.last_cwd = Some(cwd);
+            }
+        }
+        return (original, Value::Object(obj), true);
+    }
+    let current = state.current.clone().unwrap_or_default();
+    let inject = |obj: &mut serde_json::Map<String, Value>| {
+        obj.insert("sessionId".into(), json!(current));
+    };
+    let new_type = match original.as_str() {
+        "create_session" => {
+            if let Some(opts) = obj.get("options").cloned()
+                && !opts.is_null()
+            {
+                state.last_options = Some(opts);
+            }
+            if let Some(cwd) = obj.get("cwd").cloned() {
+                state.last_cwd = Some(cwd);
+            }
+            "session_create"
+        }
+        "new_session" => {
+            if obj.get("options").is_none()
+                && let Some(opts) = state.last_options.clone()
+            {
+                obj.insert("options".into(), opts);
+            }
+            if obj.get("cwd").is_none()
+                && let Some(cwd) = state.last_cwd.clone()
+            {
+                obj.insert("cwd".into(), cwd);
+            }
+            "session_create"
+        }
+        "attach_session" => {
+            let query = obj
+                .get("sessionId")
+                .cloned()
+                .or_else(|| obj.get("query").cloned())
+                .or_else(|| obj.get("path").cloned())
+                .unwrap_or(Value::Null);
+            let mut next = serde_json::Map::new();
+            if let Some(id) = obj.get("id").cloned() {
+                next.insert("id".into(), id);
+            }
+            next.insert("sessionId".into(), query);
+            obj = next;
+            "session_open"
+        }
+        "switch_session" => {
+            let path = obj.get("sessionPath").cloned().unwrap_or(Value::Null);
+            let mut next = serde_json::Map::new();
+            if let Some(id) = obj.get("id").cloned() {
+                next.insert("id".into(), id);
+            }
+            next.insert("sessionPath".into(), path);
+            obj = next;
+            "session_open"
+        }
+        "list_live_sessions" => {
+            obj.insert("liveOnly".into(), json!(true));
+            obj.entry("limit".to_string()).or_insert_with(|| json!(500));
+            "session_list"
+        }
+        "list_sessions" => {
+            obj.entry("limit".to_string()).or_insert_with(|| json!(200));
+            "session_list"
+        }
+        "resolve_session" => "session_resolve",
+        "get_state" => {
+            inject(&mut obj);
+            "session_inspect"
+        }
+        "get_messages" => {
+            inject(&mut obj);
+            "session_messages"
+        }
+        "get_session_stats" => {
+            inject(&mut obj);
+            "session_stats"
+        }
+        "get_commands" => {
+            inject(&mut obj);
+            "session_commands"
+        }
+        "get_skills" => {
+            inject(&mut obj);
+            "session_skills"
+        }
+        "get_mcp" => {
+            inject(&mut obj);
+            "session_mcp"
+        }
+        "get_mcp_prompt" => {
+            inject(&mut obj);
+            "session_mcp_prompt"
+        }
+        "reload_resources" => {
+            inject(&mut obj);
+            "session_reload_resources"
+        }
+        "get_available_models" => {
+            inject(&mut obj);
+            "session_models"
+        }
+        "set_model" => {
+            inject(&mut obj);
+            "session_set_model"
+        }
+        "cycle_model" => {
+            inject(&mut obj);
+            "session_cycle_model"
+        }
+        "get_available_thinking_levels" => {
+            inject(&mut obj);
+            "session_thinking_levels"
+        }
+        "set_thinking_level" => {
+            inject(&mut obj);
+            "session_set_thinking"
+        }
+        "cycle_thinking_level" => {
+            inject(&mut obj);
+            "session_cycle_thinking"
+        }
+        "set_auto_compaction" => {
+            inject(&mut obj);
+            "session_set_auto_compaction"
+        }
+        "set_auto_retry" => {
+            inject(&mut obj);
+            "session_set_auto_retry"
+        }
+        "set_steering_mode" => {
+            inject(&mut obj);
+            "session_set_steering_mode"
+        }
+        "set_follow_up_mode" => {
+            inject(&mut obj);
+            "session_set_follow_up_mode"
+        }
+        "prompt" | "steer" | "follow_up" => {
+            inject(&mut obj);
+            let mode = match original.as_str() {
+                "steer" => "steer",
+                "follow_up" => "follow_up",
+                _ => match obj.get("streamingBehavior").and_then(Value::as_str) {
+                    Some("steer") => "steer",
+                    Some("followUp") => "follow_up",
+                    _ => "auto",
+                },
+            };
+            obj.remove("streamingBehavior");
+            obj.insert("mode".into(), json!(mode));
+            "session_send"
+        }
+        "abort" | "abort_bash" | "abort_retry" => {
+            inject(&mut obj);
+            obj.insert(
+                "scope".into(),
+                json!(match original.as_str() {
+                    "abort_bash" => "bash",
+                    "abort_retry" => "retry",
+                    _ => "all",
+                }),
+            );
+            "session_abort"
+        }
+        "compact" => {
+            inject(&mut obj);
+            "session_compact"
+        }
+        "answer_question" => {
+            inject(&mut obj);
+            "session_answer_question"
+        }
+        "clear_queue" => {
+            inject(&mut obj);
+            obj.insert("action".into(), json!("clear"));
+            obj.insert("kind".into(), json!("all"));
+            "session_queue"
+        }
+        "cancel_queue_item" => {
+            inject(&mut obj);
+            let kind = if obj.get("kind").and_then(Value::as_str) == Some("steer") {
+                "steer"
+            } else {
+                "follow_up"
+            };
+            obj.insert("action".into(), json!("cancel"));
+            obj.insert("kind".into(), json!(kind));
+            "session_queue"
+        }
+        "bash" => {
+            inject(&mut obj);
+            "session_bash"
+        }
+        "export_html" => {
+            inject(&mut obj);
+            "session_export_html"
+        }
+        "list_files" => {
+            inject(&mut obj);
+            "session_list_files"
+        }
+        "search_files" => {
+            inject(&mut obj);
+            "session_search_files"
+        }
+        "read_file" => {
+            inject(&mut obj);
+            "session_read_file"
+        }
+        "read_attachment" => {
+            inject(&mut obj);
+            "session_read_attachment"
+        }
+        "get_entries" => {
+            inject(&mut obj);
+            "session_entries"
+        }
+        "get_tree" => {
+            inject(&mut obj);
+            "session_tree"
+        }
+        "get_fork_messages" => {
+            inject(&mut obj);
+            "session_fork_messages"
+        }
+        "get_last_assistant_text" => {
+            inject(&mut obj);
+            "session_last_assistant_text"
+        }
+        "delete_session" => "session_delete",
+        "rename_session" => "session_rename",
+        "set_session_name" => {
+            inject(&mut obj);
+            "session_rename"
+        }
+        "set_workspace_name" => {
+            inject(&mut obj);
+            "session_set_workspace_name"
+        }
+        "set_cwd" => {
+            inject(&mut obj);
+            "session_set_cwd"
+        }
+        "request_snapshot" => {
+            inject(&mut obj);
+            "session_view_request_snapshot"
+        }
+        other => other,
+    };
+    obj.insert("type".into(), json!(new_type));
+    (original, Value::Object(obj), false)
+}
+
+fn legacy_tracks_view(original: &str) -> bool {
+    matches!(
+        original,
+        "create_session" | "new_session" | "attach_session" | "switch_session"
+    )
+}
+
+fn legacy_extract_session_id(response: &Value) -> Option<String> {
+    response
+        .get("data")
+        .and_then(|d| {
+            d.get("sessionId")
+                .or_else(|| d.get("state").and_then(|s| s.get("sessionId")))
+        })
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 async fn uds_rpc<R, W>(reader: &mut R, writer: &mut W, id: u64, mut frame: Value) -> Value
+where
+    R: AsyncBufRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let key = (reader as *const R as usize, writer as *const W as usize);
+    let (original, translated, passthrough) = {
+        let mut map = uds_state_map().lock().unwrap();
+        let state = map.entry(key).or_default();
+        translate_legacy_frame(&frame, state)
+    };
+    frame = translated;
+    if let Some(obj) = frame.as_object_mut() {
+        obj.insert("id".into(), json!(id));
+    }
+    writer
+        .write_all(serde_json::to_string(&frame).unwrap().as_bytes())
+        .await
+        .unwrap();
+    writer.write_all(b"\n").await.unwrap();
+    writer.flush().await.unwrap();
+    let mut response = Value::Null;
+    for _ in 0..200 {
+        let value = read_json_line(reader).await;
+        if value.get("type").and_then(|v| v.as_str()) == Some("response")
+            && value.get("id").and_then(|v| v.as_u64()) == Some(id)
+        {
+            response = value;
+            break;
+        }
+    }
+    assert!(!response.is_null(), "no response for id {id}");
+    if !passthrough
+        && response.get("success").and_then(Value::as_bool) == Some(true)
+        && legacy_tracks_view(&original)
+        && let Some(sid) = legacy_extract_session_id(&response)
+    {
+        let aux_id;
+        let sub;
+        {
+            let mut map = uds_state_map().lock().unwrap();
+            let state = map.entry(key).or_default();
+            state.current = Some(sid.clone());
+            state.aux_id = state.aux_id.saturating_add(1).max(10_000_000);
+            aux_id = state.aux_id;
+            sub = json!({
+                "id": aux_id,
+                "type": "session_view_subscribe",
+                "sessionId": sid,
+            });
+        }
+        let _ = aux_id;
+        let _ = writer
+            .write_all(serde_json::to_string(&sub).unwrap().as_bytes())
+            .await;
+        let _ = writer.write_all(b"\n").await;
+        let _ = writer.flush().await;
+    }
+    if let Some(obj) = response.as_object_mut() {
+        obj.insert("command".into(), json!(original));
+    }
+    response
+}
+
+#[cfg(unix)]
+async fn uds_rpc_raw<R, W>(reader: &mut R, writer: &mut W, id: u64, mut frame: Value) -> Value
 where
     R: AsyncBufRead + Unpin,
     W: tokio::io::AsyncWrite + Unpin,
@@ -4937,6 +5422,90 @@ where
     }
     panic!("no response for id {id}");
 }
+
+#[cfg(unix)]
+fn write_multi_mock_models(env: &TestEnv, providers: &[(&str, &str)]) {
+    let mut map = serde_json::Map::new();
+    for (provider, base_url) in providers {
+        map.insert(
+            provider.to_string(),
+            json!({
+                "baseUrl": base_url,
+                "api": "openai-completions",
+                "apiKey": "test-key",
+                "models": [{
+                    "id": "mock-model",
+                    "name": format!("Mock {provider}"),
+                    "reasoning": true,
+                    "input": ["text", "image"],
+                    "contextWindow": 128000,
+                    "maxTokens": 8192,
+                    "cost": {"input": 1.0, "output": 2.0, "cacheRead": 0.1, "cacheWrite": 0.0}
+                }]
+            }),
+        );
+    }
+    std::fs::write(
+        env.agent_dir.join("models.json"),
+        json!({"providers": map}).to_string(),
+    )
+    .unwrap();
+}
+
+#[cfg(unix)]
+async fn spawn_serve_v2(env: &TestEnv, socket: &std::path::Path) -> tokio::process::Child {
+    let log_path = env.root.join("serve-v2.log");
+    let log_file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+        .unwrap();
+    let err_file = log_file.try_clone().unwrap();
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_dipi"));
+    cmd.arg("serve")
+        .arg("--socket")
+        .arg(socket)
+        .arg("--agent-dir")
+        .arg(&env.agent_dir)
+        .current_dir(&env.cwd)
+        .env("HOME", &env.home)
+        .env_remove("DIPI_AGENT_DIR")
+        .env_remove("DIPI_SESSION_DIR")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log_file))
+        .stderr(Stdio::from(err_file));
+    for var in [
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_CLOUD_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "OPENROUTER_API_KEY",
+        "GROQ_API_KEY",
+        "CEREBRAS_API_KEY",
+        "XAI_API_KEY",
+        "MISTRAL_API_KEY",
+        "ZAI_API_KEY",
+        "ZAI_CODING_CN_API_KEY",
+        "OPENCODE_API_KEY",
+        "NVIDIA_API_KEY",
+    ] {
+        cmd.env_remove(var);
+    }
+    let child = cmd.spawn().unwrap();
+    for _ in 0..200 {
+        if dipi_cli::backend::connect_local(socket).await.is_ok() {
+            return child;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let log = std::fs::read_to_string(&log_path).unwrap_or_default();
+    panic!(
+        "serve socket did not become ready: {}\nlog:\n{log}",
+        socket.display()
+    );
+}
+
 async fn http_get(addr: &str, path: &str) -> String {
     let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
     let req = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
@@ -5271,5 +5840,1867 @@ fn no_approve_excludes_project_context_files_and_system_overrides() {
         assert!(!system.contains("PROJECT APPEND MARKER"), "{system}");
         assert!(!system.contains("PROJECT CONTEXT MARKER"), "{system}");
         assert!(!system.contains("project-skill"), "{system}");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn serve_v2_targeted_protocol_and_default_tools_off() {
+    run_async(async {
+        let env = TestEnv::new("serve_v2_protocol");
+        let mock = MockLlm::start(vec![Scenario::text("v2 reply")]).await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let socket = env.root.join("v2.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+
+        // Legacy attach-style commands must not exist on the v2 server.
+        for legacy in [
+            json!({"type": "get_state"}),
+            json!({"type": "create_session", "options": {}}),
+            json!({"type": "list_sessions"}),
+            json!({"type": "prompt", "message": "x"}),
+        ] {
+            let resp = uds_rpc_raw(&mut reader, &mut writer, 1, legacy.clone()).await;
+            assert_eq!(resp["success"], false, "{resp}");
+            assert!(
+                resp["error"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("Unknown command"),
+                "{resp}"
+            );
+        }
+        let init = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "init_client",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(init["success"], true, "{init}");
+        let list_empty =
+            uds_rpc_raw(&mut reader, &mut writer, 3, json!({"type": "session_list"})).await;
+        assert_eq!(list_empty["success"], true, "{list_empty}");
+        assert_eq!(list_empty["data"]["sessions"].as_array().unwrap().len(), 0);
+
+        let create = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(create["success"], true, "{create}");
+        let sid = create["data"]["sessionId"].as_str().unwrap().to_string();
+        assert_eq!(create["data"]["state"]["sessionId"], sid);
+
+        let list = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({"type": "session_list", "liveOnly": true}),
+        )
+        .await;
+        assert_eq!(list["success"], true, "{list}");
+        let live = &list["data"]["sessions"][0];
+        assert_eq!(live["sessionId"], sid);
+        assert_eq!(live["live"], true);
+
+        let inspect = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            6,
+            json!({"type": "session_inspect", "sessionId": sid}),
+        )
+        .await;
+        assert_eq!(inspect["success"], true, "{inspect}");
+        assert_eq!(inspect["data"]["live"], true);
+        assert!(inspect["data"]["revision"].is_u64(), "{inspect}");
+        assert!(inspect["data"]["sessionId"] == sid);
+
+        // Explicit state machine: steer/follow_up reject an idle target.
+        let steer = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            8,
+            json!({
+                "type": "session_send",
+                "sessionId": sid,
+                "message": "idle steer",
+                "mode": "steer"
+            }),
+        )
+        .await;
+        assert_eq!(steer["success"], false, "{steer}");
+        assert_eq!(steer["errorCode"], "not_streaming", "{steer}");
+        let follow = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            9,
+            json!({
+                "type": "session_send",
+                "sessionId": sid,
+                "message": "idle follow",
+                "mode": "follow_up"
+            }),
+        )
+        .await;
+        assert_eq!(follow["success"], false, "{follow}");
+        assert_eq!(follow["errorCode"], "not_streaming", "{follow}");
+
+        let send = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            10,
+            json!({
+                "type": "session_send",
+                "sessionId": sid,
+                "message": "hello v2",
+                "mode": "auto"
+            }),
+        )
+        .await;
+        assert_eq!(send["success"], true, "{send}");
+        assert_eq!(send["data"]["disposition"], "started");
+        let mut saw_reply = false;
+        for _ in 0..100 {
+            let msgs = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                100,
+                json!({"type": "session_messages", "sessionId": sid, "limit": 50}),
+            )
+            .await;
+            if msgs.to_string().contains("v2 reply") {
+                saw_reply = true;
+                let state = uds_rpc_raw(
+                    &mut reader,
+                    &mut writer,
+                    101,
+                    json!({"type": "session_inspect", "sessionId": sid}),
+                )
+                .await;
+                if state["data"]["isStreaming"] == false {
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert!(saw_reply, "model reply did not arrive");
+        let abort = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            11,
+            json!({"type": "session_abort", "sessionId": sid, "scope": "all"}),
+        )
+        .await;
+        assert_eq!(abort["success"], true, "{abort}");
+        assert_eq!(abort["data"]["accepted"], true);
+
+        let queue = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            12,
+            json!({"type": "session_queue", "sessionId": sid, "action": "clear", "kind": "all"}),
+        )
+        .await;
+        assert_eq!(queue["success"], true, "{queue}");
+
+        let open = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            13,
+            json!({"type": "session_open", "sessionId": sid}),
+        )
+        .await;
+        assert_eq!(open["success"], true, "{open}");
+        let subscribe = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            14,
+            json!({"type": "session_view_subscribe", "sessionId": sid}),
+        )
+        .await;
+        assert_eq!(subscribe["success"], true, "{subscribe}");
+        let snapshot = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            15,
+            json!({"type": "session_view_request_snapshot", "sessionId": sid}),
+        )
+        .await;
+        assert_eq!(snapshot["success"], true, "{snapshot}");
+
+        // Non-viewed live session deletion removes the live entry and file.
+        let create2 = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            16,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid2 = create2["data"]["sessionId"].as_str().unwrap().to_string();
+        let file2 = create2["data"]["state"]["sessionFile"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let delete2 = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            17,
+            json!({"type": "session_delete", "sessionId": sid2}),
+        )
+        .await;
+        assert_eq!(delete2["success"], true, "{delete2}");
+        assert!(!std::path::Path::new(&file2).exists());
+        let inspect_deleted = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            18,
+            json!({"type": "session_inspect", "sessionId": sid2}),
+        )
+        .await;
+        assert_eq!(inspect_deleted["success"], false, "{inspect_deleted}");
+        assert_eq!(inspect_deleted["errorCode"], "session_not_found");
+
+        // Deleting the currently viewed session is rejected until view is switched.
+        let delete_viewed = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            19,
+            json!({"type": "session_delete", "sessionId": sid}),
+        )
+        .await;
+        assert_eq!(delete_viewed["success"], false, "{delete_viewed}");
+
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn session_request_auto_reply_explicit_reply_inbox_and_group_fifo() {
+    run_async(async {
+        let env = TestEnv::new("session_request_flow");
+        let mock_a = MockLlm::start(vec![Scenario::text("unused")]).await;
+        let mock_b = MockLlm::start(vec![Scenario::text("unused")]).await;
+        let mock_c = MockLlm::start(vec![Scenario::text("unused")]).await;
+        write_multi_mock_models(
+            &env,
+            &[
+                ("mock-a", &mock_a.addr),
+                ("mock-b", &mock_b.addr),
+                ("mock-c", &mock_c.addr),
+            ],
+        );
+        env.write_settings(json!({
+            "defaultProvider": "mock-a",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "retry": {"enabled": true, "maxRetries": 2, "baseDelayMs": 20, "maxAgentDelayMs": 500}
+        }));
+        let socket = env.root.join("request.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({
+                "type": "init_client",
+                "options": {"provider": "mock-a", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let create_b = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {
+                    "provider": "mock-b",
+                    "model": "mock-model",
+                    "tools": ["+session_*"]
+                },
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(create_b["success"], true, "{create_b}");
+        let sid_b = create_b["data"]["sessionId"].as_str().unwrap().to_string();
+        let create_a = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({
+                "type": "session_create",
+                "options": {
+                    "provider": "mock-a",
+                    "model": "mock-model",
+                    "tools": ["+session_*"]
+                },
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(create_a["success"], true, "{create_a}");
+        let sid_a = create_a["data"]["sessionId"].as_str().unwrap().to_string();
+
+        // Tool-driven auto-captured request: A calls session_request, B answers,
+        // the result is delivered to A's inbox and wakes A without A reading B.
+        mock_a.set_scenarios(vec![
+            Scenario::tool_calls(vec![MockToolCall {
+                id: "call_req_1".into(),
+                name: "session_request".into(),
+                args: json!({"sessionId": sid_b, "message": "What is B?"}),
+            }]),
+            Scenario::text("A sent request"),
+            Scenario::text("A woke from inbox"),
+        ]);
+        mock_b.set_scenarios(vec![Scenario::text("B captured answer")]);
+        let send = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({
+                "type": "session_send",
+                "sessionId": sid_a,
+                "message": "delegate to B",
+                "mode": "auto"
+            }),
+        )
+        .await;
+        assert_eq!(send["success"], true, "{send}");
+
+        let mut inbox_id = String::new();
+        let mut delivered = false;
+        for _ in 0..200 {
+            let inbox = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                200,
+                json!({"type": "session_inbox_list", "ownerSessionId": sid_a}),
+            )
+            .await;
+            if let Some(msg) = inbox["data"]["messages"].as_array().and_then(|a| a.first()) {
+                inbox_id = msg["inboxId"].as_str().unwrap_or("").to_string();
+                delivered = msg["delivered"].as_bool().unwrap_or(false);
+                if delivered && !inbox_id.is_empty() {
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        if !(delivered && !inbox_id.is_empty()) {
+            let a_msgs = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                299,
+                json!({"type": "session_messages", "sessionId": sid_a, "limit": 100}),
+            )
+            .await;
+            let b_msgs = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                298,
+                json!({"type": "session_messages", "sessionId": sid_b, "limit": 100}),
+            )
+            .await;
+            let inbox = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                297,
+                json!({"type": "session_inbox_list", "ownerSessionId": sid_a}),
+            )
+            .await;
+            panic!(
+                "request reply was not delivered\nA: {a_msgs}\nB: {b_msgs}\nINBOX: {inbox}\nA_REQ: {:?}\nB_REQ: {:?}",
+                mock_a.requests(),
+                mock_b.requests()
+            );
+        }
+        let read = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            201,
+            json!({"type": "session_inbox_read", "inboxId": inbox_id}),
+        )
+        .await;
+        assert_eq!(read["success"], true, "{read}");
+        assert!(read.to_string().contains("B captured answer"), "{read}");
+        let mut woke = false;
+        let mut aw_messages = Value::Null;
+        for _ in 0..200 {
+            let msgs = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                202,
+                json!({"type": "session_messages", "sessionId": sid_a, "limit": 200}),
+            )
+            .await;
+            aw_messages = msgs.clone();
+            if msgs.to_string().contains("A woke from inbox")
+                && msgs.to_string().contains("B captured answer")
+                && msgs.to_string().contains("[dipi inbox")
+            {
+                woke = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert!(woke, "A was not woken with inbox result: {aw_messages}");
+        let b_messages = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            203,
+            json!({"type": "session_messages", "sessionId": sid_b, "limit": 100}),
+        )
+        .await;
+        assert!(
+            b_messages.to_string().contains("dipi request"),
+            "{b_messages}"
+        );
+        assert!(
+            b_messages.to_string().contains("What is B?"),
+            "{b_messages}"
+        );
+        assert!(
+            aw_messages.to_string().contains("session_request"),
+            "{aw_messages}"
+        );
+
+        // Users cannot impersonate a target session with session_reply.
+        let forged_reply = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({"type": "session_reply", "requestId": "nope", "result": "x"}),
+        )
+        .await;
+        assert_eq!(forged_reply["success"], false, "{forged_reply}");
+        assert_eq!(forged_reply["errorCode"], "forbidden", "{forged_reply}");
+
+        // Explicit structured session_reply wins over automatic capture.
+        mock_a.set_scenarios(vec![
+            Scenario::tool_calls(vec![MockToolCall {
+                id: "call_req_2".into(),
+                name: "session_request".into(),
+                args: json!({"sessionId": sid_b, "message": "Give structured result"}),
+            }]),
+            Scenario::text("A sent structured request"),
+            Scenario::text("A got structured result"),
+        ]);
+        mock_b.set_scenarios(vec![
+            Scenario::tool_calls(vec![MockToolCall {
+                id: "call_reply_1".into(),
+                name: "session_reply".into(),
+                args: json!({
+                    "requestId": "{{requestId}}",
+                    "result": {"answer": "explicit ok"}
+                }),
+            }]),
+            Scenario::text("B done after explicit reply"),
+        ]);
+        let send2 = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            6,
+            json!({
+                "type": "session_send",
+                "sessionId": sid_a,
+                "message": "delegate structured",
+                "mode": "auto"
+            }),
+        )
+        .await;
+        assert_eq!(send2["success"], true, "{send2}");
+        let mut explicit_inbox = String::new();
+        for _ in 0..250 {
+            let inbox = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                210,
+                json!({"type": "session_inbox_list", "ownerSessionId": sid_a}),
+            )
+            .await;
+            for msg in inbox["data"]["messages"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+            {
+                let id = msg["inboxId"].as_str().unwrap_or("").to_string();
+                if id != inbox_id && msg["delivered"].as_bool() == Some(true) {
+                    let read = uds_rpc_raw(
+                        &mut reader,
+                        &mut writer,
+                        211,
+                        json!({"type": "session_inbox_read", "inboxId": id}),
+                    )
+                    .await;
+                    if read.to_string().contains("explicit ok") {
+                        explicit_inbox = id;
+                        break;
+                    }
+                }
+            }
+            if !explicit_inbox.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        if explicit_inbox.is_empty() {
+            let inbox = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                291,
+                json!({"type": "session_inbox_list", "ownerSessionId": sid_a}),
+            )
+            .await;
+            let b_msgs = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                292,
+                json!({"type": "session_messages", "sessionId": sid_b, "limit": 100}),
+            )
+            .await;
+            let a_msgs = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                293,
+                json!({"type": "session_messages", "sessionId": sid_a, "limit": 100}),
+            )
+            .await;
+            let b_text = b_msgs.to_string();
+            let short_b: String = b_text
+                .chars()
+                .rev()
+                .take(2500)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            let a_text = a_msgs.to_string();
+            let short_a: String = a_text
+                .chars()
+                .rev()
+                .take(2500)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            panic!(
+                "explicit reply never reached A inbox\nA_INBOX: {inbox}\nB_TAIL: {short_b}\nA_TAIL: {short_a}\nA_REQ_COUNT: {}\nB_REQ_COUNT: {}",
+                mock_a.requests().len(),
+                mock_b.requests().len()
+            );
+        }
+        let b_msgs = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            212,
+            json!({"type": "session_messages", "sessionId": sid_b, "limit": 150}),
+        )
+        .await;
+        assert!(b_msgs.to_string().contains("accepted"), "{b_msgs}");
+
+        // Multi-target group any + FIFO ordering on one target via RPC.
+        let create_c = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            7,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-c", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid_c = create_c["data"]["sessionId"].as_str().unwrap().to_string();
+        mock_b.set_scenarios(vec![Scenario::text("from b any")]);
+        mock_c.set_scenarios(vec![Scenario::SlowHeaders {
+            ms: 1200,
+            text: "late c".into(),
+        }]);
+        let group_req = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            8,
+            json!({
+                "type": "session_request",
+                "requests": [
+                    {"sessionId": sid_b, "message": "any b"},
+                    {"sessionId": sid_c, "message": "any c"}
+                ],
+                "mode": "any",
+                "timeoutMs": 5000
+            }),
+        )
+        .await;
+        assert_eq!(group_req["success"], true, "{group_req}");
+        let group_id = group_req["data"]["groupId"].as_str().unwrap().to_string();
+        let mut any_done = false;
+        for _ in 0..200 {
+            let status = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                220,
+                json!({"type": "session_request_status", "groupId": group_id}),
+            )
+            .await;
+            if status["data"]["status"] == "completed" {
+                any_done = true;
+                assert_eq!(
+                    status["data"]["requests"][0]["status"], "completed",
+                    "{status}"
+                );
+                assert_eq!(
+                    status["data"]["requests"][1]["status"], "cancelled",
+                    "{status}"
+                );
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert!(any_done, "any group did not complete");
+
+        mock_b.set_scenarios(vec![
+            Scenario::SlowHeaders {
+                ms: 200,
+                text: "first fifo".into(),
+            },
+            Scenario::text("second fifo"),
+        ]);
+        let req1 = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            9,
+            json!({"type": "session_request", "sessionId": sid_b, "message": "first fifo request"}),
+        )
+        .await;
+        let req2 = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            10,
+            json!({"type": "session_request", "sessionId": sid_b, "message": "second fifo request"}),
+        )
+        .await;
+        let g1 = req1["data"]["groupId"].as_str().unwrap().to_string();
+        let g2 = req2["data"]["groupId"].as_str().unwrap().to_string();
+        let mut done1 = false;
+        let mut done2 = false;
+        for _ in 0..250 {
+            if !done1 {
+                let s = uds_rpc_raw(
+                    &mut reader,
+                    &mut writer,
+                    230,
+                    json!({"type": "session_request_status", "groupId": g1}),
+                )
+                .await;
+                done1 = s["data"]["status"] == "completed";
+            }
+            if !done2 {
+                let s = uds_rpc_raw(
+                    &mut reader,
+                    &mut writer,
+                    231,
+                    json!({"type": "session_request_status", "groupId": g2}),
+                )
+                .await;
+                done2 = s["data"]["status"] == "completed";
+            }
+            if done1 && done2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert!(done1 && done2, "FIFO requests did not both complete");
+        let requests = mock_b.requests();
+        let pos_first = requests
+            .iter()
+            .position(|(_, body)| body.to_string().contains("first fifo request"));
+        let pos_second = requests
+            .iter()
+            .position(|(_, body)| body.to_string().contains("second fifo request"));
+        assert!(pos_first.is_some() && pos_second.is_some(), "{requests:?}");
+        assert!(
+            pos_first.unwrap() < pos_second.unwrap(),
+            "FIFO order violated: first={pos_first:?} second={pos_second:?}"
+        );
+
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn session_watch_wait_ask_and_inbox_lifecycle() {
+    run_async(async {
+        let env = TestEnv::new("session_watch_wait_ask");
+        let mock_a = MockLlm::start(vec![Scenario::text("watch woke")]).await;
+        let mock_b = MockLlm::start(vec![Scenario::text("unused")]).await;
+        let mock_c = MockLlm::start(vec![Scenario::text("unused")]).await;
+        write_multi_mock_models(
+            &env,
+            &[
+                ("mock-a", &mock_a.addr),
+                ("mock-b", &mock_b.addr),
+                ("mock-c", &mock_c.addr),
+            ],
+        );
+        env.write_settings(json!({
+            "defaultProvider": "mock-a",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "retry": {"enabled": true, "maxRetries": 2, "baseDelayMs": 20, "maxAgentDelayMs": 500},
+            "sessionControl": {"watchPollIntervalMs": 50}
+        }));
+        let socket = env.root.join("watch.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({
+                "type": "init_client",
+                "options": {"provider": "mock-a", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let cwd_string = env.cwd.to_string_lossy().to_string();
+        async fn create_session<R: AsyncBufRead + Unpin, W: tokio::io::AsyncWrite + Unpin>(
+            reader: &mut R,
+            writer: &mut W,
+            id: u64,
+            provider: &str,
+            cwd: &str,
+        ) -> String {
+            let resp = uds_rpc_raw(
+                reader,
+                writer,
+                id,
+                json!({
+                    "type": "session_create",
+                    "options": {"provider": provider, "model": "mock-model"},
+                    "cwd": cwd,
+                }),
+            )
+            .await;
+            assert_eq!(resp["success"], true, "{resp}");
+            resp["data"]["sessionId"].as_str().unwrap().to_string()
+        }
+        let sid_a = create_session(&mut reader, &mut writer, 2, "mock-a", &cwd_string).await;
+        let sid_b = create_session(&mut reader, &mut writer, 3, "mock-b", &cwd_string).await;
+        let sid_c = create_session(&mut reader, &mut writer, 4, "mock-c", &cwd_string).await;
+
+        // Async watch completion notifies A and wakes its model turn.
+        mock_b.set_scenarios(vec![Scenario::SlowText {
+            first: "partial".into(),
+            delay_ms: 350,
+            rest: " done".into(),
+        }]);
+        let send_b = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({"type": "session_send", "sessionId": sid_b, "message": "watch turn", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(send_b["success"], true, "{send_b}");
+        let watch = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            6,
+            json!({
+                "type": "session_watch",
+                "targets": [sid_b],
+                "until": "idle",
+                "timeoutMs": 5000,
+                "notify": "auto",
+                "notifySessionId": sid_a
+            }),
+        )
+        .await;
+        assert_eq!(watch["success"], true, "{watch}");
+        assert_eq!(watch["data"]["status"], "pending", "{watch}");
+        let watch_id = watch["data"]["watchId"].as_str().unwrap().to_string();
+        let mut watch_inbox = String::new();
+        for _ in 0..250 {
+            let inbox = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                200,
+                json!({"type": "session_inbox_list", "ownerSessionId": sid_a}),
+            )
+            .await;
+            if let Some(msg) = inbox["data"]["messages"]
+                .as_array()
+                .and_then(|a| a.iter().find(|m| m["kind"] == "watch_notice"))
+                && msg["delivered"] == true
+            {
+                watch_inbox = msg["inboxId"].as_str().unwrap_or("").to_string();
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert!(!watch_inbox.is_empty(), "watch notice not delivered to A");
+        let mut woke = false;
+        for _ in 0..200 {
+            let msgs = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                201,
+                json!({"type": "session_messages", "sessionId": sid_a, "limit": 100}),
+            )
+            .await;
+            if msgs.to_string().contains("watch woke") && msgs.to_string().contains(&watch_inbox) {
+                woke = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert!(woke, "A did not wake from watch notification");
+        let watch_list = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            7,
+            json!({"type": "session_watch_list", "ownerSessionId": sid_a}),
+        )
+        .await;
+        assert_eq!(watch_list["success"], true, "{watch_list}");
+        let summary = watch_list["data"]["watches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["watchId"] == watch_id.as_str())
+            .cloned()
+            .expect("watch summary");
+        assert_eq!(summary["status"], "satisfied", "{summary}");
+
+        // Watch treats user abort as targetAborted (single target fail-fast).
+        mock_b.set_scenarios(vec![Scenario::SlowHeaders {
+            ms: 2000,
+            text: "never arrives".into(),
+        }]);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            8,
+            json!({"type": "session_send", "sessionId": sid_b, "message": "abort watch", "mode": "auto"}),
+        )
+        .await;
+        let watch_abort = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            9,
+            json!({
+                "type": "session_watch",
+                "targets": [sid_b],
+                "until": "idle",
+                "timeoutMs": 5000,
+                "notify": "none"
+            }),
+        )
+        .await;
+        assert_eq!(watch_abort["data"]["status"], "pending", "{watch_abort}");
+        let watch_abort_id = watch_abort["data"]["watchId"].as_str().unwrap().to_string();
+        let abort = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            10,
+            json!({"type": "session_abort", "sessionId": sid_b, "scope": "all"}),
+        )
+        .await;
+        assert_eq!(abort["success"], true, "{abort}");
+        let mut aborted_status = String::new();
+        for _ in 0..250 {
+            let list = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                210,
+                json!({"type": "session_watch_list"}),
+            )
+            .await;
+            if let Some(w) = list["data"]["watches"]
+                .as_array()
+                .and_then(|a| a.iter().find(|w| w["watchId"] == watch_abort_id.as_str()))
+            {
+                aborted_status = w["status"].as_str().unwrap_or("").to_string();
+                if aborted_status != "pending" {
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert_eq!(aborted_status, "targetAborted");
+
+        // Watch timeout produces a timedOut result without aborting targets.
+        mock_b.set_scenarios(vec![Scenario::SlowHeaders {
+            ms: 700,
+            text: "watch timeout target".into(),
+        }]);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2151,
+            json!({"type": "session_send", "sessionId": sid_b, "message": "timeout watch turn", "mode": "auto"}),
+        )
+        .await;
+        let watch_timeout = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2152,
+            json!({
+                "type": "session_watch",
+                "targets": [sid_b],
+                "until": "idle",
+                "timeoutMs": 120,
+                "notify": "none"
+            }),
+        )
+        .await;
+        assert_eq!(
+            watch_timeout["data"]["status"], "pending",
+            "{watch_timeout}"
+        );
+        let watch_timeout_id = watch_timeout["data"]["watchId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let mut timed_out = false;
+        for _ in 0..200 {
+            let list = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                2153,
+                json!({"type": "session_watch_list"}),
+            )
+            .await;
+            if let Some(w) = list["data"]["watches"]
+                .as_array()
+                .and_then(|a| a.iter().find(|w| w["watchId"] == watch_timeout_id.as_str()))
+                && w["status"] == "timedOut"
+            {
+                timed_out = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert!(timed_out, "watch did not time out");
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2154,
+            json!({"type": "session_abort", "sessionId": sid_b, "scope": "all"}),
+        )
+        .await;
+
+        // Synchronous multi-target wait: all targets settle.
+        for _ in 0..200 {
+            let st = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                211,
+                json!({"type": "session_inspect", "sessionId": sid_b}),
+            )
+            .await;
+            if st["data"]["isStreaming"] == false {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        mock_b.set_scenarios(vec![Scenario::SlowText {
+            first: "b".into(),
+            delay_ms: 220,
+            rest: " wait".into(),
+        }]);
+        mock_c.set_scenarios(vec![Scenario::SlowText {
+            first: "c".into(),
+            delay_ms: 120,
+            rest: " wait".into(),
+        }]);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            11,
+            json!({"type": "session_send", "sessionId": sid_b, "message": "wait b", "mode": "auto"}),
+        )
+        .await;
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            12,
+            json!({"type": "session_send", "sessionId": sid_c, "message": "wait c", "mode": "auto"}),
+        )
+        .await;
+        let wait = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            13,
+            json!({
+                "type": "session_wait",
+                "targets": [sid_b, sid_c],
+                "mode": "all",
+                "until": "idle",
+                "timeoutMs": 5000
+            }),
+        )
+        .await;
+        assert_eq!(wait["success"], true, "{wait}");
+        assert_eq!(wait["data"]["status"], "satisfied", "{wait}");
+        assert_eq!(wait["data"]["satisfiedCount"], 2, "{wait}");
+        for t in wait["data"]["targets"].as_array().unwrap() {
+            assert_eq!(t["status"], "satisfied", "{wait}");
+        }
+
+        // Multi-target wait with user abort: continue default -> partialFailure.
+        mock_b.set_scenarios(vec![Scenario::SlowHeaders {
+            ms: 900,
+            text: "never".into(),
+        }]);
+        mock_c.set_scenarios(vec![Scenario::SlowText {
+            first: "c".into(),
+            delay_ms: 350,
+            rest: " finished".into(),
+        }]);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            14,
+            json!({"type": "session_send", "sessionId": sid_b, "message": "wait abort b", "mode": "auto"}),
+        )
+        .await;
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            15,
+            json!({"type": "session_send", "sessionId": sid_c, "message": "wait abort c", "mode": "auto"}),
+        )
+        .await;
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            16,
+            json!({"type": "session_abort", "sessionId": sid_b, "scope": "all"}),
+        )
+        .await;
+        let wait_partial = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            17,
+            json!({
+                "type": "session_wait",
+                "targets": [sid_b, sid_c],
+                "mode": "all",
+                "until": "idle",
+                "timeoutMs": 5000
+            }),
+        )
+        .await;
+        assert_eq!(wait_partial["success"], true, "{wait_partial}");
+        assert_eq!(
+            wait_partial["data"]["status"], "partialFailure",
+            "{wait_partial}"
+        );
+        let failed = wait_partial["data"]["failedTargets"].as_array().unwrap();
+        assert!(
+            failed
+                .iter()
+                .any(|f| f["sessionId"] == sid_b.as_str() && f["status"] == "targetAborted"),
+            "{wait_partial}"
+        );
+
+        // session_ask: completed synchronous short Q&A.
+        for sid in [&sid_b, &sid_c] {
+            for _ in 0..200 {
+                let st = uds_rpc_raw(
+                    &mut reader,
+                    &mut writer,
+                    212,
+                    json!({"type": "session_inspect", "sessionId": sid}),
+                )
+                .await;
+                if st["data"]["isStreaming"] == false {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        }
+        mock_b.set_scenarios(vec![Scenario::text("ask answer")]);
+        let ask = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            18,
+            json!({"type": "session_ask", "sessionId": sid_b, "message": "quick question", "timeoutMs": 5000}),
+        )
+        .await;
+        assert_eq!(ask["success"], true, "{ask}");
+        assert_eq!(ask["data"]["status"], "completed", "{ask}");
+        assert_eq!(ask["data"]["timedOut"], false, "{ask}");
+        assert!(
+            ask["data"]["lastAssistantText"]
+                .as_str()
+                .unwrap_or("")
+                .contains("ask answer"),
+            "{ask}"
+        );
+
+        // session_ask rejects a busy target instead of queueing.
+        mock_b.set_scenarios(vec![Scenario::SlowHeaders {
+            ms: 600,
+            text: "busy result".into(),
+        }]);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            19,
+            json!({"type": "session_send", "sessionId": sid_b, "message": "make busy", "mode": "auto"}),
+        )
+        .await;
+        let busy = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            20,
+            json!({"type": "session_ask", "sessionId": sid_b, "message": "are you busy", "timeoutMs": 5000}),
+        )
+        .await;
+        assert_eq!(busy["success"], false, "{busy}");
+        assert_eq!(busy["errorCode"], "already_streaming", "{busy}");
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            21,
+            json!({"type": "session_abort", "sessionId": sid_b, "scope": "all"}),
+        )
+        .await;
+        for _ in 0..200 {
+            let st = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                213,
+                json!({"type": "session_inspect", "sessionId": sid_b}),
+            )
+            .await;
+            if st["data"]["isStreaming"] == false {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+
+        // session_ask timeout returns timedOut and does not abort the target.
+        mock_b.set_scenarios(vec![Scenario::SlowHeaders {
+            ms: 700,
+            text: "slow ask answer".into(),
+        }]);
+        let ask_timeout = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            22,
+            json!({"type": "session_ask", "sessionId": sid_b, "message": "slow question", "timeoutMs": 100}),
+        )
+        .await;
+        assert_eq!(ask_timeout["success"], true, "{ask_timeout}");
+        assert_eq!(ask_timeout["data"]["status"], "timedOut", "{ask_timeout}");
+        assert_eq!(ask_timeout["data"]["timedOut"], true, "{ask_timeout}");
+        let still_running = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            214,
+            json!({"type": "session_inspect", "sessionId": sid_b}),
+        )
+        .await;
+        assert_eq!(
+            still_running["data"]["isStreaming"], true,
+            "{still_running}"
+        );
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            23,
+            json!({"type": "session_abort", "sessionId": sid_b, "scope": "all"}),
+        )
+        .await;
+        for _ in 0..200 {
+            let st = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                215,
+                json!({"type": "session_inspect", "sessionId": sid_b}),
+            )
+            .await;
+            if st["data"]["isStreaming"] == false {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+
+        // notify:none writes a durable unread inbox entry without waking A.
+        mock_b.set_scenarios(vec![Scenario::text("silent answer")]);
+        let silent_req = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            24,
+            json!({
+                "type": "session_request",
+                "sessionId": sid_b,
+                "message": "silent question",
+                "ownerSessionId": sid_a,
+                "notify": "none",
+                "timeoutMs": 5000
+            }),
+        )
+        .await;
+        assert_eq!(silent_req["success"], true, "{silent_req}");
+        let silent_group = silent_req["data"]["groupId"].as_str().unwrap().to_string();
+        let mut silent_done = false;
+        for _ in 0..200 {
+            let status = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                220,
+                json!({"type": "session_request_status", "groupId": silent_group}),
+            )
+            .await;
+            if status["data"]["status"] == "completed" {
+                silent_done = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert!(silent_done, "silent request did not complete");
+        let mut silent_inbox = String::new();
+        for _ in 0..200 {
+            let inbox = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                221,
+                json!({"type": "session_inbox_list", "ownerSessionId": sid_a}),
+            )
+            .await;
+            if let Some(msg) = inbox["data"]["messages"]
+                .as_array()
+                .and_then(|a| a.iter().find(|m| m["groupId"] == silent_group.as_str()))
+            {
+                silent_inbox = msg["inboxId"].as_str().unwrap_or("").to_string();
+                assert_eq!(msg["delivered"], false, "{inbox}");
+                assert_eq!(msg["unread"], true, "{inbox}");
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert!(!silent_inbox.is_empty(), "notify none inbox entry missing");
+        let a_msgs = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            222,
+            json!({"type": "session_messages", "sessionId": sid_a, "limit": 100}),
+        )
+        .await;
+        assert!(
+            !a_msgs.to_string().contains(&silent_inbox),
+            "notify:none must not inject A: {a_msgs}"
+        );
+        let read_silent = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            25,
+            json!({"type": "session_inbox_read", "inboxId": silent_inbox}),
+        )
+        .await;
+        assert!(
+            read_silent.to_string().contains("silent answer"),
+            "{read_silent}"
+        );
+        let ack = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            26,
+            json!({"type": "session_inbox_ack", "inboxId": silent_inbox}),
+        )
+        .await;
+        assert_eq!(ack["data"]["acked"], true, "{ack}");
+        let unread = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            27,
+            json!({"type": "session_inbox_list", "ownerSessionId": sid_a, "unreadOnly": true}),
+        )
+        .await;
+        assert!(
+            !unread["data"]["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["inboxId"] == silent_inbox.as_str()),
+            "{unread}"
+        );
+
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn session_control_store_recovery_marks_active_request_and_replays_inbox_once() {
+    run_async(async {
+        let env = TestEnv::new("session_control_recovery");
+        let mock_a = MockLlm::start(vec![Scenario::text("after restart")]).await;
+        let mock_b = MockLlm::start(vec![Scenario::SlowHeaders {
+            ms: 3000,
+            text: "late reply".into(),
+        }])
+        .await;
+        write_multi_mock_models(&env, &[("mock-a", &mock_a.addr), ("mock-b", &mock_b.addr)]);
+        env.write_settings(json!({
+            "defaultProvider": "mock-a",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "retry": {"enabled": true, "maxRetries": 1, "baseDelayMs": 10, "maxAgentDelayMs": 100},
+            "sessionControl": {"watchPollIntervalMs": 50}
+        }));
+        let socket = env.root.join("recovery.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({
+                "type": "init_client",
+                "options": {"provider": "mock-a", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let create_a = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-a", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid_a = create_a["data"]["sessionId"].as_str().unwrap().to_string();
+        let create_b = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-b", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid_b = create_b["data"]["sessionId"].as_str().unwrap().to_string();
+        let req = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({
+                "type": "session_request",
+                "sessionId": sid_b,
+                "message": "recover active request",
+                "ownerSessionId": sid_a,
+                "notify": "auto",
+                "timeoutMs": 10000
+            }),
+        )
+        .await;
+        assert_eq!(req["success"], true, "{req}");
+        let group_id = req["data"]["groupId"].as_str().unwrap().to_string();
+        let mut active = false;
+        for _ in 0..200 {
+            let status = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                200,
+                json!({"type": "session_request_status", "groupId": group_id}),
+            )
+            .await;
+            if status["data"]["requests"][0]["status"] == "active" {
+                active = true;
+                // Give the dispatcher a moment to persist prompt_written.
+                tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(active, "request never became active");
+
+        // Simulate a serve crash while the request turn is still in flight.
+        let _ = child.start_kill();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({
+                "type": "init_client",
+                "options": {"provider": "mock-a", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let recovered_status = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({"type": "session_request_status", "groupId": group_id}),
+        )
+        .await;
+        assert_eq!(recovered_status["success"], true, "{recovered_status}");
+        assert_eq!(
+            recovered_status["data"]["status"], "failed",
+            "{recovered_status}"
+        );
+        assert_eq!(
+            recovered_status["data"]["requests"][0]["error"], "server_restarted",
+            "{recovered_status}"
+        );
+
+        // Opening the owner session delivers the durable reply exactly once.
+        let open_a = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({"type": "session_open", "sessionId": sid_a}),
+        )
+        .await;
+        assert_eq!(open_a["success"], true, "{open_a}");
+        let mut inbox_id = String::new();
+        let mut inbox_read = Value::Null;
+        for _ in 0..250 {
+            let inbox = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                210,
+                json!({"type": "session_inbox_list", "ownerSessionId": sid_a}),
+            )
+            .await;
+            if let Some(msg) = inbox["data"]["messages"]
+                .as_array()
+                .and_then(|a| a.iter().find(|m| m["groupId"] == group_id.as_str()))
+                && msg["delivered"] == true
+            {
+                inbox_id = msg["inboxId"].as_str().unwrap_or("").to_string();
+                if !inbox_id.is_empty() {
+                    inbox_read = uds_rpc_raw(
+                        &mut reader,
+                        &mut writer,
+                        211,
+                        json!({"type": "session_inbox_read", "inboxId": inbox_id}),
+                    )
+                    .await;
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert!(
+            !inbox_id.is_empty(),
+            "recovered reply was not delivered after open"
+        );
+        assert!(
+            inbox_read.to_string().contains("server_restarted"),
+            "{inbox_read}"
+        );
+        let marker = format!("[dipi inbox {inbox_id}]");
+        let count_marker = |messages: &Value| -> usize {
+            messages["data"]["messages"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter(|m| {
+                            m["role"] == "user"
+                                && m["content"].as_str().is_some_and(|c| c.contains(&marker))
+                        })
+                        .count()
+                })
+                .unwrap_or(0)
+        };
+        let mut first_count = 0usize;
+        let mut woke = false;
+        for _ in 0..200 {
+            let msgs = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                212,
+                json!({"type": "session_messages", "sessionId": sid_a, "limit": 200}),
+            )
+            .await;
+            first_count = count_marker(&msgs);
+            if first_count > 0 && msgs.to_string().contains("after restart") {
+                woke = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert!(woke && first_count == 1, "owner wake count: {first_count}");
+
+        // A second restart/reopen must not replay an already delivered inbox entry.
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": env.cwd.to_string_lossy()}),
+        )
+        .await;
+        let open_a = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({"type": "session_open", "sessionId": sid_a}),
+        )
+        .await;
+        assert_eq!(open_a["success"], true, "{open_a}");
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        let msgs = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({"type": "session_messages", "sessionId": sid_a, "limit": 200}),
+        )
+        .await;
+        assert_eq!(
+            count_marker(&msgs),
+            1,
+            "inbox message was re-injected after restart: {msgs}"
+        );
+
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn session_watch_recovers_and_notifies_after_restart() {
+    run_async(async {
+        let env = TestEnv::new("session_watch_recovery");
+        let mock_a = MockLlm::start(vec![Scenario::text("watch recovered")]).await;
+        let mock_b = MockLlm::start(vec![Scenario::SlowHeaders {
+            ms: 2500,
+            text: "late watch".into(),
+        }])
+        .await;
+        write_multi_mock_models(&env, &[("mock-a", &mock_a.addr), ("mock-b", &mock_b.addr)]);
+        env.write_settings(json!({
+            "defaultProvider": "mock-a",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "sessionControl": {"watchPollIntervalMs": 50}
+        }));
+        let socket = env.root.join("watch-recovery.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": env.cwd.to_string_lossy()}),
+        )
+        .await;
+        let create_a = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-a", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid_a = create_a["data"]["sessionId"].as_str().unwrap().to_string();
+        let create_b = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-b", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid_b = create_b["data"]["sessionId"].as_str().unwrap().to_string();
+        let send_b = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({"type": "session_send", "sessionId": sid_b, "message": "watch target", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(send_b["success"], true, "{send_b}");
+        let watch = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({
+                "type": "session_watch",
+                "targets": [sid_b],
+                "until": "idle",
+                "timeoutMs": 10000,
+                "notify": "auto",
+                "notifySessionId": sid_a
+            }),
+        )
+        .await;
+        assert_eq!(watch["data"]["status"], "pending", "{watch}");
+        let watch_id = watch["data"]["watchId"].as_str().unwrap().to_string();
+
+        let _ = child.start_kill();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": env.cwd.to_string_lossy()}),
+        )
+        .await;
+        let open_a = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({"type": "session_open", "sessionId": sid_a}),
+        )
+        .await;
+        assert_eq!(open_a["success"], true, "{open_a}");
+        let mut satisfied = false;
+        let mut delivered = false;
+        for _ in 0..300 {
+            let list = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                200,
+                json!({"type": "session_watch_list", "ownerSessionId": sid_a}),
+            )
+            .await;
+            if let Some(w) = list["data"]["watches"]
+                .as_array()
+                .and_then(|a| a.iter().find(|w| w["watchId"] == watch_id.as_str()))
+                && w["status"] == "satisfied"
+            {
+                satisfied = true;
+            }
+            let inbox = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                201,
+                json!({"type": "session_inbox_list", "ownerSessionId": sid_a}),
+            )
+            .await;
+            if let Some(m) = inbox["data"]["messages"]
+                .as_array()
+                .and_then(|a| a.iter().find(|m| m["kind"] == "watch_notice"))
+                && m["delivered"] == true
+            {
+                delivered = true;
+            }
+            if satisfied && delivered {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert!(satisfied, "recovered watch was not satisfied");
+        assert!(delivered, "recovered watch notice was not delivered");
+        let mut woke = false;
+        for _ in 0..200 {
+            let msgs = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                202,
+                json!({"type": "session_messages", "sessionId": sid_a, "limit": 100}),
+            )
+            .await;
+            if msgs.to_string().contains("watch recovered")
+                && msgs.to_string().contains("[dipi inbox")
+            {
+                woke = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert!(woke, "owner did not wake from recovered watch");
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn session_tool_policy_allows_list_and_denies_disallowed_action() {
+    run_async(async {
+        let env = TestEnv::new("session_policy");
+        let mock_a = MockLlm::start(vec![Scenario::text("unused")]).await;
+        let mock_b = MockLlm::start(vec![Scenario::text("unused")]).await;
+        write_multi_mock_models(&env, &[("mock-a", &mock_a.addr), ("mock-b", &mock_b.addr)]);
+        let cwd_string = env.cwd.to_string_lossy().to_string();
+        env.write_settings(json!({
+            "defaultProvider": "mock-a",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "retry": {"enabled": true, "maxRetries": 1, "baseDelayMs": 10, "maxAgentDelayMs": 100},
+            "sessionControl": {
+                "enabled": true,
+                "allowedActions": ["list"],
+                "allowedTargets": [format!("cwd:{cwd_string}")]
+            }
+        }));
+        let socket = env.root.join("policy.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": cwd_string.clone()}),
+        )
+        .await;
+        let create_b = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-b", "model": "mock-model"},
+                "cwd": cwd_string.clone(),
+            }),
+        )
+        .await;
+        let sid_b = create_b["data"]["sessionId"].as_str().unwrap().to_string();
+        let create_a = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({
+                "type": "session_create",
+                "options": {
+                    "provider": "mock-a",
+                    "model": "mock-model",
+                    "tools": ["+session_*"]
+                },
+                "cwd": cwd_string.clone(),
+            }),
+        )
+        .await;
+        let sid_a = create_a["data"]["sessionId"].as_str().unwrap().to_string();
+        mock_a.set_scenarios(vec![
+            Scenario::tool_calls(vec![
+                MockToolCall {
+                    id: "call_list_1".into(),
+                    name: "session_list".into(),
+                    args: json!({}),
+                },
+                MockToolCall {
+                    id: "call_send_denied".into(),
+                    name: "session_send".into(),
+                    args: json!({"sessionId": sid_b, "message": "blocked", "mode": "auto"}),
+                },
+            ]),
+            Scenario::text("policy done"),
+        ]);
+        let send = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({"type": "session_send", "sessionId": sid_a, "message": "check policy", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(send["success"], true, "{send}");
+        let mut checked = false;
+        for _ in 0..250 {
+            let msgs = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                200,
+                json!({"type": "session_messages", "sessionId": sid_a, "limit": 200}),
+            )
+            .await;
+            let text = msgs.to_string();
+            if text.contains("policy done")
+                && text.contains("session_list")
+                && text.contains("not allowed")
+                && text.contains(&sid_b)
+            {
+                checked = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        if !checked {
+            let msgs = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                299,
+                json!({"type": "session_messages", "sessionId": sid_a, "limit": 200}),
+            )
+            .await;
+            let text = msgs.to_string();
+            let short: String = text
+                .chars()
+                .rev()
+                .take(3000)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect();
+            panic!("policy outcome not visible in A transcript; B={sid_b}; tail={short}");
+        }
+        assert!(
+            mock_b.requests().is_empty(),
+            "denied session_send still reached target B"
+        );
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
     });
 }

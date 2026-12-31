@@ -186,7 +186,9 @@ dependencies = [
  "dipi-ai",
  "dipi-client",
  "dipi-core",
+ "dipi-hub",
  "dipi-mcp",
+ "dipi-session-api",
  "dipi-skills",
  "futures-util",
  "libc",
@@ -227,10 +229,33 @@ dependencies = [
  "chrono",
  "dipi-ai",
  "dipi-mcp",
+ "dipi-session-api",
  "dipi-skills",
  "dipi-tools",
  "futures-util",
  "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "dipi-hub"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "dipi-ai",
+ "dipi-client",
+ "dipi-core",
+ "dipi-mcp",
+ "dipi-session-api",
+ "dipi-skills",
+ "dipi-tools",
+ "futures-util",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",
@@ -256,6 +281,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dipi-session-api"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "dipi-skills"
 version = "0.1.0"
 dependencies = [
@@ -273,6 +308,7 @@ dependencies = [
  "base64",
  "chrono",
  "dipi-ai",
+ "dipi-session-api",
  "futures-util",
  "libc",
  "regex",
@@ -1277,7 +1313,19 @@ dependencies = [
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",
+ "tokio-macros",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "tokio-macros"
+version = "2.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "78773a2a397f451582ce068015985c33193cf6dea8b74d2a639fe457b2f07b0e"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]

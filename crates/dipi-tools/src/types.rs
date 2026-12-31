@@ -1,4 +1,5 @@
 use dipi_ai::ContentBlock;
+use dipi_session_api::SessionControl;
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,6 +15,11 @@ pub struct ToolContext {
     pub shell_path: Option<String>,
     pub shell_command_prefix: Option<String>,
     pub model_supports_images: bool,
+    pub session_control: Option<Arc<dyn SessionControl>>,
+    pub origin_chain: Vec<String>,
+    pub origin_depth: u32,
+    pub callback_hops: u32,
+    pub active_request_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]

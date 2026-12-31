@@ -9,6 +9,7 @@ dipi-ai = { path = "../dipi-ai" }
 dipi-skills = { path = "../dipi-skills" }
 dipi-mcp = { path = "../dipi-mcp" }
 dipi-tools = { path = "../dipi-tools" }
+dipi-session-api = { path = "../dipi-session-api" }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

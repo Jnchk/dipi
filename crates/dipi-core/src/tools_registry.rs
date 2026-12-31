@@ -125,9 +125,7 @@ pub fn resolve_tool_selection(input: ToolSelectionInput<'_>) -> ToolSelection {
     }
     let registry = ToolRegistry::new();
     let all_builtin_names = registry.order.clone();
-    let mut builtin_active = input.settings.default_tools_selection();
-    // Filter unknown built-ins from settings.
-    builtin_active.retain(|n| all_builtin_names.contains(n));
+    let mut builtin_active = settings_default_tools(input.settings, &all_builtin_names);
     let mut mcp_active: Vec<String> = input.mcp_tools.to_vec();
     let mut mcp_filtered = false;
 
@@ -208,6 +206,69 @@ pub fn resolve_tool_selection(input: ToolSelectionInput<'_>) -> ToolSelection {
     }
 }
 
+fn settings_default_tools(settings: &Settings, all_builtins: &[String]) -> Vec<String> {
+    let inherited: Vec<String> = vec![
+        "read".into(),
+        "bash".into(),
+        "edit".into(),
+        "write".into(),
+        "cd".into(),
+        "ask_user".into(),
+        "mcp_get_prompt".into(),
+    ];
+    let Some(entries) = settings.default_tools.as_deref() else {
+        return inherited;
+    };
+    let has_plain = entries
+        .iter()
+        .any(|e| !e.starts_with('+') && !e.starts_with('-'));
+    let expand = |pattern: &str| -> Vec<String> {
+        if pattern.contains('*') {
+            all_builtins
+                .iter()
+                .filter(|name| tool_pattern_match(pattern, name))
+                .cloned()
+                .collect()
+        } else if all_builtins.iter().any(|n| n == pattern) {
+            vec![pattern.to_string()]
+        } else {
+            Vec::new()
+        }
+    };
+    let mut list = if has_plain {
+        let mut out = Vec::new();
+        for entry in entries
+            .iter()
+            .filter(|e| !e.starts_with('+') && !e.starts_with('-'))
+        {
+            for name in expand(entry) {
+                if !out.contains(&name) {
+                    out.push(name);
+                }
+            }
+        }
+        out
+    } else {
+        inherited
+    };
+    for entry in entries {
+        if let Some(pattern) = entry.strip_prefix('+') {
+            for name in expand(pattern) {
+                if !list.contains(&name) {
+                    list.push(name);
+                }
+            }
+        } else if let Some(pattern) = entry.strip_prefix('-') {
+            if pattern.contains('*') {
+                list.retain(|name| !tool_pattern_match(pattern, name));
+            } else {
+                list.retain(|name| name != pattern);
+            }
+        }
+    }
+    list
+}
+
 fn apply_tool_modifiers(entries: &[String], all_builtins: &[String], active: &mut Vec<String>) {
     for entry in entries {
         if let Some(name) = entry.strip_prefix('+') {
@@ -264,6 +325,55 @@ fn apply_mcp_entries(
             && pattern.starts_with("mcp__")
         {
             active.retain(|n| !tool_pattern_match(pattern, n));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_tools_are_registered_but_not_enabled_by_default() {
+        let registry = ToolRegistry::new();
+        for name in dipi_tools::session::SESSION_TOOL_NAMES {
+            assert!(registry.order.iter().any(|n| n == name), "missing {name}");
+        }
+        let settings = Settings::default();
+        let mcp: Vec<String> = Vec::new();
+        let selection = resolve_tool_selection(ToolSelectionInput {
+            settings: &settings,
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: false,
+            no_tools: false,
+            mcp_tools: &mcp,
+        });
+        assert!(
+            !selection
+                .builtin_active
+                .iter()
+                .any(|n| n.starts_with("session_")),
+            "session tools must be off by default: {:?}",
+            selection.builtin_active
+        );
+        let enabled_settings = Settings {
+            default_tools: Some(vec!["+session_*".into()]),
+            ..Default::default()
+        };
+        let selection = resolve_tool_selection(ToolSelectionInput {
+            settings: &enabled_settings,
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: false,
+            no_tools: false,
+            mcp_tools: &mcp,
+        });
+        for name in dipi_tools::session::SESSION_TOOL_NAMES {
+            assert!(
+                selection.builtin_active.iter().any(|n| n == name),
+                "explicitly enabled tool missing: {name}"
+            );
         }
     }
 }

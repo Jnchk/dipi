@@ -49,8 +49,8 @@ pub enum SessionEvent {
         duration_ms: Option<u64>,
     },
     QueueUpdate {
-        steering: Vec<String>,
-        follow_up: Vec<String>,
+        steering_items: Vec<crate::agent::PendingPromptInfo>,
+        follow_up_items: Vec<crate::agent::PendingPromptInfo>,
     },
     EntryAppended {
         entry: Value,
@@ -311,12 +311,12 @@ impl SessionEvent {
                 Value::Object(map)
             }
             SessionEvent::QueueUpdate {
-                steering,
-                follow_up,
+                steering_items,
+                follow_up_items,
             } => json!({
                 "type": "queue_update",
-                "steering": steering,
-                "followUp": follow_up
+                "steeringItems": steering_items,
+                "followUpItems": follow_up_items
             }),
             SessionEvent::EntryAppended { entry } => {
                 json!({"type": "entry_appended", "entry": entry})

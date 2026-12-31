@@ -1,22 +1,19 @@
 use crate::backend;
 use crate::cli::CliArgs;
 use crate::local_ipc;
-use crate::modes;
-use crate::runtime;
 use crate::web_auth::{self, AuthState};
 use crate::ws;
-use dipi_ai::{CancelToken, ThinkingLevel};
+use dipi_ai::CancelToken;
 use dipi_client::framing::{BoundedLineError, MAX_WIRE_FRAME_BYTES, read_bounded_line};
-use dipi_client::view_model::{
-    SessionPatch, SessionSnapshot, SessionViewModel, VIEW_PROTOCOL_VERSION, ViewEffect, ViewOp,
-};
-use dipi_core::agent::{AgentSession, EventBus};
-use dipi_core::events::SessionEvent;
+use dipi_hub::broadcaster::ViewSink;
+use dipi_hub::hub::SessionEntry as HubSessionEntry;
+use dipi_hub::rpc::{RpcLaunchContext, dispatch_rpc};
+use dipi_hub::{Hub, HubBuilder};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
@@ -105,6 +102,23 @@ fn parse_serve_options(args: &[String]) -> Result<ServeOptions, String> {
 }
 
 use crate::modes::{response_error, response_success};
+
+fn response_error_with_code(
+    id: Option<Value>,
+    command: &str,
+    code: &str,
+    message: impl Into<String>,
+) -> Value {
+    let mut value = response_error(id, command, message);
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("errorCode".into(), json!(code));
+    }
+    value
+}
+
+async fn hub_rpc(hub: &Arc<Hub>, launch: &RpcLaunchContext, value: Value) -> Value {
+    dispatch_rpc(hub, &dipi_hub::Requester::User, launch, value).await
+}
 #[cfg(unix)]
 fn set_private_permissions(path: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt;
@@ -328,847 +342,14 @@ impl OutQueue {
     }
 }
 
-const PUBLISHER_INPUT_CAPACITY: usize = 128;
-const PUBLISH_INTERVAL: Duration = Duration::from_millis(16);
 const MAX_WS_FRAGMENTED_BYTES: usize = 32 * 1024 * 1024;
 
-struct PublisherInput {
-    revision: u64,
-    ops: Vec<ViewOp>,
-    effects: Vec<ViewEffect>,
-}
-
-struct Subscriber {
-    id: u64,
-    out_tx: OutQueue,
-    input_tx: mpsc::Sender<PublisherInput>,
-    degraded: Arc<AtomicBool>,
-}
-
-struct BroadcasterState {
-    model: SessionViewModel,
-    subscribers: Vec<Subscriber>,
-}
-
-struct EventBroadcaster {
-    session_id: String,
-    next_sub_id: AtomicU64,
-    state: Arc<Mutex<BroadcasterState>>,
-    last_active: Mutex<Instant>,
-}
-
-impl Default for EventBroadcaster {
-    fn default() -> Self {
-        Self::new(SessionViewModel::new(""))
+impl ViewSink for OutQueue {
+    fn try_send_bulk(&self, frame: Value) -> bool {
+        OutQueue::try_send_bulk(self, frame)
     }
-}
-
-const SNAPSHOT_BATCH_BYTES: usize = 1024 * 1024;
-const SNAPSHOT_BATCH_ITEMS: usize = 256;
-
-/// Stream a snapshot in bounded batches so no single frame grows with session
-/// history. `snapshot_begin` carries the meta, `snapshot_items` carries item
-/// batches, and `snapshot_end` finalizes the atomic client swap.
-fn snapshot_frames(snapshot: SessionSnapshot) -> Vec<Value> {
-    let session_id = snapshot.session_id.clone();
-    let revision = snapshot.revision;
-    let mut frames = Vec::new();
-    frames.push(json!({
-        "type": "snapshot_begin",
-        "sessionId": session_id,
-        "revision": revision,
-        "meta": snapshot.meta,
-    }));
-    let mut batch = Vec::new();
-    let mut batch_bytes = 0usize;
-    for item in snapshot.items {
-        let item_bytes = serde_json::to_string(&item).map(|v| v.len()).unwrap_or(0);
-        if !batch.is_empty()
-            && (batch.len() >= SNAPSHOT_BATCH_ITEMS
-                || batch_bytes.saturating_add(item_bytes) > SNAPSHOT_BATCH_BYTES)
-        {
-            frames.push(json!({
-                "type": "snapshot_items",
-                "sessionId": session_id,
-                "revision": revision,
-                "items": std::mem::take(&mut batch),
-            }));
-            batch_bytes = 0;
-        }
-        batch_bytes = batch_bytes.saturating_add(item_bytes);
-        batch.push(item);
-    }
-    if !batch.is_empty() {
-        frames.push(json!({
-            "type": "snapshot_items",
-            "sessionId": session_id,
-            "revision": revision,
-            "items": batch,
-        }));
-    }
-    frames.push(json!({
-        "type": "snapshot_end",
-        "sessionId": session_id,
-        "revision": revision,
-    }));
-    frames
-}
-
-fn patch_frame(patch: SessionPatch) -> Value {
-    let session_id = patch.session_id.clone();
-    let revision = patch.revision;
-    json!({
-        "type": "patch",
-        "sessionId": session_id,
-        "revision": revision,
-        "patch": patch
-    })
-}
-
-fn is_streaming_op(op: &ViewOp) -> bool {
-    matches!(
-        op,
-        ViewOp::AppendText { .. }
-            | ViewOp::AppendThinking { .. }
-            | ViewOp::AppendToolArgs { .. }
-            | ViewOp::AppendToolOutput { .. }
-            | ViewOp::SetToolOutput { .. }
-            | ViewOp::AssistantTokens { .. }
-    )
-}
-
-fn merge_publisher_ops(pending: &mut Vec<ViewOp>, ops: Vec<ViewOp>) {
-    for op in ops {
-        let merged = match &op {
-            ViewOp::AppendText {
-                item_id,
-                content_index,
-                text,
-            } => pending.iter_mut().rev().find_map(|last| match last {
-                ViewOp::AppendText {
-                    item_id: last_id,
-                    content_index: last_idx,
-                    text: last_text,
-                } if last_id == item_id && last_idx == content_index => {
-                    last_text.push_str(text);
-                    Some(())
-                }
-                _ => None,
-            }),
-            ViewOp::AppendThinking {
-                item_id,
-                content_index,
-                text,
-            } => pending.iter_mut().rev().find_map(|last| match last {
-                ViewOp::AppendThinking {
-                    item_id: last_id,
-                    content_index: last_idx,
-                    text: last_text,
-                } if last_id == item_id && last_idx == content_index => {
-                    last_text.push_str(text);
-                    Some(())
-                }
-                _ => None,
-            }),
-            ViewOp::AppendToolArgs {
-                item_id,
-                content_index,
-                delta,
-            } => pending.iter_mut().rev().find_map(|last| match last {
-                ViewOp::AppendToolArgs {
-                    item_id: last_id,
-                    content_index: last_idx,
-                    delta: last_delta,
-                } if last_id == item_id && last_idx == content_index => {
-                    last_delta.push_str(delta);
-                    Some(())
-                }
-                _ => None,
-            }),
-            ViewOp::AssistantTokens { item_id, .. } => {
-                pending.iter_mut().rev().find_map(|last| match last {
-                    ViewOp::AssistantTokens {
-                        item_id: last_id, ..
-                    } if last_id == item_id => {
-                        *last = op.clone();
-                        Some(())
-                    }
-                    _ => None,
-                })
-            }
-            ViewOp::SetToolOutput { item_id, .. } => {
-                pending.iter_mut().rev().find_map(|last| match last {
-                    ViewOp::SetToolOutput {
-                        item_id: last_id, ..
-                    } if last_id == item_id => {
-                        *last = op.clone();
-                        Some(())
-                    }
-                    _ => None,
-                })
-            }
-            ViewOp::AppendToolOutput { item_id, delta } => {
-                pending.iter_mut().rev().find_map(|last| match last {
-                    ViewOp::AppendToolOutput {
-                        item_id: last_id,
-                        delta: last_delta,
-                    } if last_id == item_id => {
-                        last_delta.push_str(delta);
-                        Some(())
-                    }
-                    ViewOp::SetToolOutput {
-                        item_id: last_id,
-                        output,
-                    } if last_id == item_id => {
-                        output.push_str(delta);
-                        Some(())
-                    }
-                    _ => None,
-                })
-            }
-            _ => None,
-        };
-        if merged.is_none() {
-            pending.push(op);
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn flush_patch(
-    out_tx: &OutQueue,
-    last_sent: &mut u64,
-    degraded: &Arc<AtomicBool>,
-    revision: u64,
-    ops: Vec<ViewOp>,
-    effects: Vec<ViewEffect>,
-    session_id: &str,
-) {
-    if revision <= *last_sent || (ops.is_empty() && effects.is_empty()) {
-        return;
-    }
-    let patch = SessionPatch {
-        protocol_version: VIEW_PROTOCOL_VERSION,
-        session_id: session_id.to_string(),
-        base_revision: *last_sent,
-        revision,
-        ops,
-        effects,
-    };
-    if out_tx.try_send_bulk(patch_frame(patch)) {
-        *last_sent = revision;
-    } else if !degraded.swap(true, Ordering::SeqCst) {
-        crate::debug_log::log_event(
-            "serve",
-            "subscriber_degraded",
-            json!({"sessionId": session_id, "reason": "bulk queue full or closed"}),
-        );
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn publisher_tick(
-    session_id: &str,
-    out_tx: &OutQueue,
-    state: &Arc<Mutex<BroadcasterState>>,
-    degraded: &Arc<AtomicBool>,
-    last_sent: &mut u64,
-    pending_ops: &mut Vec<ViewOp>,
-    pending_rev: u64,
-    deadline: &mut Option<Instant>,
-) {
-    if degraded.load(Ordering::SeqCst) {
-        pending_ops.clear();
-        *deadline = None;
-        let snapshot = {
-            let state = state.lock().unwrap();
-            state.model.snapshot()
-        };
-        let revision = snapshot.revision;
-        let frames = snapshot_frames(snapshot);
-        let frame_count = frames.len();
-        let mut all_sent = true;
-        for frame in frames {
-            if !out_tx.try_send_bulk(frame) {
-                all_sent = false;
-                break;
-            }
-        }
-        if all_sent {
-            *last_sent = revision;
-            degraded.store(false, Ordering::SeqCst);
-            crate::debug_log::log_event(
-                "serve",
-                "subscriber_resynced",
-                json!({"sessionId": session_id, "revision": revision, "frames": frame_count}),
-            );
-        }
-        return;
-    }
-    if deadline.is_some_and(|d| Instant::now() >= d) && !pending_ops.is_empty() {
-        flush_patch(
-            out_tx,
-            last_sent,
-            degraded,
-            pending_rev,
-            std::mem::take(pending_ops),
-            Vec::new(),
-            session_id,
-        );
-        *deadline = None;
-    }
-}
-
-async fn publisher_task(
-    session_id: String,
-    mut input_rx: mpsc::Receiver<PublisherInput>,
-    out_tx: OutQueue,
-    state: Arc<Mutex<BroadcasterState>>,
-    degraded: Arc<AtomicBool>,
-    mut last_sent: u64,
-) {
-    let mut pending_ops: Vec<ViewOp> = Vec::new();
-    let mut pending_rev: u64 = 0;
-    let mut deadline: Option<Instant> = None;
-    loop {
-        if out_tx.is_closed() {
-            break;
-        }
-        let wait = if degraded.load(Ordering::SeqCst) {
-            PUBLISH_INTERVAL
-        } else if let Some(d) = deadline {
-            d.saturating_duration_since(Instant::now())
-                .max(Duration::from_millis(1))
-        } else {
-            PUBLISH_INTERVAL
-        };
-        match tokio::time::timeout(wait, input_rx.recv()).await {
-            Ok(Some(input)) => {
-                if degraded.load(Ordering::SeqCst) || input.revision <= last_sent {
-                    continue;
-                }
-                let streaming_only =
-                    input.effects.is_empty() && input.ops.iter().all(is_streaming_op);
-                if streaming_only {
-                    merge_publisher_ops(&mut pending_ops, input.ops);
-                    pending_rev = input.revision;
-                    if deadline.is_none() {
-                        deadline = Some(Instant::now() + PUBLISH_INTERVAL);
-                    }
-                } else {
-                    if !pending_ops.is_empty() {
-                        flush_patch(
-                            &out_tx,
-                            &mut last_sent,
-                            &degraded,
-                            pending_rev,
-                            std::mem::take(&mut pending_ops),
-                            Vec::new(),
-                            &session_id,
-                        );
-                        deadline = None;
-                    }
-                    flush_patch(
-                        &out_tx,
-                        &mut last_sent,
-                        &degraded,
-                        input.revision,
-                        input.ops,
-                        input.effects,
-                        &session_id,
-                    );
-                }
-            }
-            Ok(None) => break,
-            Err(_) => {}
-        }
-        if deadline.is_some_and(|d| Instant::now() >= d) || degraded.load(Ordering::SeqCst) {
-            publisher_tick(
-                &session_id,
-                &out_tx,
-                &state,
-                &degraded,
-                &mut last_sent,
-                &mut pending_ops,
-                pending_rev,
-                &mut deadline,
-            );
-        }
-    }
-}
-
-impl EventBroadcaster {
-    fn new(model: SessionViewModel) -> Self {
-        Self {
-            session_id: model.session_id.clone(),
-            next_sub_id: AtomicU64::new(1),
-            state: Arc::new(Mutex::new(BroadcasterState {
-                model,
-                subscribers: Vec::new(),
-            })),
-            last_active: Mutex::new(Instant::now()),
-        }
-    }
-
-    fn touch(&self) {
-        if let Ok(mut last) = self.last_active.lock() {
-            *last = Instant::now();
-        }
-    }
-
-    fn subscribe(&self, out_tx: OutQueue) -> u64 {
-        let mut state = self.state.lock().unwrap();
-        let snapshot = state.model.snapshot();
-        let initial_revision = snapshot.revision;
-        let frames = snapshot_frames(snapshot);
-        let frame_count = frames.len();
-        let mut all_sent = true;
-        for frame in frames {
-            if !out_tx.try_send_bulk(frame) {
-                all_sent = false;
-                break;
-            }
-        }
-        crate::debug_log::log_event(
-            "serve",
-            "snapshot_subscribe",
-            json!({"sessionId": self.session_id, "revision": initial_revision, "frames": frame_count}),
-        );
-        let id = self.next_sub_id.fetch_add(1, Ordering::SeqCst);
-        let (input_tx, input_rx) = mpsc::channel(PUBLISHER_INPUT_CAPACITY);
-        let degraded = Arc::new(AtomicBool::new(!all_sent));
-        state.subscribers.push(Subscriber {
-            id,
-            out_tx: out_tx.clone(),
-            input_tx,
-            degraded: degraded.clone(),
-        });
-        drop(state);
-        let state_arc = self.state.clone();
-        let session_id = self.session_id.clone();
-        tokio::spawn(publisher_task(
-            session_id,
-            input_rx,
-            out_tx,
-            state_arc,
-            degraded,
-            initial_revision,
-        ));
-        self.touch();
-        id
-    }
-
-    fn unsubscribe(&self, id: u64) {
-        let mut state = self.state.lock().unwrap();
-        state.subscribers.retain(|sub| sub.id != id);
-        drop(state);
-        self.touch();
-    }
-
-    fn request_resync(&self, id: u64) {
-        let state = self.state.lock().unwrap();
-        if let Some(sub) = state.subscribers.iter().find(|sub| sub.id == id) {
-            sub.degraded.store(true, Ordering::SeqCst);
-        }
-    }
-
-    fn active_subscriber_count(&self) -> usize {
-        let mut state = self.state.lock().unwrap();
-        state.subscribers.retain(|sub| !sub.out_tx.is_closed());
-        state.subscribers.len()
-    }
-
-    #[cfg(test)]
-    fn subscriber_count(&self) -> usize {
-        self.state.lock().unwrap().subscribers.len()
-    }
-
-    fn is_idle_for(&self, ttl: Duration) -> bool {
-        if self.active_subscriber_count() > 0 {
-            return false;
-        }
-        self.last_active
-            .lock()
-            .map(|last| last.elapsed() >= ttl)
-            .unwrap_or(false)
-    }
-
-    fn emit(&self, event: SessionEvent) {
-        let trim_after = matches!(
-            event,
-            SessionEvent::AgentSettled { .. } | SessionEvent::CompactionEnd { .. }
-        );
-        {
-            let mut state = self.state.lock().unwrap();
-            let (ops, effects) = state.model.record_event(&event);
-            if ops.is_empty() && effects.is_empty() {
-                return;
-            }
-            state.model.revision += 1;
-            let revision = state.model.revision;
-            let ops = Arc::new(ops);
-            let effects = Arc::new(effects);
-            state.subscribers.retain(|sub| {
-                if sub.out_tx.is_closed() {
-                    return false;
-                }
-                let input = PublisherInput {
-                    revision,
-                    ops: (*ops).clone(),
-                    effects: (*effects).clone(),
-                };
-                if sub.input_tx.try_send(input).is_err()
-                    && !sub.degraded.swap(true, Ordering::SeqCst)
-                {
-                    crate::debug_log::log_event(
-                        "serve",
-                        "subscriber_degraded",
-                        json!({"reason": "publisher input queue full"}),
-                    );
-                }
-                true
-            });
-        }
-        self.touch();
-        if trim_after {
-            release_free_memory();
-        }
-    }
-}
-
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-fn release_free_memory() {
-    unsafe {
-        libc::malloc_trim(0);
-    }
-}
-
-#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-fn release_free_memory() {}
-
-struct SessionEntry {
-    session: Arc<AgentSession>,
-    broadcaster: Arc<EventBroadcaster>,
-    options: CliArgs,
-    cwd: PathBuf,
-}
-
-struct SessionHub {
-    entries: Mutex<Vec<Arc<SessionEntry>>>,
-    create_lock: tokio::sync::Mutex<()>,
-    default_agent_dir: Option<PathBuf>,
-    socket_path: PathBuf,
-    global_inflight: Arc<Semaphore>,
-}
-
-impl SessionHub {
-    fn new(default_agent_dir: Option<PathBuf>, socket_path: PathBuf) -> Self {
-        Self {
-            entries: Mutex::new(Vec::new()),
-            create_lock: tokio::sync::Mutex::new(()),
-            default_agent_dir,
-            socket_path,
-            global_inflight: Arc::new(Semaphore::new(64)),
-        }
-    }
-
-    async fn build_entry(
-        &self,
-        args: CliArgs,
-        cwd_path: PathBuf,
-    ) -> Result<(Arc<SessionEntry>, Value, Vec<String>), String> {
-        // Serialize session creation so concurrent clients opening the same
-        // session file cannot both miss the live-entry dedupe and keep two
-        // AgentSession instances (double memory and split event state).
-        let _create_guard = self.create_lock.lock().await;
-        let setup = runtime::setup(&args, cwd_path.clone()).await?;
-        let new_session = setup.session;
-        if let Some(name) = &args.name {
-            let trimmed = name.trim();
-            if !trimmed.is_empty() {
-                let _ = new_session.set_session_name(trimmed).await;
-            }
-        }
-        let state = new_session.get_state().await;
-        let sid = state
-            .get("sessionId")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-        let session_file = state
-            .get("sessionFile")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
-
-        let entries_snapshot = self.entries.lock().unwrap().clone();
-        let mut existing: Option<(Arc<SessionEntry>, Value)> = None;
-        for entry in entries_snapshot {
-            let candidate_state = entry.session.get_state().await;
-            let candidate_id = candidate_state
-                .get("sessionId")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let candidate_file = candidate_state
-                .get("sessionFile")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if (!sid.is_empty() && candidate_id == sid)
-                || (!session_file.is_empty() && candidate_file == session_file)
-            {
-                existing = Some((entry, candidate_state));
-                break;
-            }
-        }
-
-        let (entry, state) = if let Some(found) = existing {
-            found
-        } else {
-            let (seed_messages, seed_live) = new_session.get_messages_and_live_state().await;
-            let seed =
-                SessionViewModel::seed_from_history(&sid, &seed_messages, &seed_live, &state);
-            let broadcaster = Arc::new(EventBroadcaster::new(seed));
-            let bc = broadcaster.clone();
-            new_session.set_events(EventBus::callback(Arc::new(move |event| {
-                bc.emit(event);
-            })));
-            let stored_cwd = state
-                .get("cwd")
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .map(PathBuf::from)
-                .unwrap_or(cwd_path);
-            let entry = Arc::new(SessionEntry {
-                session: new_session,
-                broadcaster,
-                options: args,
-                cwd: stored_cwd,
-            });
-            self.entries.lock().unwrap().push(entry.clone());
-            (entry, state)
-        };
-        Ok((entry, state, setup.diagnostics))
-    }
-
-    async fn create_session(
-        &self,
-        options_value: Value,
-        cwd: String,
-    ) -> Result<(Arc<SessionEntry>, Value, Vec<String>), String> {
-        let mut args: CliArgs = if options_value.is_null() {
-            CliArgs::default()
-        } else {
-            serde_json::from_value(options_value).map_err(|e| format!("Invalid options: {e}"))?
-        };
-        if args.agent_dir.is_none() {
-            args.agent_dir = self.default_agent_dir.clone();
-        }
-        let cwd_path = if cwd.trim().is_empty() {
-            std::env::current_dir().map_err(|e| format!("cannot determine cwd: {e}"))?
-        } else {
-            PathBuf::from(cwd)
-        };
-        self.build_entry(args, cwd_path).await
-    }
-
-    fn resolve_working_dir(base_cwd: &Path, raw: &str) -> Result<PathBuf, String> {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return Ok(base_cwd.to_path_buf());
-        }
-        let expanded = dipi_core::config::expand_tilde(Path::new(trimmed));
-        let candidate = if expanded.is_absolute() {
-            expanded
-        } else {
-            base_cwd.join(expanded)
-        };
-        let normalized = dipi_core::config::normalize_path(&candidate, base_cwd);
-        if !normalized.is_dir() {
-            return Err(format!(
-                "Working directory does not exist: {}",
-                normalized.display()
-            ));
-        }
-        Ok(normalized)
-    }
-
-    async fn new_session_like(
-        &self,
-        source: &SessionEntry,
-        cwd_override: Option<&str>,
-    ) -> Result<(Arc<SessionEntry>, Value, Vec<String>), String> {
-        let state = source.session.get_state().await;
-        let mut args = source.options.clone();
-        args.session = None;
-        args.session_id = None;
-        args.continue_session = false;
-        args.resume = false;
-        args.fork = None;
-        args.name = None;
-        args.messages.clear();
-        args.file_args.clear();
-        if let Some(model) = state.get("model") {
-            if let Some(provider) = model.get("provider").and_then(Value::as_str) {
-                args.provider = Some(provider.to_string());
-            }
-            if let Some(id) = model.get("id").and_then(Value::as_str) {
-                args.model = Some(id.to_string());
-            }
-        }
-        if let Some(level) = state
-            .get("thinkingLevel")
-            .and_then(Value::as_str)
-            .and_then(ThinkingLevel::parse)
-        {
-            args.thinking = Some(level);
-        }
-        let base_cwd = state
-            .get("cwd")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| source.cwd.clone());
-        let cwd = match cwd_override {
-            Some(raw) if !raw.trim().is_empty() => Self::resolve_working_dir(&base_cwd, raw)?,
-            _ => base_cwd,
-        };
-        self.build_entry(args, cwd).await
-    }
-
-    async fn switch_session_entry(
-        &self,
-        source: &SessionEntry,
-        query: &str,
-    ) -> Result<(Arc<SessionEntry>, Value, Vec<String>), String> {
-        let query = query.trim();
-        if query.is_empty() {
-            return Err("switch_session requires sessionPath".into());
-        }
-        if let Some((entry, state)) = self.find_live(query).await {
-            return Ok((entry, state, Vec::new()));
-        }
-        let source_state = source.session.get_state().await;
-        let source_cwd = source_state
-            .get("cwd")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| source.cwd.clone());
-        let mut args = source.options.clone();
-        args.session = Some(query.to_string());
-        args.session_id = None;
-        args.continue_session = false;
-        args.resume = false;
-        args.fork = None;
-        args.name = None;
-        args.messages.clear();
-        args.file_args.clear();
-        args.provider = None;
-        args.model = None;
-        args.thinking = None;
-        args.no_session = false;
-        self.build_entry(args, source_cwd).await
-    }
-
-    async fn find_live(&self, query: &str) -> Option<(Arc<SessionEntry>, Value)> {
-        let entries = self.entries.lock().unwrap().clone();
-        for entry in entries {
-            let state = entry.session.get_state().await;
-            let sid = state
-                .get("sessionId")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let file = state
-                .get("sessionFile")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let file_matches = !file.is_empty()
-                && !query.is_empty()
-                && (file == query
-                    || match (
-                        std::fs::canonicalize(file).ok(),
-                        std::fs::canonicalize(query).ok(),
-                    ) {
-                        (Some(a), Some(b)) => a == b,
-                        _ => false,
-                    });
-            if sid == query || (!query.is_empty() && sid.starts_with(query)) || file_matches {
-                return Some((entry, state));
-            }
-        }
-        None
-    }
-
-    async fn remove_live_by_file(&self, file: &str) {
-        if file.is_empty() {
-            return;
-        }
-        let snapshot = self.entries.lock().unwrap().clone();
-        let mut matched = Vec::new();
-        for entry in snapshot {
-            let state = entry.session.get_state().await;
-            let candidate = state
-                .get("sessionFile")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if !candidate.is_empty()
-                && (candidate == file
-                    || std::fs::canonicalize(candidate).ok() == std::fs::canonicalize(file).ok())
-            {
-                matched.push(entry);
-            }
-        }
-        if matched.is_empty() {
-            return;
-        }
-        let mut entries = self.entries.lock().unwrap();
-        entries.retain(|entry| !matched.iter().any(|m| Arc::ptr_eq(m, entry)));
-    }
-
-    async fn list_live(&self) -> Vec<Value> {
-        let entries = self.entries.lock().unwrap().clone();
-        let mut out = Vec::new();
-        for entry in entries {
-            let state = entry.session.get_state().await;
-            out.push(json!({
-                "sessionId": state.get("sessionId"),
-                "sessionName": state.get("sessionName"),
-                "workspaceName": state.get("workspaceName"),
-                "sessionFile": state.get("sessionFile"),
-                "cwd": state.get("cwd"),
-                "created": state.get("sessionCreated"),
-                "model": state.get("model"),
-                "thinkingLevel": state.get("thinkingLevel"),
-                "isStreaming": state.get("isStreaming"),
-                "isCompacting": state.get("isCompacting"),
-                "messageCount": state.get("messageCount"),
-            }));
-        }
-        out
-    }
-
-    /// Drop idle live sessions that no client is attached to and that are not
-    /// streaming/compacting. Sessions are persisted on disk, so a later switch
-    /// simply reloads them; keeping every session ever opened in memory caused
-    /// steady RSS growth in long-lived serve processes.
-    fn prune_inactive(&self, ttl: Duration) -> usize {
-        let snapshot = self.entries.lock().unwrap().clone();
-        let mut keep = Vec::with_capacity(snapshot.len());
-        let mut removed = 0usize;
-        for entry in snapshot {
-            let busy =
-                entry.session.is_streaming() || entry.session.is_compacting.load(Ordering::SeqCst);
-            if busy || !entry.broadcaster.is_idle_for(ttl) {
-                keep.push(entry);
-            } else {
-                removed += 1;
-            }
-        }
-        if removed > 0 {
-            *self.entries.lock().unwrap() = keep;
-            release_free_memory();
-        }
-        removed
+    fn is_closed(&self) -> bool {
+        OutQueue::is_closed(self)
     }
 }
 
@@ -1177,146 +358,95 @@ const PER_CONNECTION_INFLIGHT: usize = 16;
 
 struct ConnState {
     subscription_id: Option<u64>,
-    entry: Option<Arc<SessionEntry>>,
+    view_entry: Option<Arc<HubSessionEntry>>,
+    viewed_session_id: Option<String>,
     launch_options: Option<CliArgs>,
     launch_cwd: Option<PathBuf>,
 }
 
 struct ConnHandler {
-    hub: Arc<SessionHub>,
+    hub: Arc<Hub>,
     out: OutQueue,
     state: Arc<Mutex<ConnState>>,
     cancel: CancelToken,
     inflight: Arc<Semaphore>,
+    socket_path: PathBuf,
 }
 
 const SPAWNABLE_COMMANDS: &[&str] = &[
-    "bash",
-    "export_html",
-    "get_state",
-    "get_messages",
-    "get_session_stats",
-    "get_commands",
-    "get_skills",
-    "get_mcp",
-    "get_available_models",
-    "get_available_thinking_levels",
-    "get_last_assistant_text",
-    "get_session",
-    "get_entries",
-    "get_tree",
-    "get_fork_messages",
-    "list_files",
-    "search_files",
-    "read_file",
-    "read_attachment",
+    "session_bash",
+    "session_export_html",
+    "session_inspect",
+    "session_messages",
+    "session_stats",
+    "session_commands",
+    "session_skills",
+    "session_mcp",
+    "session_models",
+    "session_thinking_levels",
+    "session_last_assistant_text",
+    "session_entries",
+    "session_tree",
+    "session_fork_messages",
+    "session_list_files",
+    "session_search_files",
+    "session_read_file",
+    "session_read_attachment",
+    "session_watch",
+    "session_wait",
+    "session_ask",
+    "session_request",
 ];
 
 fn is_control_command(command: &str) -> bool {
     matches!(
         command,
         "ping"
-            | "abort"
-            | "abort_bash"
-            | "abort_retry"
-            | "answer_question"
-            | "clear_queue"
-            | "cancel_queue_item"
-            | "request_snapshot"
+            | "session_abort"
+            | "session_answer_question"
+            | "session_queue"
+            | "session_compact"
+            | "session_view_request_snapshot"
+            | "session_view_unsubscribe"
             | "shutdown"
     )
 }
 
 impl ConnHandler {
-    fn new(hub: Arc<SessionHub>, out: OutQueue, cancel: CancelToken) -> Self {
+    fn new(hub: Arc<Hub>, out: OutQueue, cancel: CancelToken, socket_path: PathBuf) -> Self {
         Self {
             hub,
             out,
             state: Arc::new(Mutex::new(ConnState {
                 subscription_id: None,
-                entry: None,
+                view_entry: None,
+                viewed_session_id: None,
                 launch_options: None,
                 launch_cwd: None,
             })),
             cancel,
             inflight: Arc::new(Semaphore::new(PER_CONNECTION_INFLIGHT)),
+            socket_path,
         }
     }
 
     fn detach(&self) {
         let (entry, sub_id) = {
             let mut state = self.state.lock().unwrap();
-            (state.entry.take(), state.subscription_id.take())
+            state.viewed_session_id = None;
+            (state.view_entry.take(), state.subscription_id.take())
         };
         if let (Some(entry), Some(id)) = (entry, sub_id) {
             entry.broadcaster.unsubscribe(id);
         }
     }
 
-    fn current_entry(&self) -> Option<Arc<SessionEntry>> {
-        self.state.lock().unwrap().entry.clone()
-    }
-
-    fn launch_base_cwd(&self) -> PathBuf {
-        self.state
-            .lock()
-            .unwrap()
-            .launch_cwd
-            .clone()
-            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
-    }
-
-    fn launch_dirs(&self) -> (PathBuf, Option<PathBuf>, PathBuf) {
-        let (options, base) = {
-            let state = self.state.lock().unwrap();
-            (state.launch_options.clone(), state.launch_cwd.clone())
-        };
-        let base_cwd =
-            base.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
-        let cwd = dipi_core::config::normalize_path(&base_cwd, &base_cwd);
-        let options = options.unwrap_or_default();
-        let agent_dir = if let Some(dir) = &options.agent_dir {
-            dipi_core::config::normalize_path(dir, &cwd)
-        } else if let Some(dir) = &self.hub.default_agent_dir {
-            dipi_core::config::normalize_path(dir, &cwd)
-        } else if let Some(env) = std::env::var_os("DIPI_AGENT_DIR") {
-            dipi_core::config::normalize_path(Path::new(&env), &cwd)
-        } else {
-            dipi_core::config::default_agent_dir()
-        };
-        let custom_session_dir = if let Some(dir) = &options.session_dir {
-            Some(dipi_core::config::normalize_path(dir, &cwd))
-        } else if let Some(env) = std::env::var_os("DIPI_SESSION_DIR") {
-            Some(dipi_core::config::normalize_path(Path::new(&env), &cwd))
-        } else {
-            let (settings, _) =
-                dipi_core::config::load_settings(&agent_dir, &cwd, !options.no_approve);
-            settings
-                .session_dir
-                .as_ref()
-                .map(|dir| dipi_core::config::normalize_path(Path::new(dir), &cwd))
-        };
-        (agent_dir, custom_session_dir, cwd)
-    }
-
-    fn launch_args_without_selection(&self) -> CliArgs {
-        let mut args = self
-            .state
-            .lock()
-            .unwrap()
-            .launch_options
-            .clone()
-            .unwrap_or_default();
-        args.session = None;
-        args.session_id = None;
-        args.fork = None;
-        args.continue_session = false;
-        args.resume = false;
-        args.name = None;
-        args.messages.clear();
-        args.file_args.clear();
-        args.no_session = false;
-        args
+    fn launch_context(&self) -> RpcLaunchContext {
+        let state = self.state.lock().unwrap();
+        RpcLaunchContext {
+            options: state.launch_options.clone(),
+            cwd: state.launch_cwd.clone(),
+        }
     }
 
     async fn send_rpc(&self, command: &str, started: Instant, response: Value) {
@@ -1343,37 +473,71 @@ impl ConnHandler {
         let _ = self.out.send_high(response).await;
     }
 
-    fn switch_entry(&self, entry: Arc<SessionEntry>) {
-        let mut state = self.state.lock().unwrap();
-        let same_entry = state
-            .entry
-            .as_ref()
-            .is_some_and(|previous| Arc::ptr_eq(previous, &entry));
-        if same_entry {
+    async fn switch_view(&self, entry: Arc<HubSessionEntry>) {
+        let sid = entry.session.session_id().await;
+        let same = {
+            let state = self.state.lock().unwrap();
+            state
+                .view_entry
+                .as_ref()
+                .is_some_and(|previous| Arc::ptr_eq(previous, &entry))
+        };
+        if same {
+            let mut state = self.state.lock().unwrap();
+            state.viewed_session_id = Some(sid);
             if let Some(id) = state.subscription_id {
                 entry.broadcaster.request_resync(id);
             }
             return;
         }
-        if let Some(previous) = state.entry.take()
-            && let Some(id) = state.subscription_id.take()
-        {
-            previous.broadcaster.unsubscribe(id);
-        }
-        state.subscription_id = Some(entry.broadcaster.subscribe(self.out.clone()));
-        state.entry = Some(entry);
+        let previous = {
+            let mut state = self.state.lock().unwrap();
+            let previous = state.view_entry.take();
+            if let Some(id) = state.subscription_id.take()
+                && let Some(previous_entry) = previous.as_ref()
+            {
+                previous_entry.broadcaster.unsubscribe(id);
+            }
+            previous
+        };
+        let _ = previous;
+        let sink: Arc<dyn ViewSink> = Arc::new(self.out.clone());
+        let sub_id = self.hub.subscribe_broadcaster(&entry, sink);
+        let mut state = self.state.lock().unwrap();
+        state.subscription_id = Some(sub_id);
+        state.view_entry = Some(entry);
+        state.viewed_session_id = Some(sid);
     }
 
-    async fn spawn_worker(
-        &self,
-        entry: Arc<SessionEntry>,
-        command: String,
-        value: Value,
-        started: Instant,
-    ) {
+    async fn spawn_worker(&self, command: String, value: Value, started: Instant) {
+        let launch = self.launch_context();
+        let session_id = value
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let entry = self
+            .hub
+            .resolve_live(&session_id)
+            .await
+            .map(|(entry, _)| entry);
+        if command == "session_bash" && entry.is_none() {
+            let response = match self.hub.resolve_live(&session_id).await {
+                Some(_) => {
+                    response_error(value.get("id").cloned(), &command, "Session is not live")
+                }
+                None => response_error(
+                    value.get("id").cloned(),
+                    &command,
+                    format!("Session not found: {session_id}"),
+                ),
+            };
+            self.send_rpc(&command, started, response).await;
+            return;
+        }
         let not_busy = {
             let local = self.inflight.clone().try_acquire_owned();
-            let global = self.hub.global_inflight.clone().try_acquire_owned();
+            let global = self.hub.inner.global_inflight.clone().try_acquire_owned();
             match (local, global) {
                 (Ok(local), Ok(global)) => Some((local, global)),
                 _ => None,
@@ -1399,32 +563,34 @@ impl ConnHandler {
         };
         let out = self.out.clone();
         let cancel = self.cancel.clone();
+        let hub = self.hub.clone();
         let command_for_task = command.clone();
+        let id = value.get("id").cloned();
         tokio::spawn(async move {
             let mut cancel_fut = Box::pin(cancel.cancelled());
-            let mut work = Box::pin(modes::dispatch_command(&entry.session, value));
+            let mut work = Box::pin(hub_rpc(&hub, &launch, value));
             let result = match futures_util::future::select(work.as_mut(), cancel_fut.as_mut())
                 .await
             {
                 futures_util::future::Either::Left((result, _)) => result,
                 futures_util::future::Either::Right((_, _)) => {
-                    if command_for_task == "bash" {
-                        entry.session.abort_bash();
-                        // Let the bash tool process cancellation and kill its
-                        // process group instead of dropping the future (which
-                        // would leave the child running).
-                        match tokio::time::timeout(Duration::from_secs(5), work.as_mut()).await {
-                            Ok(result) => result,
-                            Err(_) => return,
+                    if command_for_task == "session_bash" {
+                        if let Some(entry) = entry {
+                            entry.session.abort_bash();
+                            match tokio::time::timeout(Duration::from_secs(5), work.as_mut()).await
+                            {
+                                Ok(result) => result,
+                                Err(_) => return,
+                            }
+                        } else {
+                            return;
                         }
                     } else {
                         return;
                     }
                 }
             };
-            let response = match result {
-                Ok(response) | Err(response) => response,
-            };
+            let response = result;
             let elapsed = started.elapsed();
             let success = response
                 .get("success")
@@ -1446,6 +612,7 @@ impl ConnHandler {
                 );
             }
             let _ = out.send_high(response).await;
+            let _ = id;
             drop(local_permit);
             drop(global_permit);
         });
@@ -1463,117 +630,64 @@ impl ConnHandler {
                 )
                 .await;
             }
-            "abort" => {
-                let Some(entry) = self.current_entry() else {
-                    self.send_rpc(
-                        command,
-                        started,
-                        response_error(
-                            id,
-                            "abort",
-                            "No session attached; send create_session or attach_session first",
-                        ),
+            "session_view_request_snapshot" => {
+                let sid = value.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                let (entry, sub_id, viewed) = {
+                    let state = self.state.lock().unwrap();
+                    (
+                        state.view_entry.clone(),
+                        state.subscription_id,
+                        state.viewed_session_id.clone(),
                     )
-                    .await;
-                    return;
                 };
-                entry.session.signal_abort();
-                self.send_rpc(
-                    command,
-                    started,
-                    response_success(id, "abort", Some(json!({"accepted": true}))),
-                )
-                .await;
-            }
-            "abort_bash" => {
-                if let Some(entry) = self.current_entry() {
-                    entry.session.abort_bash();
-                    self.send_rpc(command, started, response_success(id, "abort_bash", None))
+                let entry_sid = match &entry {
+                    Some(e) => Some(e.session.session_id().await),
+                    None => None,
+                };
+                let matches = viewed.as_deref() == Some(sid) || entry_sid.as_deref() == Some(sid);
+                if let (Some(entry), Some(sub_id), true) = (entry, sub_id, matches) {
+                    entry.broadcaster.request_resync(sub_id);
+                    self.send_rpc(command, started, response_success(id, command, None))
                         .await;
                 } else {
                     self.send_rpc(
                         command,
                         started,
-                        response_error(
-                            id,
-                            "abort_bash",
-                            "No session attached; send create_session or attach_session first",
-                        ),
-                    )
-                    .await;
-                }
-            }
-            "abort_retry" => {
-                if let Some(entry) = self.current_entry() {
-                    entry.session.abort_retry();
-                    self.send_rpc(command, started, response_success(id, "abort_retry", None))
-                        .await;
-                } else {
-                    self.send_rpc(
-                        command,
-                        started,
-                        response_error(
-                            id,
-                            "abort_retry",
-                            "No session attached; send create_session or attach_session first",
-                        ),
-                    )
-                    .await;
-                }
-            }
-            "answer_question" | "clear_queue" | "cancel_queue_item" => {
-                let Some(entry) = self.current_entry() else {
-                    self.send_rpc(
-                        command,
-                        started,
-                        response_error(
+                        response_error_with_code(
                             id,
                             command,
-                            "No session attached; send create_session or attach_session first",
+                            "session_not_live",
+                            "Session is not subscribed",
                         ),
                     )
                     .await;
-                    return;
-                };
-                let response = match modes::dispatch_command(&entry.session, value).await {
-                    Ok(response) | Err(response) => response,
-                };
-                self.send_rpc(command, started, response).await;
-            }
-            "request_snapshot" => {
-                let (entry, sub_id) = {
-                    let state = self.state.lock().unwrap();
-                    (state.entry.clone(), state.subscription_id)
-                };
-                if let (Some(entry), Some(sub_id)) = (entry, sub_id) {
-                    entry.broadcaster.request_resync(sub_id);
-                    self.send_rpc(
-                        command,
-                        started,
-                        response_success(id, "request_snapshot", None),
-                    )
-                    .await;
-                } else {
-                    self.send_rpc(
-                        command,
-                        started,
-                        response_error(id, "request_snapshot", "No session attached"),
-                    )
-                    .await;
                 }
+            }
+            "session_view_unsubscribe" => {
+                self.detach();
+                self.send_rpc(command, started, response_success(id, command, None))
+                    .await;
             }
             "shutdown" => {
                 crate::debug_log::log_event("serve", "shutdown_requested", json!({}));
                 self.send_rpc(command, started, response_success(id, "shutdown", None))
                     .await;
-                let socket_path = self.hub.socket_path.clone();
+                let socket_path = self.socket_path.clone();
+                let hub = self.hub.clone();
                 tokio::spawn(async move {
+                    hub.shutdown();
+                    hub.release_store_lock();
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                     let _ = std::fs::remove_file(&socket_path);
+                    let _ = tokio::time::sleep(std::time::Duration::from_millis(50)).await;
                     std::process::exit(0);
                 });
             }
-            _ => {}
+            _ => {
+                let launch = self.launch_context();
+                let response = hub_rpc(&self.hub, &launch, value).await;
+                self.send_rpc(command, started, response).await;
+            }
         }
     }
 
@@ -1639,437 +753,103 @@ impl ConnHandler {
                 )
                 .await;
             }
-            "create_session" => {
-                let options = value.get("options").cloned().unwrap_or(Value::Null);
-                let cwd = value
-                    .get("cwd")
-                    .and_then(|v| v.as_str())
+            "session_view_subscribe" => {
+                let sid = value
+                    .get("sessionId")
+                    .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                match self.hub.create_session(options, cwd).await {
-                    Ok((entry, state, diagnostics)) => {
-                        self.switch_entry(entry);
+                match self.hub.resolve_live(&sid).await {
+                    Some((entry, _)) => {
+                        self.switch_view(entry).await;
                         self.send_rpc(
                             &command,
                             started,
-                            response_success(
-                                id,
-                                "create_session",
-                                Some(json!({
-                                    "state": state,
-                                    "diagnostics": diagnostics,
-                                })),
-                            ),
-                        )
-                        .await;
-                    }
-                    Err(e) => {
-                        self.send_rpc(&command, started, response_error(id, "create_session", e))
-                            .await
-                    }
-                }
-            }
-            "attach_session" => {
-                let query = value
-                    .get("sessionId")
-                    .or_else(|| value.get("query"))
-                    .or_else(|| value.get("path"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                match self.hub.find_live(query).await {
-                    Some((entry, state)) => {
-                        self.switch_entry(entry);
-                        self.send_rpc(
-                            &command,
-                            started,
-                            response_success(
-                                id,
-                                "attach_session",
-                                Some(json!({
-                                    "state": state,
-                                    "diagnostics": Vec::<String>::new(),
-                                })),
-                            ),
+                            response_success(id, &command, Some(json!({"sessionId": sid}))),
                         )
                         .await;
                     }
                     None => {
-                        self.send_rpc(
-                            &command,
-                            started,
-                            response_error(
-                                id,
-                                "attach_session",
-                                format!("No live session matching: {query}"),
-                            ),
+                        let launch = self.launch_context();
+                        let (agent_dir, custom, cwd) = self
+                            .hub
+                            .launch_dirs(launch.options.as_ref(), launch.cwd.as_deref());
+                        let exists = dipi_core::session::resolve_session_path(
+                            &sid,
+                            &agent_dir,
+                            custom.as_deref(),
+                            &cwd,
                         )
-                        .await;
-                    }
-                }
-            }
-            "new_session" => {
-                let cwd_override = value
-                    .get("cwd")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string);
-                let result = if let Some(entry) = self.current_entry() {
-                    self.hub
-                        .new_session_like(&entry, cwd_override.as_deref())
-                        .await
-                } else {
-                    let args = self.launch_args_without_selection();
-                    let base_cwd = self.launch_base_cwd();
-                    let cwd = match cwd_override.as_deref() {
-                        Some(raw) if !raw.trim().is_empty() => {
-                            match SessionHub::resolve_working_dir(&base_cwd, raw) {
-                                Ok(cwd) => cwd,
-                                Err(e) => {
-                                    self.send_rpc(
-                                        &command,
-                                        started,
-                                        response_error(id, "new_session", e),
-                                    )
-                                    .await;
-                                    return;
-                                }
-                            }
-                        }
-                        _ => base_cwd,
-                    };
-                    let options_value = match serde_json::to_value(&args) {
-                        Ok(v) => v,
-                        Err(e) => {
-                            self.send_rpc(
+                        .is_some();
+                        let response = if exists {
+                            response_error_with_code(
+                                id,
                                 &command,
-                                started,
-                                response_error(
-                                    id,
-                                    "new_session",
-                                    format!("serialize options: {e}"),
-                                ),
+                                "session_not_live",
+                                format!("Session is not live: {sid}; call session_open first"),
                             )
-                            .await;
-                            return;
-                        }
-                    };
-                    self.hub
-                        .create_session(options_value, cwd.to_string_lossy().into_owned())
-                        .await
-                };
-                match result {
-                    Ok((entry, state, diagnostics)) => {
-                        self.switch_entry(entry);
-                        self.send_rpc(
-                            &command,
-                            started,
-                            response_success(
+                        } else {
+                            response_error_with_code(
                                 id,
-                                "new_session",
-                                Some(json!({
-                                    "cancelled": false,
-                                    "state": state,
-                                    "diagnostics": diagnostics,
-                                })),
-                            ),
-                        )
-                        .await;
-                    }
-                    Err(e) => {
-                        self.send_rpc(&command, started, response_error(id, "new_session", e))
-                            .await
-                    }
-                }
-            }
-            "switch_session" => {
-                let Some(path) = value
-                    .get("sessionPath")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string)
-                else {
-                    self.send_rpc(
-                        &command,
-                        started,
-                        response_error(id, "switch_session", "switch_session requires sessionPath"),
-                    )
-                    .await;
-                    return;
-                };
-                let result = if let Some(entry) = self.current_entry() {
-                    self.hub.switch_session_entry(&entry, &path).await
-                } else {
-                    let mut args = self.launch_args_without_selection();
-                    args.session = Some(path);
-                    let cwd = self.launch_base_cwd();
-                    let options_value = match serde_json::to_value(&args) {
-                        Ok(v) => v,
-                        Err(e) => {
-                            self.send_rpc(
                                 &command,
-                                started,
-                                response_error(
-                                    id,
-                                    "switch_session",
-                                    format!("serialize options: {e}"),
-                                ),
+                                "session_not_found",
+                                format!("Session not found: {sid}"),
                             )
-                            .await;
-                            return;
-                        }
-                    };
-                    self.hub
-                        .create_session(options_value, cwd.to_string_lossy().into_owned())
-                        .await
-                };
-                match result {
-                    Ok((entry, state, diagnostics)) => {
-                        self.switch_entry(entry);
-                        self.send_rpc(
-                            &command,
-                            started,
-                            response_success(
-                                id,
-                                "switch_session",
-                                Some(json!({
-                                    "cancelled": false,
-                                    "state": state,
-                                    "diagnostics": diagnostics,
-                                })),
-                            ),
-                        )
-                        .await;
-                    }
-                    Err(e) => {
-                        self.send_rpc(&command, started, response_error(id, "switch_session", e))
-                            .await
+                        };
+                        self.send_rpc(&command, started, response).await;
                     }
                 }
             }
-            "list_live_sessions" => {
-                let sessions = self.hub.list_live().await;
-                self.send_rpc(
-                    &command,
-                    started,
-                    response_success(
-                        id,
-                        "list_live_sessions",
-                        Some(json!({"sessions": sessions})),
-                    ),
-                )
-                .await;
-            }
-            "list_sessions" => {
-                let entry = self.current_entry();
-                let mut response = if let Some(entry) = &entry {
-                    match modes::dispatch_command(&entry.session, value).await {
-                        Ok(response) | Err(response) => response,
-                    }
-                } else {
-                    let (agent_dir, custom_session_dir, _cwd) = self.launch_dirs();
-                    let dir = custom_session_dir.unwrap_or_else(|| agent_dir.join("sessions"));
-                    let sessions = modes::session_list_values(&dir, "", None, false);
-                    response_success(
-                        id.clone(),
-                        "list_sessions",
-                        Some(json!({"sessions": sessions})),
-                    )
-                };
-                if response.get("success").and_then(Value::as_bool) == Some(true) {
-                    let live = self.hub.list_live().await;
-                    if let Some(sessions) = response
-                        .get_mut("data")
-                        .and_then(Value::as_object_mut)
-                        .and_then(|data| data.get_mut("sessions"))
-                        .and_then(Value::as_array_mut)
-                    {
-                        for item in sessions.iter_mut() {
-                            let id = item
-                                .get("id")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            let path = item
-                                .get("path")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            let live_match = live.iter().find(|live| {
-                                let live_id =
-                                    live.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                                let live_file = live
-                                    .get("sessionFile")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("");
-                                (!id.is_empty() && live_id == id)
-                                    || (!path.is_empty() && live_file == path)
-                            });
-                            let streaming = live_match
-                                .and_then(|live| live.get("isStreaming"))
-                                .and_then(Value::as_bool)
-                                .unwrap_or(false);
-                            let live_workspace =
-                                live_match.and_then(|live| live.get("workspaceName"));
-                            if let Some(obj) = item.as_object_mut() {
-                                obj.insert("streaming".into(), json!(streaming));
-                                if let Some(workspace) = live_workspace {
-                                    obj.insert("workspaceName".into(), workspace.clone());
-                                }
-                            }
-                        }
-                        for live in &live {
-                            let live_id =
-                                live.get("sessionId").and_then(Value::as_str).unwrap_or("");
-                            let live_file = live
-                                .get("sessionFile")
-                                .and_then(Value::as_str)
-                                .unwrap_or("");
-                            if live_file.is_empty() {
-                                continue;
-                            }
-                            let exists = sessions.iter().any(|session| {
-                                (!live_id.is_empty()
-                                    && session.get("id").and_then(Value::as_str) == Some(live_id))
-                                    || session.get("path").and_then(Value::as_str)
-                                        == Some(live_file)
-                            });
-                            if !exists {
-                                sessions.push(json!({
-                                    "path": live_file,
-                                    "id": live_id,
-                                    "cwd": live.get("cwd").and_then(Value::as_str).unwrap_or(""),
-                                    "name": live.get("sessionName").cloned().unwrap_or(Value::Null),
-                                    "workspaceName": live.get("workspaceName").cloned().unwrap_or(Value::Null),
-                                    "created": live.get("created").cloned().unwrap_or(Value::Null),
-                                    "messageCount": live.get("messageCount").and_then(Value::as_u64).unwrap_or(0),
-                                    "firstMessage": "",
-                                    "streaming": live.get("isStreaming").and_then(Value::as_bool).unwrap_or(false),
-                                }));
-                            }
-                        }
-                    }
-                }
-                self.send_rpc(&command, started, response).await;
-            }
-            "rename_session" => {
-                let Some(entry) = self.current_entry() else {
-                    self.send_rpc(
-                        &command,
-                        started,
-                        response_error(
-                            id,
-                            &command,
-                            "No session attached; send create_session or attach_session first",
-                        ),
-                    )
+            "session_view_unsubscribe" => {
+                self.detach();
+                self.send_rpc(&command, started, response_success(id, &command, None))
                     .await;
-                    return;
-                };
-                let path = value
-                    .get("sessionPath")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let name = value
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                let mut response = None;
-                if !path.is_empty()
-                    && !name.is_empty()
-                    && let Some((live, _)) = self.hub.find_live(&path).await
-                {
-                    response = Some(match live.session.set_session_name(&name).await {
-                        Ok(()) => response_success(
-                            id,
-                            "rename_session",
-                            Some(json!({"path": path, "name": name})),
-                        ),
-                        Err(e) => response_error(id, "rename_session", e),
-                    });
-                }
-                let response = if let Some(response) = response {
-                    response
-                } else {
-                    match modes::dispatch_command(&entry.session, value).await {
-                        Ok(response) | Err(response) => response,
-                    }
-                };
-                self.send_rpc(&command, started, response).await;
             }
-            "delete_session" => {
-                let Some(entry) = self.current_entry() else {
-                    self.send_rpc(
-                        &command,
-                        started,
-                        response_error(
-                            id,
-                            &command,
-                            "No session attached; send create_session or attach_session first",
-                        ),
-                    )
-                    .await;
-                    return;
-                };
-                let requested = value
-                    .get("sessionPath")
+            "session_delete" => {
+                let target = value
+                    .get("sessionId")
+                    .or_else(|| value.get("sessionPath"))
                     .or_else(|| value.get("path"))
                     .and_then(|v| v.as_str())
-                    .map(str::to_string);
-                let response = match modes::dispatch_command(&entry.session, value).await {
-                    Ok(response) | Err(response) => response,
+                    .unwrap_or("")
+                    .to_string();
+                let (viewed_sid, view_entry) = {
+                    let state = self.state.lock().unwrap();
+                    (state.viewed_session_id.clone(), state.view_entry.clone())
                 };
-                if response.get("success").and_then(|v| v.as_bool()) == Some(true)
-                    && let Some(path) = requested
-                {
-                    self.hub.remove_live_by_file(&path).await;
-                }
-                self.send_rpc(&command, started, response).await;
-            }
-            "compact" => {
-                let Some(entry) = self.current_entry() else {
+                let viewed_file = match &view_entry {
+                    Some(entry) => entry.session.session_file().await.unwrap_or_default(),
+                    None => String::new(),
+                };
+                let is_viewed = viewed_sid.as_deref() == Some(target.as_str())
+                    || (!viewed_file.is_empty()
+                        && (viewed_file == target
+                            || std::fs::canonicalize(&viewed_file).ok()
+                                == std::fs::canonicalize(&target).ok()));
+                if is_viewed {
                     self.send_rpc(
                         &command,
                         started,
-                        response_error(
+                        response_error_with_code(
                             id,
                             &command,
-                            "No session attached; send create_session or attach_session first",
+                            "invalid_argument",
+                            "Cannot delete the session currently viewed by this connection; switch view or create a new session first",
                         ),
                     )
                     .await;
-                    return;
-                };
-                let instructions = value
-                    .get("customInstructions")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
-                let response = match entry.session.start_compaction(instructions, true) {
-                    Ok(()) => response_success(id, "compact", Some(json!({"started": true}))),
-                    Err(e) => response_error(id, "compact", e),
-                };
-                self.send_rpc(&command, started, response).await;
-            }
-            _ => {
-                let Some(entry) = self.current_entry() else {
-                    self.send_rpc(
-                        &command,
-                        started,
-                        response_error(
-                            id,
-                            &command,
-                            "No session attached; send create_session or attach_session first",
-                        ),
-                    )
-                    .await;
-                    return;
-                };
-                if SPAWNABLE_COMMANDS.contains(&command.as_str()) {
-                    self.spawn_worker(entry, command, value, started).await;
                 } else {
-                    let response = match modes::dispatch_command(&entry.session, value).await {
-                        Ok(response) | Err(response) => response,
-                    };
+                    let launch = self.launch_context();
+                    let response = hub_rpc(&self.hub, &launch, value).await;
+                    self.send_rpc(&command, started, response).await;
+                }
+            }
+            other => {
+                if SPAWNABLE_COMMANDS.contains(&other) {
+                    self.spawn_worker(command, value, started).await;
+                } else {
+                    let launch = self.launch_context();
+                    let response = hub_rpc(&self.hub, &launch, value).await;
                     self.send_rpc(&command, started, response).await;
                 }
             }
@@ -2121,7 +901,7 @@ async fn route_connection_value(
     }
 }
 
-async fn run_local_connection<S>(stream: S, hub: Arc<SessionHub>)
+async fn run_local_connection<S>(stream: S, hub: Arc<Hub>, socket_path: PathBuf)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -2163,7 +943,7 @@ where
             }
         }
     });
-    let handler = Arc::new(ConnHandler::new(hub, out, cancel.clone()));
+    let handler = Arc::new(ConnHandler::new(hub, out, cancel.clone(), socket_path));
     let (normal_tx, mut normal_rx) = mpsc::channel::<Value>(NORMAL_REQUEST_QUEUE_CAPACITY);
     let dispatcher = {
         let handler = handler.clone();
@@ -2428,7 +1208,7 @@ fn query_token(path: &str) -> Option<String> {
 async fn run_ws_connection(
     mut read_half: tokio::net::tcp::OwnedReadHalf,
     write_half: tokio::net::tcp::OwnedWriteHalf,
-    hub: Arc<SessionHub>,
+    hub: Arc<Hub>,
 ) {
     let write_half = Arc::new(tokio::sync::Mutex::new(write_half));
     let cancel = CancelToken::new();
@@ -2470,7 +1250,7 @@ async fn run_ws_connection(
             }
         }
     });
-    let handler = Arc::new(ConnHandler::new(hub, out, cancel.clone()));
+    let handler = Arc::new(ConnHandler::new(hub, out, cancel.clone(), PathBuf::new()));
     let (normal_tx, mut normal_rx) = mpsc::channel::<Value>(NORMAL_REQUEST_QUEUE_CAPACITY);
     let dispatcher = {
         let handler = handler.clone();
@@ -2592,7 +1372,7 @@ async fn run_ws_connection(
 
 async fn handle_http_connection(
     mut stream: TcpStream,
-    hub: Arc<SessionHub>,
+    hub: Arc<Hub>,
     token: String,
     auth: Arc<AuthState>,
 ) {
@@ -2821,7 +1601,7 @@ async fn serve_status(args: &[String]) -> i32 {
     };
     match init
         .backend
-        .request("list_live_sessions", Value::Null)
+        .request("session_list", json!({"liveOnly": true, "limit": 500}))
         .await
     {
         Ok(data) => {
@@ -2970,7 +1750,37 @@ pub async fn run_serve(args: &[String]) -> i32 {
         }
     };
     set_private_permissions(&socket, 0o600);
-    let hub = Arc::new(SessionHub::new(opts.agent_dir.clone(), socket.clone()));
+    dipi_hub::set_debug_logger(Arc::new(|event, fields| {
+        crate::debug_log::log_event("session_control", event, fields);
+    }));
+    let cwd_for_policy = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let policy_agent_dir = opts
+        .agent_dir
+        .clone()
+        .unwrap_or_else(dipi_core::config::default_agent_dir);
+    let (serve_settings, _) =
+        dipi_core::config::load_settings(&policy_agent_dir, &cwd_for_policy, true);
+    let policy = serve_settings
+        .extra
+        .get("sessionControl")
+        .cloned()
+        .and_then(|v| serde_json::from_value::<dipi_hub::SessionControlPolicy>(v).ok())
+        .unwrap_or_default();
+    let hub = match HubBuilder::new()
+        .agent_dir(opts.agent_dir.clone())
+        .policy(policy)
+        .build()
+        .await
+    {
+        Ok(hub) => hub,
+        Err(e) => {
+            eprintln!(
+                "Error: cannot initialize session hub: {}",
+                dipi_ai::redact::redact_sensitive(&e.message)
+            );
+            return 1;
+        }
+    };
 
     let http_token = if let Some(addr) = &opts.http {
         let token = match resolve_http_token(opts.token.clone(), &socket) {
@@ -3041,17 +1851,40 @@ pub async fn run_serve(args: &[String]) -> i32 {
             tokio::time::sleep(interval).await;
             let removed = hub_prune.prune_inactive(ttl);
             if removed > 0 {
-                release_free_memory();
+                dipi_hub::broadcaster::release_free_memory();
             }
         }
     });
 
+    #[cfg(unix)]
+    let mut sigterm =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
     loop {
-        match local_listener.accept().await {
+        #[cfg(unix)]
+        let accept = {
+            if let Some(sigterm) = sigterm.as_mut() {
+                tokio::select! {
+                    accepted = local_listener.accept() => Some(accepted),
+                    _ = sigterm.recv() => None,
+                }
+            } else {
+                Some(local_listener.accept().await)
+            }
+        };
+        #[cfg(not(unix))]
+        let accept = Some(local_listener.accept().await);
+        let Some(accepted) = accept else {
+            hub.shutdown();
+            hub.release_store_lock();
+            let _ = std::fs::remove_file(&socket);
+            return 0;
+        };
+        match accepted {
             Ok(stream) => {
                 let hub = hub.clone();
+                let socket_path = socket.clone();
                 tokio::spawn(async move {
-                    run_local_connection(stream, hub).await;
+                    run_local_connection(stream, hub, socket_path).await;
                 });
             }
             Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
@@ -3062,22 +1895,6 @@ pub async fn run_serve(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    async fn next_out_frame(
-        high_rx: &mut mpsc::Receiver<OutFrame>,
-        bulk_rx: &mut mpsc::Receiver<OutFrame>,
-    ) -> Option<Value> {
-        let high_fut = high_rx.recv();
-        futures_util::pin_mut!(high_fut);
-        let bulk_fut = bulk_rx.recv();
-        futures_util::pin_mut!(bulk_fut);
-        let picked = futures_util::future::select(high_fut, bulk_fut).await;
-        let frame = match picked {
-            futures_util::future::Either::Left((frame, _))
-            | futures_util::future::Either::Right((frame, _)) => frame?,
-        };
-        serde_json::from_str(frame.line.trim()).ok()
-    }
 
     #[test]
     fn outbound_queue_enforces_byte_budgets_and_notifies_drain() {
@@ -3105,52 +1922,23 @@ mod tests {
         });
     }
 
-    #[test]
-    fn broadcaster_subscribes_snapshots_and_unsubscribes() {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        rt.block_on(async {
-            let broadcaster = EventBroadcaster::default();
-            let cancel = CancelToken::new();
-            let (out, mut high_rx, mut bulk_rx) = OutQueue::new(cancel);
-            let id = broadcaster.subscribe(out.clone());
-            assert_eq!(broadcaster.subscriber_count(), 1);
-            assert_eq!(broadcaster.active_subscriber_count(), 1);
-            assert!(!broadcaster.is_idle_for(Duration::from_millis(1)));
-            let first = next_out_frame(&mut high_rx, &mut bulk_rx)
-                .await
-                .expect("snapshot frame");
-            assert_eq!(first["type"], "snapshot_begin");
-            loop {
-                let frame = next_out_frame(&mut high_rx, &mut bulk_rx)
-                    .await
-                    .expect("snapshot frame");
-                if frame["type"] == "snapshot_end" {
-                    break;
-                }
-                assert_eq!(frame["type"], "snapshot_items");
-            }
-            broadcaster.unsubscribe(id);
-            assert_eq!(broadcaster.subscriber_count(), 0);
-            assert_eq!(broadcaster.active_subscriber_count(), 0);
-            let cancel2 = CancelToken::new();
-            let (dead, _, _) = OutQueue::new(cancel2);
-            let dead_id = broadcaster.subscribe(dead.clone());
-            dead.close();
-            assert_eq!(broadcaster.active_subscriber_count(), 0);
-            broadcaster.unsubscribe(dead_id);
-            out.close();
-            tokio::time::sleep(Duration::from_millis(2)).await;
-            assert!(broadcaster.is_idle_for(Duration::from_millis(1)));
-        });
-    }
-
     async fn spawn_test_http(token: &str) -> (std::net::SocketAddr, Arc<AuthState>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let hub = Arc::new(SessionHub::new(None, PathBuf::from("dipi-test.sock")));
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-server-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let hub = HubBuilder::new()
+            .agent_dir(Some(dir))
+            .build()
+            .await
+            .unwrap();
         let auth = Arc::new(AuthState::new());
         let token = token.to_string();
         let auth_loop = auth.clone();
@@ -3377,75 +2165,5 @@ mod tests {
             ws::ws_accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
             "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
         );
-    }
-}
-
-#[cfg(test)]
-mod publisher_tests {
-    use super::*;
-
-    #[test]
-    fn merge_publisher_ops_coalesces_streaming_deltas() {
-        let mut pending = Vec::new();
-        merge_publisher_ops(
-            &mut pending,
-            vec![
-                ViewOp::AppendText {
-                    item_id: "m:1".into(),
-                    content_index: 0,
-                    text: "hel".into(),
-                },
-                ViewOp::AssistantTokens {
-                    item_id: "m:1".into(),
-                    tokens: 1,
-                    streaming: true,
-                },
-            ],
-        );
-        merge_publisher_ops(
-            &mut pending,
-            vec![
-                ViewOp::AppendText {
-                    item_id: "m:1".into(),
-                    content_index: 0,
-                    text: "lo".into(),
-                },
-                ViewOp::AssistantTokens {
-                    item_id: "m:1".into(),
-                    tokens: 2,
-                    streaming: true,
-                },
-            ],
-        );
-        assert_eq!(pending.len(), 2);
-        assert!(matches!(
-            &pending[0],
-            ViewOp::AppendText { text, .. } if text == "hello"
-        ));
-        assert!(matches!(
-            &pending[1],
-            ViewOp::AssistantTokens { tokens: 2, .. }
-        ));
-    }
-
-    #[test]
-    fn slow_client_degradation_resyncs_snapshot() {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        rt.block_on(async {
-            let broadcaster = EventBroadcaster::new(SessionViewModel::new("s1"));
-            let cancel = CancelToken::new();
-            let (out, _high_rx, _bulk_rx) = OutQueue::new(cancel);
-            let id = broadcaster.subscribe(out.clone());
-            // Closing the outbound queue simulates a dead client; publisher
-            // notices and exits without blocking the agent.
-            out.close();
-            broadcaster.emit(SessionEvent::AgentStart);
-            tokio::time::sleep(Duration::from_millis(30)).await;
-            assert_eq!(broadcaster.active_subscriber_count(), 0);
-            broadcaster.unsubscribe(id);
-        });
     }
 }

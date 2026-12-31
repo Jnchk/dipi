@@ -12,6 +12,8 @@ path = "src/main.rs"
 dipi-ai = { path = "../dipi-ai" }
 dipi-client = { path = "../dipi-client" }
 dipi-core = { path = "../dipi-core" }
+dipi-hub = { path = "../dipi-hub" }
+dipi-session-api = { path = "../dipi-session-api" }
 dipi-mcp = { path = "../dipi-mcp" }
 dipi-skills = { path = "../dipi-skills" }
 serde.workspace = true

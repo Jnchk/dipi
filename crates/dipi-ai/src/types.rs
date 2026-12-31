@@ -339,6 +339,8 @@ pub struct UserMessage {
     pub content: MessageContent,
     #[serde(default)]
     pub timestamp: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Value>,
 }
 
 impl UserMessage {
@@ -346,12 +348,14 @@ impl UserMessage {
         Self {
             content: MessageContent::Text(text.into()),
             timestamp: now_ms(),
+            source: None,
         }
     }
     pub fn with_blocks(blocks: Vec<ContentBlock>) -> Self {
         Self {
             content: MessageContent::Blocks(blocks),
             timestamp: now_ms(),
+            source: None,
         }
     }
 }

@@ -645,6 +645,7 @@ mod context_estimate_tests {
             AgentMessage::User(dipi_ai::types::UserMessage {
                 content: MessageContent::Text(text.into()),
                 timestamp: ts,
+                source: None,
             })
         };
         session.append_message(&user("first question", 1)).unwrap();
@@ -691,6 +692,7 @@ mod context_estimate_tests {
             AgentMessage::User(dipi_ai::types::UserMessage {
                 content: MessageContent::Text("old question".into()),
                 timestamp: 1,
+                source: None,
             }),
             AgentMessage::Assistant(old),
             AgentMessage::CompactionSummary(CompactionSummaryMessage {
@@ -701,6 +703,7 @@ mod context_estimate_tests {
             AgentMessage::User(dipi_ai::types::UserMessage {
                 content: MessageContent::Text("new question".into()),
                 timestamp: 3,
+                source: None,
             }),
             AgentMessage::Assistant(fresh),
         ];
@@ -735,6 +738,7 @@ mod context_estimate_tests {
             AgentMessage::User(dipi_ai::types::UserMessage {
                 content: MessageContent::Text("next question".into()),
                 timestamp: 3,
+                source: None,
             }),
         ];
         let tokens3 = estimate_context_tokens(&post);

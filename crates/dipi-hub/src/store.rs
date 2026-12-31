@@ -1,0 +1,537 @@
+use dipi_session_api::{ControlError, NotifyMode, TargetSpec, WatchResult};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const STORE_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct StoreState {
+    pub version: u32,
+    pub next_seq: u64,
+    pub requests: BTreeMap<String, RequestRecord>,
+    pub groups: BTreeMap<String, GroupRecord>,
+    pub watches: BTreeMap<String, WatchRecord>,
+    pub inbox: Vec<InboxRecord>,
+    pub dedup_idempotency: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct RequestRecord {
+    pub request_id: String,
+    pub group_id: String,
+    pub owner_session_id: Option<String>,
+    pub target_session_id: String,
+    pub target_session_file: Option<String>,
+    pub target_cwd: String,
+    pub message: String,
+    pub envelope: String,
+    pub chain: Vec<String>,
+    pub depth: u32,
+    pub callback_hops: u32,
+    pub notify: NotifyMode,
+    pub status: String,
+    pub slot_active: bool,
+    pub seq: u64,
+    pub created_at: i64,
+    pub deadline: i64,
+    pub started_at: Option<i64>,
+    pub finished_at: Option<i64>,
+    pub explicit_reply: Option<Value>,
+    pub result: Option<Value>,
+    pub result_text: Option<String>,
+    pub error: Option<String>,
+    pub aborted: bool,
+    pub failure_reason: Option<String>,
+    pub inbox_id: Option<String>,
+    pub prompt_written: bool,
+    pub duplicate_reply_seen: bool,
+}
+
+impl RequestRecord {
+    pub fn is_terminal(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "completed" | "error" | "aborted" | "closed" | "timed_out" | "cancelled" | "failed"
+        )
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct GroupRecord {
+    pub group_id: String,
+    pub owner_session_id: Option<String>,
+    pub mode: String,
+    pub quorum: Option<usize>,
+    pub notify: NotifyMode,
+    pub on_target_error: Option<String>,
+    pub idempotency_key: Option<String>,
+    pub request_ids: Vec<String>,
+    pub status: String,
+    pub created_at: i64,
+    pub deadline: i64,
+    pub finished_at: Option<i64>,
+    pub result: Option<Value>,
+    pub result_text: Option<String>,
+    pub inbox_id: Option<String>,
+    pub notified: bool,
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct WatchTargetRecord {
+    pub session_id: String,
+    pub session_file: Option<String>,
+    pub session_cwd: String,
+    pub baseline_revision: u64,
+    pub baseline_message_count: u64,
+    pub baseline_error_seq: u64,
+    pub baseline_abort_seq: u64,
+    pub since_revision: Option<u64>,
+    pub since_message_count: Option<u64>,
+    pub status: String,
+    pub revision: u64,
+    pub state: Value,
+    pub last_assistant_text_preview: Option<String>,
+    pub error: Option<String>,
+    pub aborted: bool,
+    pub abnormal_notified: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct WatchRecord {
+    pub watch_id: String,
+    pub owner_session_id: Option<String>,
+    pub targets: Vec<WatchTargetRecord>,
+    pub mode: String,
+    pub quorum: Option<usize>,
+    pub until: String,
+    pub timeout_ms: u64,
+    pub notify: NotifyMode,
+    pub on_target_error: Option<String>,
+    pub callback_hops: u32,
+    pub status: String,
+    pub created_at: i64,
+    pub deadline: i64,
+    pub completed_at: Option<i64>,
+    pub expires_at: i64,
+    pub result: Option<WatchResult>,
+    pub inbox_id: Option<String>,
+    pub final_notified: bool,
+}
+
+impl WatchRecord {
+    pub fn is_pending(&self) -> bool {
+        self.status == "pending" || self.status == "pending_delivery"
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct InboxRecord {
+    pub inbox_id: String,
+    pub message_id: String,
+    pub owner_session_id: Option<String>,
+    pub kind: String,
+    pub from_session_id: Option<String>,
+    pub request_id: Option<String>,
+    pub group_id: Option<String>,
+    pub watch_id: Option<String>,
+    pub status: String,
+    pub preview: String,
+    pub result_text: String,
+    pub result: Option<Value>,
+    pub truncated: bool,
+    pub full_ref: Option<String>,
+    pub unread: bool,
+    pub acked: bool,
+    pub delivered: bool,
+    pub delivery_status: String,
+    pub delivery_attempts: u32,
+    pub notify: NotifyMode,
+    pub callback_hops: u32,
+    pub created_at: i64,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct StoreCandidate {
+    pub state: StoreState,
+}
+
+pub struct ControlStore {
+    dir: PathBuf,
+    state_path: PathBuf,
+    lock_path: PathBuf,
+    lock_file: Option<File>,
+    state: Mutex<StoreState>,
+}
+
+impl std::fmt::Debug for ControlStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ControlStore")
+            .field("dir", &self.dir)
+            .finish()
+    }
+}
+
+pub fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(unix)]
+fn set_dir_mode(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+}
+#[cfg(not(unix))]
+fn set_dir_mode(_path: &Path) {}
+
+#[cfg(unix)]
+fn set_file_mode(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+}
+#[cfg(not(unix))]
+fn set_file_mode(_path: &Path) {}
+
+impl ControlStore {
+    pub fn open(agent_dir: &Path) -> Result<Self, ControlError> {
+        let dir = agent_dir.join("session-control");
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| ControlError::storage(format!("create control store dir: {e}")))?;
+        set_dir_mode(&dir);
+        let state_path = dir.join("state.json");
+        let lock_path = dir.join("control.lock");
+        let lock_file = acquire_lock(&lock_path)?;
+        let mut state = load_state(&state_path)?;
+        if state.version == 0 {
+            state.version = STORE_VERSION;
+        } else if state.version != STORE_VERSION {
+            return Err(ControlError::storage(format!(
+                "unsupported session-control store version {}",
+                state.version
+            )));
+        }
+        Ok(Self {
+            dir,
+            state_path,
+            lock_path,
+            lock_file: Some(lock_file),
+            state: Mutex::new(state),
+        })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Best-effort immediate lock release for graceful daemon shutdown paths
+    /// that exit without dropping every owner.
+    pub fn release_lock(&self) {
+        let _ = std::fs::remove_file(&self.lock_path);
+    }
+
+    pub fn state_path(&self) -> &Path {
+        &self.state_path
+    }
+
+    pub fn snapshot(&self) -> StoreState {
+        self.state.lock().unwrap().clone()
+    }
+
+    /// Atomically mutate the persisted state. The on-disk candidate is written
+    /// and fsynced before the in-memory state is replaced; any failure leaves
+    /// both disk and memory unchanged.
+    pub fn mutate<T>(
+        &self,
+        f: impl FnOnce(&mut StoreState) -> Result<T, ControlError>,
+    ) -> Result<T, ControlError> {
+        let mut guard = self.state.lock().unwrap();
+        let mut candidate = guard.clone();
+        let out = f(&mut candidate)?;
+        candidate.version = STORE_VERSION;
+        write_state_atomic(&self.state_path, &candidate)?;
+        *guard = candidate;
+        Ok(out)
+    }
+
+    pub fn next_seq(state: &mut StoreState) -> u64 {
+        state.next_seq = state.next_seq.saturating_add(1);
+        state.next_seq
+    }
+
+    pub fn gc(&self) -> Result<usize, ControlError> {
+        let now = now_ms();
+        self.mutate(|state| {
+            let before = state.inbox.len() + state.requests.len() + state.watches.len();
+            state.inbox.retain(|m| {
+                if m.acked && m.delivered {
+                    return false;
+                }
+                now - m.created_at < 7 * 24 * 3600 * 1000 || m.expires_at > now
+            });
+            for watch in state.watches.values_mut() {
+                if !watch.is_pending() && watch.expires_at <= now {
+                    watch.expires_at = now + 1;
+                }
+            }
+            state
+                .watches
+                .retain(|_, w| w.is_pending() || w.expires_at > now);
+            state
+                .requests
+                .retain(|_, r| !r.is_terminal() || !r.slot_active || r.finished_at.is_some());
+            let after = state.inbox.len() + state.requests.len() + state.watches.len();
+            Ok(before.saturating_sub(after))
+        })
+    }
+
+    #[cfg(test)]
+    pub fn force_corrupt_main_file_for_test(&self) {
+        let _ = std::fs::write(&self.state_path, b"{not json");
+    }
+}
+
+impl Drop for ControlStore {
+    fn drop(&mut self) {
+        if let Some(mut file) = self.lock_file.take() {
+            let _ = file.flush();
+        }
+        let _ = std::fs::remove_file(&self.lock_path);
+    }
+}
+
+fn acquire_lock(path: &Path) -> Result<File, ControlError> {
+    match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(mut file) => {
+            let _ = write!(file, "{}", std::process::id());
+            let _ = file.sync_all();
+            set_file_mode(path);
+            Ok(file)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            if lock_is_stale(path) {
+                let _ = std::fs::remove_file(path);
+                return acquire_lock(path);
+            }
+            Err(ControlError::storage(format!(
+                "session-control store locked by another serve process ({})",
+                path.display()
+            )))
+        }
+        Err(e) => Err(ControlError::storage(format!("acquire control lock: {e}"))),
+    }
+}
+
+fn lock_is_stale(path: &Path) -> bool {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return true;
+    };
+    let Ok(pid) = raw.trim().parse::<u32>() else {
+        return true;
+    };
+    if pid == std::process::id() {
+        // A same-process stale lock from a panicked/dropped test store cannot
+        // be distinguished from a live concurrent store; require explicit
+        // Drop cleanup and treat it as active.
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            && let Some(rest) = stat.rsplit_once(')').map(|(_, r)| r.trim_start())
+            && rest.starts_with('Z')
+        {
+            return true;
+        }
+    }
+    #[cfg(unix)]
+    {
+        let rc = unsafe { libc::kill(pid as i32, 0) };
+        if rc == 0 {
+            return false;
+        }
+        // EPERM means the process exists but belongs to another user; any
+        // other error (typically ESRCH) means the lock owner is gone.
+        std::io::Error::last_os_error().raw_os_error() != Some(libc::EPERM)
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+fn load_state(path: &Path) -> Result<StoreState, ControlError> {
+    if !path.exists() {
+        return Ok(StoreState {
+            version: STORE_VERSION,
+            ..Default::default()
+        });
+    }
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(e) => return Err(ControlError::storage(format!("read control store: {e}"))),
+    };
+    match serde_json::from_str::<StoreState>(&raw) {
+        Ok(state) => Ok(state),
+        Err(_) => {
+            // Corrupt store: quarantine the bad file and start a clean store so
+            // the daemon still starts. This is deterministic and never blocks
+            // startup on a half-written legacy file.
+            let backup = path.with_extension(format!("corrupt-{}.json", now_ms()));
+            let _ = std::fs::rename(path, &backup);
+            Ok(StoreState {
+                version: STORE_VERSION,
+                ..Default::default()
+            })
+        }
+    }
+}
+
+fn write_state_atomic(path: &Path, state: &StoreState) -> Result<(), ControlError> {
+    let raw = serde_json::to_vec_pretty(state)
+        .map_err(|e| ControlError::storage(format!("serialize control store: {e}")))?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| ControlError::storage("invalid control store path"))?;
+    let tmp = parent.join(format!(".state.tmp-{}-{}", std::process::id(), now_ms()));
+    {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| ControlError::storage(format!("create control store temp: {e}")))?;
+        set_file_mode(&tmp);
+        file.write_all(&raw)
+            .map_err(|e| ControlError::storage(format!("write control store: {e}")))?;
+        file.sync_all()
+            .map_err(|e| ControlError::storage(format!("fsync control store: {e}")))?;
+    }
+    if let Err(first) = std::fs::rename(&tmp, path) {
+        #[cfg(windows)]
+        {
+            let _ = std::fs::remove_file(path);
+            std::fs::rename(&tmp, path).map_err(|e| {
+                ControlError::storage(format!("replace control store: {e} (first: {first})"))
+            })?;
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(ControlError::storage(format!(
+                "rename control store: {first}"
+            )));
+        }
+    }
+    // Best-effort directory fsync for durability of the rename on Unix.
+    #[cfg(unix)]
+    if let Ok(dir) = File::open(parent) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
+}
+
+/// Build a target-spec-independent persisted baseline helper used by tests.
+pub fn sample_target(session_id: &str) -> TargetSpec {
+    TargetSpec {
+        session_id: session_id.to_string(),
+        since_revision: None,
+        since_message_count: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atomic_mutation_roundtrip_and_corruption_recovery() {
+        let root = tempfile::tempdir().unwrap();
+        let agent = root.path().join("agent");
+        std::fs::create_dir_all(&agent).unwrap();
+        {
+            let store = ControlStore::open(&agent).unwrap();
+            store
+                .mutate(|state| {
+                    let seq = ControlStore::next_seq(state);
+                    state.dedup_idempotency.insert("k".into(), "g".into());
+                    state.requests.insert(
+                        "r".into(),
+                        RequestRecord {
+                            request_id: "r".into(),
+                            status: "queued".into(),
+                            seq,
+                            created_at: now_ms(),
+                            deadline: now_ms() + 1000,
+                            ..Default::default()
+                        },
+                    );
+                    Ok(())
+                })
+                .unwrap();
+            assert!(store.state_path().exists());
+        }
+        let store2 = ControlStore::open(&agent).unwrap();
+        let snap = store2.snapshot();
+        assert_eq!(snap.version, STORE_VERSION);
+        assert_eq!(
+            snap.dedup_idempotency.get("k").map(String::as_str),
+            Some("g")
+        );
+        assert_eq!(snap.requests.len(), 1);
+        drop(store2);
+
+        // Simulate a half-written/corrupt file followed by a clean reopen.
+        std::fs::write(agent.join("session-control/state.json"), b"{broken").unwrap();
+        let store3 = ControlStore::open(&agent).unwrap();
+        assert!(store3.snapshot().requests.is_empty());
+        let has_backup = std::fs::read_dir(agent.join("session-control"))
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().contains("corrupt-"));
+        assert!(has_backup);
+    }
+
+    #[test]
+    fn store_lock_rejects_concurrent_writer() {
+        let root = tempfile::tempdir().unwrap();
+        let agent = root.path().join("agent");
+        std::fs::create_dir_all(&agent).unwrap();
+        let store = ControlStore::open(&agent).unwrap();
+        let err = ControlStore::open(&agent).unwrap_err();
+        assert_eq!(err.code, "storage_error");
+        drop(store);
+        let reopened = ControlStore::open(&agent).unwrap();
+        assert!(reopened.snapshot().requests.is_empty());
+    }
+
+    #[test]
+    fn failed_mutation_does_not_change_memory_or_disk() {
+        let root = tempfile::tempdir().unwrap();
+        let agent = root.path().join("agent");
+        std::fs::create_dir_all(&agent).unwrap();
+        let store = ControlStore::open(&agent).unwrap();
+        let err = store
+            .mutate(|state| {
+                state.dedup_idempotency.insert("x".into(), "y".into());
+                Err::<(), ControlError>(ControlError::storage("boom"))
+            })
+            .unwrap_err();
+        assert_eq!(err.code, "storage_error");
+        assert!(store.snapshot().dedup_idempotency.is_empty());
+    }
+}

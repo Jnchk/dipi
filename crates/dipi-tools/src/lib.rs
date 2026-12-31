@@ -6,6 +6,7 @@ pub mod glob;
 pub mod mcp_prompt;
 pub mod read;
 pub mod search;
+pub mod session;
 pub mod truncate;
 pub mod types;
 pub mod write;
@@ -37,7 +38,7 @@ pub trait Tool: Send + Sync {
 }
 
 pub fn all_builtin_tools() -> Vec<Box<dyn Tool>> {
-    vec![
+    let mut tools: Vec<Box<dyn Tool>> = vec![
         Box::new(read::ReadTool),
         Box::new(bash::BashTool),
         Box::new(bash::PowerShellTool),
@@ -49,7 +50,11 @@ pub fn all_builtin_tools() -> Vec<Box<dyn Tool>> {
         Box::new(cd::CdTool),
         Box::new(ask::AskUserTool),
         Box::new(mcp_prompt::McpGetPromptTool),
-    ]
+    ];
+    for name in session::SESSION_TOOL_NAMES {
+        tools.push(Box::new(session::SessionTool::new(name)));
+    }
+    tools
 }
 
 pub fn validate_required_object(args: &serde_json::Value) -> Result<(), String> {

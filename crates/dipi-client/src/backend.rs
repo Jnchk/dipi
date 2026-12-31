@@ -624,6 +624,7 @@ pub fn bind_local_listener(socket: &Path) -> std::io::Result<LocalListener> {
 pub struct RemoteInit {
     pub backend: SessionBackend,
     pub diagnostics: Vec<String>,
+    pub session_id: Option<String>,
 }
 
 pub fn parse_messages(value: Option<&Value>) -> Vec<AgentMessage> {
@@ -645,12 +646,22 @@ async fn create_remote_session(
         serde_json::to_value(options).map_err(|e| format!("serialize options: {e}"))?;
     let data = remote
         .request(
-            "create_session",
+            "session_create",
             json!({
                 "options": options_value,
                 "cwd": cwd.to_string_lossy(),
             }),
         )
+        .await?;
+    let session_id = data
+        .get("sessionId")
+        .or_else(|| data.get("state").and_then(|s| s.get("sessionId")))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "session_create did not return a sessionId".to_string())?
+        .to_string();
+    remote
+        .request("session_view_subscribe", json!({"sessionId": session_id}))
         .await?;
     let diagnostics = data
         .get("diagnostics")
@@ -664,6 +675,7 @@ async fn create_remote_session(
     Ok(RemoteInit {
         backend: SessionBackend::Remote(remote),
         diagnostics,
+        session_id: Some(session_id),
     })
 }
 
@@ -686,6 +698,7 @@ async fn init_remote_unattached(
     Ok(RemoteInit {
         backend: SessionBackend::Remote(remote),
         diagnostics: Vec::new(),
+        session_id: None,
     })
 }
 

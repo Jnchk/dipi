@@ -639,10 +639,7 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
             let mut images = images;
             images.extend(extra_images);
             session
-                .push_steering(dipi_core::agent::QueuedPrompt {
-                    text: expanded,
-                    images,
-                })
+                .push_steering(dipi_core::agent::QueuedPrompt::new(expanded, images))
                 .await;
             Ok(response_success(
                 id,
@@ -668,10 +665,7 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
             let mut images = images;
             images.extend(extra_images);
             session
-                .push_follow_up(dipi_core::agent::QueuedPrompt {
-                    text: expanded,
-                    images,
-                })
+                .push_follow_up(dipi_core::agent::QueuedPrompt::new(expanded, images))
                 .await;
             Ok(response_success(
                 id,

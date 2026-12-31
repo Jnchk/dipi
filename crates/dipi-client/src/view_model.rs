@@ -3,7 +3,7 @@
 
 use crate::presentation::tool_summary::tool_result_status;
 use dipi_ai::types::{AgentMessage, ContentBlock, MessageContent, StopReason};
-use dipi_core::agent::{CompactionStatus, LiveState};
+use dipi_core::agent::{CompactionStatus, LiveState, PendingPromptInfo};
 use dipi_core::events::{SessionEvent, tool_result_to_event_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -76,8 +76,8 @@ pub struct ViewMeta {
     pub thinking_level: Option<String>,
     pub streaming: bool,
     pub is_compacting: bool,
-    pub steering: Vec<String>,
-    pub follow_up: Vec<String>,
+    pub steering_items: Vec<PendingPromptInfo>,
+    pub follow_up_items: Vec<PendingPromptInfo>,
     pub question: Option<ViewQuestion>,
     pub compaction: Option<CompactionStatus>,
 }
@@ -394,8 +394,8 @@ impl SessionViewModel {
                 },
             });
         }
-        view.meta.steering = live.steering.clone();
-        view.meta.follow_up = live.follow_up.clone();
+        view.meta.steering_items = live.steering_items.clone();
+        view.meta.follow_up_items = live.follow_up_items.clone();
         if let Some(q) = &live.question {
             view.meta.question = Some(ViewQuestion {
                 question_id: q.question_id.clone(),
@@ -1066,11 +1066,11 @@ impl SessionViewModel {
                 );
             }
             SessionEvent::QueueUpdate {
-                steering,
-                follow_up,
+                steering_items,
+                follow_up_items,
             } => {
-                self.meta.steering = steering.clone();
-                self.meta.follow_up = follow_up.clone();
+                self.meta.steering_items = steering_items.clone();
+                self.meta.follow_up_items = follow_up_items.clone();
                 self.push_meta(&mut ops);
             }
             SessionEvent::SessionInfoChanged { name } => {

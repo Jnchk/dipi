@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 dipi-ai = { path = "../dipi-ai" }
+dipi-session-api = { path = "../dipi-session-api" }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
