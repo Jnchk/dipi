@@ -14,26 +14,26 @@ use std::time::{Duration, Instant};
 
 const WATCH_RETENTION_MS: i64 = 5 * 60 * 1000;
 
-pub(crate) fn spawn_control_loop(inner: Arc<HubInner>) -> Result<(), ControlError> {
+pub(crate) fn spawn_control_loop(inner: &Arc<HubInner>) -> Result<(), ControlError> {
     let handle = tokio::runtime::Handle::try_current()
         .map_err(|_| ControlError::storage("hub requires a tokio runtime"))?;
+    let weak = Arc::downgrade(inner);
+    let control_notify = inner.control_notify.clone();
+    let poll_ms = inner.policy.watch_poll_interval_ms().clamp(10, 60_000);
     handle.spawn(async move {
-        let poll_ms = inner.policy.watch_poll_interval_ms().clamp(10, 60_000);
         let mut tick = tokio::time::interval(Duration::from_millis(poll_ms.min(100)));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut next_poll = Instant::now();
         let mut next_gc = Instant::now() + Duration::from_secs(60);
         loop {
-            let mut _event_woken = false;
             tokio::select! {
-                _ = inner.shutdown.cancelled() => break,
-                _ = inner.control_notify.notified() => { _event_woken = true; },
+                _ = control_notify.notified() => {},
                 _ = tick.tick() => {},
             }
-            let now = Instant::now();
-            let poll_due = now >= next_poll;
-            if poll_due {
-                next_poll = now + Duration::from_millis(poll_ms);
+            let Some(inner) = weak.upgrade() else {
+                break;
+            };
+            if inner.shutdown.is_cancelled() {
+                break;
             }
             let _guard = inner.control_lock.lock().await;
             if let Err(e) = process_all(&inner, true, true).await {

@@ -95,7 +95,7 @@ pub struct HubInner {
     pub entries: StdMutex<Vec<Arc<SessionEntry>>>,
     pub create_lock: Mutex<()>,
     pub control_lock: Mutex<()>,
-    pub control_notify: Notify,
+    pub control_notify: Arc<Notify>,
     pub shutdown: CancelToken,
     pub session_leases: StdMutex<HashMap<String, LeaseGuard>>,
     pub global_inflight: Arc<tokio::sync::Semaphore>,
@@ -138,7 +138,7 @@ impl Hub {
             entries: StdMutex::new(Vec::new()),
             create_lock: Mutex::new(()),
             control_lock: Mutex::new(()),
-            control_notify: Notify::new(),
+            control_notify: Arc::new(Notify::new()),
             shutdown: CancelToken::new(),
             session_leases: StdMutex::new(HashMap::new()),
             global_inflight: Arc::new(tokio::sync::Semaphore::new(64)),
@@ -149,7 +149,7 @@ impl Hub {
         });
         let _ = inner.hub_self.set(Arc::downgrade(&hub));
         crate::engine::recover_store(&inner).await;
-        crate::engine::spawn_control_loop(inner)?;
+        crate::engine::spawn_control_loop(&inner)?;
         Ok(hub)
     }
 
@@ -175,6 +175,7 @@ impl Hub {
 
     pub fn shutdown(&self) {
         self.inner.shutdown.cancel();
+        self.inner.control_notify.notify_waiters();
     }
 
     pub fn release_store_lock(&self) {

@@ -35,3 +35,34 @@ pub(crate) fn debug_log_event(event: &str, fields: Value) {
         logger(event, fields);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn control_loop_exits_after_hub_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new(HubConfig {
+            default_agent_dir: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let inner = hub.inner.clone();
+        drop(hub);
+        for _ in 0..100 {
+            if Arc::strong_count(&inner) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            Arc::strong_count(&inner),
+            1,
+            "hub control loop still holds a strong reference after Hub drop"
+        );
+    }
+}
