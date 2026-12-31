@@ -229,7 +229,7 @@ impl ControlStore {
         let state_path = dir.join("state.json");
         let lock_path = dir.join("control.lock");
         let lock_file = acquire_lock(&lock_path)?;
-        let mut state = load_state(&state_path)?;
+        let (mut state, restored_from_backup) = load_state(&state_path)?;
         if state.version == 0 {
             state.version = STORE_VERSION;
         } else if state.version != STORE_VERSION {
@@ -237,6 +237,11 @@ impl ControlStore {
                 "unsupported session-control store version {}",
                 state.version
             )));
+        }
+        if restored_from_backup {
+            // Re-establish the primary snapshot immediately after recovering
+            // from the backup so the next startup reads a valid main file.
+            write_state_atomic(&state_path, &state)?;
         }
         Ok(Self {
             dir,
@@ -445,40 +450,81 @@ fn windows_process_alive(pid: u32) -> bool {
     }
 }
 
-fn load_state(path: &Path) -> Result<StoreState, ControlError> {
-    if !path.exists() {
-        return Ok(StoreState {
-            version: STORE_VERSION,
-            ..Default::default()
-        });
-    }
-    let raw = match std::fs::read_to_string(path) {
+enum LoadCandidate {
+    Missing,
+    Valid(StoreState),
+    Corrupt,
+}
+
+fn backup_path_for(path: &Path) -> PathBuf {
+    path.with_extension("backup.json")
+}
+
+fn quarantine_corrupt(path: &Path) {
+    let backup = path.with_extension(format!("corrupt-{}.json", now_ms()));
+    let _ = std::fs::rename(path, &backup);
+}
+
+fn load_candidate(path: &Path) -> Result<LoadCandidate, ControlError> {
+    let raw = match std::fs::read(path) {
         Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(LoadCandidate::Missing),
         Err(e) => return Err(ControlError::storage(format!("read control store: {e}"))),
     };
-    match serde_json::from_str::<StoreState>(&raw) {
-        Ok(state) => Ok(state),
-        Err(_) => {
-            // Corrupt store: quarantine the bad file and start a clean store so
-            // the daemon still starts. This is deterministic and never blocks
-            // startup on a half-written legacy file.
-            let backup = path.with_extension(format!("corrupt-{}.json", now_ms()));
-            let _ = std::fs::rename(path, &backup);
-            Ok(StoreState {
-                version: STORE_VERSION,
-                ..Default::default()
-            })
+    match serde_json::from_slice::<StoreState>(&raw) {
+        Ok(state) => Ok(LoadCandidate::Valid(state)),
+        Err(_) => Ok(LoadCandidate::Corrupt),
+    }
+}
+
+fn fresh_state() -> StoreState {
+    StoreState {
+        version: STORE_VERSION,
+        ..Default::default()
+    }
+}
+
+fn load_state(path: &Path) -> Result<(StoreState, bool), ControlError> {
+    let backup_path = backup_path_for(path);
+    match load_candidate(path)? {
+        LoadCandidate::Valid(state) => Ok((state, false)),
+        LoadCandidate::Missing => match load_candidate(&backup_path)? {
+            LoadCandidate::Valid(state) => Ok((state, true)),
+            LoadCandidate::Corrupt => {
+                quarantine_corrupt(&backup_path);
+                Ok((fresh_state(), false))
+            }
+            LoadCandidate::Missing => Ok((fresh_state(), false)),
+        },
+        LoadCandidate::Corrupt => {
+            // Corrupt store: quarantine the bad primary file and fall back to
+            // the last known-good backup snapshot before starting clean.
+            quarantine_corrupt(path);
+            match load_candidate(&backup_path)? {
+                LoadCandidate::Valid(state) => Ok((state, true)),
+                LoadCandidate::Corrupt => {
+                    quarantine_corrupt(&backup_path);
+                    Ok((fresh_state(), false))
+                }
+                LoadCandidate::Missing => Ok((fresh_state(), false)),
+            }
         }
     }
 }
 
-fn write_state_atomic(path: &Path, state: &StoreState) -> Result<(), ControlError> {
-    let raw = serde_json::to_vec(state)
-        .map_err(|e| ControlError::storage(format!("serialize control store: {e}")))?;
+fn write_file_atomic(path: &Path, raw: &[u8]) -> Result<(), ControlError> {
     let parent = path
         .parent()
         .ok_or_else(|| ControlError::storage("invalid control store path"))?;
-    let tmp = parent.join(format!(".state.tmp-{}-{}", std::process::id(), now_ms()));
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("state.json");
+    let tmp = parent.join(format!(
+        ".{file_name}.tmp-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
     {
         let mut file = OpenOptions::new()
             .write(true)
@@ -486,7 +532,7 @@ fn write_state_atomic(path: &Path, state: &StoreState) -> Result<(), ControlErro
             .open(&tmp)
             .map_err(|e| ControlError::storage(format!("create control store temp: {e}")))?;
         set_file_mode(&tmp);
-        file.write_all(&raw)
+        file.write_all(raw)
             .map_err(|e| ControlError::storage(format!("write control store: {e}")))?;
         file.sync_all()
             .map_err(|e| ControlError::storage(format!("fsync control store: {e}")))?;
@@ -512,6 +558,18 @@ fn write_state_atomic(path: &Path, state: &StoreState) -> Result<(), ControlErro
     if let Ok(dir) = File::open(parent) {
         let _ = dir.sync_all();
     }
+    Ok(())
+}
+
+fn write_state_atomic(path: &Path, state: &StoreState) -> Result<(), ControlError> {
+    let raw = serde_json::to_vec(state)
+        .map_err(|e| ControlError::storage(format!("serialize control store: {e}")))?;
+    write_file_atomic(path, &raw)?;
+    // Keep a best-effort previous/current backup snapshot so a corrupt main
+    // file can recover state instead of starting empty. Failure to update the
+    // backup must not invalidate the already-committed primary write.
+    let backup_path = backup_path_for(path);
+    let _ = write_file_atomic(&backup_path, &raw);
     Ok(())
 }
 
@@ -565,15 +623,52 @@ mod tests {
         assert_eq!(snap.requests.len(), 1);
         drop(store2);
 
-        // Simulate a half-written/corrupt file followed by a clean reopen.
+        // Simulate a half-written/corrupt primary file; reopen recovers the
+        // last known-good backup snapshot and quarantines the bad file.
         std::fs::write(agent.join("session-control/state.json"), b"{broken").unwrap();
         let store3 = ControlStore::open(&agent).unwrap();
-        assert!(store3.snapshot().requests.is_empty());
-        let has_backup = std::fs::read_dir(agent.join("session-control"))
+        let recovered = store3.snapshot();
+        assert_eq!(recovered.requests.len(), 1);
+        assert_eq!(recovered.requests["r"].status, "queued");
+        assert_eq!(
+            recovered.dedup_idempotency.get("k").map(String::as_str),
+            Some("g")
+        );
+        let has_corrupt = std::fs::read_dir(agent.join("session-control"))
             .unwrap()
             .flatten()
             .any(|e| e.file_name().to_string_lossy().contains("corrupt-"));
-        assert!(has_backup);
+        assert!(has_corrupt);
+        // The main snapshot was restored and parses cleanly.
+        let restored_raw = std::fs::read(agent.join("session-control/state.json")).unwrap();
+        let restored: StoreState = serde_json::from_slice(&restored_raw).unwrap();
+        assert_eq!(restored.requests.len(), 1);
+    }
+
+    #[test]
+    fn corrupt_primary_and_backup_falls_back_to_clean_store() {
+        let root = tempfile::tempdir().unwrap();
+        let agent = root.path().join("agent");
+        std::fs::create_dir_all(&agent).unwrap();
+        let store = ControlStore::open(&agent).unwrap();
+        store
+            .mutate(|state| {
+                state.dedup_idempotency.insert("k".into(), "g".into());
+                Ok(())
+            })
+            .unwrap();
+        drop(store);
+        let dir = agent.join("session-control");
+        std::fs::write(dir.join("state.json"), b"{broken-main").unwrap();
+        std::fs::write(dir.join("state.backup.json"), b"{broken-backup").unwrap();
+        let reopened = ControlStore::open(&agent).unwrap();
+        assert!(reopened.snapshot().dedup_idempotency.is_empty());
+        let quarantined = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains("corrupt-"))
+            .count();
+        assert!(quarantined >= 2, "expected both corrupt files quarantined");
     }
 
     #[test]
