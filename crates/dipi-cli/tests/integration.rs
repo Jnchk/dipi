@@ -9452,3 +9452,408 @@ fn user_inbox_list_owner_filter_semantics() {
         let _ = child.start_kill();
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn session_queue_cancel_request_cancel_and_explicit_reply_edges() {
+    run_async(async {
+        let env = TestEnv::new("cancel_reply_edges");
+        let mock_a = MockLlm::start(vec![Scenario::SlowHeaders {
+            ms: 1500,
+            text: "slow queue owner".into(),
+        }])
+        .await;
+        let mock_b = MockLlm::start(vec![
+            Scenario::SlowHeaders {
+                ms: 1500,
+                text: "slow request 1".into(),
+            },
+            Scenario::SlowHeaders {
+                ms: 1500,
+                text: "slow request 2".into(),
+            },
+            Scenario::tool_calls(vec![MockToolCall {
+                id: "reply_same_1".into(),
+                name: "session_reply".into(),
+                args: json!({"requestId": "{{requestId}}", "result": {"answer": "same"}}),
+            }]),
+            Scenario::tool_calls(vec![MockToolCall {
+                id: "reply_same_2".into(),
+                name: "session_reply".into(),
+                args: json!({"requestId": "{{requestId}}", "result": {"answer": "same"}}),
+            }]),
+            Scenario::tool_calls(vec![MockToolCall {
+                id: "reply_diff".into(),
+                name: "session_reply".into(),
+                args: json!({"requestId": "{{requestId}}", "result": {"answer": "different"}}),
+            }]),
+            Scenario::text("explicit edges done"),
+        ])
+        .await;
+        write_multi_mock_models(&env, &[("mock-a", &mock_a.addr), ("mock-b", &mock_b.addr)]);
+        env.write_settings(json!({
+            "defaultProvider": "mock-a",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "retry": {"enabled": true, "maxRetries": 1, "baseDelayMs": 10, "maxAgentDelayMs": 100}
+        }));
+        let socket = env.root.join("cancel-reply.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": env.cwd.to_string_lossy()}),
+        )
+        .await;
+        let create_a = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-a", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid_a = create_a["data"]["sessionId"].as_str().unwrap().to_string();
+        let create_b = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-b", "model": "mock-model", "tools": ["+session_*"]},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid_b = create_b["data"]["sessionId"].as_str().unwrap().to_string();
+
+        // session_queue cancel by stable id (and repeat is a no-op).
+        let start_a = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({"type": "session_send", "sessionId": sid_a, "message": "slow queue", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(start_a["success"], true, "{start_a}");
+        let steer = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({"type": "session_send", "sessionId": sid_a, "message": "cancel by id", "mode": "steer"}),
+        )
+        .await;
+        assert_eq!(steer["success"], true, "{steer}");
+        let inspect = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            6,
+            json!({"type": "session_inspect", "sessionId": sid_a}),
+        )
+        .await;
+        let steer_id = inspect["data"]["steeringItems"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let cancel = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            7,
+            json!({
+                "type": "session_queue",
+                "sessionId": sid_a,
+                "action": "cancel",
+                "kind": "steer",
+                "queueId": steer_id
+            }),
+        )
+        .await;
+        assert_eq!(cancel["success"], true, "{cancel}");
+        assert_eq!(cancel["data"]["removed"], true, "{cancel}");
+        let cancel_again = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            8,
+            json!({
+                "type": "session_queue",
+                "sessionId": sid_a,
+                "action": "cancel",
+                "kind": "steer",
+                "queueId": steer_id
+            }),
+        )
+        .await;
+        assert_eq!(cancel_again["success"], true, "{cancel_again}");
+        assert_eq!(cancel_again["data"]["removed"], false, "{cancel_again}");
+        let after_cancel = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            9,
+            json!({"type": "session_inspect", "sessionId": sid_a}),
+        )
+        .await;
+        assert_eq!(
+            after_cancel["data"]["steeringItems"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            10,
+            json!({"type": "session_abort", "sessionId": sid_a, "scope": "all"}),
+        )
+        .await;
+
+        // Cancel an active request by requestId; target turn keeps running.
+        let req1 = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            20,
+            json!({
+                "type": "session_request",
+                "sessionId": sid_b,
+                "message": "cancel by request id",
+                "ownerSessionId": sid_a,
+                "notify": "none",
+                "timeoutMs": 5000
+            }),
+        )
+        .await;
+        assert_eq!(req1["success"], true, "{req1}");
+        let req1_id = req1["data"]["requests"][0]["requestId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        for _ in 0..200 {
+            let status = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                200,
+                json!({"type": "session_request_status", "requestId": req1_id}),
+            )
+            .await;
+            if status["data"]["status"] == "active" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let cancel1 = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            21,
+            json!({"type": "session_request_cancel", "requestId": req1_id}),
+        )
+        .await;
+        assert_eq!(cancel1["success"], true, "{cancel1}");
+        assert_eq!(cancel1["data"]["cancelled"], true, "{cancel1}");
+        let after_cancel1 = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            22,
+            json!({"type": "session_request_status", "requestId": req1_id}),
+        )
+        .await;
+        assert_eq!(
+            after_cancel1["data"]["status"], "cancelled",
+            "{after_cancel1}"
+        );
+        let b_still = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            23,
+            json!({"type": "session_inspect", "sessionId": sid_b}),
+        )
+        .await;
+        assert_eq!(b_still["data"]["isStreaming"], true, "{b_still}");
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            24,
+            json!({"type": "session_abort", "sessionId": sid_b, "scope": "all"}),
+        )
+        .await;
+        for _ in 0..200 {
+            let st = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                201,
+                json!({"type": "session_inspect", "sessionId": sid_b}),
+            )
+            .await;
+            if st["data"]["isStreaming"] == false {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        // Cancel an active group by groupId.
+        let req2 = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            25,
+            json!({
+                "type": "session_request",
+                "sessionId": sid_b,
+                "message": "cancel by group id",
+                "ownerSessionId": sid_a,
+                "notify": "none",
+                "timeoutMs": 5000
+            }),
+        )
+        .await;
+        assert_eq!(req2["success"], true, "{req2}");
+        let group2 = req2["data"]["groupId"].as_str().unwrap().to_string();
+        for _ in 0..200 {
+            let status = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                202,
+                json!({"type": "session_request_status", "groupId": group2}),
+            )
+            .await;
+            if status["data"]["requests"][0]["status"] == "active" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let cancel2 = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            26,
+            json!({"type": "session_request_cancel", "groupId": group2}),
+        )
+        .await;
+        assert_eq!(cancel2["success"], true, "{cancel2}");
+        assert_eq!(cancel2["data"]["cancelled"], true, "{cancel2}");
+        assert!(
+            cancel2["data"]["affected"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v.as_str() == req2["data"]["requests"][0]["requestId"].as_str()),
+            "{cancel2}"
+        );
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            27,
+            json!({"type": "session_abort", "sessionId": sid_b, "scope": "all"}),
+        )
+        .await;
+        for _ in 0..200 {
+            let st = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                203,
+                json!({"type": "session_inspect", "sessionId": sid_b}),
+            )
+            .await;
+            if st["data"]["isStreaming"] == false {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+
+        // Explicit reply edges: duplicate same result accepted, different
+        // result after finalization rejected.
+        mock_b.set_scenarios(vec![
+            Scenario::tool_calls(vec![MockToolCall {
+                id: "reply_same_1".into(),
+                name: "session_reply".into(),
+                args: json!({"requestId": "{{requestId}}", "result": {"answer": "same"}}),
+            }]),
+            Scenario::tool_calls(vec![MockToolCall {
+                id: "reply_same_2".into(),
+                name: "session_reply".into(),
+                args: json!({"requestId": "{{requestId}}", "result": {"answer": "same"}}),
+            }]),
+            Scenario::tool_calls(vec![MockToolCall {
+                id: "reply_diff".into(),
+                name: "session_reply".into(),
+                args: json!({"requestId": "{{requestId}}", "result": {"answer": "different"}}),
+            }]),
+            Scenario::text("explicit edges done"),
+        ]);
+        let req3 = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            28,
+            json!({
+                "type": "session_request",
+                "sessionId": sid_b,
+                "message": "explicit reply edges",
+                "ownerSessionId": sid_a,
+                "notify": "none",
+                "timeoutMs": 5000
+            }),
+        )
+        .await;
+        assert_eq!(req3["success"], true, "{req3}");
+        let group3 = req3["data"]["groupId"].as_str().unwrap().to_string();
+        let mut status3 = Value::Null;
+        let mut b_msgs = Value::Null;
+        for _ in 0..300 {
+            status3 = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                204,
+                json!({"type": "session_request_status", "groupId": group3}),
+            )
+            .await;
+            b_msgs = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                205,
+                json!({"type": "session_messages", "sessionId": sid_b, "limit": 200}),
+            )
+            .await;
+            let b_text = b_msgs.to_string();
+            if status3["data"]["status"] != "pending"
+                && b_text.contains("explicit edges done")
+                && b_text.contains("duplicate")
+                && b_text.contains("request_already_finalized")
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let b_text = b_msgs.to_string();
+        assert_eq!(status3["data"]["status"], "completed", "{status3}");
+        assert!(b_text.contains("duplicate"), "{b_text}");
+        assert!(b_text.contains("request_already_finalized"), "{b_text}");
+        let inbox = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            29,
+            json!({"type": "session_inbox_list", "ownerSessionId": sid_a}),
+        )
+        .await;
+        let msg = inbox["data"]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["groupId"] == group3.as_str())
+            .expect("explicit group inbox message");
+        let read = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            30,
+            json!({"type": "session_inbox_read", "inboxId": msg["inboxId"]}),
+        )
+        .await;
+        assert!(read.to_string().contains("\"answer\":\"same\""), "{read}");
+        assert!(!read.to_string().contains("different"), "{read}");
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}

@@ -7083,7 +7083,7 @@ impl TuiApp {
             "sessionId": session_id,
             "action": "cancel",
             "kind": if prompt.kind.rpc_kind() == "steer" { "steer" } else { "follow_up" },
-            "id": prompt.id,
+            "queueId": prompt.id,
         });
         tokio::spawn(async move {
             let _ = backend.request("session_queue", args).await;

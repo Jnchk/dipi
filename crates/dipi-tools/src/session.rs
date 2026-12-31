@@ -323,6 +323,7 @@ impl crate::Tool for SessionTool {
                     "sessionId": sid,
                     "action": {"type": "string", "enum": ["clear", "cancel"]},
                     "kind": {"type": "string", "enum": ["steer", "follow_up", "queue", "all"]},
+                    "queueId": {"type": "string"},
                     "id": {"type": "string"}
                 },
                 "required": ["sessionId", "action"]
@@ -559,21 +560,23 @@ impl crate::Tool for SessionTool {
                                 .unwrap_or("all")
                                 .to_string(),
                         },
-                        Some("cancel") => match arg_str(&args, "id") {
-                            Some(id) => QueueAction::Cancel {
-                                kind: args
-                                    .get("kind")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("follow_up")
-                                    .to_string(),
-                                id,
-                            },
-                            None => {
-                                return Ok(ToolResult::error(
-                                    "Validation failed: id is required for cancel",
-                                ));
+                        Some("cancel") => {
+                            match arg_str(&args, "queueId").or_else(|| arg_str(&args, "id")) {
+                                Some(id) => QueueAction::Cancel {
+                                    kind: args
+                                        .get("kind")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("follow_up")
+                                        .to_string(),
+                                    id,
+                                },
+                                None => {
+                                    return Ok(ToolResult::error(
+                                        "Validation failed: id is required for cancel",
+                                    ));
+                                }
                             }
-                        },
+                        }
                         _ => {
                             return Ok(ToolResult::error(
                                 "Validation failed: action must be clear or cancel",

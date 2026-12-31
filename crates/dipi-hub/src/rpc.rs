@@ -731,10 +731,15 @@ pub async fn dispatch_rpc(
                     kind: as_str(&value, "kind").unwrap_or("all").to_string(),
                 },
                 Some("cancel") => {
-                    let Some(id) = as_str(&value, "id") else {
+                    // `id` is reserved by the RPC envelope for request
+                    // correlation, so queue items use `queueId` on the wire.
+                    let Some(id) = as_str(&value, "queueId")
+                        .or_else(|| as_str(&value, "itemId"))
+                        .or_else(|| as_str(&value, "id").filter(|s| !s.is_empty()))
+                    else {
                         return err(
                             "invalid_argument",
-                            "session_queue cancel requires id".into(),
+                            "session_queue cancel requires queueId".into(),
                         );
                     };
                     QueueAction::Cancel {
