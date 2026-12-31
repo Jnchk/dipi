@@ -20,7 +20,14 @@ pub struct StoreState {
     pub watches: BTreeMap<String, WatchRecord>,
     pub inbox: Vec<InboxRecord>,
     pub dedup_idempotency: BTreeMap<String, String>,
+    /// Creation timestamps for idempotency keys so GC can age out the bounded
+    /// ledger without losing entries that still reference retained groups.
+    #[serde(default)]
+    pub dedup_created_at: BTreeMap<String, i64>,
 }
+
+const RETAIN_TERMINAL_MS: i64 = 7 * 24 * 3600 * 1000;
+const MAX_DEDUP_KEYS: usize = 4096;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -282,25 +289,61 @@ impl ControlStore {
     pub fn gc(&self) -> Result<usize, ControlError> {
         let now = now_ms();
         self.mutate(|state| {
-            let before = state.inbox.len() + state.requests.len() + state.watches.len();
+            let before =
+                state.inbox.len() + state.requests.len() + state.watches.len() + state.groups.len();
             state.inbox.retain(|m| {
                 if m.acked && m.delivered {
                     return false;
                 }
-                now - m.created_at < 7 * 24 * 3600 * 1000 || m.expires_at > now
+                now - m.created_at < RETAIN_TERMINAL_MS || m.expires_at > now
             });
-            for watch in state.watches.values_mut() {
-                if !watch.is_pending() && watch.expires_at <= now {
-                    watch.expires_at = now + 1;
-                }
-            }
             state
                 .watches
                 .retain(|_, w| w.is_pending() || w.expires_at > now);
+            // Terminal requests/groups are retained for query/idempotency only
+            // for a bounded window; queued/active or slot-pinned requests stay.
+            state.requests.retain(|_, r| {
+                !r.is_terminal()
+                    || r.slot_active
+                    || r.finished_at
+                        .unwrap_or(r.created_at)
+                        .saturating_add(RETAIN_TERMINAL_MS)
+                        > now
+                    || r.created_at.saturating_add(RETAIN_TERMINAL_MS) > now
+            });
+            state.groups.retain(|_, g| {
+                g.status == "pending" || g.created_at.saturating_add(RETAIN_TERMINAL_MS) > now
+            });
+            // Drop idempotency keys that cannot reference a retained group, then
+            // cap the ledger to the newest MAX_DEDUP_KEYS by timestamp.
+            state.dedup_idempotency.retain(|key, group_id| {
+                state.groups.contains_key(group_id)
+                    && state
+                        .dedup_created_at
+                        .get(key)
+                        .copied()
+                        .unwrap_or(now)
+                        .saturating_add(RETAIN_TERMINAL_MS)
+                        > now
+            });
             state
-                .requests
-                .retain(|_, r| !r.is_terminal() || !r.slot_active || r.finished_at.is_some());
-            let after = state.inbox.len() + state.requests.len() + state.watches.len();
+                .dedup_created_at
+                .retain(|key, _| state.dedup_idempotency.contains_key(key));
+            if state.dedup_idempotency.len() > MAX_DEDUP_KEYS {
+                let mut by_age: Vec<(i64, String)> = state
+                    .dedup_created_at
+                    .iter()
+                    .map(|(k, ts)| (*ts, k.clone()))
+                    .collect();
+                by_age.sort();
+                let remove_count = state.dedup_idempotency.len().saturating_sub(MAX_DEDUP_KEYS);
+                for (_, key) in by_age.into_iter().take(remove_count) {
+                    state.dedup_idempotency.remove(&key);
+                    state.dedup_created_at.remove(&key);
+                }
+            }
+            let after =
+                state.inbox.len() + state.requests.len() + state.watches.len() + state.groups.len();
             Ok(before.saturating_sub(after))
         })
     }
@@ -430,7 +473,7 @@ fn load_state(path: &Path) -> Result<StoreState, ControlError> {
 }
 
 fn write_state_atomic(path: &Path, state: &StoreState) -> Result<(), ControlError> {
-    let raw = serde_json::to_vec_pretty(state)
+    let raw = serde_json::to_vec(state)
         .map_err(|e| ControlError::storage(format!("serialize control store: {e}")))?;
     let parent = path
         .parent()
@@ -591,6 +634,102 @@ mod tests {
                 .trim()
                 .parse::<u32>()
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn gc_bounds_terminal_records_and_dedup_ledger() {
+        let root = tempfile::tempdir().unwrap();
+        let agent = root.path().join("agent");
+        std::fs::create_dir_all(&agent).unwrap();
+        let store = ControlStore::open(&agent).unwrap();
+        let now = now_ms();
+        let old = now - RETAIN_TERMINAL_MS - 1000;
+        store
+            .mutate(|state| {
+                let mut terminal = RequestRecord {
+                    request_id: "old-terminal".into(),
+                    group_id: "old-group".into(),
+                    status: "completed".into(),
+                    created_at: old,
+                    finished_at: Some(old),
+                    ..Default::default()
+                };
+                terminal.slot_active = false;
+                state.requests.insert(terminal.request_id.clone(), terminal);
+                state.groups.insert(
+                    "old-group".into(),
+                    GroupRecord {
+                        group_id: "old-group".into(),
+                        status: "completed".into(),
+                        created_at: old,
+                        ..Default::default()
+                    },
+                );
+                state
+                    .dedup_idempotency
+                    .insert("old-key".into(), "old-group".into());
+                state.dedup_created_at.insert("old-key".into(), old);
+
+                let active = RequestRecord {
+                    request_id: "active".into(),
+                    group_id: "active-group".into(),
+                    status: "active".into(),
+                    slot_active: true,
+                    created_at: old,
+                    ..Default::default()
+                };
+                state.requests.insert(active.request_id.clone(), active);
+                state.groups.insert(
+                    "active-group".into(),
+                    GroupRecord {
+                        group_id: "active-group".into(),
+                        status: "pending".into(),
+                        created_at: old,
+                        ..Default::default()
+                    },
+                );
+                state.watches.insert(
+                    "old-watch".into(),
+                    WatchRecord {
+                        watch_id: "old-watch".into(),
+                        status: "satisfied".into(),
+                        expires_at: now - 1000,
+                        created_at: old,
+                        ..Default::default()
+                    },
+                );
+                for idx in 0..(MAX_DEDUP_KEYS + 10) {
+                    let group_id = format!("g-{idx}");
+                    let key = format!("k-{idx}");
+                    state.groups.insert(
+                        group_id.clone(),
+                        GroupRecord {
+                            group_id: group_id.clone(),
+                            status: "completed".into(),
+                            created_at: now,
+                            ..Default::default()
+                        },
+                    );
+                    state.dedup_idempotency.insert(key.clone(), group_id);
+                    state.dedup_created_at.insert(key, now + idx as i64);
+                }
+                Ok(())
+            })
+            .unwrap();
+        store.gc().unwrap();
+        let snap = store.snapshot();
+        assert!(!snap.requests.contains_key("old-terminal"));
+        assert!(!snap.groups.contains_key("old-group"));
+        assert!(!snap.dedup_idempotency.contains_key("old-key"));
+        assert!(snap.requests.contains_key("active"));
+        assert!(snap.groups.contains_key("active-group"));
+        assert!(!snap.watches.contains_key("old-watch"));
+        assert_eq!(snap.dedup_idempotency.len(), MAX_DEDUP_KEYS);
+        assert!(!snap.dedup_idempotency.contains_key("k-0"));
+        assert!(
+            snap.dedup_idempotency
+                .contains_key(&format!("k-{}", MAX_DEDUP_KEYS + 9))
         );
     }
 }

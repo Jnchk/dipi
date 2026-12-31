@@ -927,6 +927,7 @@ impl SessionControl for Hub {
                 state
                     .dedup_idempotency
                     .insert(key.clone(), group.group_id.clone());
+                state.dedup_created_at.insert(key.clone(), created_at);
             }
             let receipt = RequestReceipt {
                 group_id: group.group_id.clone(),
