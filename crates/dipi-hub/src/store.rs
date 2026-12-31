@@ -28,6 +28,10 @@ pub struct RequestRecord {
     pub request_id: String,
     pub group_id: String,
     pub owner_session_id: Option<String>,
+    /// Session id of the Agent actor that initiated the request; `None` for
+    /// authenticated User RPCs. Used for Agent ownership ACL checks separately
+    /// from the reply-delivery owner.
+    pub requester_session_id: Option<String>,
     pub target_session_id: String,
     pub target_session_file: Option<String>,
     pub target_cwd: String,
@@ -69,6 +73,7 @@ impl RequestRecord {
 pub struct GroupRecord {
     pub group_id: String,
     pub owner_session_id: Option<String>,
+    pub requester_session_id: Option<String>,
     pub mode: String,
     pub quorum: Option<usize>,
     pub notify: NotifyMode,

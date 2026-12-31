@@ -318,7 +318,7 @@ impl Hub {
     fn make_request_records(
         &self,
         state: &mut crate::store::StoreState,
-        _req: &Requester,
+        req: &Requester,
         spec: &RequestSpec,
         owner: Option<String>,
         chain: Vec<String>,
@@ -349,6 +349,7 @@ impl Hub {
                 request_id: request_id.clone(),
                 group_id: group_id.clone(),
                 owner_session_id: owner.clone(),
+                requester_session_id: req.session_id().map(str::to_string),
                 target_session_id: target.session_id.clone(),
                 target_session_file: source.target_file_for(&target.session_id),
                 target_cwd: source.target_cwd_for(&target.session_id),
@@ -379,6 +380,7 @@ impl Hub {
         let group = GroupRecord {
             group_id: group_id.clone(),
             owner_session_id: owner,
+            requester_session_id: req.session_id().map(str::to_string),
             mode: mode_str(mode).to_string(),
             quorum,
             notify: spec.notify,
@@ -824,7 +826,8 @@ impl SessionControl for Hub {
                 .requests
                 .values()
                 .filter(|r| {
-                    r.owner_session_id.as_deref() == Some(session_id.as_str()) && !r.is_terminal()
+                    r.requester_session_id.as_deref() == Some(session_id.as_str())
+                        && !r.is_terminal()
                 })
                 .count();
             if pending >= self.inner.policy.max_pending_requests_per_session() {
@@ -962,7 +965,7 @@ impl SessionControl for Hub {
                 return Err(ControlError::new("request_not_found", "Request not found"));
             };
             if let Requester::Agent { session_id } = req
-                && request.owner_session_id.as_deref() != Some(session_id.as_str())
+                && request.requester_session_id.as_deref() != Some(session_id.as_str())
             {
                 return Err(ControlError::forbidden(
                     "Request belongs to another session",
@@ -978,7 +981,7 @@ impl SessionControl for Hub {
                 ));
             };
             if let Requester::Agent { session_id } = req
-                && group.owner_session_id.as_deref() != Some(session_id.as_str())
+                && group.requester_session_id.as_deref() != Some(session_id.as_str())
             {
                 return Err(ControlError::forbidden(
                     "Request group belongs to another session",
@@ -1002,7 +1005,7 @@ impl SessionControl for Hub {
                 return Err(ControlError::new("request_not_found", "Request not found"));
             };
             if let Requester::Agent { session_id } = req
-                && request.owner_session_id.as_deref() != Some(session_id.as_str())
+                && request.requester_session_id.as_deref() != Some(session_id.as_str())
             {
                 return Err(ControlError::forbidden(
                     "Request belongs to another session",
@@ -1055,7 +1058,7 @@ impl SessionControl for Hub {
                 ));
             };
             if let Requester::Agent { session_id } = req
-                && group.owner_session_id.as_deref() != Some(session_id.as_str())
+                && group.requester_session_id.as_deref() != Some(session_id.as_str())
             {
                 return Err(ControlError::forbidden(
                     "Request group belongs to another session",
@@ -2032,6 +2035,7 @@ impl SessionControl for Hub {
                 request_id: request_id.clone(),
                 group_id: group_id.clone(),
                 owner_session_id: None,
+                requester_session_id: req.session_id().map(str::to_string),
                 target_session_id: target.session_id.clone(),
                 target_session_file: state
                     .get("sessionFile")
@@ -2068,6 +2072,7 @@ impl SessionControl for Hub {
             let group = GroupRecord {
                 group_id: group_id.clone(),
                 owner_session_id: None,
+                requester_session_id: req.session_id().map(str::to_string),
                 mode: "all".into(),
                 quorum: None,
                 notify: NotifyMode::None,

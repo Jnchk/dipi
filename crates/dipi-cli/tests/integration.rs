@@ -7704,3 +7704,148 @@ fn session_tool_policy_allows_list_and_denies_disallowed_action() {
         let _ = child.start_kill();
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn session_request_acl_distinguishes_requester_from_owner() {
+    run_async(async {
+        let env = TestEnv::new("session_request_acl");
+        let mock_a = MockLlm::start(vec![Scenario::text("unused")]).await;
+        let mock_b = MockLlm::start(vec![Scenario::text("owner trap answer")]).await;
+        write_multi_mock_models(&env, &[("mock-a", &mock_a.addr), ("mock-b", &mock_b.addr)]);
+        env.write_settings(json!({
+            "defaultProvider": "mock-a",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "retry": {"enabled": true, "maxRetries": 1, "baseDelayMs": 10, "maxAgentDelayMs": 100}
+        }));
+        let socket = env.root.join("acl.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": env.cwd.to_string_lossy()}),
+        )
+        .await;
+        let create_b = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-b", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid_b = create_b["data"]["sessionId"].as_str().unwrap().to_string();
+        let create_a = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({
+                "type": "session_create",
+                "options": {
+                    "provider": "mock-a",
+                    "model": "mock-model",
+                    "tools": ["+session_*"]
+                },
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid_a = create_a["data"]["sessionId"].as_str().unwrap().to_string();
+
+        // User-created request delivered to A's inbox: A is owner, not requester.
+        let req = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({
+                "type": "session_request",
+                "sessionId": sid_b,
+                "message": "owner trap",
+                "ownerSessionId": sid_a,
+                "notify": "none",
+                "timeoutMs": 5000
+            }),
+        )
+        .await;
+        assert_eq!(req["success"], true, "{req}");
+        let request_id = req["data"]["requests"][0]["requestId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let group_id = req["data"]["groupId"].as_str().unwrap().to_string();
+
+        mock_a.set_scenarios(vec![
+            Scenario::tool_calls(vec![
+                MockToolCall {
+                    id: "call_status_forbidden".into(),
+                    name: "session_request_status".into(),
+                    args: json!({"requestId": request_id}),
+                },
+                MockToolCall {
+                    id: "call_cancel_forbidden".into(),
+                    name: "session_request_cancel".into(),
+                    args: json!({"groupId": group_id}),
+                },
+            ]),
+            Scenario::text("acl checked"),
+        ]);
+        let send = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({"type": "session_send", "sessionId": sid_a, "message": "audit acl", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(send["success"], true, "{send}");
+        let mut verified = false;
+        for _ in 0..250 {
+            let msgs = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                200,
+                json!({"type": "session_messages", "sessionId": sid_a, "limit": 100}),
+            )
+            .await;
+            let text = msgs.to_string();
+            if text.contains("acl checked")
+                && text.contains("session_request_status")
+                && text.contains("session_request_cancel")
+                && text
+                    .matches("Request group belongs to another session")
+                    .count()
+                    >= 1
+            {
+                verified = !text.contains("\"isError\":false")
+                    || text.contains("belongs to another session");
+                if text.contains("acl checked") {
+                    verified = true;
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert!(
+            verified,
+            "Agent owner was able to inspect/cancel a User request"
+        );
+        // User RPC can still query the same request/group.
+        let status = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            6,
+            json!({"type": "session_request_status", "groupId": group_id}),
+        )
+        .await;
+        assert_eq!(status["success"], true, "{status}");
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}
