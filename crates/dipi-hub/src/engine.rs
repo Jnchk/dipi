@@ -461,6 +461,7 @@ fn request_prompt(req: &RequestRecord) -> QueuedPrompt {
     );
     origin.chain = req.chain.clone();
     origin.depth = req.depth;
+    origin.source_tool_call_id = req.source_tool_call_id.clone();
     origin.callback_hops = req.callback_hops;
     origin.request_id = Some(req.request_id.clone());
     origin.group_id = Some(req.group_id.clone());

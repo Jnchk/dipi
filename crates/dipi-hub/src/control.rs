@@ -351,6 +351,7 @@ impl Hub {
                 group_id: group_id.clone(),
                 owner_session_id: owner.clone(),
                 requester_session_id: req.session_id().map(str::to_string),
+                source_tool_call_id: req.source_tool_call_id().map(str::to_string),
                 target_session_id: target.session_id.clone(),
                 target_session_file: source.target_file_for(&target.session_id),
                 target_cwd: source.target_cwd_for(&target.session_id),
@@ -540,7 +541,7 @@ impl SessionControl for Hub {
             .collect();
         images.extend(extra_images);
         let (source_session_id, source_session_name) = match req {
-            Requester::Agent { session_id } => {
+            Requester::Agent { session_id, .. } => {
                 let name = self.resolve_live(session_id).await.and_then(|(_, st)| {
                     st.get("sessionName")
                         .and_then(Value::as_str)
@@ -552,14 +553,16 @@ impl SessionControl for Hub {
         };
         let mut prompt = QueuedPrompt::new(expanded, images);
         let queue_id = prompt.id.clone();
-        prompt = prompt.with_origin(prompt_origin(
+        let mut origin = prompt_origin(
             source_session_id,
             source_session_name,
             chain,
             depth,
             hops,
             "session_send",
-        ));
+        );
+        origin.source_tool_call_id = req.source_tool_call_id().map(str::to_string);
+        prompt = prompt.with_origin(origin);
         let core_mode = match mode {
             SendMode::Auto => PromptSendMode::Auto,
             SendMode::Prompt => PromptSendMode::Prompt,
@@ -772,7 +775,7 @@ impl SessionControl for Hub {
         let timeout_ms = timeout_ms.min(self.inner.policy.max_request_ms());
         let _ = quorum;
         let owner = match req {
-            Requester::Agent { session_id } => {
+            Requester::Agent { session_id, .. } => {
                 if let Some(owner) = spec.owner_session_id.as_deref()
                     && owner != session_id
                 {
@@ -831,7 +834,7 @@ impl SessionControl for Hub {
             target_info.insert(target.session_id.clone(), (file, cwd));
             let _ = entry;
         }
-        if let Requester::Agent { session_id } = req {
+        if let Requester::Agent { session_id, .. } = req {
             let pending = self
                 .inner
                 .store
@@ -854,7 +857,7 @@ impl SessionControl for Hub {
             }
         }
         let idempotency_key = spec.idempotency_key.as_ref().map(|key| match req {
-            Requester::Agent { session_id } => format!("agent:{session_id}:{key}"),
+            Requester::Agent { session_id, .. } => format!("agent:{session_id}:{key}"),
             Requester::User => format!("user:{key}"),
         });
         if let Some(key) = &idempotency_key {
@@ -885,7 +888,7 @@ impl SessionControl for Hub {
         }
         let header_body = match req {
             Requester::User => "user".to_string(),
-            Requester::Agent { session_id } => {
+            Requester::Agent { session_id, .. } => {
                 let name = self
                     .resolve_live(session_id)
                     .await
@@ -978,7 +981,7 @@ impl SessionControl for Hub {
             let Some(request) = snapshot.requests.get(id) else {
                 return Err(ControlError::new("request_not_found", "Request not found"));
             };
-            if let Requester::Agent { session_id } = req
+            if let Requester::Agent { session_id, .. } = req
                 && request.requester_session_id.as_deref() != Some(session_id.as_str())
             {
                 return Err(ControlError::forbidden(
@@ -994,7 +997,7 @@ impl SessionControl for Hub {
                     "Request group not found",
                 ));
             };
-            if let Requester::Agent { session_id } = req
+            if let Requester::Agent { session_id, .. } = req
                 && group.requester_session_id.as_deref() != Some(session_id.as_str())
             {
                 return Err(ControlError::forbidden(
@@ -1018,7 +1021,7 @@ impl SessionControl for Hub {
             let Some(request) = snapshot.requests.get(request_id) else {
                 return Err(ControlError::new("request_not_found", "Request not found"));
             };
-            if let Requester::Agent { session_id } = req
+            if let Requester::Agent { session_id, .. } = req
                 && request.requester_session_id.as_deref() != Some(session_id.as_str())
             {
                 return Err(ControlError::forbidden(
@@ -1071,7 +1074,7 @@ impl SessionControl for Hub {
                     "Request group not found",
                 ));
             };
-            if let Requester::Agent { session_id } = req
+            if let Requester::Agent { session_id, .. } = req
                 && group.requester_session_id.as_deref() != Some(session_id.as_str())
             {
                 return Err(ControlError::forbidden(
@@ -1123,7 +1126,7 @@ impl SessionControl for Hub {
         req: &Requester,
         submission: ReplySubmission,
     ) -> Result<ReplyReceipt, ControlError> {
-        let Requester::Agent { session_id } = req else {
+        let Requester::Agent { session_id, .. } = req else {
             return Err(ControlError::forbidden(
                 "Users cannot submit session_reply for a target session",
             ));
@@ -1210,7 +1213,7 @@ impl SessionControl for Hub {
     ) -> Result<InboxPage, ControlError> {
         self.policy_action_allowed(req, "inbox")?;
         let owner_filter = match req {
-            Requester::Agent { session_id } => {
+            Requester::Agent { session_id, .. } => {
                 if let Some(owner) = filter.owner_session_id.as_deref()
                     && owner != session_id
                 {
@@ -1268,7 +1271,7 @@ impl SessionControl for Hub {
                 ));
             };
             let owner = state.inbox[pos].owner_session_id.clone();
-            if let Requester::Agent { session_id } = req
+            if let Requester::Agent { session_id, .. } = req
                 && owner.as_deref() != Some(session_id.as_str())
             {
                 return Err(ControlError::forbidden(
@@ -1289,7 +1292,7 @@ impl SessionControl for Hub {
                     "Inbox message not found",
                 ));
             };
-            if let Requester::Agent { session_id } = req
+            if let Requester::Agent { session_id, .. } = req
                 && msg.owner_session_id.as_deref() != Some(session_id.as_str())
             {
                 return Err(ControlError::forbidden(
@@ -1354,7 +1357,7 @@ impl SessionControl for Hub {
             unique.len(),
         )?;
         let owner = match req {
-            Requester::Agent { session_id } => {
+            Requester::Agent { session_id, .. } => {
                 if let Some(owner) = request.owner_session_id.as_deref()
                     && owner != session_id
                 {
@@ -1582,7 +1585,7 @@ impl SessionControl for Hub {
         let Some(watch) = snapshot.watches.get(watch_id) else {
             return Err(ControlError::new("watch_not_found", "Watch not found"));
         };
-        if let Requester::Agent { session_id } = req
+        if let Requester::Agent { session_id, .. } = req
             && watch.owner_session_id.as_deref() != Some(session_id.as_str())
         {
             return Err(ControlError::forbidden("Watch belongs to another session"));
@@ -1616,7 +1619,7 @@ impl SessionControl for Hub {
     ) -> Result<Value, ControlError> {
         self.policy_action_allowed(req, "watch_list")?;
         let owner_filter = match req {
-            Requester::Agent { session_id } => {
+            Requester::Agent { session_id, .. } => {
                 if let Some(owner) = filter.owner_session_id.as_deref()
                     && owner != session_id
                 {
@@ -2023,7 +2026,7 @@ impl SessionControl for Hub {
         let now = now_ms();
         let deadline = now + timeout_ms as i64;
         let source_session_id = match req {
-            Requester::Agent { session_id } => session_id.clone(),
+            Requester::Agent { session_id, .. } => session_id.clone(),
             Requester::User => "user".into(),
         };
         let origin = {
@@ -2035,6 +2038,7 @@ impl SessionControl for Hub {
                 base_hops,
                 "session_ask",
             );
+            o.source_tool_call_id = req.source_tool_call_id().map(str::to_string);
             o.request_id = Some(request_id.clone());
             o.group_id = Some(group_id.clone());
             o
@@ -2062,6 +2066,7 @@ impl SessionControl for Hub {
                 group_id: group_id.clone(),
                 owner_session_id: None,
                 requester_session_id: req.session_id().map(str::to_string),
+                source_tool_call_id: req.source_tool_call_id().map(str::to_string),
                 target_session_id: target.session_id.clone(),
                 target_session_file: state
                     .get("sessionFile")

@@ -39,6 +39,8 @@ pub struct RequestRecord {
     /// authenticated User RPCs. Used for Agent ownership ACL checks separately
     /// from the reply-delivery owner.
     pub requester_session_id: Option<String>,
+    #[serde(default)]
+    pub source_tool_call_id: Option<String>,
     pub target_session_id: String,
     pub target_session_file: Option<String>,
     pub target_cwd: String,

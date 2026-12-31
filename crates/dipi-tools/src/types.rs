@@ -20,6 +20,7 @@ pub struct ToolContext {
     pub origin_depth: u32,
     pub callback_hops: u32,
     pub active_request_id: Option<String>,
+    pub tool_call_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]

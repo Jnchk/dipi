@@ -1923,6 +1923,7 @@ impl AgentSession {
             origin_depth: origin.as_ref().map(|o| o.depth).unwrap_or(0),
             callback_hops: origin.as_ref().map(|o| o.callback_hops).unwrap_or(0),
             active_request_id: origin.as_ref().and_then(|o| o.request_id.clone()),
+            tool_call_id: None,
         };
         drop(session);
         let event_bus = self.events.lock().unwrap().clone();
@@ -1943,7 +1944,8 @@ impl AgentSession {
                 let tool_registry = &self.tool_registry;
                 let mcp = self.mcp_handle();
                 let cancel = cancel.clone();
-                let ctx = ctx.clone();
+                let mut ctx = ctx.clone();
+                ctx.tool_call_id = Some(id.clone());
                 let event_bus = event_bus.clone();
                 let this = self;
                 let started = std::time::Instant::now();
@@ -2934,6 +2936,7 @@ impl AgentSession {
             origin_depth: 0,
             callback_hops: 0,
             active_request_id: self.current_origin().and_then(|o| o.request_id),
+            tool_call_id: id.clone(),
         };
         drop(session);
         let last_text = Arc::new(StdMutex::new(String::new()));

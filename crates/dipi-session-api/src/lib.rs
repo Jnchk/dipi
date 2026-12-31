@@ -57,7 +57,11 @@ impl std::error::Error for ControlError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Requester {
     User,
-    Agent { session_id: String },
+    Agent {
+        session_id: String,
+        /// Tool call id when this operation originated from an agent tool call.
+        source_tool_call_id: Option<String>,
+    },
 }
 
 impl Requester {
@@ -67,12 +71,31 @@ impl Requester {
     pub fn agent(session_id: impl Into<String>) -> Self {
         Self::Agent {
             session_id: session_id.into(),
+            source_tool_call_id: None,
+        }
+    }
+    pub fn agent_with_source_tool_call(
+        session_id: impl Into<String>,
+        source_tool_call_id: Option<String>,
+    ) -> Self {
+        Self::Agent {
+            session_id: session_id.into(),
+            source_tool_call_id,
         }
     }
     pub fn session_id(&self) -> Option<&str> {
         match self {
             Self::User => None,
-            Self::Agent { session_id } => Some(session_id),
+            Self::Agent { session_id, .. } => Some(session_id),
+        }
+    }
+    pub fn source_tool_call_id(&self) -> Option<&str> {
+        match self {
+            Self::User => None,
+            Self::Agent {
+                source_tool_call_id,
+                ..
+            } => source_tool_call_id.as_deref(),
         }
     }
     pub fn is_agent(&self) -> bool {

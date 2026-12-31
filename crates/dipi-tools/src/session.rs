@@ -436,7 +436,8 @@ impl crate::Tool for SessionTool {
                 "Session control requires a caller session id",
             ));
         };
-        let requester = Requester::agent(session_id);
+        let requester =
+            Requester::agent_with_source_tool_call(session_id, ctx.tool_call_id.clone());
         let result: Result<Value, dipi_session_api::ControlError> = match self.name {
             "session_list" => {
                 let filter = ListFilter {

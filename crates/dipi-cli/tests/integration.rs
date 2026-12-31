@@ -9129,3 +9129,123 @@ fn session_queue_clear_returns_bounded_message_items() {
         let _ = child.start_kill();
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn session_tool_origins_include_source_tool_call_id() {
+    run_async(async {
+        let env = TestEnv::new("origin_source_tool_call");
+        let mock_a = MockLlm::start(vec![Scenario::text("unused")]).await;
+        let mock_b = MockLlm::start(vec![Scenario::text("b ack")]).await;
+        let mock_c = MockLlm::start(vec![Scenario::text("c ack")]).await;
+        write_multi_mock_models(
+            &env,
+            &[
+                ("mock-a", &mock_a.addr),
+                ("mock-b", &mock_b.addr),
+                ("mock-c", &mock_c.addr),
+            ],
+        );
+        let cwd_string = env.cwd.to_string_lossy().to_string();
+        env.write_settings(json!({
+            "defaultProvider": "mock-a",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "retry": {"enabled": true, "maxRetries": 1, "baseDelayMs": 10, "maxAgentDelayMs": 100}
+        }));
+        let socket = env.root.join("origin.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": cwd_string}),
+        )
+        .await;
+        let create = |provider: &str, tools: Option<Value>| {
+            let options = match tools {
+                Some(t) => json!({"provider": provider, "model": "mock-model", "tools": t}),
+                None => json!({"provider": provider, "model": "mock-model"}),
+            };
+            json!({
+                "type": "session_create",
+                "options": options,
+                "cwd": cwd_string,
+            })
+        };
+        let create_b = uds_rpc_raw(&mut reader, &mut writer, 2, create("mock-b", None)).await;
+        let sid_b = create_b["data"]["sessionId"].as_str().unwrap().to_string();
+        let create_c = uds_rpc_raw(&mut reader, &mut writer, 3, create("mock-c", None)).await;
+        let sid_c = create_c["data"]["sessionId"].as_str().unwrap().to_string();
+        let create_a = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            create("mock-a", Some(json!(["+session_*"]))),
+        )
+        .await;
+        let sid_a = create_a["data"]["sessionId"].as_str().unwrap().to_string();
+        mock_a.set_scenarios(vec![
+            Scenario::tool_calls(vec![
+                MockToolCall {
+                    id: "call_origin_send".into(),
+                    name: "session_send".into(),
+                    args: json!({"sessionId": sid_b, "message": "hello B", "mode": "auto"}),
+                },
+                MockToolCall {
+                    id: "call_origin_request".into(),
+                    name: "session_request".into(),
+                    args: json!({"sessionId": sid_c, "message": "hello C", "notify": "none", "timeoutMs": 5000}),
+                },
+            ]),
+            Scenario::text("origin done"),
+        ]);
+        let send_a = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({"type": "session_send", "sessionId": sid_a, "message": "run tools", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(send_a["success"], true, "{send_a}");
+        let mut b_ok = false;
+        let mut c_ok = false;
+        for _ in 0..250 {
+            if !b_ok {
+                let msgs = uds_rpc_raw(
+                    &mut reader,
+                    &mut writer,
+                    200,
+                    json!({"type": "session_messages", "sessionId": sid_b, "limit": 100}),
+                )
+                .await;
+                let text = msgs.to_string();
+                b_ok = text.contains("hello B")
+                    && text.contains(r#""sourceToolCallId":"call_origin_send""#);
+            }
+            if !c_ok {
+                let msgs = uds_rpc_raw(
+                    &mut reader,
+                    &mut writer,
+                    201,
+                    json!({"type": "session_messages", "sessionId": sid_c, "limit": 100}),
+                )
+                .await;
+                let text = msgs.to_string();
+                c_ok = text.contains("hello C")
+                    && text.contains(r#""sourceToolCallId":"call_origin_request""#);
+            }
+            if b_ok && c_ok {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert!(b_ok, "session_send origin missing sourceToolCallId");
+        assert!(c_ok, "session_request origin missing sourceToolCallId");
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}

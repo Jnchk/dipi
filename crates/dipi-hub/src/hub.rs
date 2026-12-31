@@ -705,7 +705,7 @@ impl Hub {
     }
 
     pub fn policy_action_allowed(&self, req: &Requester, action: &str) -> Result<(), ControlError> {
-        if let Requester::Agent { session_id } = req {
+        if let Requester::Agent { session_id, .. } = req {
             let policy = &self.inner.policy;
             if policy.enabled == Some(false) {
                 return Err(ControlError::forbidden(format!(
@@ -757,6 +757,7 @@ impl Hub {
         self.policy_action_allowed(req, action)?;
         if let Requester::Agent {
             session_id: self_id,
+            ..
         } = req
             && reject_self
             && self_id == session_id
@@ -796,7 +797,7 @@ impl Hub {
     }
 
     pub async fn caller_origin(&self, req: &Requester) -> (Vec<String>, u32, u32) {
-        let Requester::Agent { session_id } = req else {
+        let Requester::Agent { session_id, .. } = req else {
             return (Vec::new(), 0, 0);
         };
         if let Some((entry, _)) = self.resolve_live(session_id).await
@@ -818,6 +819,7 @@ impl Hub {
         }
         let Requester::Agent {
             session_id: caller_id,
+            ..
         } = req
         else {
             unreachable!()
@@ -857,7 +859,7 @@ impl Hub {
     pub async fn source_header(&self, req: &Requester) -> String {
         match req {
             Requester::User => "[dipi session message from user]".into(),
-            Requester::Agent { session_id } => {
+            Requester::Agent { session_id, .. } => {
                 let name = if let Some((entry, _)) = self.resolve_live(session_id).await {
                     entry
                         .session
