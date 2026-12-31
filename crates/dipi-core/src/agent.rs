@@ -414,6 +414,32 @@ impl AgentSession {
         *self.events.lock().unwrap() = events;
     }
 
+    fn finish_run_summary(&self, result: &PromptRunResult, aborted: bool, message_count: usize) {
+        let last_text = result
+            .last_assistant
+            .as_ref()
+            .map(|a| a.text())
+            .unwrap_or_default();
+        let error_message = result.error.clone();
+        if aborted {
+            self.abort_seq.fetch_add(1, Ordering::SeqCst);
+        } else if error_message.is_some() {
+            self.error_seq.fetch_add(1, Ordering::SeqCst);
+        }
+        if let Ok(mut last) = self.last_run.lock() {
+            *last = LastRunSummary {
+                last_assistant_text: last_text,
+                error_message,
+                aborted,
+                finished: true,
+                message_count,
+            };
+        }
+        if let Ok(mut origin) = self.active_origin.lock() {
+            *origin = None;
+        }
+    }
+
     pub fn set_session_control(&self, control: Option<Arc<dyn dipi_session_api::SessionControl>>) {
         *self.session_control.lock().unwrap() = control;
     }
@@ -1455,6 +1481,9 @@ impl AgentSession {
         *self.abort_slot.lock().unwrap() = Some(cancel.clone());
         let mut result = PromptRunResult::default();
         let mut new_messages: Vec<AgentMessage> = Vec::new();
+        if let Ok(mut last) = self.last_run.lock() {
+            *last = LastRunSummary::default();
+        }
         let run_aborted = Arc::new(AtomicBool::new(false));
         let mut any_aborted = false;
         self.emit(SessionEvent::AgentStart);
@@ -1475,6 +1504,7 @@ impl AgentSession {
                 message: AgentMessage::Assistant(assistant),
                 tool_results: vec![],
             });
+            self.finish_run_summary(&result, false, new_messages.len());
             self.emit(SessionEvent::AgentEnd {
                 messages: new_messages,
                 will_retry: false,
@@ -1697,29 +1727,7 @@ impl AgentSession {
         }
 
         let aborted = any_aborted || run_aborted.load(Ordering::SeqCst);
-        let last_text = result
-            .last_assistant
-            .as_ref()
-            .map(|a| a.text())
-            .unwrap_or_default();
-        let error_message = result.error.clone();
-        if aborted {
-            self.abort_seq.fetch_add(1, Ordering::SeqCst);
-        } else if error_message.is_some() {
-            self.error_seq.fetch_add(1, Ordering::SeqCst);
-        }
-        if let Ok(mut last) = self.last_run.lock() {
-            *last = LastRunSummary {
-                last_assistant_text: last_text,
-                error_message,
-                aborted,
-                finished: true,
-                message_count: result.messages.len(),
-            };
-        }
-        if let Ok(mut origin) = self.active_origin.lock() {
-            *origin = None;
-        }
+        self.finish_run_summary(&result, aborted, new_messages.len());
         self.emit(SessionEvent::AgentEnd {
             messages: new_messages.clone(),
             will_retry: false,

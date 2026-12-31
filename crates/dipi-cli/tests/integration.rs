@@ -7929,3 +7929,143 @@ fn session_create_merges_partial_options_with_launch_defaults() {
         let _ = child.start_kill();
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn early_system_prompt_failure_marks_request_and_watch_as_target_error() {
+    use std::os::unix::fs::PermissionsExt;
+    run_async(async {
+        let env = TestEnv::new("early_system_failure");
+        let mock = MockLlm::start(vec![Scenario::text("unused")]).await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let socket = env.root.join("failure.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": env.cwd.to_string_lossy()}),
+        )
+        .await;
+        let create = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(create["success"], true, "{create}");
+        let sid = create["data"]["sessionId"].as_str().unwrap().to_string();
+        let file = create["data"]["state"]["sessionFile"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        // Make the fresh session file read-only so writing the initial system
+        // message fails before any model request is made.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+        let base = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            21,
+            json!({"type": "session_inspect", "sessionId": sid}),
+        )
+        .await;
+        let base_revision = base["data"]["revision"].as_u64().unwrap_or(0);
+        let watch = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({
+                "type": "session_watch",
+                "targets": [{"sessionId": sid, "sinceRevision": base_revision}],
+                "until": "revision_changed",
+                "timeoutMs": 5000,
+                "notify": "none"
+            }),
+        )
+        .await;
+        assert_eq!(watch["success"], true, "{watch}");
+        let watch_id = watch["data"]["watchId"].as_str().unwrap().to_string();
+        let req = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({
+                "type": "session_request",
+                "sessionId": sid,
+                "message": "trigger early failure",
+                "notify": "none",
+                "timeoutMs": 5000
+            }),
+        )
+        .await;
+        assert_eq!(req["success"], true, "{req}");
+        let group_id = req["data"]["groupId"].as_str().unwrap().to_string();
+        let mut group_status = Value::Null;
+        for _ in 0..200 {
+            let status = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                200,
+                json!({"type": "session_request_status", "groupId": group_id}),
+            )
+            .await;
+            group_status = status["data"].clone();
+            if status["data"]["status"] != "pending" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert_eq!(group_status["status"], "failed", "{group_status}");
+        assert_eq!(
+            group_status["requests"][0]["status"], "error",
+            "{group_status}"
+        );
+        assert!(
+            group_status["requests"][0]["error"]
+                .as_str()
+                .is_some_and(|e| !e.is_empty()),
+            "early failure produced no error: {group_status}"
+        );
+        // The same early failure must wake watch with targetError (not idle).
+        let mut watch_status = String::new();
+        let mut watch_result_status = String::new();
+        for _ in 0..200 {
+            let list = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                201,
+                json!({"type": "session_watch_list"}),
+            )
+            .await;
+            if let Some(w) = list["data"]["watches"]
+                .as_array()
+                .and_then(|a| a.iter().find(|w| w["watchId"] == watch_id.as_str()))
+            {
+                watch_status = w["status"].as_str().unwrap_or("").to_string();
+                if watch_status != "pending" {
+                    watch_result_status = w["resultSummary"]["status"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string();
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert_eq!(watch_status, "targetError", "{watch_status}");
+        assert_eq!(watch_result_status, "targetError", "{watch_result_status}");
+        let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644));
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}
