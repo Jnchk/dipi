@@ -8837,3 +8837,165 @@ fn watch_revision_changed_honors_since_message_count() {
         let _ = child.start_kill();
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn non_live_session_delete_cleans_control_store_records() {
+    run_async(async {
+        let env = TestEnv::new("delete_nonlive_cleanup");
+        let mock_a = MockLlm::start(vec![
+            Scenario::text("request answer"),
+            Scenario::SlowHeaders {
+                ms: 4000,
+                text: "slow target".into(),
+            },
+        ])
+        .await;
+        let mock_b = MockLlm::start(vec![Scenario::text("unused")]).await;
+        write_multi_mock_models(&env, &[("mock-a", &mock_a.addr), ("mock-b", &mock_b.addr)]);
+        env.write_settings(json!({
+            "defaultProvider": "mock-a",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "sessionControl": {"watchPollIntervalMs": 50}
+        }));
+        let socket = env.root.join("nonlive-cleanup.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": env.cwd.to_string_lossy()}),
+        )
+        .await;
+        let create_a = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-a", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid_a = create_a["data"]["sessionId"].as_str().unwrap().to_string();
+        let create_b = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-b", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid_b = create_b["data"]["sessionId"].as_str().unwrap().to_string();
+        let file_b = create_b["data"]["state"]["sessionFile"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        // Inbox record owned by B.
+        let req = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({
+                "type": "session_request",
+                "sessionId": sid_a,
+                "message": "answer me",
+                "ownerSessionId": sid_b,
+                "notify": "none",
+                "timeoutMs": 5000
+            }),
+        )
+        .await;
+        assert_eq!(req["success"], true, "{req}");
+        for _ in 0..200 {
+            let inbox = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                200,
+                json!({"type": "session_inbox_list", "ownerSessionId": sid_b}),
+            )
+            .await;
+            if !inbox["data"]["messages"]
+                .as_array()
+                .map(|a| a.is_empty())
+                .unwrap_or(true)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        // Pending watch owned by B targeting A.
+        let send = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({"type": "session_send", "sessionId": sid_a, "message": "slow watch", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(send["success"], true, "{send}");
+        let watch = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            6,
+            json!({
+                "type": "session_watch",
+                "targets": [sid_a],
+                "until": "idle",
+                "timeoutMs": 5000,
+                "notify": "none",
+                "notifySessionId": sid_b
+            }),
+        )
+        .await;
+        assert_eq!(watch["success"], true, "{watch}");
+        assert_eq!(watch["data"]["status"], "pending", "{watch}");
+        let watch_id = watch["data"]["watchId"].as_str().unwrap().to_string();
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+
+        // Restart with A non-live as well; B is not loaded because nothing
+        // targets B, so path deletion takes the non-live cleanup branch.
+        let socket2 = env.root.join("nonlive-cleanup2.sock");
+        let mut child = spawn_serve_v2(&env, &socket2).await;
+        let stream = dipi_cli::backend::connect_local(&socket2).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": env.cwd.to_string_lossy()}),
+        )
+        .await;
+        let delete = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({"type": "session_delete", "sessionPath": file_b}),
+        )
+        .await;
+        assert_eq!(delete["success"], true, "{delete}");
+        assert!(!std::path::Path::new(&file_b).exists());
+        let state_path = env.agent_dir.join("session-control/state.json");
+        let state: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        let inbox = state["inbox"].as_array().cloned().unwrap_or_default();
+        assert!(
+            inbox
+                .iter()
+                .all(|m| m["owner_session_id"].as_str() != Some(sid_b.as_str())),
+            "deleted session inbox was not cleaned: {state}"
+        );
+        let watch = state["watches"][&watch_id].clone();
+        assert_eq!(watch["status"], "cancelled", "{state}");
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}

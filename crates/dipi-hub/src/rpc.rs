@@ -446,8 +446,15 @@ pub async fn dispatch_rpc(
                 return err("session_not_found", format!("Session not found: {target}"));
             };
             let file = path.to_string_lossy().to_string();
+            let session_id = dipi_core::session::parse_session_info(&path).map(|info| info.id);
             let _ = std::fs::remove_file(&path);
             hub.remove_live_by_file(&file).await;
+            crate::engine::cleanup_session_control(
+                hub.inner.as_ref(),
+                session_id.as_deref().unwrap_or(""),
+                Some(&file),
+            )
+            .await;
             response_success(id, &command, Some(json!({"path": file})))
         }
         "session_rename" | "session_set_workspace_name" | "session_set_cwd" => {
