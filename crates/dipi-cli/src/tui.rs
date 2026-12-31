@@ -13328,6 +13328,54 @@ pub struct TuiReconnect {
     pub auto_start_serve: bool,
 }
 
+fn session_id_from_open_response(data: &Value) -> Option<String> {
+    data.get("sessionId")
+        .or_else(|| data.get("state").and_then(|s| s.get("sessionId")))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+async fn open_and_subscribe_after_reconnect(
+    backend: &SessionBackend,
+    session_id: &str,
+    session_file: &str,
+) -> Result<String, String> {
+    let (query, fallback_path) = if !session_id.is_empty() {
+        (
+            json!({"sessionId": session_id}),
+            (!session_file.is_empty()).then_some(session_file),
+        )
+    } else if !session_file.is_empty() {
+        (json!({"sessionPath": session_file}), None)
+    } else {
+        return Ok(String::new());
+    };
+    let data = match backend.request("session_open", query).await {
+        Ok(data) => data,
+        Err(err) => match fallback_path {
+            Some(path) => {
+                backend
+                    .request("session_open", json!({"sessionPath": path}))
+                    .await?
+            }
+            None => {
+                let _ = err;
+                return Err("Previous session is no longer available".into());
+            }
+        },
+    };
+    let opened_id = session_id_from_open_response(&data)
+        .or_else(|| (!session_id.is_empty()).then(|| session_id.to_string()))
+        .unwrap_or_default();
+    if !opened_id.is_empty() {
+        backend
+            .request("session_view_subscribe", json!({"sessionId": opened_id}))
+            .await?;
+    }
+    Ok(opened_id)
+}
+
 async fn reconnect_backend(
     config: &TuiReconnect,
     session_id: &str,
@@ -13365,45 +13413,7 @@ async fn reconnect_backend(
         }
     };
     let backend = init.backend;
-    let mut open_query = Value::Null;
-    if !session_id.is_empty() {
-        open_query = json!({"sessionId": session_id});
-    } else if !session_file.is_empty() {
-        open_query = json!({"sessionPath": session_file});
-    }
-    if !open_query.is_null() {
-        let open_result = backend.request("session_open", open_query.clone()).await;
-        if open_result.is_err() {
-            if !session_file.is_empty() && !session_id.is_empty() {
-                backend
-                    .request("session_open", json!({"sessionPath": session_file}))
-                    .await?;
-            } else if open_result.is_err() {
-                return Err("Previous session is no longer available".into());
-            }
-        }
-    }
-    let opened_id = if !session_id.is_empty() {
-        session_id.to_string()
-    } else if !session_file.is_empty() {
-        // Resolve the opened id from the snapshot target by opening via query.
-        let data = backend
-            .request("session_open", json!({"sessionPath": session_file}))
-            .await
-            .unwrap_or(Value::Null);
-        data.get("sessionId")
-            .or_else(|| data.get("state").and_then(|s| s.get("sessionId")))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string()
-    } else {
-        String::new()
-    };
-    if !opened_id.is_empty() {
-        backend
-            .request("session_view_subscribe", json!({"sessionId": opened_id}))
-            .await?;
-    }
+    open_and_subscribe_after_reconnect(&backend, session_id, session_file).await?;
     let view_tx = tx.clone();
     backend.set_view_callback(Arc::new(move |frame| {
         let _ = view_tx.send(TuiMsg::View(frame));
@@ -23042,6 +23052,116 @@ mod tests {
                     ("session_models".to_string(), "sess-v2".to_string()),
                 ]
             );
+        });
+    }
+
+    #[test]
+    fn reconnect_opens_once_and_subscribes_to_returned_session_id() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            // Mode A: reconnect with only a session file -> one open + subscribe
+            // with returned id (no duplicate open or empty id subscription).
+            let (client, server) = tokio::io::duplex(4096);
+            let remote = crate::backend::RemoteSession::from_stream(client);
+            let backend = SessionBackend::Remote(remote);
+            let server_task = tokio::spawn(async move {
+                let (read_half, mut write_half) = tokio::io::split(server);
+                let mut reader = tokio::io::BufReader::new(read_half);
+                let mut requests = Vec::new();
+                for _ in 0..2 {
+                    let mut line = String::new();
+                    let _ = tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line).await;
+                    let frame: Value = serde_json::from_str(line.trim()).unwrap();
+                    requests.push(frame.clone());
+                    let data = if frame["type"] == "session_open" {
+                        json!({"sessionId": "canonical-file-sid", "state": {"sessionId": "canonical-file-sid"}})
+                    } else {
+                        json!({"subscribed": true})
+                    };
+                    let response = json!({
+                        "type": "response",
+                        "id": frame["id"],
+                        "success": true,
+                        "data": data
+                    });
+                    let line = serde_json::to_string(&response).unwrap() + "\n";
+                    let _ = tokio::io::AsyncWriteExt::write_all(&mut write_half, line.as_bytes()).await;
+                    let _ = tokio::io::AsyncWriteExt::flush(&mut write_half).await;
+                }
+                requests
+            });
+            let opened =
+                open_and_subscribe_after_reconnect(&backend, "", "/tmp/session-a.jsonl")
+                    .await
+                    .unwrap();
+            assert_eq!(opened, "canonical-file-sid");
+            let requests = server_task.await.unwrap();
+            assert_eq!(requests[0]["type"], "session_open");
+            assert_eq!(requests[0]["sessionPath"], "/tmp/session-a.jsonl");
+            assert_eq!(requests[1]["type"], "session_view_subscribe");
+            assert_eq!(requests[1]["sessionId"], "canonical-file-sid");
+
+            // Mode B: session id open fails, path fallback succeeds; subscribe
+            // uses the canonical id returned by the fallback response.
+            let (client, server) = tokio::io::duplex(4096);
+            let remote = crate::backend::RemoteSession::from_stream(client);
+            let backend = SessionBackend::Remote(remote);
+            let server_task = tokio::spawn(async move {
+                let (read_half, mut write_half) = tokio::io::split(server);
+                let mut reader = tokio::io::BufReader::new(read_half);
+                let mut requests = Vec::new();
+                for idx in 0..3 {
+                    let mut line = String::new();
+                    let _ = tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line).await;
+                    let frame: Value = serde_json::from_str(line.trim()).unwrap();
+                    requests.push(frame.clone());
+                    let response = if idx == 0 {
+                        json!({
+                            "type": "response",
+                            "id": frame["id"],
+                            "success": false,
+                            "error": "Session not found"
+                        })
+                    } else if frame["type"] == "session_open" {
+                        json!({
+                            "type": "response",
+                            "id": frame["id"],
+                            "success": true,
+                            "data": {"sessionId": "canonical-fallback-sid"}
+                        })
+                    } else {
+                        json!({
+                            "type": "response",
+                            "id": frame["id"],
+                            "success": true,
+                            "data": {"subscribed": true}
+                        })
+                    };
+                    let line = serde_json::to_string(&response).unwrap() + "\n";
+                    let _ = tokio::io::AsyncWriteExt::write_all(&mut write_half, line.as_bytes()).await;
+                    let _ = tokio::io::AsyncWriteExt::flush(&mut write_half).await;
+                }
+                requests
+            });
+            let opened = open_and_subscribe_after_reconnect(
+                &backend,
+                "requested-prefix",
+                "/tmp/session-b.jsonl",
+            )
+            .await
+            .unwrap();
+            assert_eq!(opened, "canonical-fallback-sid");
+            let requests = server_task.await.unwrap();
+            assert_eq!(requests.len(), 3);
+            assert_eq!(requests[0]["type"], "session_open");
+            assert_eq!(requests[0]["sessionId"], "requested-prefix");
+            assert_eq!(requests[1]["type"], "session_open");
+            assert_eq!(requests[1]["sessionPath"], "/tmp/session-b.jsonl");
+            assert_eq!(requests[2]["type"], "session_view_subscribe");
+            assert_eq!(requests[2]["sessionId"], "canonical-fallback-sid");
         });
     }
 }
