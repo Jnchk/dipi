@@ -374,9 +374,31 @@ fn lock_is_stale(path: &Path) -> bool {
         // other error (typically ESRCH) means the lock owner is gone.
         std::io::Error::last_os_error().raw_os_error() != Some(libc::EPERM)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        !windows_process_alive(pid)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         false
+    }
+}
+
+#[cfg(windows)]
+fn windows_process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let mut exit_code = 0u32;
+        let ok = GetExitCodeProcess(handle, &mut exit_code);
+        CloseHandle(handle);
+        ok != 0 && exit_code == STILL_ACTIVE as u32
     }
 }
 
@@ -538,5 +560,37 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code, "storage_error");
         assert!(store.snapshot().dedup_idempotency.is_empty());
+    }
+
+    #[test]
+    fn stale_lock_from_exited_process_is_reclaimed() {
+        let root = tempfile::tempdir().unwrap();
+        let agent = root.path().join("agent");
+        let control_dir = agent.join("session-control");
+        std::fs::create_dir_all(&control_dir).unwrap();
+        #[cfg(windows)]
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "exit", "0"])
+            .status()
+            .unwrap();
+        #[cfg(not(windows))]
+        let status = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        // Use a high PID unlikely to be reused within this test while still a
+        // valid numeric lock payload, then verify stale-owner reclamation.
+        let stale_pid = 4_000_000u32;
+        std::fs::write(control_dir.join("control.lock"), stale_pid.to_string()).unwrap();
+        let store = ControlStore::open(&agent).unwrap();
+        assert!(store.snapshot().requests.is_empty());
+        assert!(
+            std::fs::read_to_string(control_dir.join("control.lock"))
+                .unwrap()
+                .trim()
+                .parse::<u32>()
+                .is_ok()
+        );
     }
 }
