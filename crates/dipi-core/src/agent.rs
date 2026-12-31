@@ -707,27 +707,27 @@ impl AgentSession {
     }
 
     pub async fn try_push_steering(&self, prompt: QueuedPrompt) -> Result<(), String> {
-        {
-            let steering = self.steering.lock().await;
-            let follow_up = self.follow_up.lock().await;
-            if steering.len() + follow_up.len() >= self.max_pending_prompts() {
-                return Err("queue_full".into());
-            }
+        let mut steering = self.steering.lock().await;
+        let follow_up = self.follow_up.lock().await;
+        if steering.len() + follow_up.len() >= self.max_pending_prompts() {
+            return Err("queue_full".into());
         }
-        self.steering.lock().await.push_back(prompt);
+        steering.push_back(prompt);
+        drop(follow_up);
+        drop(steering);
         self.emit_queue_update().await;
         Ok(())
     }
 
     pub async fn try_push_follow_up(&self, prompt: QueuedPrompt) -> Result<(), String> {
-        {
-            let steering = self.steering.lock().await;
-            let follow_up = self.follow_up.lock().await;
-            if steering.len() + follow_up.len() >= self.max_pending_prompts() {
-                return Err("queue_full".into());
-            }
+        let steering = self.steering.lock().await;
+        let mut follow_up = self.follow_up.lock().await;
+        if steering.len() + follow_up.len() >= self.max_pending_prompts() {
+            return Err("queue_full".into());
         }
-        self.follow_up.lock().await.push_back(prompt);
+        follow_up.push_back(prompt);
+        drop(follow_up);
+        drop(steering);
         self.emit_queue_update().await;
         Ok(())
     }
@@ -1524,224 +1524,253 @@ impl AgentSession {
         let mut turn_count: u32 = 0;
         let max_turns = self.settings.max_turns();
         let mut keep_running = true;
-        while keep_running {
-            if cancel.is_cancelled() {
-                any_aborted = true;
-                run_aborted.store(true, Ordering::SeqCst);
-                let continuation = self.drain_continuation_queue().await;
-                if continuation.is_empty() {
-                    break;
-                }
-                cancel = dipi_ai::CancelToken::new();
-                *self.abort_slot.lock().unwrap() = Some(cancel.clone());
-                run_aborted.store(false, Ordering::SeqCst);
-                result.error = None;
-                self.emit(SessionEvent::TurnStart);
-                for prompt in continuation {
-                    let _ = self.append_and_emit_user(&prompt, &mut new_messages).await;
-                }
-                continue;
-            }
-            turn_count = turn_count.saturating_add(1);
-            if let Some(max_turns) = max_turns
-                && turn_count > max_turns
-            {
-                let model = self.model.read().await.clone();
-                let assistant =
-                    AssistantMessage::error(&model, format!("Maximum turns ({max_turns}) reached"));
-                self.persist_and_emit_assistant_final(&assistant, false, &mut new_messages)
-                    .await;
-                result.last_assistant = Some(assistant.clone());
-                result.error = Some(format!("Maximum turns ({max_turns}) reached"));
-                self.emit(SessionEvent::TurnEnd {
-                    message: AgentMessage::Assistant(assistant),
-                    tool_results: vec![],
-                });
-                break;
-            }
-
-            // Automatic compaction before the next assistant request.
-            if self.auto_compaction_enabled.load(Ordering::SeqCst) {
-                let model = self.model.read().await.clone();
-                let reserve = self.settings.compaction_reserve(&model.provider, &model.id);
-                let threshold = self
-                    .settings
-                    .compaction_threshold_percent(&model.provider, &model.id);
-                let tokens = self.session.lock().await.estimate_context_tokens_fast();
-                if should_auto_compact(tokens, model.context_window, reserve, threshold) {
-                    let _ = self.run_compaction_internal("threshold", None, false).await;
-                }
-            }
-
-            // If this is not the first iteration, messages queued before the request are delivered here.
-            if turn_count > 1 {
-                let steering = self.drain_queue(true).await;
-                for prompt in steering {
-                    let _ = self.append_and_emit_user(&prompt, &mut new_messages).await;
-                }
-            }
-
-            let (assistant_message, attempt_outcome) = self
-                .run_assistant_with_retries(&cancel, &run_aborted, &new_messages)
-                .await;
-            let assistant_message = match assistant_message {
-                Some(m) => m,
-                None => break,
-            };
-            result.last_assistant = Some(assistant_message.clone());
-            self.persist_and_emit_assistant_final(
-                &assistant_message,
-                attempt_outcome.started,
-                &mut new_messages,
-            )
-            .await;
-
-            if matches!(
-                assistant_message.stop_reason,
-                StopReason::Error | StopReason::Aborted
-            ) {
-                let aborted =
-                    assistant_message.stop_reason == StopReason::Aborted || cancel.is_cancelled();
-                if aborted {
+        'run: loop {
+            while keep_running {
+                if cancel.is_cancelled() {
                     any_aborted = true;
                     run_aborted.store(true, Ordering::SeqCst);
-                }
-                result.error = assistant_message.error_message.clone();
-                self.emit(SessionEvent::TurnEnd {
-                    message: AgentMessage::Assistant(assistant_message),
-                    tool_results: vec![],
-                });
-                if let Some(attempt) = attempt_outcome.retried_attempt {
-                    self.emit(SessionEvent::AutoRetryEnd {
-                        success: false,
-                        attempt,
-                        final_error: result.error.clone(),
-                    });
-                }
-                if aborted {
                     let continuation = self.drain_continuation_queue().await;
-                    if !continuation.is_empty() {
-                        // Compatibility abort semantics: queued steering/follow-up
-                        // prompts continue after aborting the current turn.
-                        cancel = dipi_ai::CancelToken::new();
-                        *self.abort_slot.lock().unwrap() = Some(cancel.clone());
-                        run_aborted.store(false, Ordering::SeqCst);
-                        result.error = None;
-                        self.emit(SessionEvent::TurnStart);
-                        for prompt in continuation {
-                            let _ = self.append_and_emit_user(&prompt, &mut new_messages).await;
-                        }
-                        continue;
+                    if continuation.is_empty() {
+                        break;
                     }
+                    cancel = dipi_ai::CancelToken::new();
+                    *self.abort_slot.lock().unwrap() = Some(cancel.clone());
+                    run_aborted.store(false, Ordering::SeqCst);
+                    result.error = None;
+                    self.emit(SessionEvent::TurnStart);
+                    for prompt in continuation {
+                        let _ = self.append_and_emit_user(&prompt, &mut new_messages).await;
+                    }
+                    continue;
                 }
-                break;
-            }
-
-            // Process tool calls.
-            let tool_calls: Vec<(String, String, Value)> = assistant_message
-                .content
-                .iter()
-                .filter_map(|b| match b {
-                    ContentBlock::ToolCall {
-                        id,
-                        name,
-                        arguments,
-                        ..
-                    } => Some((id.clone(), name.clone(), arguments.clone())),
-                    _ => None,
-                })
-                .collect();
-
-            let mut tool_result_messages: Vec<AgentMessage> = Vec::new();
-            if !tool_calls.is_empty() {
-                if assistant_message.stop_reason == StopReason::Length {
-                    for (id, name, args) in &tool_calls {
-                        self.emit(SessionEvent::ToolExecutionStart {
-                            tool_call_id: id.clone(),
-                            tool_name: name.clone(),
-                            args: args.clone(),
-                        });
-                        let message = "Tool call \"{name}\" was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.".replace("{name}", name);
-                        let result = ToolResult::error(message);
-                        self.emit_tool_end(id, name, &result, 0);
-                        let tr = AgentMessage::ToolResult(dipi_ai::types::ToolResultMessage {
-                            tool_call_id: id.clone(),
-                            tool_name: name.clone(),
-                            content: result.content.clone(),
-                            details: Some(json!({})),
-                            usage: None,
-                            nested_calls: None,
-                            is_error: true,
-                            duration_ms: Some(0),
-                            timestamp: now_ms(),
-                        });
-                        self.persist_and_emit_tool_result(&tr).await;
-                        tool_result_messages.push(tr);
-                    }
-                } else {
-                    let outcomes = self
-                        .execute_tool_batch(&tool_calls, &cancel, &mut new_messages)
+                turn_count = turn_count.saturating_add(1);
+                if let Some(max_turns) = max_turns
+                    && turn_count > max_turns
+                {
+                    let model = self.model.read().await.clone();
+                    let assistant = AssistantMessage::error(
+                        &model,
+                        format!("Maximum turns ({max_turns}) reached"),
+                    );
+                    self.persist_and_emit_assistant_final(&assistant, false, &mut new_messages)
                         .await;
-                    for outcome in outcomes {
-                        let message = AgentMessage::ToolResult(outcome);
-                        self.persist_and_emit_tool_result(&message).await;
-                        if let AgentMessage::ToolResult(r) = &message
-                            && !r.is_error
-                            && r.duration_ms.is_none()
-                        {
-                            // terminate flag is handled by execute_tool_batch
-                        }
-                        tool_result_messages.push(message);
+                    result.last_assistant = Some(assistant.clone());
+                    result.error = Some(format!("Maximum turns ({max_turns}) reached"));
+                    self.emit(SessionEvent::TurnEnd {
+                        message: AgentMessage::Assistant(assistant),
+                        tool_results: vec![],
+                    });
+                    break;
+                }
+
+                // Automatic compaction before the next assistant request.
+                if self.auto_compaction_enabled.load(Ordering::SeqCst) {
+                    let model = self.model.read().await.clone();
+                    let reserve = self.settings.compaction_reserve(&model.provider, &model.id);
+                    let threshold = self
+                        .settings
+                        .compaction_threshold_percent(&model.provider, &model.id);
+                    let tokens = self.session.lock().await.estimate_context_tokens_fast();
+                    if should_auto_compact(tokens, model.context_window, reserve, threshold) {
+                        let _ = self.run_compaction_internal("threshold", None, false).await;
                     }
                 }
-                new_messages.extend(tool_result_messages.clone());
-            }
 
-            self.emit(SessionEvent::TurnEnd {
-                message: AgentMessage::Assistant(assistant_message.clone()),
-                tool_results: tool_result_messages.clone(),
-            });
-
-            if !tool_calls.is_empty() {
-                // Continue; steering messages are drained at the top of the next iteration.
-                continue;
-            }
-
-            // Check steering first, then follow-up queue.
-            let steering_pending = !self.steering.lock().await.is_empty();
-            if steering_pending {
-                // Loop top drains steering.
-                continue;
-            }
-            let follow_up_pending = !self.follow_up.lock().await.is_empty();
-            if follow_up_pending {
-                let prompts = self.drain_queue(false).await;
-                for prompt in prompts {
-                    let _ = self.append_and_emit_user(&prompt, &mut new_messages).await;
+                // If this is not the first iteration, messages queued before the request are delivered here.
+                if turn_count > 1 {
+                    let steering = self.drain_queue(true).await;
+                    for prompt in steering {
+                        let _ = self.append_and_emit_user(&prompt, &mut new_messages).await;
+                    }
                 }
-                // Next loop iteration must not drain steering unnecessarily; continue to LLM.
-                // Mark by ensuring turn_count increment path works.
-                continue;
-            }
-            keep_running = false;
-        }
 
-        let aborted = any_aborted || run_aborted.load(Ordering::SeqCst);
-        self.finish_run_summary(&result, aborted, new_messages.len());
-        self.emit(SessionEvent::AgentEnd {
-            messages: new_messages.clone(),
-            will_retry: false,
-        });
-        result.messages = new_messages;
-        result.aborted = aborted;
-        *self.abort_slot.lock().unwrap() = None;
-        // Clear streaming state before notifying clients: a client that reacts to
-        // `AgentSettled` by immediately sending the next prompt must not observe a
-        // stale `is_streaming=true` race ("Agent is streaming").
-        self.is_streaming.store(false, Ordering::SeqCst);
-        self.emit(SessionEvent::AgentSettled { aborted });
-        self.notify_idle();
-        result
+                let (assistant_message, attempt_outcome) = self
+                    .run_assistant_with_retries(&cancel, &run_aborted, &new_messages)
+                    .await;
+                let assistant_message = match assistant_message {
+                    Some(m) => m,
+                    None => break,
+                };
+                result.last_assistant = Some(assistant_message.clone());
+                self.persist_and_emit_assistant_final(
+                    &assistant_message,
+                    attempt_outcome.started,
+                    &mut new_messages,
+                )
+                .await;
+
+                if matches!(
+                    assistant_message.stop_reason,
+                    StopReason::Error | StopReason::Aborted
+                ) {
+                    let aborted = assistant_message.stop_reason == StopReason::Aborted
+                        || cancel.is_cancelled();
+                    if aborted {
+                        any_aborted = true;
+                        run_aborted.store(true, Ordering::SeqCst);
+                    }
+                    result.error = assistant_message.error_message.clone();
+                    self.emit(SessionEvent::TurnEnd {
+                        message: AgentMessage::Assistant(assistant_message),
+                        tool_results: vec![],
+                    });
+                    if let Some(attempt) = attempt_outcome.retried_attempt {
+                        self.emit(SessionEvent::AutoRetryEnd {
+                            success: false,
+                            attempt,
+                            final_error: result.error.clone(),
+                        });
+                    }
+                    if aborted {
+                        let continuation = self.drain_continuation_queue().await;
+                        if !continuation.is_empty() {
+                            // Compatibility abort semantics: queued steering/follow-up
+                            // prompts continue after aborting the current turn.
+                            cancel = dipi_ai::CancelToken::new();
+                            *self.abort_slot.lock().unwrap() = Some(cancel.clone());
+                            run_aborted.store(false, Ordering::SeqCst);
+                            result.error = None;
+                            self.emit(SessionEvent::TurnStart);
+                            for prompt in continuation {
+                                let _ = self.append_and_emit_user(&prompt, &mut new_messages).await;
+                            }
+                            continue;
+                        }
+                    }
+                    break;
+                }
+
+                // Process tool calls.
+                let tool_calls: Vec<(String, String, Value)> = assistant_message
+                    .content
+                    .iter()
+                    .filter_map(|b| match b {
+                        ContentBlock::ToolCall {
+                            id,
+                            name,
+                            arguments,
+                            ..
+                        } => Some((id.clone(), name.clone(), arguments.clone())),
+                        _ => None,
+                    })
+                    .collect();
+
+                let mut tool_result_messages: Vec<AgentMessage> = Vec::new();
+                if !tool_calls.is_empty() {
+                    if assistant_message.stop_reason == StopReason::Length {
+                        for (id, name, args) in &tool_calls {
+                            self.emit(SessionEvent::ToolExecutionStart {
+                                tool_call_id: id.clone(),
+                                tool_name: name.clone(),
+                                args: args.clone(),
+                            });
+                            let message = "Tool call \"{name}\" was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.".replace("{name}", name);
+                            let result = ToolResult::error(message);
+                            self.emit_tool_end(id, name, &result, 0);
+                            let tr = AgentMessage::ToolResult(dipi_ai::types::ToolResultMessage {
+                                tool_call_id: id.clone(),
+                                tool_name: name.clone(),
+                                content: result.content.clone(),
+                                details: Some(json!({})),
+                                usage: None,
+                                nested_calls: None,
+                                is_error: true,
+                                duration_ms: Some(0),
+                                timestamp: now_ms(),
+                            });
+                            self.persist_and_emit_tool_result(&tr).await;
+                            tool_result_messages.push(tr);
+                        }
+                    } else {
+                        let outcomes = self
+                            .execute_tool_batch(&tool_calls, &cancel, &mut new_messages)
+                            .await;
+                        for outcome in outcomes {
+                            let message = AgentMessage::ToolResult(outcome);
+                            self.persist_and_emit_tool_result(&message).await;
+                            if let AgentMessage::ToolResult(r) = &message
+                                && !r.is_error
+                                && r.duration_ms.is_none()
+                            {
+                                // terminate flag is handled by execute_tool_batch
+                            }
+                            tool_result_messages.push(message);
+                        }
+                    }
+                    new_messages.extend(tool_result_messages.clone());
+                }
+
+                self.emit(SessionEvent::TurnEnd {
+                    message: AgentMessage::Assistant(assistant_message.clone()),
+                    tool_results: tool_result_messages.clone(),
+                });
+
+                if !tool_calls.is_empty() {
+                    // Continue; steering messages are drained at the top of the next iteration.
+                    continue;
+                }
+
+                // Check steering first, then follow-up queue.
+                let steering_pending = !self.steering.lock().await.is_empty();
+                if steering_pending {
+                    // Loop top drains steering.
+                    continue;
+                }
+                let follow_up_pending = !self.follow_up.lock().await.is_empty();
+                if follow_up_pending {
+                    let prompts = self.drain_queue(false).await;
+                    for prompt in prompts {
+                        let _ = self.append_and_emit_user(&prompt, &mut new_messages).await;
+                    }
+                    // Next loop iteration must not drain steering unnecessarily; continue to LLM.
+                    // Mark by ensuring turn_count increment path works.
+                    continue;
+                }
+                keep_running = false;
+            }
+
+            // Re-check pending queues while holding the dispatch lock. This closes
+            // the window between the loop's queue checks and clearing is_streaming:
+            // a concurrent send/steer cannot enqueue into an already-finished run.
+            let dispatch = self.dispatch_lock.lock().await;
+            let has_pending =
+                !self.steering.lock().await.is_empty() || !self.follow_up.lock().await.is_empty();
+            if has_pending {
+                drop(dispatch);
+                let mut continuation = self.drain_queue(true).await;
+                if continuation.is_empty() {
+                    continuation = self.drain_queue(false).await;
+                }
+                if !continuation.is_empty() {
+                    self.emit(SessionEvent::TurnStart);
+                    for prompt in continuation {
+                        let _ = self.append_and_emit_user(&prompt, &mut new_messages).await;
+                    }
+                    keep_running = true;
+                    continue 'run;
+                }
+                keep_running = true;
+                continue 'run;
+            }
+
+            let aborted = any_aborted || run_aborted.load(Ordering::SeqCst);
+            self.finish_run_summary(&result, aborted, new_messages.len());
+            self.emit(SessionEvent::AgentEnd {
+                messages: new_messages.clone(),
+                will_retry: false,
+            });
+            result.messages = new_messages;
+            result.aborted = aborted;
+            *self.abort_slot.lock().unwrap() = None;
+            // Clear streaming state before notifying clients: a client that reacts to
+            // `AgentSettled` by immediately sending the next prompt must not observe a
+            // stale `is_streaming=true` race ("Agent is streaming").
+            self.is_streaming.store(false, Ordering::SeqCst);
+            self.emit(SessionEvent::AgentSettled { aborted });
+            self.notify_idle();
+            drop(dispatch);
+            return result;
+        }
     }
 
     async fn append_and_emit_user(

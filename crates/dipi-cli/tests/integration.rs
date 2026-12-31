@@ -8069,3 +8069,108 @@ fn early_system_prompt_failure_marks_request_and_watch_as_target_error() {
         let _ = child.start_kill();
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn session_queue_limit_is_enforced_with_structured_items() {
+    run_async(async {
+        let env = TestEnv::new("session_queue_limit");
+        let mock = MockLlm::start(vec![Scenario::SlowHeaders {
+            ms: 600,
+            text: "slow queue target".into(),
+        }])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let socket = env.root.join("queue-limit.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": env.cwd.to_string_lossy()}),
+        )
+        .await;
+        let create = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid = create["data"]["sessionId"].as_str().unwrap().to_string();
+        let start = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({"type": "session_send", "sessionId": sid, "message": "slow start", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(start["success"], true, "{start}");
+        for i in 0..5 {
+            let steer = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                10 + i,
+                json!({
+                    "type": "session_send",
+                    "sessionId": sid,
+                    "message": format!("steer {i}"),
+                    "mode": "steer"
+                }),
+            )
+            .await;
+            assert_eq!(steer["success"], true, "{steer}");
+            assert_eq!(steer["data"]["disposition"], "steered", "{steer}");
+        }
+        let overflow = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            20,
+            json!({
+                "type": "session_send",
+                "sessionId": sid,
+                "message": "steer overflow",
+                "mode": "steer"
+            }),
+        )
+        .await;
+        assert_eq!(overflow["success"], false, "{overflow}");
+        assert_eq!(overflow["errorCode"], "queue_full", "{overflow}");
+        let inspect = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            21,
+            json!({"type": "session_inspect", "sessionId": sid}),
+        )
+        .await;
+        let items = inspect["data"]["steeringItems"].as_array().unwrap();
+        assert_eq!(items.len(), 5, "{inspect}");
+        assert!(
+            items
+                .iter()
+                .all(|i| i["id"].as_str().is_some_and(|id| !id.is_empty())),
+            "{inspect}"
+        );
+        assert_eq!(
+            inspect["data"]["followUpItems"].as_array().unwrap().len(),
+            0
+        );
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            22,
+            json!({"type": "session_abort", "sessionId": sid, "scope": "all"}),
+        )
+        .await;
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}
