@@ -8402,3 +8402,180 @@ fn session_abort_scopes_distinguish_turn_and_compaction() {
         let _ = child.start_kill();
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn inbox_ack_suppresses_pending_auto_delivery() {
+    run_async(async {
+        let env = TestEnv::new("inbox_ack_pending");
+        let mock_a = MockLlm::start(vec![Scenario::SlowHeaders {
+            ms: 3000,
+            text: "unused".into(),
+        }])
+        .await;
+        let mock_b = MockLlm::start(vec![Scenario::text("pending ack answer")]).await;
+        write_multi_mock_models(&env, &[("mock-a", &mock_a.addr), ("mock-b", &mock_b.addr)]);
+        env.write_settings(json!({
+            "defaultProvider": "mock-a",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "retry": {"enabled": true, "maxRetries": 1, "baseDelayMs": 10, "maxAgentDelayMs": 100}
+        }));
+        let socket = env.root.join("inbox-ack.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": env.cwd.to_string_lossy()}),
+        )
+        .await;
+        let create_a = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-a", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid_a = create_a["data"]["sessionId"].as_str().unwrap().to_string();
+        let create_b = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-b", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid_b = create_b["data"]["sessionId"].as_str().unwrap().to_string();
+
+        let start = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({"type": "session_send", "sessionId": sid_a, "message": "slow owner", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(start["success"], true, "{start}");
+        for i in 0..5 {
+            let steer = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                10 + i,
+                json!({
+                    "type": "session_send",
+                    "sessionId": sid_a,
+                    "message": format!("fill {i}"),
+                    "mode": "steer"
+                }),
+            )
+            .await;
+            assert_eq!(steer["success"], true, "{steer}");
+        }
+        let req = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            20,
+            json!({
+                "type": "session_request",
+                "sessionId": sid_b,
+                "message": "ack me",
+                "ownerSessionId": sid_a,
+                "notify": "auto",
+                "timeoutMs": 5000
+            }),
+        )
+        .await;
+        assert_eq!(req["success"], true, "{req}");
+        let mut inbox_id = String::new();
+        for _ in 0..200 {
+            let inbox = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                200,
+                json!({"type": "session_inbox_list", "ownerSessionId": sid_a}),
+            )
+            .await;
+            if let Some(msg) = inbox["data"]["messages"].as_array().and_then(|a| a.first()) {
+                inbox_id = msg["inboxId"].as_str().unwrap_or("").to_string();
+                if !inbox_id.is_empty() && msg["delivered"] == false {
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(!inbox_id.is_empty(), "pending inbox entry missing");
+        // Give the delivery loop a chance to observe queue_full and mark pending_delivery.
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        let ack = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            21,
+            json!({"type": "session_inbox_ack", "inboxId": inbox_id}),
+        )
+        .await;
+        assert_eq!(ack["data"]["acked"], true, "{ack}");
+        // Clear pending steers and abort the slow owner turn so it becomes idle.
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            22,
+            json!({"type": "session_queue", "sessionId": sid_a, "action": "clear", "kind": "all"}),
+        )
+        .await;
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            23,
+            json!({"type": "session_abort", "sessionId": sid_a, "scope": "all"}),
+        )
+        .await;
+        for _ in 0..200 {
+            let st = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                201,
+                json!({"type": "session_inspect", "sessionId": sid_a}),
+            )
+            .await;
+            if st["data"]["isStreaming"] == false && st["data"]["pendingMessageCount"] == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        let msgs = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            202,
+            json!({"type": "session_messages", "sessionId": sid_a, "limit": 100}),
+        )
+        .await;
+        assert!(
+            !msgs.to_string().contains(&inbox_id)
+                && !msgs.to_string().contains("pending ack answer"),
+            "acked pending inbox was injected: {msgs}"
+        );
+        let inbox = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            203,
+            json!({"type": "session_inbox_list", "ownerSessionId": sid_a}),
+        )
+        .await;
+        let msg = &inbox["data"]["messages"][0];
+        assert_eq!(msg["acked"], true, "{inbox}");
+        assert_eq!(msg["delivered"], false, "{inbox}");
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}

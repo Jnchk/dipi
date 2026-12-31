@@ -1019,6 +1019,19 @@ async fn process_inbox_delivery(inner: &Arc<HubInner>) -> Result<(), ControlErro
         })
         .collect();
     for msg in pending {
+        // Re-check the current store record before delivering: a concurrent ack
+        // must suppress injection even if this record was in the pending snapshot.
+        let still_pending = inner.store.snapshot().inbox.iter().any(|current| {
+            current.inbox_id == msg.inbox_id
+                && !current.acked
+                && matches!(
+                    current.delivery_status.as_str(),
+                    "pending" | "pending_delivery"
+                )
+        });
+        if !still_pending {
+            continue;
+        }
         let Some(owner_id) = msg.owner_session_id.clone() else {
             continue;
         };

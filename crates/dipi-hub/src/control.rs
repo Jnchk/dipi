@@ -1284,6 +1284,11 @@ impl SessionControl for Hub {
             }
             msg.acked = true;
             msg.unread = false;
+            if !msg.delivered {
+                // Acking a queued/offline notification archives it permanently;
+                // it must not be auto-injected later when the owner becomes live.
+                msg.delivery_status = "acked".into();
+            }
             Ok(())
         })?;
         self.notify_control();
