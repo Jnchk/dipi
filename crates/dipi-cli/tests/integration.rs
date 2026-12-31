@@ -8174,3 +8174,67 @@ fn session_queue_limit_is_enforced_with_structured_items() {
         let _ = child.start_kill();
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn session_delete_rejects_viewed_session_prefix() {
+    run_async(async {
+        let env = TestEnv::new("delete_viewed_prefix");
+        let mock = MockLlm::start(vec![Scenario::text("unused")]).await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let socket = env.root.join("delete-prefix.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": env.cwd.to_string_lossy()}),
+        )
+        .await;
+        let create = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid = create["data"]["sessionId"].as_str().unwrap().to_string();
+        let sub = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({"type": "session_view_subscribe", "sessionId": sid}),
+        )
+        .await;
+        assert_eq!(sub["success"], true, "{sub}");
+        let prefix = sid.chars().take(13).collect::<String>();
+        assert_ne!(prefix, sid);
+        let denied = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({"type": "session_delete", "sessionId": prefix}),
+        )
+        .await;
+        assert_eq!(denied["success"], false, "{denied}");
+        assert_eq!(denied["errorCode"], "invalid_argument", "{denied}");
+        let inspect = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({"type": "session_inspect", "sessionId": sid}),
+        )
+        .await;
+        assert_eq!(inspect["success"], true, "{inspect}");
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}

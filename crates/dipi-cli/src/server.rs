@@ -821,11 +821,14 @@ impl ConnHandler {
                     Some(entry) => entry.session.session_file().await.unwrap_or_default(),
                     None => String::new(),
                 };
-                let is_viewed = viewed_sid.as_deref() == Some(target.as_str())
-                    || (!viewed_file.is_empty()
-                        && (viewed_file == target
-                            || std::fs::canonicalize(&viewed_file).ok()
-                                == std::fs::canonicalize(&target).ok()));
+                // Match the same session-id prefix semantics as Hub::find_live so
+                // a unique prefix cannot bypass the viewed-session guard.
+                let is_viewed = viewed_sid.as_deref().is_some_and(|sid| {
+                    !target.is_empty() && (sid == target || sid.starts_with(&target))
+                }) || (!viewed_file.is_empty()
+                    && (viewed_file == target
+                        || std::fs::canonicalize(&viewed_file).ok()
+                            == std::fs::canonicalize(&target).ok()));
                 if is_viewed {
                     self.send_rpc(
                         &command,
