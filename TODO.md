@@ -1,8 +1,9 @@
 # TODO / Future Work
 
-## Session communication/control v2 (completed 2026-12-31)
+## Session communication/control v2 (completed 2026-12-31; audit hardening 2027-01-01)
 
 - Implemented per `docs/design_session_communication.md`: explicit-target serve v2, durable ControlStore/request/group/reply/watch/inbox/outbox/recovery, `session_wait`/`session_ask`, default-off `session_*` tools and `sessionControl` policy. Follow-ups not in this scope: cross-hub/cross-machine communication, stream/SSE incremental event subscription, default Agent dangerous admin actions.
+- Audit remediation completed 2027-01-01 (ACL separation, partial option merging, early failure summaries, queue/settle race, viewed-delete guard, Windows stale lock, precise abort scopes, ack/delivery suppression, bounded results/fullRef, bounded ControlStore GC + backup fallback, weak control loop, explicit TUI v2 commands, `queueId`, `sinceMessageCount`, non-live delete cleanup, reconnect/create cleanup, bounded queue-clear items, `sourceToolCallId`, live preview, User inbox filter, ephemeral ask recovery, and edge-case regression tests).
 
 ## Workspace checkpoints / change review (planned, phase 2)
 

@@ -469,15 +469,22 @@ are intentionally removed rather than kept as a compatibility layer. Embedded
   `session_resolve`, `session_create`, `session_open` (session id/path/query; also
   loads persisted sessions into live memory), `session_view_subscribe`,
   `session_view_unsubscribe`, `session_view_request_snapshot`, `session_delete`
-  (rejects deleting the viewed session; callers switch view first), `session_rename`,
-  `session_set_workspace_name`, `session_set_cwd`.
+  (rejects deleting the viewed session including id-prefix forms; callers switch view
+  first; deletes clean up ControlStore requests/watches/inbox even for non-live saved
+  sessions), `session_rename`, `session_set_workspace_name`, `session_set_cwd`.
+  `session_create` merges partial `options` over the connection launch options. `session_list`
+  live entries include `lastAssistantTextPreview`.
 - Per-target session operations: `session_inspect`, `session_messages`,
   `session_stats`, `session_entries`, `session_tree`, `session_fork_messages`,
   `session_last_assistant_text`, `session_export_html`, `session_send`
   (`mode:auto|prompt|steer|follow_up`; idle auto starts, streaming auto steers,
   compacting auto waits; steer/follow_up reject idle with `not_streaming`),
-  `session_abort` (`scope:all|turn|compaction|bash|retry`), `session_queue`
-  (`action:clear|cancel` using stable queue item ids), `session_compact`,
+  `session_abort` (`scope:all|turn|compaction|bash|retry`; turn and compaction scopes
+  are independent so cancelling compaction leaves a turn running and vice versa),
+  `session_queue` (`action:clear` returns bounded cleared item objects
+  `{id,kind,text,truncated,origin?}`; `action:cancel` takes `kind` and `queueId` —
+  `id` is reserved for the RPC envelope — and the tools accept `queueId` or `id`),
+  `session_compact`,
   `session_answer_question`, `session_models`/`session_set_model`/
   `session_cycle_model`/`session_thinking_levels`/`session_set_thinking`/
   `session_cycle_thinking`/`session_set_auto_compaction`/`session_set_auto_retry`/
@@ -493,21 +500,35 @@ are intentionally removed rather than kept as a compatibility layer. Embedded
   `session_watch` / `session_watch_cancel` / `session_watch_list` (single/multi-target
   conditions `idle`/`settled`/`compaction_done`/`revision_changed`/`question_pending`,
   existing-target baseline, periodic health polling default 2s, `fail_fast` single /
-  `continue` multi default, user abort = `targetAborted`), synchronous multi-target
-  `session_wait` (same condition/aggregation/error semantics; cancellation does not
-  abort targets), synchronous short `session_ask` (target must be live+idle atomically,
-  strict timeout, timeout/cancel cancels only its internal request and never aborts the
-  target), and `session_inbox_list`/`session_inbox_read`/`session_inbox_ack`.
+  `continue` multi default, user abort = `targetAborted`; `revision_changed` is satisfied
+  when revision exceeds its baseline OR messageCount exceeds its `sinceMessageCount`/
+  captured baseline), synchronous multi-target `session_wait` (same condition/aggregation/
+  error semantics; cancellation does not abort targets), synchronous short `session_ask`
+  (target must be live+idle atomically, strict timeout, timeout/cancel cancels only its
+  internal request and never aborts the target; internal ask requests are ephemeral and
+  crash recovery cancels them instead of re-dispatching), and
+  `session_inbox_list`/`session_inbox_read`/`session_inbox_ack`. Agent inbox list is
+  pinned to its own session; authenticated User inbox list shows all owners when
+  `ownerSessionId` is omitted or filters to that owner when provided. Acking a pending
+  (not yet delivered) inbox message archives it so auto delivery is suppressed.
+  `session_request` ACL checks use the Agent requester identity independently from the
+  reply-delivery owner.
 - Durable ControlStore: `<agent_dir>/session-control/` (owner-private dir/file,
-  single-writer lock with stale-owner recovery, atomic temp+fsync+rename writes,
-  versioned state, corrupt-file quarantine). Requests, groups, watches, inbox,
-  outbox/delivery status, and idempotency keys persist before accepted/ack or wake.
-  Restart recovery deterministically fails a dispatched-but-unfinished active request
-  with `server_restarted` reply, requeues queued requests, reevaluates watches (loading
-  persisted targets when needed), and replays delivered/undelivered inbox records with
-  stable-id dedup so owner wakes are effectively exactly-once. Offline owner sessions
-  keep inbox entries without starting background model turns; delivery resumes after
-  `session_open`/view subscription. `shutdown`/SIGTERM releases the store lock.
+  single-writer lock with stale-owner recovery including dead-process checks on Windows,
+  atomic temp+fsync+rename compact JSON writes, versioned state, corrupt-file quarantine,
+  and a backup snapshot fallback that restores the last valid state before starting
+  clean). Requests, groups, watches, inbox, outbox/delivery status, and idempotency keys
+  persist before accepted/ack or wake; terminal requests/groups/watches and the dedup
+  ledger are bounded by retention/GC. Stored result payloads are bounded to
+  `maxStoredResultBytes` (overflow kept as a bounded string with `truncated` and
+  `fullRef:"inbox:<id>"`). Restart recovery deterministically fails a dispatched-but-
+  unfinished active request with `server_restarted` reply, requeues queued requests,
+  cancels ephemeral `session_ask` requests, reevaluates watches (loading persisted
+  targets when needed), and replays delivered/undelivered inbox records with stable-id
+  dedup so owner wakes are effectively exactly-once. Offline owner sessions keep inbox
+  entries without starting background model turns; delivery resumes after
+  `session_open`/view subscription and retries `pending_delivery` messages when queue
+  capacity frees. `shutdown`/SIGTERM releases the store lock.
 - Built-in agent tools: `session_list`, `session_inspect`, `session_read`,
   `session_send`, `session_abort`, `session_queue`, `session_compact`,
   `session_request`, `session_reply`, `session_request_status`,
@@ -530,13 +551,20 @@ are intentionally removed rather than kept as a compatibility layer. Embedded
   `maxCallbackHops`, `maxDepth`, `wakeOnResume`. Authenticated User RPCs are not
   restricted by Agent policy; `session_reply` by a User actor is always `forbidden`.
 - Safety/limits: cross-session message payloads carry source headers and optional
-  persisted structured `source` metadata but remain user-level content; sync
-  `origin.chain`/`depth` (`cycle_detected`/`max_depth_exceeded`) and async
+  persisted structured `source` metadata (`PromptOrigin.sourceToolCallId` is populated
+  from the originating tool call for send/request/ask) but remain user-level content;
+  sync `origin.chain`/`depth` (`cycle_detected`/`max_depth_exceeded`) and async
   `callback_hops` (`max_callback_hops_exceeded`) prevent ping-pong loops; Agent
   self-targeting mutating calls is `self_target`; agents cannot call dangerous admin
   actions; lease counts prevent TTL prune of targets with active requests/watches;
-  errors expose `errorCode` alongside the string `error` and storage failures return
-  `storage_error` without pretending success.
+  early run initialization failures still update run summary/error/abort baselines so
+  request capture/watch health classify them; enqueue/settle uses locked queue/state
+  checks so pending prompts are never stranded and pending limits are atomic; errors
+  expose `errorCode` alongside the string `error` and storage failures return
+  `storage_error` without pretending success. TUI production calls use explicit v2
+  command names (no legacy-name translation table); reconnect opens/resolves the session
+  once and subscribes with the returned session id; failed `session_create` view
+  subscriptions delete the newly created session.
 - Library crates: `dipi-session-api` owns dependency-light DTOs/`SessionControl` trait/
   policy/error types; `dipi-hub` owns the reusable hub engine (`Hub`/`HubBuilder`,
   `SessionHub` registry/leases, `ControlStore`, request/watch/inbox managers,

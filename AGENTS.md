@@ -1197,14 +1197,20 @@ changes in this repository unless the user explicitly overrides them.
   `viewed_session_id` for snapshot/patch subscription; commands never fall back to
   the viewed session. `session_view_subscribe` installs snapshot then patches;
   `session_view_unsubscribe`/`session_view_request_snapshot` manage resync;
-  `session_create`/`session_open` return `sessionId`/state/diagnostics without full
-  messages; `session_delete` rejects deleting the viewed session and cleans
-  requests/watches/inbox; `session_send` auto starts idle/steers streaming/waits for
-  compaction, while explicit steer/follow-up reject idle (`not_streaming`) and
-  prompt rejects streaming (`already_streaming`). Queue items carry stable UUID ids
-  and structured origin metadata; queue cancels use ids, not text. TUI/client/remote
-  reconnect use `session_create`/`session_open` + `session_view_subscribe`, not
-  attach RPCs.
+  `session_create` merges partial request `options` over connection launch options and
+  returns `sessionId`/state/diagnostics without full messages; `session_open` does the
+  same; `session_delete` rejects deleting the viewed session (matching id-prefix
+  semantics) and cleans requests/watches/inbox for both live and non-live saved
+  sessions; `session_send` auto starts idle/steers streaming/waits for compaction,
+  while explicit steer/follow-up reject idle (`not_streaming`) and prompt rejects
+  streaming (`already_streaming`). Queue items carry stable UUID ids and structured
+  origin metadata; queue cancels use `queueId` (not `id`, reserved by the RPC envelope;
+  tools accept `queueId` or `id`), not text; `session_queue clear` returns bounded
+  cleared item objects `{id,kind,text,truncated,origin?}`. TUI production call sites use
+  explicit v2 command names with no legacy-name mapper; reconnect opens once and
+  subscribes with the returned session id; client create-helper subscription failures
+  delete the orphan session. `session_ask` internal requests are marked ephemeral and
+  cancelled on crash recovery rather than re-dispatched.
 - **Default tool policy (1A)**: all `session_*` tools are registered but disabled by
   default (`read/bash/edit/write/cd/ask_user/mcp_get_prompt` unchanged); enable via
   `defaultTools` (`+session_*` wildcard or explicit names) or `--tools`. Embedded
@@ -1221,12 +1227,14 @@ changes in this repository unless the user explicitly overrides them.
   `self_target`.
 - **Source and loop prevention**: cross-session prompts carry a visible source
   header and optional persisted `UserMessage.source`/`PromptOrigin` JSON
-  (`skip_serializing_if`); they stay user-level untrusted content. Synchronous
-  chain/depth propagates through send/request/ask/queued prompts (`cycle_detected`,
-  `max_depth_exceeded`); async reply/watch notifications increment
-  `callback_hops` and reject new request/watch/ask above `maxCallbackHops`; service
-  generated ToolContext metadata (`origin_chain`, `origin_depth`, `callback_hops`,
-  `active_request_id`) is not model-forgeable.
+  (`skip_serializing_if`); they stay user-level untrusted content.
+  `PromptOrigin.sourceToolCallId` is populated from the originating tool call id for
+  direct send, request, and ask prompts. Synchronous chain/depth propagates through
+  send/request/ask/queued prompts (`cycle_detected`, `max_depth_exceeded`); async
+  reply/watch notifications increment `callback_hops` and reject new
+  request/watch/ask above `maxCallbackHops`; service generated ToolContext metadata
+  (`origin_chain`, `origin_depth`, `callback_hops`, `active_request_id`,
+  `tool_call_id`) is not model-forgeable.
 - **Request/reply**: durable request records include prompt envelope, request/
   group/owner/target/baselines/deadline/queue seq/idempotency key, status and result
   references. Per target at most one active request and FIFO dispatch only when
@@ -1239,10 +1247,14 @@ changes in this repository unless the user explicitly overrides them.
   aggregation implements all/any/quorum with multi-target default `continue`,
   single-target equivalent failure, optional fail_fast, and cancels remaining queued
   requests on early group finish. Requester User without `ownerSessionId` gets no
-  session injection (status only); Agent owner is fixed to caller.
+  session injection (status only); Agent owner is fixed to caller, while request ACL
+  checks use a separate Agent requester session id so User-owned requests cannot be
+  controlled by an Agent.
 - **Watch/wait/ask**: watch/wait share condition matching (`idle`, `settled`,
   `compaction_done`, `revision_changed`, `question_pending`), baseline-by-revision/
-  message/error-seq/abort-seq (history error/abort never counts), multi-target
+  message/error-seq/abort-seq (history error/abort never counts; `revision_changed`
+  satisfies when revision exceeds its baseline OR messageCount exceeds explicit
+  `sinceMessageCount`/captured baseline), multi-target
   `all/any/quorum`, single default `fail_fast` / multi default `continue`, user
   abort classified `targetAborted` before condition checks, partialFailure and
   quorum-impossible early failure. Watch is one-shot, immediate-evaluated at
@@ -1256,32 +1268,53 @@ changes in this repository unless the user explicitly overrides them.
   returns `already_streaming`/`busy_compacting` without queueing), default 30s
   clamped to maxWaitMs; timeout/cancel cancels its internal request without
   aborting target and without later background notify, returning `timedOut`/
-  `cancelled`.
+  `cancelled`; internal request records are `ephemeral` and crash recovery cancels
+  them instead of re-dispatching.
 - **Durable ControlStore/inbox**: `<agent_dir>/session-control/` owner-private
   (`0700`/`0600` on Unix; Windows fallback), single-writer PID lock (same-process
-  conflict errors; dead/zombie pid lock reclaimed), atomic temp+fsync+rename
-  versioned JSON state with corrupt-file quarantine, dedup/idempotency maps, TTL/
-  capacity GC. Persist state before accepted/ack/wake; storage failure returns
-  `storage_error` and rolls back memory. Inbox/outbox notifications (`group_reply`,
-  `watch_notice`) carry stable inbox/message ids, bounded preview + stored result,
+  conflict errors; dead/zombie/Windows exited-process pid lock reclaimed), atomic
+  temp+fsync+rename compact JSON state with corrupt-file quarantine and backup
+  snapshot fallback (`state.backup.json` restored/quarantined if primary is corrupt),
+  dedup/idempotency maps with creation timestamps, bounded terminal-record/watch/
+  inbox/dedup GC and retention windows. Persist state before accepted/ack/wake;
+  storage failure returns `storage_error` and rolls back memory. Inbox/outbox
+  notifications (`group_reply`, `watch_notice`) carry stable inbox/message ids,
+  bounded preview + stored result bounded to `maxStoredResultBytes` (oversized Value
+  stored as bounded string with `truncated` and `fullRef:"inbox:<id>"`),
   unread/delivered/acked/delivery-status metadata, dedup on owner message marker
   `[dipi inbox <id>]`, queue_full `pending_delivery` retries, offline owner keeps
-  durable entries with no background model wake, `notify:none` never injects.
-  Restart recovery: queued requests continue; active requests with persisted prompt
-  become failed `server_restarted` replies and active without prompt requeue; groups
-  reaggregate; watches re-evaluate/ensure persisted target liveness; inbox/outbox
-  replay with stable-id dedup (no duplicate owner wake after restart). Graceful
-  shutdown/SIGTERM releases lock; deleted owner/target cleans up associated
-  request/watch/inbox state.
+  durable entries with no background model wake, `notify:none` never injects;
+  acking an undelivered message sets delivery status `acked` and suppresses later
+  auto delivery. Agent inbox list is pinned to its own session (other owner
+  `forbidden`); authenticated User list without `ownerSessionId` spans all owners
+  and with `ownerSessionId` filters to that owner. Restart recovery: queued requests
+  continue; active requests with persisted prompt become failed `server_restarted`
+  replies and active without prompt requeue (except ephemeral asks, which cancel);
+  groups reaggregate; watches re-evaluate/ensure persisted target liveness; inbox/
+  outbox replay with stable-id dedup (no duplicate owner wake after restart).
+  Graceful shutdown/SIGTERM releases lock; deleted owner/target cleans up associated
+  request/watch/inbox state (including non-live saved-session delete by parsed header
+  id/file).
 - **Leases/prune**: `SessionEntry` lease counts pin targets with pending/active
   requests or pending watches and local wait/ask guards; TTL prune skips leased,
   streaming, compacting, or subscribed sessions. Hub/Agent locks are not held
   across long awaits/network calls; control mutations serialize through bounded
-  hub control lock and background manager tick.
+  hub control lock and background manager tick. Hub control loop holds only a weak
+  inner reference and exits after Hub drop/shutdown. `AgentSession.signal_abort`
+  scopes are precise (`turn`/`compaction` no longer cross-cancel; compaction
+  preserves/restores the active abort slot). `session_list` live entries include
+  `lastAssistantTextPreview`. Early `ensure_system_message` failures reset run
+  summary and update error/abort sequences/origin. Queue enqueue and run settle use
+  locked queue/dispatch checks closing enqueue-vs-settle races and making the pending
+  limit atomic.
 - **Verification required for this feature**: policy/API serialization unit tests,
   ControlStore atomic/corruption/lock/mutation-rollback tests, group aggregation
   unit tests, engine/core queue tests, tools-unavailable/default-off tests, full
   `cargo test --workspace` including serve v2 protocol, tool round-trip (auto/explicit
   reply, group any, FIFO), watch/wait/ask/inbox lifecycle, policy denial, crash
-  recovery + `server_restarted` + dedup, watch recovery, PTY smoke, legacy-brand
-  check, Windows GNU check/build, musl release deploy and `dipi-serve.service` restart.
+  recovery + `server_restarted` + dedup, watch recovery, watch continue/quorum,
+  request/queue/watch cancel + wire `queueId`, explicit reply duplicate/finalized
+  edges, queued/pending-delivery recovery/retry, policy enabled:false/targets/pending
+  quota, cycle/depth/callback-hops guards, ephemeral ask crash cancellation,
+  queue-clear bounded items and disconnect cleanup, PTY smoke, legacy-brand check,
+  Windows GNU check/build, musl release deploy and `dipi-serve.service` restart.

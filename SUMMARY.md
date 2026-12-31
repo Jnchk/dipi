@@ -931,3 +931,10 @@
 - Serve 协议纯显式目标寻址 `session_*` v2（删除旧 attach 隐式路由），TUI/远程客户端同版本迁移；嵌入式单 session `-p`/`--mode json/rpc` 保持独立本地命令集。
 - 实现持久化 ControlStore、request/reply（单/多目标 FIFO、自动捕获/显式 reply、all/any/quorum）、watch（条件/健康轮询/异常分类/继续或 fail-fast/leases）、sync `session_wait`、`session_ask`、inbox/outbox（notify 模式/离线保留/queue_full 重试/稳定 ID 去重）、重启恢复（`server_restarted`/队列继续/watch 重算/inbox 重放）与所有 `session_*` 工具（默认关闭）、`sessionControl` 策略/配额/防环/来源头。
 - 验证：fmt、clippy 零警告、全量 workspace 单测/集成/PTY smoke、legacy-brand、Windows GNU 交叉检查、musl release 部署并重启 `dipi-serve.service`。
+
+
+## 2027-01-01 Session control 审计整改完成
+
+- 完成全部审计项（高/中/低）并逐项提交：Agent request ACL 分离 requester/owner、`session_create` partial options 合并、早失败 run summary/error seq、settle/enqueue 竞态与原子队列上限、viewed delete 前缀保护、Windows 过期 ControlStore 锁回收、精确 abort scope、acked pending inbox 抑制投递、stored result 有界化/fullRef、ControlStore 有界 GC/紧凑快照/损坏回退备份、Hub control loop 弱引用、TUI 全量显式 v2 命令、`sinceMessageCount`、非 live 删除清理、TUI reconnect 单次 open、queue clear 有界 items、`sourceToolCallId`、live session list preview、create 订阅失败清理、User inbox filter 澄清、ephemeral ask 崩溃取消。
+- 发现并修复 `session_queue cancel` 的 `id` 与 RPC envelope 冲突，线上改用 `queueId`（工具兼容 `queueId`/`id`）。
+- 补充对应集成/单元回归测试与文档同步；fmt、clippy 零警告、全量 workspace 测试、legacy brand、Windows GNU check/release、musl release 均通过，已部署 `~/.me/bin/dipi` 0.1.0 并重启 `dipi-serve.service`。

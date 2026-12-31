@@ -1439,3 +1439,13 @@ Manual/PTY smoke tests performed:
     `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu`
     (Windows release cross-build/PTY smoke noted in final report). Docs synced
     (`README`, `AGENTS`, `DECISIONS`, `PROGRESS`, `SUMMARY`, `PARITY`, `TODO`).
+
+## 2027-01-01 Session control 审计整改（全部高/中/低问题）
+
+- High：修复 Agent request ACL 将 requester 与 reply owner 混用（新增 `requester_session_id`，待处理配额/状态/取消按 requester 判定）；`session_create` 对 partial `options` 与 launch options 做 `deep_merge` 保留 tools/no-mcp 等启动字段；`ensure_system_message` 早失败也会重置/更新 `last_run`、`error_seq`/`abort_seq` 和 `active_origin`；运行结束与入队使用 dispatch/queue 锁关闭 settle/enqueue 竞态并将 pending limit 判定原子化；`session_delete` viewed-session 保护匹配 id 前缀语义；Windows ControlStore 通过 `OpenProcess`+`GetExitCodeProcess` 回收已退出进程遗留锁。
+- Medium：`session_abort` 拆分精确 `turn`/`compaction` scope（compaction 保存/恢复原 abort slot，互不误取消）；已 ack 但未投递的 inbox 设置 `delivery_status:"acked"` 且投递前复查抑制自动投递；stored result `Value` 按 `maxStoredResultBytes` 有界化并设置 `truncated`/`fullRef`；ControlStore 增加 terminal 记录/去重账本 GC、紧凑 JSON 序列化、主快照损坏时备份快照回退并隔离损坏文件；Hub control loop 改持 `Weak<HubInner>` 允许 Hub drop 后退出；TUI 生产调用全部改为显式 v2 命令并删除 `tui_v2_command` 旧名映射。
+- Low/边界：`revision_changed` 同时响应 `sinceRevision` 与 `sinceMessageCount` 基线（任一超出即满足，并在 control 注册/等待与 engine watch 两路径一致）；非 live `session_delete` 解析 session 头 id 并清理 ControlStore 的 requests/groups/watches/inbox（含按文件匹配）；TUI reconnect 只 open 一次并用返回的 sessionId 订阅；`session_queue clear` 返回有界 cleared item 对象；`PromptOrigin.sourceToolCallId` 由工具调用 id 填充（send/request/ask）；live `session_list` 增加 `lastAssistantTextPreview`；client create 订阅失败时删除孤儿 session；User inbox list 过滤语义澄清并测试；`session_ask` 内部 request 标记 ephemeral，崩溃恢复直接取消不重派发。
+- 额外发现并修复：RPC envelope 的 `id` 与 `session_queue action=cancel` 的参数 `id` 冲突导致 transport 层总是覆盖队列项 id；线上字段改为 `queueId`（工具兼容 `queueId`/`id`，TUI 改传 `queueId`）。
+- 回归覆盖补充：request/queue/watch cancel、显式 reply 重复/已终结边界、watch continue/quorum、policy `enabled:false`/allowedTargets/pending request quota、cycle/depth/callback-hops、queued request 重启恢复、`pending_delivery` 自动重试、ephemeral ask 恢复取消、TUI 显式 v2 命令/reconnect 单次 open、非 live 删除清理、queue clear 有界 items、sinceMessageCount、sourceToolCallId、live preview、User inbox filter、ControlStore GC/备份回退/Windows 锁。
+- 文档同步：README、AGENTS、docs/design_session_communication.md、DECISIONS、PROGRESS、SUMMARY、TODO。
+- 验证：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets`（零警告）、`cargo test --workspace`（全部通过）、`scripts/check_legacy_brand.sh`、Windows GNU `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu` 与 `cargo build --release --target x86_64-pc-windows-gnu`、musl `cargo build --release --target x86_64-unknown-linux-musl` 全部通过；`~/.me/bin/dipi`（0.1.0）已部署并重启 `dipi-serve.service`（active）。

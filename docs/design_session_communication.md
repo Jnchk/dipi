@@ -358,7 +358,7 @@ lastActivity/revision（用于 wait/比较变化）
 - `idle`：`!isStreaming && !isCompacting`（不含队列是否为空）；
 - `settled`：idle 且 steering/follow-up 队列为空；
 - `compaction_done`：目标 compaction 状态为 `done`/`cancelled`/`error`，或当前无压缩（用 `sinceRevision` 或 compaction status id 区分“从未压缩”与“新压缩完成”）；
-- `revision_changed`：需要 `sinceRevision`，revision 超过基线后满足；
+- `revision_changed`：revision 超过显式 `sinceRevision`/注册基线，或 messageCount 超过显式 `sinceMessageCount`/注册 messageCount 基线后满足（任一超过即可）；
 - `question_pending`：目标有等待用户回答的问题（用于人类/监控，不建议模型代答）。
 
 多目标聚合与异常规则（两者共用）：注册时逐目标捕获 revision/messageCount 基线（也可显式 `sinceRevision`/`sinceMessageCount`）；`mode:all` 需要所有活跃目标满足（异常目标按 continue 排除并计入 failedTargets）；`mode:any` 任意一个满足即满足并停止观察剩余；`mode:quorum` 至少 quorum 个满足；目标异常（删除/关闭/错误/用户 abort）规则按 `onTargetError`：多目标默认 `continue`、单目标默认 `fail_fast`；用户 abort 归入 `targetAborted`，异常判定先于条件判定；历史错误/abort 不计入。等待循环先检查所有目标条件并聚合，再注册 notified（`enable` 后复查）避免丢唤醒；`session_wait`/`session_ask` 的调用方 cancel 取消等待/request，不取消目标已接受的 prompt。
@@ -579,7 +579,7 @@ session_request {
 #### 6.8.2 Request 状态查询/管理
 
 - `session_request_status { requestId? , groupId? }`：返回单请求/组的完整状态机、每目标 request 状态、result 摘要、失败原因、created/deadline、是否已投递 inbox/ack。
-- `session_inbox_list { ownerSessionId?, unreadOnly?, limit?, offset? }` / `session_inbox_read { inboxId }` / `session_inbox_ack { inboxId }`：异步 reply/watch 通知统一进入持久化 inbox（见 6.9）；`read` 返回完整有界内容/截断标记/完整内容引用，`ack` 标记已处理（自动唤醒注入也会记录 delivered/injected 状态，避免重复唤醒）。
+- `session_inbox_list { ownerSessionId?, unreadOnly?, limit?, offset? }` / `session_inbox_read { inboxId }` / `session_inbox_ack { inboxId }`：异步 reply/watch 通知统一进入持久化 inbox（见 6.9）；`read` 返回完整有界内容/截断标记/完整内容引用，`ack` 标记已处理（自动唤醒注入也会记录 delivered/injected 状态，避免重复唤醒）。对尚未投递的消息 ack 会写入 `delivery_status:"acked"` 永久归档并抑制后续自动投递；Agent 只能列出自己的 inbox，已鉴权 User 省略 `ownerSessionId` 列出全部 owner、提供时按该 owner 过滤。
 - `session_request_cancel` 见上；`session_watch_cancel/list` 见 6.6。
 - `session_ask`（按需短同步）实现为：单目标 request（要求目标 live/idle 并立即原子 dispatch，`notify:"none"`，不进入异步排队；忙则返回 busy，见 6.5）+ 内部有界等待 reply + 超时/取消时 cancel 该 request（不 abort 目标）；它复用 durable request/reply 的校验、捕获、显式 reply 与失败状态，而不是另造一套。
 
@@ -607,8 +607,8 @@ session_request {
   - `inbox`：每个 owner session 的持久化入站消息（reply/group reply/watch 通知），含唯一 `inboxId`/`messageId`、类型、payload/引用、read/delivered/ack 状态、保留期；
   - `outbox` / delivery ledger：待投递/待唤醒通知、目标 owner、重试次数、去重/已注入标记；
   - `dedup`：`idempotencyKey`、inboxId/messageId、已处理 requestId 的幂等账本（有界保留）。
-- 写入顺序：**先持久化状态/结果/inbox 记录（fsync/atomic），再返回 RPC 成功或发送唤醒**；崩溃发生在任意点后可重放，得到 at-least-once 投递 + 按稳定 ID 去重，实现**有效 exactly-once**（同一 request 只产生一次外部可见 reply 注入，同一 inbox 消息只注入一次 turn；若崩溃发生在“标记 delivered”之前，恢复时按 inboxId/session 中已存在的 source 元数据去重，避免模型看到重复通知）。
-- 保留/清理：完成/取消/失败的 request/reply/watch 记录和 inbox/outbox 有 TTL 与容量上限（可配置，如 7 天 / 每 session 1000 条）；已被 ack 的 inbox 可更早清理；清理必须保持幂等账本在保留窗口内有效；存储只保存必要内容，超过阈值的完整结果可采用有界内联+引用，所有日志/错误走 `redact_sensitive`。
+- 写入顺序：**先持久化状态/结果/inbox 记录（fsync/atomic），再返回 RPC 成功或发送唤醒**；崩溃发生在任意点后可重放，得到 at-least-once 投递 + 按稳定 ID 去重，实现**有效 exactly-once**（同一 request 只产生一次外部可见 reply 注入，同一 inbox 消息只注入一次 turn；若崩溃发生在“标记 delivered”之前，恢复时按 inboxId/session 中已存在的 source 元数据去重，避免模型看到重复通知）。主快照损坏先隔离并回退 `state.backup.json`（备份也坏则隔离后空白启动）；stored result `Value` 受 `maxStoredResultBytes` 限制，超出时存有界字符串并设 `truncated`/`fullRef`；`session_ask` 内部 request 标记 ephemeral，重启恢复直接取消而不是重派发。
+- 保留/清理：完成/取消/失败的 request/group/watch 记录、inbox/outbox 与 idempotency dedup 账本有保留窗口和容量上限（terminal 记录 7 天、dedup 默认最多 4096 键）；已被 ack 的 inbox 可更早清理；清理必须保持幂等账本在保留窗口内有效；存储只保存必要内容，超过阈值的完整结果保存为有界字符串并标记 `truncated`/`fullRef`，所有日志/错误走 `redact_sensitive`。
 - 写入失败：持久化失败则拒绝新的 `session_request`/`session_watch` 创建（返回 `storage_error`），不假装 accepted；已有内存状态回滚，保证不产生“未持久化但已承诺”的请求。
 
 #### 6.9.2 Inbox/Outbox 投递规则
@@ -656,7 +656,7 @@ session_request {
 | `session_messages` | `sessionId`, `offset?`, `limit?`, `tail?` | `{messages, total, offset, hasMore, liveState?}`（页大小有上限） |
 | `session_send` | `sessionId`, `message`, `mode?`, `images?` | `{sessionId, disposition, queueId?, pending, revision}` |
 | `session_abort` | `sessionId`, `scope?` | `{sessionId, accepted:true}` |
-| `session_queue` | `sessionId`, `action`, `kind?`, `id?`, `text?` | `{sessionId, removed/cleared}` |
+| `session_queue` | `sessionId`, `action:clear|cancel`, `kind?`, `queueId?`（`id` 被 RPC envelope 占用；工具接受 `queueId`/`id`）, `text?` | clear: `{sessionId, removed:false, cleared:[{id,kind,text,truncated,origin?}]}`（有界 items）；cancel: `{sessionId, removed, cleared:[]}` |
 | `session_compact` | `sessionId`, `customInstructions?` | `{sessionId, started:true}` 或错误 |
 | `session_watch` | `targets:[sessionId|TargetSpec]`(1..N), `mode?:"all"|"any"|"quorum"`, `quorum?`, `until`, `timeoutMs?`, `notify?`, `onTargetError?:"fail_fast"|"continue"`, `notifySessionId?`(RPC User) | `{status, watchId?, mode, targets:[{sessionId,status,state,revision,lastAssistantTextPreview?,error?,aborted?}], satisfiedCount, failedTargets, revision}` |
 | `session_watch_cancel` | `watchId` | `{watchId, cancelled:true}`（幂等） |
@@ -824,7 +824,7 @@ pub struct ToolContext {
 - 同步 `session_ask`/`session_send` 的 A→B→A 环由 `PromptOrigin.chain`/`depth` 直接以 `cycle_detected`/`max_depth_exceeded` 拒绝（并非只依赖超时）；timeout 作为第二道保险。
 - 异步 `session_watch` 通知唤醒新 turn 时，用 `callback_hops`（见 6.6）限制自动唤醒链深度（默认 4），禁止无界 watch→唤醒→watch 自循环；request/reply 回调唤醒同样递增 `callback_hops`，由回调唤醒的 turn 再发 request/watch 达到上限拒绝；活跃 watch/request 数量/目标数/超时/保留时间均有配额，断连或 session 关闭时清理。
 - **Reply 认证与来源**：reply 只能由 active request 的目标 session 通过 `session_reply` 提交，或由 server 在该 request 的目标 turn settle 时捕获；服务端强制校验 `requestId`、目标 sessionId、终态唯一性；跨 session 伪造 requestId/冒充其他 session 的 reply 一律拒绝；`Requester::User` 调用 `session_reply` 一律 `forbidden`。reply/watch 通知写入 inbox 时带 server 签发的 `inboxId` 与来源 metadata，模型不可伪造合法来源。
-- **Inbox/请求归属访问控制**：`Requester::Agent` 的 `session_inbox_list/read/ack` 只能访问自己 session 的 inbox，`session_request_status/cancel` 只能查看/取消自己发起的 request；`Requester::User`（已鉴权）可按 `ownerSessionId` 查询任意 live session inbox、按 requestId 查看/取消任意 live request（与现有用户 attach/switch 权限一致）；跨 session 越权统一 `forbidden`。
+- **Inbox/请求归属访问控制**：`Requester::Agent` 的 `session_inbox_list/read/ack` 只能访问自己 session 的 inbox，`session_request_status/cancel` 只能查看/取消自己发起的 request（单独记录 `requester_session_id`，与 User 指定的 reply owner 区分）；`Requester::User`（已鉴权）可按 `ownerSessionId` 查询任意 live session inbox、按 requestId 查看/取消任意 live request（与现有用户 attach/switch 权限一致），省略 `ownerSessionId` 时列出全部 owner 的 inbox；跨 session 越权统一 `forbidden`。
 - **Inbox/Outbox 安全**：持久化内容继承 agent_dir 私有权限，正文大小/条数/保留期受限，超过内联上限的结果只给有界预览+`inboxId` 引用；错误/日志 redaction；通知与 reply 均为 user 级内容，不提升 system 权限；owner 删除/ack/过期清理避免敏感结果长期滞留。
 - WatchManager 自带周期性健康轮询（默认 2s）兜底：目标异常/关闭/删除/用户 abort 时，单目标默认 fail-fast 终止整个 watch；多目标默认 continue（异常目标标记 failed、释放其 lease 并通知，其余继续聚合；`failedTargets` 和 `partialFailure` 进入最终结果）。
 - 通知唤醒产生新的模型 turn 与 token 消耗，属于需要明确策略允许的副作用；默认所有 `session_*` 工具关闭（1A）。

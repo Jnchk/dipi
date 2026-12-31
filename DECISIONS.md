@@ -1034,3 +1034,36 @@
   recovery and owner wake, wait all/partialFailure/timeout, ask completed/busy/timeout,
   notify:none inbox/ack, policy allow/deny, crash recovery and idempotent replay, PTY
   smoke with v2 TUI, Unix signal graceful shutdown.
+
+
+## 2027-01-01 Session control audit hardening decisions
+
+- Request ACL identity: keep reply-delivery `owner_session_id` separate from
+  `requester_session_id` so an authenticated User may direct replies to an owner
+  session without granting that owner Agent control over the request.
+- Queue cancel wire naming: the RPC envelope owns top-level `id`, so queue item
+  cancellation uses `queueId` (tools accept `queueId` or legacy `id`); queue clear
+  returns bounded item objects rather than raw ids so callers can inspect/redact
+  cleared prompts without unbounded payloads.
+- Revision-change waits: `sinceMessageCount` is an explicit alternate change baseline;
+  `revision_changed` satisfies when revision exceeds its baseline OR messageCount
+  exceeds its explicit/captured baseline, consistently in watch registration/eval
+  and synchronous wait loops.
+- Ephemeral asks: synchronous `session_ask` requests are marked `ephemeral` in the
+  durable store; restart recovery cancels them (and their group) instead of
+  re-dispatching after the caller connection/worker is gone.
+- ControlStore durability: mutations write compact JSON atomically and maintain a
+  best-effort `state.backup.json`; startup quarantines corrupt primary and falls back
+  to a valid backup (restoring the main snapshot), or starts clean if both are
+  corrupt. Terminal request/group/watch/inbox/dedup records are retention/count
+  bounded; Windows stale locks check process liveness via OpenProcess/exit code.
+- TUI protocol discipline: production TUI code names explicit v2 commands directly
+  (no legacy command translation layer); reconnect performs a single session open and
+  subscribes using the returned canonical session id; failed create-subscription
+  cleanup deletes the orphan session.
+- Ack semantics: acking a not-yet-delivered inbox entry archives it with
+  `delivery_status:"acked"`, and delivery re-checks current store state so it can
+  never be auto-injected later.
+- Prompt origin provenance: `ToolContext.tool_call_id` carries the active tool call;
+  `Requester`/durable request records preserve it, and `PromptOrigin.source_tool_call_id`
+  is populated for direct send, request, and ask prompts.
