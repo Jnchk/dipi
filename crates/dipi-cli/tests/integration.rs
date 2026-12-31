@@ -8579,3 +8579,122 @@ fn inbox_ack_suppresses_pending_auto_delivery() {
         let _ = child.start_kill();
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn inbox_bounds_large_results_and_sets_full_ref() {
+    run_async(async {
+        let env = TestEnv::new("inbox_bounds");
+        let mock_a = MockLlm::start(vec![Scenario::text("unused")]).await;
+        let long_answer = format!("LONG_START {} LONG_END", "x".repeat(600));
+        let mock_b = MockLlm::start(vec![Scenario::text(&long_answer)]).await;
+        write_multi_mock_models(&env, &[("mock-a", &mock_a.addr), ("mock-b", &mock_b.addr)]);
+        env.write_settings(json!({
+            "defaultProvider": "mock-a",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "sessionControl": {
+                "maxInlineResultBytes": 64,
+                "maxStoredResultBytes": 256
+            }
+        }));
+        let socket = env.root.join("inbox-bounds.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": env.cwd.to_string_lossy()}),
+        )
+        .await;
+        let create_a = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-a", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid_a = create_a["data"]["sessionId"].as_str().unwrap().to_string();
+        let create_b = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-b", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid_b = create_b["data"]["sessionId"].as_str().unwrap().to_string();
+        let req = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({
+                "type": "session_request",
+                "sessionId": sid_b,
+                "message": "return long result",
+                "ownerSessionId": sid_a,
+                "notify": "none",
+                "timeoutMs": 5000
+            }),
+        )
+        .await;
+        assert_eq!(req["success"], true, "{req}");
+        let group_id = req["data"]["groupId"].as_str().unwrap().to_string();
+        let mut inbox_id = String::new();
+        for _ in 0..200 {
+            let inbox = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                200,
+                json!({"type": "session_inbox_list", "ownerSessionId": sid_a}),
+            )
+            .await;
+            if let Some(msg) = inbox["data"]["messages"]
+                .as_array()
+                .and_then(|a| a.iter().find(|m| m["groupId"] == group_id.as_str()))
+            {
+                inbox_id = msg["inboxId"].as_str().unwrap_or("").to_string();
+                assert_eq!(msg["truncated"], true, "{inbox}");
+                assert!(
+                    msg["preview"].as_str().unwrap_or("").len() < long_answer.len(),
+                    "preview was not bounded: {inbox}"
+                );
+                if !inbox_id.is_empty() {
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert!(!inbox_id.is_empty(), "bounded inbox message missing");
+        let read = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            201,
+            json!({"type": "session_inbox_read", "inboxId": inbox_id}),
+        )
+        .await;
+        assert_eq!(read["data"]["truncated"], true, "{read}");
+        assert_eq!(
+            read["data"]["fullRef"],
+            format!("inbox:{inbox_id}"),
+            "{read}"
+        );
+        let stored_result = read["data"]["result"].to_string();
+        assert!(
+            stored_result.len() < 1200,
+            "stored result value was not bounded: {read}"
+        );
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}

@@ -949,10 +949,24 @@ pub(crate) fn create_inbox_record(
     let message_id = uuid::Uuid::new_v4().to_string();
     let now = now_ms();
     let max_inline = policy.max_inline_result_bytes();
-    let truncated = result_text.len() > max_inline;
+    let max_stored = policy.max_stored_result_bytes();
+    let result_serialized_len = result
+        .as_ref()
+        .and_then(|v| serde_json::to_string(v).ok())
+        .map(|s| s.len())
+        .unwrap_or(0);
+    let result_too_large = result_serialized_len > max_stored;
+    let bounded_result = if result_too_large {
+        result
+            .as_ref()
+            .and_then(|v| serde_json::to_string(v).ok())
+            .map(|raw| Value::String(crate::hub::truncate_text(&raw, max_stored)))
+    } else {
+        result
+    };
+    let truncated = result_text.len() > max_inline || result_too_large;
     let preview = crate::hub::truncate_text(result_text, max_inline);
-    let result_text_stored =
-        crate::hub::truncate_text(result_text, policy.max_stored_result_bytes());
+    let result_text_stored = crate::hub::truncate_text(result_text, max_stored);
     let delivery_status = if notify == NotifyMode::None {
         "none"
     } else {
@@ -970,9 +984,13 @@ pub(crate) fn create_inbox_record(
         status: status.to_string(),
         preview,
         result_text: result_text_stored,
-        result,
+        result: bounded_result,
         truncated,
-        full_ref: None,
+        full_ref: if truncated {
+            Some(format!("inbox:{inbox_id}"))
+        } else {
+            None
+        },
         unread: true,
         acked: false,
         delivered: false,
