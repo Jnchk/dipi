@@ -4567,9 +4567,15 @@ impl TuiApp {
                     .filter(|s| !s.is_empty())
                     .ok_or_else(|| "session_create did not return a sessionId".to_string())?
                     .to_string();
-                backend
+                if let Err(err) = backend
                     .request("session_view_subscribe", json!({"sessionId": sid}))
-                    .await?;
+                    .await
+                {
+                    let _ = backend
+                        .request("session_delete", json!({"sessionId": sid}))
+                        .await;
+                    return Err(err);
+                }
                 Ok(data)
             }
             .await;
@@ -13453,9 +13459,15 @@ async fn create_and_subscribe(backend: &SessionBackend, args: Value) -> Result<S
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "session_create did not return a sessionId".to_string())?
         .to_string();
-    backend
+    if let Err(err) = backend
         .request("session_view_subscribe", json!({"sessionId": sid}))
-        .await?;
+        .await
+    {
+        let _ = backend
+            .request("session_delete", json!({"sessionId": sid}))
+            .await;
+        return Err(err);
+    }
     Ok(sid)
 }
 

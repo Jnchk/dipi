@@ -660,9 +660,17 @@ async fn create_remote_session(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "session_create did not return a sessionId".to_string())?
         .to_string();
-    remote
+    if let Err(err) = remote
         .request("session_view_subscribe", json!({"sessionId": session_id}))
-        .await?;
+        .await
+    {
+        // A created session must not remain orphaned when the follow-up view
+        // subscription fails.
+        let _ = remote
+            .request("session_delete", json!({"sessionId": session_id}))
+            .await;
+        return Err(err);
+    }
     let diagnostics = data
         .get("diagnostics")
         .and_then(|v| v.as_array())
@@ -928,6 +936,63 @@ mod tests {
             assert!(backend.is_remote());
             let err = backend.request("x", json!([])).await.unwrap_err();
             assert!(err.contains("JSON object"), "{err}");
+        });
+    }
+
+    #[test]
+    fn create_remote_session_cleans_up_when_subscribe_fails() {
+        block_on(async {
+            let (client, server) = tokio::io::duplex(4096);
+            let remote = RemoteSession::from_stream(client);
+            let cwd = tempfile::tempdir().unwrap();
+            let server_task = tokio::spawn(async move {
+                let (read_half, mut write_half) = tokio::io::split(server);
+                let mut reader = BufReader::new(read_half);
+                let mut requests = Vec::new();
+                for idx in 0..3 {
+                    let mut line = String::new();
+                    let _ = reader.read_line(&mut line).await;
+                    let frame: Value = serde_json::from_str(line.trim()).unwrap();
+                    requests.push(frame.clone());
+                    let response = if idx == 0 {
+                        json!({
+                            "type": "response",
+                            "id": frame["id"],
+                            "success": true,
+                            "data": {"sessionId": "created-sid", "state": {"sessionId": "created-sid"}}
+                        })
+                    } else if idx == 1 {
+                        json!({
+                            "type": "response",
+                            "id": frame["id"],
+                            "success": false,
+                            "error": "subscribe failed"
+                        })
+                    } else {
+                        json!({
+                            "type": "response",
+                            "id": frame["id"],
+                            "success": true,
+                            "data": {}
+                        })
+                    };
+                    let line = serde_json::to_string(&response).unwrap() + "\n";
+                    let _ = write_half.write_all(line.as_bytes()).await;
+                    let _ = write_half.flush().await;
+                }
+                requests
+            });
+            let err = create_remote_session(remote, &CliArgs::default(), cwd.path())
+                .await
+                .err()
+                .expect("subscribe failure should error");
+            assert!(err.contains("subscribe failed"), "{err}");
+            let requests = server_task.await.unwrap();
+            assert_eq!(requests.len(), 3);
+            assert_eq!(requests[0]["type"], "session_create");
+            assert_eq!(requests[1]["type"], "session_view_subscribe");
+            assert_eq!(requests[2]["type"], "session_delete");
+            assert_eq!(requests[2]["sessionId"], "created-sid");
         });
     }
 }
