@@ -602,6 +602,11 @@ impl Hub {
         for entry in entries {
             let state = entry.session.get_state().await;
             let revision = entry.session.revision();
+            let last_assistant_preview = entry
+                .session
+                .get_last_assistant_text()
+                .await
+                .map(|text| crate::hub::truncate_text(&text, 2048));
             out.push(json!({
                 "sessionId": state.get("sessionId"),
                 "sessionName": state.get("sessionName"),
@@ -617,6 +622,7 @@ impl Hub {
                 "pendingMessageCount": state.get("pendingMessageCount"),
                 "compaction": state.get("compaction"),
                 "revision": revision,
+                "lastAssistantTextPreview": last_assistant_preview,
             }));
         }
         out

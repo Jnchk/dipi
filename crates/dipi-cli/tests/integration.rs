@@ -9249,3 +9249,69 @@ fn session_tool_origins_include_source_tool_call_id() {
         let _ = child.start_kill();
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn live_session_list_includes_last_assistant_text_preview() {
+    run_async(async {
+        let env = TestEnv::new("live_list_preview");
+        let mock = MockLlm::start(vec![Scenario::text("preview answer text")]).await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let socket = env.root.join("live-preview.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": env.cwd.to_string_lossy()}),
+        )
+        .await;
+        let create = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid = create["data"]["sessionId"].as_str().unwrap().to_string();
+        let send = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({"type": "session_send", "sessionId": sid, "message": "hello", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(send["success"], true, "{send}");
+        let mut preview = String::new();
+        for _ in 0..200 {
+            let list = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                200,
+                json!({"type": "session_list", "liveOnly": true, "limit": 50}),
+            )
+            .await;
+            if let Some(session) = list["data"]["sessions"]
+                .as_array()
+                .and_then(|a| a.iter().find(|s| s["sessionId"] == sid.as_str()))
+                && let Some(p) = session["lastAssistantTextPreview"].as_str()
+                && !p.is_empty()
+            {
+                preview = p.to_string();
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(preview, "preview answer text");
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}
