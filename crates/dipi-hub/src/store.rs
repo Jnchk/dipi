@@ -66,6 +66,10 @@ pub struct RequestRecord {
     pub inbox_id: Option<String>,
     pub prompt_written: bool,
     pub duplicate_reply_seen: bool,
+    /// Internal ephemeral request (e.g. synchronous `session_ask`): crash
+    /// recovery cancels it instead of re-dispatching after its caller is gone.
+    #[serde(default)]
+    pub ephemeral: bool,
 }
 
 impl RequestRecord {

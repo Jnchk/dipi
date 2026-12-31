@@ -377,6 +377,7 @@ impl Hub {
                 inbox_id: None,
                 prompt_written: false,
                 duplicate_reply_seen: false,
+                ephemeral: false,
             });
         }
         let group = GroupRecord {
@@ -2102,6 +2103,7 @@ impl SessionControl for Hub {
                 inbox_id: None,
                 prompt_written: false,
                 duplicate_reply_seen: false,
+                ephemeral: true,
             };
             let group = GroupRecord {
                 group_id: group_id.clone(),

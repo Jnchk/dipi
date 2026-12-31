@@ -61,6 +61,25 @@ pub(crate) async fn recover_store(inner: &HubInner) {
             let Some(req) = state.requests.get(&id).cloned() else {
                 continue;
             };
+            if req.ephemeral && !req.is_terminal() {
+                // The ephemeral caller (synchronous ask/wait wrapper) cannot
+                // survive a restart: cancel instead of re-dispatching.
+                if let Some(r) = state.requests.get_mut(&id) {
+                    r.status = "cancelled".into();
+                    r.slot_active = false;
+                    r.failure_reason = Some("server_restarted".into());
+                    r.finished_at = Some(now);
+                }
+                if let Some(g) = state.groups.get_mut(&req.group_id)
+                    && g.status == "pending"
+                {
+                    g.status = "cancelled".into();
+                    g.cancelled = true;
+                    g.notified = true;
+                    g.finished_at = Some(now);
+                }
+                continue;
+            }
             if req.status == "active" {
                 if !req.prompt_written {
                     if let Some(r) = state.requests.get_mut(&id) {
@@ -1679,5 +1698,95 @@ mod tests {
         aggregate_group_in_state(&mut state, &policy, "g-ff");
         assert_eq!(state.groups["g-ff"].status, "failed");
         assert_eq!(state.requests["r2"].status, "cancelled");
+    }
+
+    #[tokio::test]
+    async fn recovery_cancels_ephemeral_requests_without_dispatch() {
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        {
+            let store = crate::store::ControlStore::open(&agent_dir).unwrap();
+            let now = now_ms();
+            store
+                .mutate(|state| {
+                    state.requests.insert(
+                        "ask-ephemeral".into(),
+                        RequestRecord {
+                            request_id: "ask-ephemeral".into(),
+                            group_id: "ask-group".into(),
+                            target_session_id: "target".into(),
+                            status: "active".into(),
+                            slot_active: true,
+                            ephemeral: true,
+                            prompt_written: false,
+                            seq: 1,
+                            created_at: now,
+                            deadline: now + 10_000,
+                            ..Default::default()
+                        },
+                    );
+                    state.groups.insert(
+                        "ask-group".into(),
+                        GroupRecord {
+                            group_id: "ask-group".into(),
+                            request_ids: vec!["ask-ephemeral".into()],
+                            status: "pending".into(),
+                            mode: "all".into(),
+                            created_at: now,
+                            deadline: now + 10_000,
+                            ..Default::default()
+                        },
+                    );
+                    state.requests.insert(
+                        "durable-queued".into(),
+                        RequestRecord {
+                            request_id: "durable-queued".into(),
+                            group_id: "durable-group".into(),
+                            target_session_id: "target".into(),
+                            status: "active".into(),
+                            slot_active: true,
+                            prompt_written: false,
+                            seq: 2,
+                            created_at: now,
+                            deadline: now + 10_000,
+                            ..Default::default()
+                        },
+                    );
+                    state.groups.insert(
+                        "durable-group".into(),
+                        GroupRecord {
+                            group_id: "durable-group".into(),
+                            request_ids: vec!["durable-queued".into()],
+                            status: "pending".into(),
+                            mode: "all".into(),
+                            created_at: now,
+                            deadline: now + 10_000,
+                            ..Default::default()
+                        },
+                    );
+                    Ok(())
+                })
+                .unwrap();
+        }
+        let hub = crate::Hub::new(crate::HubConfig {
+            default_agent_dir: Some(agent_dir),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let snap = hub.control_store().snapshot();
+        let ephemeral = &snap.requests["ask-ephemeral"];
+        assert_eq!(ephemeral.status, "cancelled");
+        assert!(!ephemeral.slot_active);
+        assert_eq!(
+            ephemeral.failure_reason.as_deref(),
+            Some("server_restarted")
+        );
+        assert_eq!(snap.groups["ask-group"].status, "cancelled");
+        let durable = &snap.requests["durable-queued"];
+        assert_eq!(durable.status, "queued");
+        assert!(!durable.slot_active);
+        assert_eq!(snap.groups["durable-group"].status, "pending");
+        hub.shutdown();
     }
 }
