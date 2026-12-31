@@ -222,7 +222,7 @@ changes in this repository unless the user explicitly overrides them.
   possible. Body rows render a gray right `│` border immediately after the main
   content column, matching the sidebar separator style on the left; the columns beyond
   it hold the right sidebar: current-session **active** capabilities only (data from
-  `get_state.activeSkills`/`activeMcp`), i.e. skills injected into the system prompt
+  `session_inspect.activeSkills`/`activeMcp`), i.e. skills injected into the system prompt
   (`!disable_model_invocation` and `read`/`bash` selected) and connected MCP servers
   with active tools in `selection.mcp_active` — never all enabled config items. Top
   groups `Skills (N)` / `MCP (N)` use `▾`/`▸` and are clickable (column-exact hit
@@ -393,8 +393,8 @@ changes in this repository unless the user explicitly overrides them.
   raw characters with no style escapes. Slash aliases are
   `/file`=`/attach`, `/rename`=`/name`, `/exit`=`/quit`; `/workspace-name <name>`
   sets a persistent session `workspaceName` JSONL header field (`/workspace-name`
-  shows current, `-` clears), exposed in `get_state`/`get_messages`/
-  `list_sessions`/`list_live_sessions`/`/session` and shown in the sidebar as
+  shows current, `-` clears), exposed in `session_inspect`/`session_messages`/
+  `session_list` and `/session` and shown in the sidebar as
   `<session name> [<workspace name>]` when set (no suffix when unset; legacy
   sessions default empty); `/compact [instructions]`
   runs the RPC in the background; `/clear` clears transcript, pending attachments,
@@ -521,8 +521,8 @@ changes in this repository unless the user explicitly overrides them.
   streaming/idle status word or spinner (it shows only app name/version); streaming
   state is displayed only in the sidebar session rows (and input-footer activity
   status while a turn runs).
-  Poll `list_live_sessions` every 800ms so background session streaming state updates
-  without restarting; `list_sessions` includes the `streaming` field and `/sessions`
+  Poll `session_list` (`liveOnly:true`) every 800ms so background session streaming state updates
+  without restarting; `session_list` entries include `streaming` and `/sessions`
   prints `[streaming]`/`[unread]` tags too. A persisted `seenMessages` cursor
   rebaselines downward when a session is compacted/rewritten; current sessions advance
   the cursor and clear unread, while non-current entries mirror the in-memory unread
@@ -678,7 +678,7 @@ changes in this repository unless the user explicitly overrides them.
   reports `[ok]/[warn]/[fail]/[info]` checks for agent dir writability, settings/
   models parsing, default model + provider credentials, MCP config, local serve/token
   file, terminal capabilities, and debug-log status; exits nonzero only on `[fail]`.
-  `dipi serve status|stop` control the local daemon via `list_live_sessions`/`shutdown`
+  `dipi serve status|stop` control the local daemon via `session_list` (`liveOnly:true`) and `shutdown`
   (exit 1 when not running). Structured debug logs are off by default, enabled by
   `--verbose` / `DIPI_DEBUG_LOG` to `<agent_dir>/logs/debug.jsonl`, `stderr`, or a path,
   emit JSONL (`ts/level/component/event/fields`) and always pass through
@@ -756,8 +756,13 @@ changes in this repository unless the user explicitly overrides them.
   id did not change during the network request.
 - **Default tool selection and limits**: default enabled tools are exactly `read`,
   `bash`, `edit`, `write`, `cd`, and `ask_user` (grep/find/ls/powershell require
-  explicit enablement). `defaultTools` plain entries replace the inherited list,
-  `+name` appends if missing, and `-name` removes; `--no-tools` disables all.
+  explicit enablement). All `session_*` tools are registered but also disabled by
+  default; enable with `defaultTools` wildcard/exact entries (for example
+  `+session_*`) or `--tools`. `defaultTools` plain entries replace the inherited
+  list, `+pattern` appends matching built-ins, and `-pattern` removes matching
+  built-ins; `--no-tools` disables all. Agent session-tool calls are additionally
+  governed by `settings.json` `sessionControl` (`enabled`, `allowedActions`,
+  `allowedTargets`, quotas/limits) as documented in README.
   Built-in truncation defaults are 2000 lines / 50KB (`read` head, `bash` tail),
   100 matches / 50KB (`grep`, 500-char line truncation), 1000 results / 50KB (`find`),
   and 500 entries / 50KB (`ls`, includes dotfiles, directories suffixed `/`). Truncated
@@ -808,7 +813,7 @@ changes in this repository unless the user explicitly overrides them.
   (4000 chars/80 lines), redacted, and control-sanitized into the MCP system prompt.
   MCP prompts are fetched/cached on connect and reload (`prompts/list` pagination,
   capability-gated, per-server failure isolated), exposed via `/mcp`,
-  `get_state.mcpPrompts`, the `/mcp:<server>:<prompt> [key=value ...|JSON]` command
+  `session_inspect.mcpPrompts`, the `/mcp:<server>:<prompt> [key=value ...|JSON]` command
   (validated/rendered into editor + images), the MCP system prompt catalog, and the
   default built-in `mcp_get_prompt` tool (bounded/redacted/20 KiB temp-file
   truncation; errors are tool results). MCP resources are not implemented. `dipi serve`
@@ -907,18 +912,21 @@ changes in this repository unless the user explicitly overrides them.
 - **Unattached TUI startup and pre-attach protocol**: interactive TUI startup without
   explicit session selection (`--session`, `--session-id`, `--fork`,
   `-c/--continue`, `-r/--resume`, `--no-session`, `--name`, or an initial prompt)
-  must not create/attach a session. The connection sends `init_client {options,cwd}`
-  and stays `entry=None`; pre-attach `list_sessions`, `new_session`, and
-  `switch_session` operate from the stored launch options/cwd, while other session
-  commands still require attach. The TUI keeps the normal layout and shows a centered
-  title plus session shortcuts (`Ctrl+N` new session in launch cwd, `Ctrl+R` resume
-  latest, sidebar click to open) in the transcript area; the editor is non-inputtable
+  must not create/attach a session. The connection sends `init_client {options,cwd}` and
+  keeps only launch options/cwd plus no view subscription; `session_list` works
+  unattached, `session_create` creates a fresh session from launch defaults,
+  `session_open` loads/opens an existing session, and `session_view_subscribe`
+  selects the displayed session. Other targeted `session_*` commands may address any
+  live session without changing the view. The TUI keeps the normal layout and shows a
+  centered title plus session shortcuts (`Ctrl+N` new session in launch cwd,
+  `Ctrl+R` resume latest, sidebar click to open) in the transcript area; the editor
+  is non-inputtable
   (only sidebar session selection/+New, `Ctrl+N`, `Ctrl+R`, quit, mouse resize/
   selection/scroll work). Selecting an existing session preserves its persisted cwd;
-  creating a new one uses the launch cwd. Explicit `/new`, `Ctrl+N`, the sidebar `+` button,
-  and RPC `new_session` create fresh sessions, and new/empty sessions persist their
-  JSONL header immediately. Session lists/resume searches still scan all cwd folders
-  recursively under `<agent_dir>/sessions`.
+  creating a new one uses the launch/current workspace cwd. Explicit `/new`, `Ctrl+N`,
+  the sidebar `+` button, and RPC `session_create` create fresh sessions, and
+  new/empty sessions persist their JSONL header immediately. Session lists/resume
+  searches still scan all cwd folders recursively under `<agent_dir>/sessions`.
 - **Session-scoped events and compaction recovery**: remote event frames carry the
   server `sessionId` and a per-session monotonically increasing `seq`; clients drop
   events whose session id does not match the currently attached session and ignore
@@ -929,13 +937,14 @@ changes in this repository unless the user explicitly overrides them.
   and enters capped exponential auto-reconnect (1s,2s,4s,8s,10s cap, retrying until
   success/exit; local `autoStartServe` may start a detached serve; drafts/attachments
   are preserved; manual `/reconnect` retries immediately) and restores the snapshot
-  on success; attach/reconnect performs a full snapshot
-  reload (`get_messages` messages + `liveState` including partial assistant, active
-  tools, question, compaction status, and `steering`/`follow_up` queues), which is
+  on success; reconnect opens the session with `session_open` and subscribes with
+  `session_view_subscribe`, performing a full snapshot reload (`session_messages`
+  messages + `liveState` including partial assistant, active tools, question,
+  compaction status, and structured `steeringItems`/`followUpItems` queues), which is
   the fallback when incremental replay is unavailable. Compaction progress/results are tracked in
   `LiveState.compaction` (`CompactionStatus` with a unique id, reason, status
   `running`/`done`/`cancelled`/`error`, tokens before/after, error message),
-  exposed by `get_state` and `get_messages.liveState`, and persisted as a
+  exposed by `session_inspect` and `session_messages.liveState`, and persisted as a
   `compaction_result` JSONL entry after each completion (ignored by context
   projection). Compaction display is transcript-based (never Notification Center):
   while running, the bottom transcript line shows an animated Braille spinner
@@ -954,28 +963,31 @@ changes in this repository unless the user explicitly overrides them.
   Compaction success still persists its normal `compaction` summary/checkpoint,
   which continues to be automatically injected into model context as a
   `CompactionSummary` message (no manual re-injection needed).
-- **Switching/new sessions must not abort a running session**: the serve hub keeps
-  separate `SessionEntry` objects; `new_session` creates a fresh entry using the source
-  entry's options/current model/thinking/cwd, and `switch_session` attaches an existing
-  live entry (canonical path match) or opens the saved file in a new entry. Only the
-  requesting connection unsubscribes from the old broadcaster and subscribes to the
-  target; the old `AgentSession` keeps running in the background and must not persist
-  `Request was aborted`. New sessions inherit the current dynamic cwd unless `/new
-  <dir>` overrides it. TUI discards queued stale events when session id changes.
+- **Switching/new sessions must not abort a running session**: the hub keeps separate
+  `SessionEntry` objects; `session_create` creates a fresh entry, and `session_open`
+  attaches an existing live entry (canonical id/path match) or opens the saved file
+  into a new live entry; `session_view_subscribe` changes only the requesting
+  connection's viewed session (unsubscribe old broadcaster, subscribe target) without
+  affecting session execution. The old `AgentSession` keeps running in the background
+  and must not persist `Request was aborted`. New sessions inherit the current
+  dynamic cwd unless `/new <dir>` overrides it. TUI discards queued stale events when
+  session id changes.
 - **Delete current session (`/delete`)**: `/delete` with no argument opens a
   confirmation modal for the current session with side-by-side buttons `[ Cancel ]`
   and a red `[ Delete session ]` (`Cancel` selected by default; arrows/Up/Down/Tab
   switch, Enter activates, Esc/Ctrl+C/`n` cancels, `y` confirms, mouse clicks a
-  button's column range and activates it immediately) — never delete immediately. On confirm, abort current generation if streaming, refresh
-  `list_sessions` (newest-first), switch to the most recently active other session via
-  `switch_session` (or `new_session` if none remains), then call `delete_session` for
-  the old path so the server never deletes an active entry. Remove the old session's
-  draft, discard queued old-session events, let sidebar/state sync prune its TUI state
-  entry, and reload history on the new active session. `/delete <n|id|path>` keeps its
-  direct explicit-target deletion behavior.
+  button's column range and activates it immediately) — never delete immediately. On
+  confirm, abort current generation if streaming, refresh `session_list`
+  (newest-first), switch view to the most recently active other session via
+  `session_open` + `session_view_subscribe` (or `session_create` + subscribe if none
+  remains), then call `session_delete` for the old path/id so the server never
+  deletes a currently viewed entry. Remove the old session's draft, discard queued
+  old-session events, let sidebar/state sync prune its TUI state entry, and load the
+  new active session snapshot. `/delete <n|id|path>` keeps its direct explicit-target
+  deletion behavior.
 - **Live snapshot for late-attached TUI**: `AgentSession` tracks `LiveState`
   (`streaming`, partial assistant message, running/done tools) from emitted events and
-  `get_messages` returns `messages + liveState + isStreaming`. TUI `load_history()`
+  `session_messages` returns `messages + liveState + isStreaming`. TUI `load_history()`
   merges the snapshot with persisted messages (deduping persisted assistant/tool
   results) to restore sidebar/session streaming state, current assistant updates, running tool
   entries, fold summary (`0 files modified…`), and the fixed input-footer activity
@@ -1023,8 +1035,9 @@ changes in this repository unless the user explicitly overrides them.
 
 - `dipi serve` owns the authoritative semantic session store per live session:
   `dipi-client::view_model::SessionViewModel` holds stable `ViewItem` ids/versions and
-  `ViewMeta` with a monotonically increasing `revision`. Initial attach/create/switch
-  sends a `snapshot` frame atomically with subscription registration; subsequent
+  `ViewMeta` with a monotonically increasing `revision`. Initial
+  `session_view_subscribe` sends a snapshot frame atomically with subscription
+  registration; subsequent
   updates are `patch` frames (`base_revision`, `revision`, `ops`, `effects`) with
   linear streaming ops (`append_text`, `append_thinking`, `append_tool_args`,
   `append_tool_output`, token updates) and no repeated full message payloads.
@@ -1032,8 +1045,9 @@ changes in this repository unless the user explicitly overrides them.
   16ms coalescing window (`~60Hz`): streaming append/token ops merge per item, while
   control ops/effects flush in order before/around control boundaries. A slow client
   that cannot keep up sets a degraded flag and receives a fresh snapshot/resync from
-  the authoritative store instead of blocking the agent; `request_snapshot` triggers
-  the same path. Client revision gaps or stale/other-session patches are rejected.
+  the authoritative store instead of blocking the agent;
+  `session_view_request_snapshot` triggers the same path. Client revision gaps or
+  stale/other-session patches are rejected.
 - The TUI main loop never inline-awaits network/disk/major parsing: initial loads,
   snapshot/patch application, state/stats/sidebar refreshes, slash commands, attach
   loading, question answers, deletions, reconnects, and prompts all run as background
@@ -1056,18 +1070,19 @@ changes in this repository unless the user explicitly overrides them.
   tasks stop on an explicit connection cancel token and `OutFrame` permits release
   byte budget after writing.
   View snapshot updates use `snapshot_begin`/`snapshot_items`/`snapshot_end` batches;
-  `get_messages` supports `limit`/`offset` with `total`/`offset`/`hasMore`;
-  `create_session`/`attach_session`/`new_session`/`switch_session` responses omit
-  duplicate full `messages` (clients use snapshot or paged `get_messages`).
-  `dipi serve` has a per-connection ordered normal dispatcher (attachment/mutation
-  commands execute in arrival order so `new_session`→`prompt` is causal) plus an
-  immediate control lane (ping/abort/answer/queue cancel/request_snapshot/shutdown)
-  that bypasses queued/slow normal work; long/read-only RPCs run on bounded
-  per-connection (16) and global (64) worker pools with busy errors when full.
-  `compact` calls `AgentSession::start_compaction` and returns `{"started":true}`
-  immediately (completion via events/liveState; `modes` RPC does the same);
-  `abort` signals cancellation via `signal_abort` and returns `{"accepted":true}`
-  immediately on both serve and modes paths. Disconnect cancels connection-scoped
+  `session_messages` supports `limit`/`offset`/`tail` with `total`/`offset`/`hasMore`;
+  `session_create`/`session_open` responses omit duplicate full `messages` (clients
+  use snapshot or paged `session_messages`). `dipi serve` uses the pure explicit-target
+  v2 `session_*` protocol (see "Session communication and control (v2)" below);
+  its per-connection ordered normal dispatcher serializes mutations, plus an
+  immediate control lane (`ping`, `session_abort`, `session_answer_question`,
+  `session_queue`, `session_compact`, `session_view_request_snapshot`,
+  `session_view_unsubscribe`, `shutdown`) that bypasses queued/slow normal work;
+  long/read-only RPCs run on bounded per-connection (16) and global (64) worker
+  pools. `session_compact` calls `AgentSession::start_compaction` and returns
+  `{"started":true}` immediately (completion via events/liveState/`session_inspect`;
+  embedded `modes` RPC `compact` does the same); `session_abort`/`abort` signal
+  cancellation via `signal_abort` and return `{"accepted":true}` immediately. Disconnect cancels connection-scoped
   workers (bash is aborted and its process group killed; read/RPC work is dropped)
   while accepted session work (submitted prompts, detached compaction) continues;
   subscriptions detach and the dispatcher aborts. Debug-log events cover slow/error
@@ -1091,9 +1106,9 @@ changes in this repository unless the user explicitly overrides them.
   cache, while unit tests/embedded mode keep `SessionEvent` handling. Snapshot/patch
   meta updates apply to the TUI footer immediately: `ViewMeta.model` (display name if
   distinct, else `provider/id`) and `thinking_level` are applied on every snapshot and
-  patch (not only via `get_state`), `/model` and `/thinking` RPC results update the
+  patch (not only via `session_inspect`), `/model` and `/thinking` RPC results update the
   footer directly, and identity changes clear stale context usage/right-panel
-  skills/MCP/session label. Every snapshot schedules a nonblocking `get_state`
+  skills/MCP/session label. Every snapshot schedules a nonblocking `session_inspect`
   refresh for session-scoped aggregates (active skills/MCP, created-time label) and
   `/cd`, `/reload`, `/name`, `/workspace-name` refresh state after completion; stale
   `state` and `compaction` status RPC responses for another `sessionId` are ignored so
@@ -1163,3 +1178,110 @@ changes in this repository unless the user explicitly overrides them.
   reintroduce `native-tls`/OpenSSL.
 - Completion reports must list repo-relative modified files, explain the current
   behavior/principle, and state relevant dependencies + deployment status.
+
+## Session communication and control (v2, implemented)
+
+- **Crate boundaries**: `crates/dipi-session-api` is a dependency-light library
+  (serde/serde_json/tokio/async-trait) owning DTOs (`Requester`, `SendMode`,
+  `RequestSpec`, `WatchRequest`, `WaitRequest`, `Inbox*`, `AskResult`, errors,
+  `SessionControlPolicy`) and the async `SessionControl` trait; it must never depend
+  on core/tools/hub/cli. `crates/dipi-hub` owns the reusable hub engine (`Hub`,
+  `HubBuilder`, `HubConfig`, `SessionEntry`/leases, `ControlStore`, request/watch/
+  inbox managers and recovery, event broadcaster, transport-neutral v2 RPC dispatch,
+  and default `AgentSession` runtime adapter) and must never depend on `dipi-cli`.
+  `dipi-tools` depends only on `dipi-session-api`; `dipi-cli/src/server.rs` is a
+  thin transport/auth/connection/TUI snapshot-patch adapter over `dipi-hub`;
+  `dipi-cli/src/runtime.rs` delegates setup to `dipi-hub::runtime::setup`.
+- **Serve v2** is pure explicit-target `session_*`; no legacy implicit-attach route
+  or alias layer. Connection state has launch options/cwd plus only an optional
+  `viewed_session_id` for snapshot/patch subscription; commands never fall back to
+  the viewed session. `session_view_subscribe` installs snapshot then patches;
+  `session_view_unsubscribe`/`session_view_request_snapshot` manage resync;
+  `session_create`/`session_open` return `sessionId`/state/diagnostics without full
+  messages; `session_delete` rejects deleting the viewed session and cleans
+  requests/watches/inbox; `session_send` auto starts idle/steers streaming/waits for
+  compaction, while explicit steer/follow-up reject idle (`not_streaming`) and
+  prompt rejects streaming (`already_streaming`). Queue items carry stable UUID ids
+  and structured origin metadata; queue cancels use ids, not text. TUI/client/remote
+  reconnect use `session_create`/`session_open` + `session_view_subscribe`, not
+  attach RPCs.
+- **Default tool policy (1A)**: all `session_*` tools are registered but disabled by
+  default (`read/bash/edit/write/cd/ask_user/mcp_get_prompt` unchanged); enable via
+  `defaultTools` (`+session_*` wildcard or explicit names) or `--tools`. Embedded
+  modes (no hub) return a clear "only available in dipi serve" tool error. Agent
+  calls are checked by `settings.json` `sessionControl` (camelCase fields): explicit
+  `enabled:false` denies all agent session tools; `allowedActions` non-empty is an
+  allowlist (empty allows all; aliases for read/messages/watch/request actions);
+  `allowedTargets` supports `*`, exact session id, `cwd:<prefix>`; quotas/limits
+  enforce maxPending, message/result/inbox sizes, pending requests, group/watch
+  targets, watch/session/global counts, maxWaitMs/maxRequestMs/maxWatchMs,
+  watchPollIntervalMs, retention/TTL, callback hops and depth. Authenticated User
+  RPCs are unrestricted by agent policy; User `session_reply` is always `forbidden`;
+  Agent self-targeting mutating calls/requests/asks/waits/watches return
+  `self_target`.
+- **Source and loop prevention**: cross-session prompts carry a visible source
+  header and optional persisted `UserMessage.source`/`PromptOrigin` JSON
+  (`skip_serializing_if`); they stay user-level untrusted content. Synchronous
+  chain/depth propagates through send/request/ask/queued prompts (`cycle_detected`,
+  `max_depth_exceeded`); async reply/watch notifications increment
+  `callback_hops` and reject new request/watch/ask above `maxCallbackHops`; service
+  generated ToolContext metadata (`origin_chain`, `origin_depth`, `callback_hops`,
+  `active_request_id`) is not model-forgeable.
+- **Request/reply**: durable request records include prompt envelope, request/
+  group/owner/target/baselines/deadline/queue seq/idempotency key, status and result
+  references. Per target at most one active request and FIFO dispatch only when
+  target is idle/non-compacting atomically (`try_start_if_idle`); queued timeout
+  cancels queue entry, active timeout keeps slot until target settles without
+  aborting target; completed target settle auto-captures final assistant text, while
+  explicit `session_reply` (only target agent, active slot, same request; duplicate
+  same-result idempotent, different/finalized rejected) takes priority. Failure/
+  abort/closed/timeout/cancel produce deterministic terminal replies; group
+  aggregation implements all/any/quorum with multi-target default `continue`,
+  single-target equivalent failure, optional fail_fast, and cancels remaining queued
+  requests on early group finish. Requester User without `ownerSessionId` gets no
+  session injection (status only); Agent owner is fixed to caller.
+- **Watch/wait/ask**: watch/wait share condition matching (`idle`, `settled`,
+  `compaction_done`, `revision_changed`, `question_pending`), baseline-by-revision/
+  message/error-seq/abort-seq (history error/abort never counts), multi-target
+  `all/any/quorum`, single default `fail_fast` / multi default `continue`, user
+  abort classified `targetAborted` before condition checks, partialFailure and
+  quorum-impossible early failure. Watch is one-shot, immediate-evaluated at
+  registration (no watch persisted if already satisfied), background-evaluated on
+  events plus health polling, leases pin targets against TTL prune, supports
+  `notify:auto|follow_up|steer|none` and User `notifySessionId`; `notify:none`
+  records durable inbox/result without waking. `session_wait` is explicit
+  synchronous multi-target wait (RPC + tool enabled; tool still default-off) and
+  caller timeout/cancel only ends the wait, never targets. `session_ask` is a short
+  synchronous durable-request wrapper requiring live+idle atomic dispatch (busy
+  returns `already_streaming`/`busy_compacting` without queueing), default 30s
+  clamped to maxWaitMs; timeout/cancel cancels its internal request without
+  aborting target and without later background notify, returning `timedOut`/
+  `cancelled`.
+- **Durable ControlStore/inbox**: `<agent_dir>/session-control/` owner-private
+  (`0700`/`0600` on Unix; Windows fallback), single-writer PID lock (same-process
+  conflict errors; dead/zombie pid lock reclaimed), atomic temp+fsync+rename
+  versioned JSON state with corrupt-file quarantine, dedup/idempotency maps, TTL/
+  capacity GC. Persist state before accepted/ack/wake; storage failure returns
+  `storage_error` and rolls back memory. Inbox/outbox notifications (`group_reply`,
+  `watch_notice`) carry stable inbox/message ids, bounded preview + stored result,
+  unread/delivered/acked/delivery-status metadata, dedup on owner message marker
+  `[dipi inbox <id>]`, queue_full `pending_delivery` retries, offline owner keeps
+  durable entries with no background model wake, `notify:none` never injects.
+  Restart recovery: queued requests continue; active requests with persisted prompt
+  become failed `server_restarted` replies and active without prompt requeue; groups
+  reaggregate; watches re-evaluate/ensure persisted target liveness; inbox/outbox
+  replay with stable-id dedup (no duplicate owner wake after restart). Graceful
+  shutdown/SIGTERM releases lock; deleted owner/target cleans up associated
+  request/watch/inbox state.
+- **Leases/prune**: `SessionEntry` lease counts pin targets with pending/active
+  requests or pending watches and local wait/ask guards; TTL prune skips leased,
+  streaming, compacting, or subscribed sessions. Hub/Agent locks are not held
+  across long awaits/network calls; control mutations serialize through bounded
+  hub control lock and background manager tick.
+- **Verification required for this feature**: policy/API serialization unit tests,
+  ControlStore atomic/corruption/lock/mutation-rollback tests, group aggregation
+  unit tests, engine/core queue tests, tools-unavailable/default-off tests, full
+  `cargo test --workspace` including serve v2 protocol, tool round-trip (auto/explicit
+  reply, group any, FIFO), watch/wait/ask/inbox lifecycle, policy denial, crash
+  recovery + `server_restarted` + dedup, watch recovery, PTY smoke, legacy-brand
+  check, Windows GNU check/build, musl release deploy and `dipi-serve.service` restart.

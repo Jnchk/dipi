@@ -976,3 +976,61 @@
   across sessions are supported; the TUI filters async `state`/`compaction` RPC
   responses by `sessionId` because a delayed response from a session switched away
   from must never mutate the newly attached session's transcript/status.
+
+## Cross-session control, durable inbox, and serve v2 (2026-12-31)
+
+- Serve protocol v2 is purely explicit-target `session_*`; no legacy attach/current-session
+  compatibility layer is kept. TUI/remote TUI/server ship in lockstep. Connection state is
+  only launch options/cwd plus an optional `viewed_session_id` for snapshot/patch
+  subscription (`session_view_subscribe`); commands never fall back to it. Embedded
+  `-p`/`--mode json/rpc` retains its separate single-session command path.
+- Split into `dipi-session-api` (serde/tokio/async-trait-only DTOs, errors, policy,
+  `SessionControl` trait) and `dipi-hub` (registry/leases, ControlStore, managers,
+  recovery, event broadcaster, transport-neutral v2 RPC dispatch, default AgentSession
+  runtime adapter; no dependency on dipi-cli). `dipi-cli` is thin transport/auth/TUI
+  adapter; `runtime.rs` delegates setup to `dipi-hub::runtime`.
+- Cross-session channels are orthogonal: sync control/query RPC; durable async
+  `session_request`/`session_reply`/groups; durable async `session_watch`; sync
+  multi-target `session_wait`; on-demand short sync `session_ask`; unified durable
+  inbox/outbox notifications with `notify:auto|follow_up|steer|none`. Per target only one
+  active request at a time, FIFO queued, atomic idle dispatch (`try_start_if_idle`),
+  automatic capture of final assistant text unless explicit `session_reply` wins, and
+  all/any/quorum group aggregation (multi default continue, single failure semantics,
+  fail_fast option).
+- Watch/wait share conditions (`idle`, `settled`, `compaction_done`,
+  `revision_changed`, `question_pending`), registration baselines (post-baseline error/
+  abort sequences only), all/any/quorum aggregation, single fail_fast/multi continue
+  default, user abort as `targetAborted`, periodic health polling (default 2s) plus
+  event wakeups, and target leases to prevent TTL prune. Watch is one-shot and does not
+  persist when already satisfied; notify:none writes durable inbox/result without wake.
+  `session_wait` is explicit synchronous wait (tool enabled but default-off); caller
+  timeout/cancel never cancels targets. `session_ask` requires target live+idle atomic
+  dispatch and cancels only its internal request on timeout/cancel without aborting the
+  target or producing later background wakeups.
+- Durable state: `<agent_dir>/session-control/` with owner-private Unix modes, PID lock
+  with dead/zombie stale-owner reclamation, atomic temp+fsync+rename JSON snapshot,
+  corrupt-file quarantine, version check, dedup/idempotency ledger, TTL/capacity GC.
+  Persist before accepted/ack/wake; storage errors roll back and return `storage_error`.
+  Restart recovery fails already-dispatched active requests with `server_restarted`
+  replies, requeues active-not-dispatched/queued requests, reevaluates/ensures watch
+  targets, reaggregates groups, and replays inbox/outbox with stable-id marker dedup
+  (`[dipi inbox <id>]` so owner wakes are effectively exactly-once). Offline owners keep
+  inbox entries without background model turns. Graceful shutdown/SIGTERM releases lock.
+- Agent safety defaults: all `session_*` tools registered but default-disabled; explicit
+  `defaultTools` wildcard/exact or `--tools` enables. `settings.json` `sessionControl`
+  camelCase policy gates Agent actor (`enabled:false` deny, `allowedActions`,
+  `allowedTargets` with `*`/id/`cwd:<prefix>`, quotas/limits); User RPC not restricted
+  by agent policy but User `session_reply` forbidden. Source headers + optional persisted
+  `source` metadata remain user-level content; sync chain/depth and async callback_hops
+  reject loops; Agent self-target mutating calls rejected; embedded session tool returns
+  explicit unavailable error.
+- Queue items: `QueuedPrompt` gains stable UUID id and structured `PromptOrigin`;
+  `LiveState`/`QueueUpdate`/`ViewMeta` use structured `steeringItems`/`followUpItems`
+  (no text duplicate fields) and cancel targets stable ids.
+- Testability: integration tests speak legacy-style commands through a test-only
+  translation layer to exercise production v2, while dedicated v2 tests bypass it; new
+  integration coverage for v2 rejection of legacy routes, default tools off, request/
+  reply (auto capture, explicit structured reply, group any, FIFO), watch timeout/abort/
+  recovery and owner wake, wait all/partialFailure/timeout, ask completed/busy/timeout,
+  notify:none inbox/ack, policy allow/deny, crash recovery and idempotent replay, PTY
+  smoke with v2 TUI, Unix signal graceful shutdown.

@@ -924,3 +924,10 @@
 
 - 修复 TUI 的 `compaction` 状态 RPC 竞态：延迟返回的其他 `sessionId` 的 `get_state` 结果不再覆盖当前 session 的 compact 状态、误停 `Compacting ...` 行或追加过期的失败记录；新 session 中 compact 不会影响之前 session 正在进行的 compact。
 - 新增 serve 集成测试（同一连接上先后两个 session 并发 compact 均成功并各自生成 summary）与 TUI 单测（忽略旧 session 的 compact 状态响应）。
+
+## 2026-12-31 Session 间通信与控制 / serve v2 完整交付
+
+- 新增 `dipi-session-api` + `dipi-hub` 两个可复用库 crate；`dipi-cli` 仅保留传输/鉴权/TUI 适配，`runtime.rs` 委托 hub setup。
+- Serve 协议纯显式目标寻址 `session_*` v2（删除旧 attach 隐式路由），TUI/远程客户端同版本迁移；嵌入式单 session `-p`/`--mode json/rpc` 保持独立本地命令集。
+- 实现持久化 ControlStore、request/reply（单/多目标 FIFO、自动捕获/显式 reply、all/any/quorum）、watch（条件/健康轮询/异常分类/继续或 fail-fast/leases）、sync `session_wait`、`session_ask`、inbox/outbox（notify 模式/离线保留/queue_full 重试/稳定 ID 去重）、重启恢复（`server_restarted`/队列继续/watch 重算/inbox 重放）与所有 `session_*` 工具（默认关闭）、`sessionControl` 策略/配额/防环/来源头。
+- 验证：fmt、clippy 零警告、全量 workspace 单测/集成/PTY smoke、legacy-brand、Windows GNU 交叉检查、musl release 部署并重启 `dipi-serve.service`。

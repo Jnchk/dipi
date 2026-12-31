@@ -1,5 +1,37 @@
 # Progress
 
+## 2026-12-31 — cross-session control, durable store, serve v2
+
+- Added `dipi-session-api` (DTO/policy/trait/error crate) and `dipi-hub` (reusable hub
+  engine: SessionHub/leases, ControlStore, RequestManager/WatchManager/InboxDelivery
+  behavior, recovery, event broadcaster, transport-neutral v2 RPC dispatch, default
+  AgentSession runtime adapter); `dipi-cli/src/runtime.rs` now delegates setup to the
+  hub and `dipi-cli/src/server.rs` is a thin transport/auth/connection adapter.
+- Server switched to pure explicit-target v2 `session_*` protocol (legacy attach routes
+  removed); TUI/remote reconnect/new/switch/view/state/control/file/attachment/MCP
+  commands migrated to targeted commands + `session_view_subscribe`; embedded local RPC
+  mode retained separately. Queue items carry stable UUID ids/origin metadata and
+  structured `steeringItems`/`followUpItems`; source headers/optional persisted source
+  metadata and chain/depth/callback_hops loop guards added.
+- Implemented durable async request/reply (single/multi-target, per-target FIFO/single
+  active, automatic final-assistant capture, explicit structured reply, timeout/cancel/
+  abort/error/closed failure replies, group aggregation), async watch (conditions,
+  baselines, health polling, continue/fail_fast, abort classification, notify modes,
+  leases), synchronous `session_wait` (enabled) and `session_ask`, durable inbox/outbox
+  with delivery retry/dedup/offline retention, ControlStore lock/atomic persistence/
+  corruption quarantine/restart recovery (including `server_restarted` replies and
+  watch/inbox replay), and all `session_*` tools default-off with `sessionControl`
+  allowlist/limits policy and embedded unavailable error.
+- Tests added/updated: session-api policy/parser/DTO unit tests; hub ControlStore
+  atomicity/corruption/lock/rollback + group aggregation unit tests; core default tools
+  registry test; tools unavailable test; integration tests for v2 targeted protocol and
+  legacy-route rejection, request auto/explicit reply + group any + FIFO, watch/wait/
+  ask/inbox lifecycle (including timeout/abort/notify:none), tool policy allow/deny,
+  crash recovery + `server_restarted` + dedup, watch recovery, existing TUI/remote/PTY
+  smoke regressions. Verified `cargo fmt --check`, clippy zero warnings, full workspace
+  tests, legacy-brand check, and Windows GNU all-targets check; release musl deploy and
+  service restart recorded in completion report.
+
 ## 2026-12-31 — per-session compaction isolation in TUI
 
 - Fixed cross-session compaction status leakage: the TUI `compaction` RPC result

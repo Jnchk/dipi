@@ -1,5 +1,9 @@
 # TODO / Future Work
 
+## Session communication/control v2 (completed 2026-12-31)
+
+- Implemented per `docs/design_session_communication.md`: explicit-target serve v2, durable ControlStore/request/group/reply/watch/inbox/outbox/recovery, `session_wait`/`session_ask`, default-off `session_*` tools and `sessionControl` policy. Follow-ups not in this scope: cross-hub/cross-machine communication, stream/SSE incremental event subscription, default Agent dangerous admin actions.
+
 ## Workspace checkpoints / change review (planned, phase 2)
 
 - Implement workspace-level baseline snapshots, change listing, diff, Keep, and
