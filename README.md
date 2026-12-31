@@ -95,7 +95,7 @@ loaded unless `--no-approve` is passed.
 
 | File | Purpose |
 |---|---|
-| `settings.json` | Serve/agent configuration: default model/provider/thinking level, `defaultTools`, compaction/retry settings, `sessionDir`, `steeringMode`/`followUpMode`, shell path/prefix, skills/prompts paths, `httpIdleTimeoutMs` |
+| `settings.json` | Serve/agent configuration: default model/provider/thinking level, `defaultTools`, `sessionControl` policy, compaction/retry settings, `sessionDir`, `steeringMode`/`followUpMode`, shell path/prefix, skills/prompts paths, `httpIdleTimeoutMs` |
 | `tui.json` | TUI client configuration: local serve auto-start switches, remote `host`, optional `token` (`$VAR`/`!command`/`@path` token-file supported) |
 | `tui-state.json` | Auto-written TUI runtime state (layout, per-session unread/seen cursors); not user configuration |
 | `models.json` | Providers (`baseUrl`, `api`, `apiKey`, `headers`, `compat`), chat model definitions, `modelOverrides` |
@@ -320,7 +320,7 @@ MCP prompts:
 - `/mcp` lists servers and available prompts with argument names/required markers.
 - `/mcp:<server>:<prompt> key=value ...` or `/mcp:<server>:<prompt> {"key":"value"}` fetches and renders a prompt; missing/wrong required arguments error, text is placed in the editor for confirmation, and image blocks become pending attachments.
 - Connected prompts are listed in the MCP system prompt and callable by the model through the default built-in `mcp_get_prompt` tool (arguments validated, output redacted/control-sanitized, 20 KB truncation with temp file).
-- `get_state.mcpPrompts` exposes the cached catalog; `/reload` reconnects/refreshes MCP servers.
+- `session_inspect.mcpPrompts` exposes the cached catalog; `/reload` reconnects/refreshes MCP servers.
 - `--no-approve` disables project `.dipi/` settings, MCP config, skills, prompt templates, `SYSTEM.md`, `APPEND_SYSTEM.md`, and project context files (user-level resources still load).
 
 ### Tools and attachments
@@ -425,10 +425,11 @@ records omit cumulative partial messages and carry
 `assistantMessageEvent` deltas (`text_delta`, `thinking_delta`,
 `toolcall_delta`, ...). One JSON object per LF-terminated line.
 
-### RPC mode
+### RPC mode (embedded single-session)
 
-JSONL commands on stdin, responses and events on stdout (see
-`../dipi/crates/docs/rpc.md` and `rpc-commands.md`). Commands include
+JSONL commands on stdin, responses and events on stdout. This embedded `-p`/`--mode
+json`/`--mode rpc` path keeps its local single-session command set and is separate
+from the `dipi serve` targeted v2 protocol below. Commands include
 `prompt`, `steer`, `follow_up`, `abort`, `clear_queue`, `cancel_queue_item`,
 `answer_question`, `new_session`, `switch_session`, `fork`, `clone`, `delete_session`,
 `rename_session`, `resolve_session`, `list_sessions`, `list_live_sessions`,
@@ -439,9 +440,8 @@ JSONL commands on stdin, responses and events on stdout (see
 `cycle_thinking_level`, `get_available_thinking_levels`, `set_steering_mode`,
 `set_follow_up_mode`, `set_auto_compaction`, `set_auto_retry`, `abort_retry`,
 `compact`, `bash`, `abort_bash`, `export_html`, `get_commands`, `get_skills`,
-`get_mcp`, `reload_resources`, `list_files`, `read_file`, `read_attachment`, `search_files`, plus serve
-handshake/control `ping`, `init_client`, `create_session`, `attach_session`, and
-`shutdown` (the TUI labels follow-up queue behavior as `queue`; wire names remain
+`get_mcp`, `reload_resources`, `list_files`, `read_file`, `read_attachment`, `search_files`
+(the TUI labels follow-up queue behavior as `queue`; wire names remain
 `followUp` / `follow_up`). Malformed JSON returns a `parse` error response; client
 stdin EOF triggers orderly shutdown.
 
@@ -453,38 +453,132 @@ command catalog and `/help` text have a single definition in `dipi-core::command
 TUI dispatch-only commands (`/copy`, `/find`, `/find-next`, `/find-prev`) and aliases
 (`/rename`, `/file`, `/exit`) are listed there as hidden/non-completable entries.
 
+### Session control (serve v2)
+
+`dipi serve` speaks a target-addressed v2 protocol: every session command carries an
+explicit target (`sessionId`, `targets`, or `requests`); there is no implicit attached
+"current session". TUI, remote TUI, and serve ship in the same version and use this
+protocol together; legacy attach routes (`create_session`, `attach_session`,
+`new_session`, `switch_session`, untargeted `get_state`/`prompt`/`abort`/`compact`/etc.)
+are intentionally removed rather than kept as a compatibility layer. Embedded
+`-p`/`--mode json`/`--mode rpc` keeps its separate local single-session path.
+
+- Connection handshake/control: `init_client {options,cwd}` stores launch defaults
+  without creating a session; `ping` and `shutdown` are server control commands.
+- Discovery/open/view: `session_list` (`liveOnly`, `filter`, `limit`, `offset`),
+  `session_resolve`, `session_create`, `session_open` (session id/path/query; also
+  loads persisted sessions into live memory), `session_view_subscribe`,
+  `session_view_unsubscribe`, `session_view_request_snapshot`, `session_delete`
+  (rejects deleting the viewed session; callers switch view first), `session_rename`,
+  `session_set_workspace_name`, `session_set_cwd`.
+- Per-target session operations: `session_inspect`, `session_messages`,
+  `session_stats`, `session_entries`, `session_tree`, `session_fork_messages`,
+  `session_last_assistant_text`, `session_export_html`, `session_send`
+  (`mode:auto|prompt|steer|follow_up`; idle auto starts, streaming auto steers,
+  compacting auto waits; steer/follow_up reject idle with `not_streaming`),
+  `session_abort` (`scope:all|turn|compaction|bash|retry`), `session_queue`
+  (`action:clear|cancel` using stable queue item ids), `session_compact`,
+  `session_answer_question`, `session_models`/`session_set_model`/
+  `session_cycle_model`/`session_thinking_levels`/`session_set_thinking`/
+  `session_cycle_thinking`/`session_set_auto_compaction`/`session_set_auto_retry`/
+  `session_set_steering_mode`/`session_set_follow_up_mode`, `session_commands`,
+  `session_skills`, `session_mcp`, `session_mcp_prompt`, `session_reload_resources`,
+  `session_bash`, `session_list_files`, `session_search_files`, `session_read_file`,
+  `session_read_attachment`.
+- Cross-session communication: durable asynchronous `session_request` / `session_reply`
+  / `session_request_status` / `session_request_cancel` (single or multi-target
+  `all`/`any`/`quorum`, per-target FIFO with one active request, automatic capture of the
+  target's final assistant text unless the target calls `session_reply`, group results
+  and replies routed to the requester's persistent inbox and wake rules), asynchronous
+  `session_watch` / `session_watch_cancel` / `session_watch_list` (single/multi-target
+  conditions `idle`/`settled`/`compaction_done`/`revision_changed`/`question_pending`,
+  existing-target baseline, periodic health polling default 2s, `fail_fast` single /
+  `continue` multi default, user abort = `targetAborted`), synchronous multi-target
+  `session_wait` (same condition/aggregation/error semantics; cancellation does not
+  abort targets), synchronous short `session_ask` (target must be live+idle atomically,
+  strict timeout, timeout/cancel cancels only its internal request and never aborts the
+  target), and `session_inbox_list`/`session_inbox_read`/`session_inbox_ack`.
+- Durable ControlStore: `<agent_dir>/session-control/` (owner-private dir/file,
+  single-writer lock with stale-owner recovery, atomic temp+fsync+rename writes,
+  versioned state, corrupt-file quarantine). Requests, groups, watches, inbox,
+  outbox/delivery status, and idempotency keys persist before accepted/ack or wake.
+  Restart recovery deterministically fails a dispatched-but-unfinished active request
+  with `server_restarted` reply, requeues queued requests, reevaluates watches (loading
+  persisted targets when needed), and replays delivered/undelivered inbox records with
+  stable-id dedup so owner wakes are effectively exactly-once. Offline owner sessions
+  keep inbox entries without starting background model turns; delivery resumes after
+  `session_open`/view subscription. `shutdown`/SIGTERM releases the store lock.
+- Built-in agent tools: `session_list`, `session_inspect`, `session_read`,
+  `session_send`, `session_abort`, `session_queue`, `session_compact`,
+  `session_request`, `session_reply`, `session_request_status`,
+  `session_request_cancel`, `session_inbox`, `session_watch`,
+  `session_watch_cancel`, `session_watch_list`, `session_wait`, `session_ask`.
+  All `session_*` tools are registered but disabled by default (the default set stays
+  `read/bash/edit/write/cd/ask_user/mcp_get_prompt`); enable explicitly with
+  `defaultTools` (for example `["+session_*"]` or `["+session_list", "+session_request"]`)
+  or `--tools`. Embedded modes have no multi-session hub, so an enabled session tool
+  returns a clear "only available in dipi serve" error. Agent calls are also checked
+  by the optional `settings.json` `sessionControl` policy: `enabled` (explicit `false`
+  denies all agent session tools), `allowedActions` (empty = all; accepts base actions
+  such as `list`, `inspect`, `messages`, `send`, `abort`, `queue`, `compact`, `request`,
+  `reply`, `inbox`, `watch`, `wait`, `ask`), `allowedTargets` (`*`, exact session id,
+  or `cwd:<prefix>`), plus quotas/limits `maxPending`, `maxMessageBytes`,
+  `maxWaitMs`, `maxRequestMs`, `maxInlineResultBytes`, `maxStoredResultBytes`,
+  `maxPendingRequestsPerSession`, `maxRequestGroupTargets`, `maxWatchMs`,
+  `watchPollIntervalMs`, `maxWatchesPerSession`, `maxWatchesGlobal`,
+  `maxWatchTargetsPerWatch`, `maxInboxMessagesPerSession`, `inboxRetentionMs`,
+  `maxCallbackHops`, `maxDepth`, `wakeOnResume`. Authenticated User RPCs are not
+  restricted by Agent policy; `session_reply` by a User actor is always `forbidden`.
+- Safety/limits: cross-session message payloads carry source headers and optional
+  persisted structured `source` metadata but remain user-level content; sync
+  `origin.chain`/`depth` (`cycle_detected`/`max_depth_exceeded`) and async
+  `callback_hops` (`max_callback_hops_exceeded`) prevent ping-pong loops; Agent
+  self-targeting mutating calls is `self_target`; agents cannot call dangerous admin
+  actions; lease counts prevent TTL prune of targets with active requests/watches;
+  errors expose `errorCode` alongside the string `error` and storage failures return
+  `storage_error` without pretending success.
+- Library crates: `dipi-session-api` owns dependency-light DTOs/`SessionControl` trait/
+  policy/error types; `dipi-hub` owns the reusable hub engine (`Hub`/`HubBuilder`,
+  `SessionHub` registry/leases, `ControlStore`, request/watch/inbox managers,
+  transport-neutral RPC dispatch, default AgentSession runtime adapter, event
+  broadcaster, recovery) and does not depend on `dipi-cli`. `dipi-cli::server` is the
+  transport/auth/connection adapter over `dipi-hub`.
+
 ### TUI
 
 Serve/TUI sync uses an authoritative semantic `SessionViewModel` per live session:
 snapshots are streamed in bounded batches (`snapshot_begin` with `sessionId`/
 `revision`/`meta`, one or more `snapshot_items` batches, `snapshot_end`; the client
-assembles them atomically before swapping) on attach/create/switch, followed by
+assembles them atomically before swapping) on `session_view_subscribe`, followed by
 revisioned `patch` frames (`base_revision`, `revision`, `ops[]`, `effects[]`) for
-updates. The server runs long/read-only RPCs (`bash`, `export_html`,
-`get_state`/`get_messages`, file reads, etc.) on bounded per-connection/global
-worker pools while control commands (`ping`, `abort`, `answer_question`, queue
-cancel, `request_snapshot`, `shutdown`) stay immediate; mutations and attachment
-changes are ordered in a per-connection dispatcher (`new_session` then `prompt`
-keeps arrival order) and connection-scoped work is cancelled on disconnect while
-accepted session work (prompts/compaction) continues. `compact` starts the
-compaction in the background and returns `{"started":true}` immediately (progress
-and results arrive via events/liveState/`get_state`); `abort` signals cancellation
-and returns `{"accepted":true}` immediately on both serve and RPC paths. All
+updates. The server runs long/read-only RPCs (`session_bash`, `session_export_html`,
+`session_inspect`/`session_messages`, file reads, etc.) on bounded per-connection/
+global worker pools while control commands (`ping`, `session_abort`,
+`session_answer_question`, `session_queue`, `session_compact`,
+`session_view_request_snapshot`, `session_view_unsubscribe`, `shutdown`) stay
+immediate; mutations are ordered in a per-connection dispatcher (`session_open` then
+`session_send` to the same target keeps arrival order) and connection-scoped work is
+cancelled on disconnect while accepted session work (prompts/compaction) continues.
+`session_compact` starts compaction in the background and returns `{"started":true}`
+immediately (progress/results arrive via events/liveState/`session_inspect`);
+`session_abort` signals cancellation and returns `{"accepted":true}` immediately on
+both serve and embedded paths. Embedded `compact`/`abort` keep the same
+immediate-return behavior. All
 transports share a 32 MiB wire frame limit with bounded readers and explicit
 oversize errors instead of silent disconnects. Each connection has prioritized
 byte-budgeted outbound queues (response/control vs bulk snapshot/patch): bulk
 frames are dropped with degraded/resync when full, while RPC responses wait up to a
 timeout and then close with an explicit slow-client log instead of silently losing
-responses. Session create/attach/new/switch responses carry state/diagnostics only
+responses. `session_create`/`session_open` responses carry `sessionId`/state/diagnostics only
 (no duplicated full `messages`; use the streamed snapshot or paged
-`get_messages`). RPC timings/oversize/queue/worker/snapshot-resync events are logged
-under `serve` in the debug log. Streaming assistant/tool text travels as linear delta ops (never a full
+`session_messages`). RPC timings/oversize/queue/worker/snapshot-resync events are
+logged under `serve` in the debug log. Streaming assistant/tool text travels as linear delta ops (never a full
 message per token); each client has a bounded publisher queue with 16ms coalescing
 (30–60Hz) and slow clients degrade to a fresh snapshot without blocking the agent.
 Clients reject stale-session patches and request a fresh snapshot on revision gaps;
-`request_snapshot` triggers resync. The client main loop never inline-awaits network,
+`session_view_request_snapshot` triggers resync. The client main loop never inline-awaits network,
 disk, or large parsing (commands/refreshes/prompts run as background tasks), session
-switches replace state from snapshots without duplicate `get_messages`, and idle
+switches replace state from snapshots without duplicate `session_messages`, and idle
 prompt submissions show a local optimistic user entry reconciled when the
 authoritative item arrives (failed prompts remove it and notify). On connection loss
 pending requests fail with `dipi serve connection closed`, the TUI shows a persistent
@@ -492,25 +586,28 @@ pending requests fail with `dipi serve connection closed`, the TUI shows a persi
 capped exponential backoff (1s, 2s, 4s, 8s, then 10s cap, continuing until success or
 exit) while keeping drafts/attachments; when the local serve is gone and
 `autoStartServe` allows it the reconnect attempt also starts a detached local serve.
-Manual `/reconnect` triggers an immediate retry. Reconnecting reattaches the current
-session and reloads the snapshot/state. Aborting a run stops the current assistant
+Manual `/reconnect` triggers an immediate retry. Reconnecting reopens the current
+session with `session_open` and subscribes with `session_view_subscribe`, reloading
+the snapshot/state. Aborting a run stops the current assistant
 turn/tool, then continues queued steering (first) and follow-up prompts with fresh
 cancel tokens; the final settled state still reports `aborted: true` if any abort
 occurred.
 
 Compaction completion is session-scoped: event frames include `sessionId`, the
 latest compaction status (`status`, `reason`, `tokensBefore`, `tokensAfter`,
-`errorMessage`) is exposed via `get_state` and `get_messages.liveState.compaction`,
+`errorMessage`) is exposed via `session_inspect` and
+`session_messages.liveState.compaction`,
 and each completed attempt is persisted as a `compaction_result` JSONL entry. If
 `/compact` finishes after switching to another session (or after a serve restart),
 switching back restores the compaction summary/status and updated context; live
 failure/cancellation entries are one-shot transcript history and are not re-shown at
 the bottom from persisted error state.
 
-`dipi serve` keeps only currently attached/streaming sessions in memory: idle,
-unattached live sessions are evicted after `DIPI_IDLE_SESSION_TTL_SECS` (default 120s,
-minimum 1s; sweep interval `DIPI_PRUNE_INTERVAL_MS`, default 30000ms, minimum 50ms) and
-reloaded from JSONL on demand. Stats/compaction checks estimate context tokens directly
+`dipi serve` keeps only currently viewed/streaming/pinned sessions in memory: idle
+sessions with no view subscribers and no request/watch leases are evicted after
+`DIPI_IDLE_SESSION_TTL_SECS` (default 120s, minimum 1s; sweep interval
+`DIPI_PRUNE_INTERVAL_MS`, default 30000ms, minimum 50ms) and reloaded from JSONL on
+demand. Stats/compaction checks estimate context tokens directly
 from session entries without cloning/parsing the whole conversation, JSONL loading
 streams lines with owned conversion, and glibc freed heap pages are trimmed after
 settle/compaction/prune. HTTP request headers are capped at 64 KiB and WebSocket
@@ -543,7 +640,7 @@ platforms. It provides:
   show `• name` entries (`• server (N tools)` for MCP); clicking/hovering a group
   header toggles/highlights it, names truncate with `…` on narrow panels, and mouse
   wheel over the right panel scrolls its item list. Data comes from
-  `get_state.activeSkills`/`activeMcp` and refreshes after load/session switch/reload.
+  `session_inspect.activeSkills`/`activeMcp` and refreshes after load/session switch/reload.
   The default right reserve is no longer a hard cap: dragging can grow
   it larger while preserving the main content floor. Both vertical `│` dividers and
   the horizontal line above the prompt input box are mouse-draggable (vertical line hit
@@ -572,8 +669,8 @@ platforms. It provides:
   `workspaceName` field in the session JSONL header; `/workspace-name` without an
   argument shows the current value, and `/workspace-name -` clears it. The sidebar
   renders sessions as `<session name> [<workspace name>]` when set (no suffix when
-  unset); `get_state`, `get_messages`, `list_sessions`, `list_live_sessions`, and
-  `/session` expose it, and legacy sessions without the field default to empty.
+  unset); `session_inspect`, `session_messages`, `session_list`, and `/session`
+  expose it, and legacy sessions without the field default to empty.
 - Session sidebar list: the `Sessions` heading has one blank row above it, with a
   right-aligned clickable `+` new-session button on the same heading line (precise
   button-column hit area and matching hover highlight, kept clear of the divider
@@ -602,7 +699,8 @@ platforms. It provides:
   persisted unread marks and detects sessions that gained messages while the TUI was
   closed; sessions with no saved entry are baselined as read on first sight, and a
   seen cursor rebaselines downward when a session is compacted/rewritten. Live
-  streaming state is refreshed every 800ms from `list_live_sessions`; `/sessions`
+  streaming state is refreshed every 800ms from `session_list` (`liveOnly:true`);
+  `/sessions`
   lists sessions from all working directories (newest first) with matching
   `[streaming]`/`[unread]` tags. Unnamed sessions show their first non-empty user
   message truncated to 40 characters, or a local creation-time label `Session MM-DD
@@ -707,7 +805,7 @@ platforms. It provides:
   (or `provider/id`) and thinking level update on attach/switch snapshots and patches,
   and `/model`/`/thinking` responses update them directly. Session switches clear
   stale context usage, right-panel active skills/MCP, and session label while a
-  background `get_state` refresh reloads session-scoped aggregates (stale responses
+  background `session_inspect` refresh reloads session-scoped aggregates (stale responses
   from another session id are ignored); `/cd`, `/reload`, `/name`, and
   `/workspace-name` also refresh state after completion.
 - Switching between sessions preserves live background runs; switching back to a
@@ -859,8 +957,9 @@ platforms. It provides:
   text for unmapped rows). Normal drag/selection copy skips code block decoration
   rows (`╰─ … ─`), strips the `│ ` code prefix, and rejoins wrapped code lines;
   copying uses OSC 52 with a Copied notification.
-  `/reconnect` re-establishes the local IPC or remote `--host` connection, reattaches
-  the current session, and reloads messages/live state (including pending queues). `/clear` clears
+  `/reconnect` re-establishes the local IPC or remote `--host` connection, reopens
+  and subscribes the current session, and reloads messages/live state (including
+  pending queues). `/clear` clears
   transcript, pending attachments, fold overrides, and selection and jumps to bottom;
   `/compact` runs in the background; `/model` cycles with no argument or matches
   provider/id/id/name substring; `/detach` numbers images then text (1-based); `/models`
@@ -948,24 +1047,22 @@ platforms. It provides:
 - TUI `Ctrl+Q` detaches from a shared remote session without aborting active work so
   other clients/reconnecting clients are unaffected; `Esc`/`Ctrl+C` explicitly aborts.
 - Protocol is transport-neutral JSON frames: requests `{id,type,...}` -> responses
-  `{type:"response",id,success,data|error}` and session events
-  `{type:"event",event:<serialized SessionEvent>}`. All transports (UDS, Windows
-  named pipe, WebSocket) enforce the same 32 MiB logical frame limit while reading
-  and writing; oversize input returns an explicit error then closes, and oversize
-  output becomes a structured error rather than a silent disconnect. View snapshots
-  are streamed as bounded `snapshot_begin`/`snapshot_items`/`snapshot_end` batches;
-  `get_messages` accepts `limit`/`offset` and returns `total`/`offset`/`hasMore`;
-  `create_session`/`attach_session`/`new_session`/`switch_session` responses contain
-  `state`/`diagnostics` (no full `messages` array); `compact` returns
-  `{"started":true}` immediately and reports completion through events/liveState;
-  `abort` returns `{"accepted":true}` immediately. Connections may start unattached
-  with `init_client {"options": {...}, "cwd": "..."}` (stored launch options/cwd, no
-  session created), then use pre-attach `list_sessions`, `new_session` (defaults to
-  launch cwd), and `switch_session` (opens an existing session with its persisted
-  cwd); other session commands still require attach. Attached connections use
-  `create_session`/`attach_session`, then reuse the RPC command set plus TUI helper
-  commands (`get_skills`, `get_mcp`, `reload_resources`, `list_sessions`,
-  `resolve_session`). `list_live_sessions` and `shutdown` control the daemon.
+  `{type:"response",id,command,success,data|error,errorCode?}` and session view
+  frames (`snapshot_begin`/`snapshot_items`/`snapshot_end`/`patch` with `sessionId`
+  and revision). All transports (UDS, Windows named pipe, WebSocket) enforce the
+  same 32 MiB logical frame limit while reading/writing; oversize input returns an
+  explicit error then closes, and oversize output becomes a structured error rather
+  than a silent disconnect. Serve uses the explicit-target v2 `session_*` protocol
+  described under Session control above; connections carry only launch options/cwd
+  and an optional view subscription (`session_view_subscribe`), never an implicit
+  current/attached command target. `session_messages` accepts `limit`/`offset`/`tail`
+  and returns `total`/`offset`/`hasMore`; `session_create`/`session_open` responses
+  contain `sessionId`/state/diagnostics (no full `messages` array);
+  `session_compact` returns `{"started":true}` immediately and `session_abort`
+  returns `{"accepted":true}` immediately; `shutdown` stops the daemon.
+- Durable cross-session state lives under `<agent_dir>/session-control/`; the
+  store lock is released on graceful shutdown and stale killed-daemon locks are
+  reclaimed at next startup.
 - `dipi serve` flags: `--socket <path>`, `--http <addr>` (alias `--listen`),
   `--token <token>`, `--agent-dir <dir>`, `-h/--help`.
 - HTTP/WebSocket is disabled unless `--http` is given. The transport serves remote
@@ -1017,8 +1114,15 @@ crates/
   dipi-core/    config/settings, model registry/auth, session manager/migration,
                     messages conversion, context/resource loading, compaction, agent
                     loop/session, event shapes, extension host boundary traits
+  dipi-session-api/ lightweight transport-neutral session-control DTOs/errors/
+                    policy/SessionControl trait (no core/tools/hub/cli deps)
+  dipi-hub/    reusable hub engine: SessionHub registry/leases, durable
+                    ControlStore, request/reply/watch/inbox managers, recovery,
+                    event broadcaster, transport-neutral v2 RPC dispatch, and
+                    AgentSession runtime adapter (never depends on dipi-cli)
   dipi-tools/   built-in tools: read, write, edit, bash, grep, find, ls
-                    (+ powershell unavailable-on-Unix error), truncation utilities
+                    (+ powershell unavailable-on-Unix error), session_* control
+                    tools (default-off), truncation utilities
   dipi-mcp/     MCP config/naming, stdio + Streamable HTTP client, manager with
                     concurrent initialization, model-facing content conversion
   dipi-skills/  skill discovery/frontmatter/formatting/commands and prompt templates
@@ -1027,9 +1131,9 @@ crates/
                     protocol handling, `tui.json` config, and pure `presentation`
                     helpers (command list, markdown tables, tool summaries,
                     session text/width formatting, attachment rules)
-  dipi-cli/     runtime assembly, print/JSON/RPC modes, shared serve daemon
-                    (`serve`), TUI frontend, binary `dipi` (re-exports the shared
-                    client modules)
+  dipi-cli/     thin transport/auth/TUI adapter, print/JSON/RPC modes, shared
+                    serve daemon (`serve`, UDS/named pipe/HTTP-WS/auth/outqueues
+                    over dipi-hub), TUI frontend, binary `dipi`
 ```
 
 The agent loop is provider-agnostic: providers emit normalized
@@ -1042,9 +1146,9 @@ diff, Keep/Revert; not yet implemented) is specified in
 [`docs/design_workspace_checkpoints.md`](docs/design_workspace_checkpoints.md).
 Session-to-session discovery, inspection, messaging, durable request/reply,
 watch/inbox delivery, and control through first-class dipi APIs and built-in
-tools is specified in
+tools is implemented per
 [`docs/design_session_communication.md`](docs/design_session_communication.md)
-(complete design specification; not yet implemented).
+(status: implemented).
 
 ## Icon
 
@@ -1162,6 +1266,12 @@ original control bytes, preserving original content.
   content/truncation/errors, 404 session reinitialize-once retry/failure, non-ASCII/big
   results, headers/env, timeouts, SSE responses, JSON-RPC errors, crashes, server
   isolation, bounded/redacted instructions prompt lines, and default prompt arg parsing.
+- `dipi-session-api` / `dipi-hub`: policy camelCase parsing and DTO serialization,
+  ControlStore atomic write/corruption quarantine/single-writer lock/failed mutation
+  rollback, group aggregation all/any/quorum/fail-fast, watch/wait/ask/inbox and
+  request/reply recovery integration tests (including crash recovery, `server_restarted`
+  failure replies, inbox dedup and watch recovery), plus v2 target-addressed protocol
+  and tool/policy integration coverage.
 - `dipi-client`: protocol response matching/error propagation, connection-close
   pending-request failure, event callback forwarding, host URL parsing/masking,
   `tui.json` defaults/auto-start/token precedence, and pure presentation helpers.

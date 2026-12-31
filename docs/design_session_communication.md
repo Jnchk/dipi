@@ -1,7 +1,9 @@
 # Session 间通信与控制的思考与设计
 
-状态：完整设计规范（尚未实现）  
+状态：已实现（2026-12-31）  
 目标：让不同 session 通过 dipi 的正式接口发现、检查和相互控制，不再依赖读取/修改 session JSONL 或手写 socket 请求等 hack 方式。
+
+实现状态说明（2026-12-31）：已按本规范完成一次性交付（主体提交 `327ff98`）。新增 `dipi-session-api`/`dipi-hub` 两个库 crate，完成持久化 ControlStore、request/reply、watch、wait、session_ask、inbox/outbox、重启恢复、会话工具默认关闭与 `sessionControl` 策略、纯显式目标寻址 serve v2 协议及 TUI/remote 客户端同步迁移；单元/集成/恢复/策略/PTY/Windows 交叉检查均已验证。文档细节见 README/AGENTS/DECISIONS/PROGRESS/SUMMARY。
 
 ---
 
