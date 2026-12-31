@@ -1430,6 +1430,7 @@ impl SessionControl for Hub {
                 entry.session.pending_count().await,
                 baseline_revision,
                 baseline_revision,
+                baseline_message_count,
             );
             targets.push(WatchTargetRecord {
                 session_id: target.session_id.clone(),
@@ -1692,6 +1693,10 @@ impl SessionControl for Hub {
                 .await?;
             let summary = self.live_summary(&entry).await;
             let rev = entry.session.revision();
+            let baseline_message_count = summary
+                .get("messageCount")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
             guards.push(entry.lease());
             let condition = target_condition(
                 wait.until,
@@ -1705,6 +1710,7 @@ impl SessionControl for Hub {
                 entry.session.pending_count().await,
                 rev,
                 rev,
+                baseline_message_count,
             );
             targets.push(WatchTargetRecord {
                 session_id: target.session_id.clone(),
@@ -1789,6 +1795,7 @@ impl SessionControl for Hub {
                         entry.session.pending_count().await,
                         rev,
                         target.baseline_revision,
+                        target.baseline_message_count,
                     );
                     if cond {
                         target.status = "satisfied".into();
@@ -2290,6 +2297,7 @@ fn target_condition(
     pending_count: usize,
     revision: u64,
     baseline_revision: u64,
+    baseline_message_count: u64,
 ) -> bool {
     match until {
         dipi_session_api::WaitUntil::Idle => !streaming && !compacting,
@@ -2303,8 +2311,13 @@ fn target_condition(
                     .is_none_or(|s| matches!(s, "done" | "cancelled" | "error"))
         }
         dipi_session_api::WaitUntil::RevisionChanged => {
-            let baseline = target.since_revision.unwrap_or(baseline_revision);
-            revision > baseline
+            let revision_baseline = target.since_revision.unwrap_or(baseline_revision);
+            let message_baseline = target.since_message_count.unwrap_or(baseline_message_count);
+            let message_count = summary
+                .get("messageCount")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            revision > revision_baseline || message_count > message_baseline
         }
         dipi_session_api::WaitUntil::QuestionPending => summary
             .get("questionPending")

@@ -8698,3 +8698,142 @@ fn inbox_bounds_large_results_and_sets_full_ref() {
         let _ = child.start_kill();
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn watch_revision_changed_honors_since_message_count() {
+    run_async(async {
+        let env = TestEnv::new("watch_since_message_count");
+        let mock = MockLlm::start(vec![
+            Scenario::text("seed reply"),
+            Scenario::text("second reply"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.write_settings(json!({
+            "defaultProvider": "mock",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "sessionControl": {"watchPollIntervalMs": 40}
+        }));
+        let socket = env.root.join("since-count.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": env.cwd.to_string_lossy()}),
+        )
+        .await;
+        let create = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid = create["data"]["sessionId"].as_str().unwrap().to_string();
+        let send = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({"type": "session_send", "sessionId": sid, "message": "seed", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(send["success"], true, "{send}");
+        let mut count = 0u64;
+        for _ in 0..200 {
+            let inspect = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                200,
+                json!({"type": "session_inspect", "sessionId": sid}),
+            )
+            .await;
+            count = inspect["data"]["messageCount"].as_u64().unwrap_or(0);
+            if inspect["data"]["isStreaming"] == false && count > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(count > 0, "seed turn did not add messages");
+        // Explicit earlier sinceMessageCount is already exceeded: immediate watch.
+        let immediate = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({
+                "type": "session_watch",
+                "targets": [{"sessionId": sid, "sinceMessageCount": count - 1}],
+                "until": "revision_changed",
+                "timeoutMs": 2000,
+                "notify": "none"
+            }),
+        )
+        .await;
+        assert_eq!(immediate["success"], true, "{immediate}");
+        assert_eq!(immediate["data"]["status"], "satisfied", "{immediate}");
+
+        // With a future sinceRevision, a new message still satisfies because
+        // its message count moved past sinceMessageCount.
+        let watch = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({
+                "type": "session_watch",
+                "targets": [{
+                    "sessionId": sid,
+                    "sinceRevision": 9_999_999u64,
+                    "sinceMessageCount": count
+                }],
+                "until": "revision_changed",
+                "timeoutMs": 4000,
+                "notify": "none"
+            }),
+        )
+        .await;
+        assert_eq!(watch["success"], true, "{watch}");
+        assert_eq!(watch["data"]["status"], "pending", "{watch}");
+        let watch_id = watch["data"]["watchId"].as_str().unwrap().to_string();
+        let send2 = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            6,
+            json!({"type": "session_send", "sessionId": sid, "message": "second", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(send2["success"], true, "{send2}");
+        let mut satisfied = false;
+        for _ in 0..200 {
+            let list = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                201,
+                json!({"type": "session_watch_list"}),
+            )
+            .await;
+            if let Some(w) = list["data"]["watches"]
+                .as_array()
+                .and_then(|a| a.iter().find(|w| w["watchId"] == watch_id.as_str()))
+            {
+                if w["status"] == "satisfied" {
+                    satisfied = true;
+                    break;
+                }
+                assert_ne!(w["status"], "timedOut", "{w}");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert!(satisfied, "watch did not satisfy via sinceMessageCount");
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}

@@ -562,8 +562,16 @@ async fn evaluate_watch(inner: &Arc<HubInner>, watch_id: &str) -> Result<(), Con
                             .is_none_or(|s| matches!(s, "done" | "cancelled" | "error"))
                 }
                 "revision_changed" => {
-                    let baseline = target.since_revision.unwrap_or(target.baseline_revision);
-                    rev > baseline
+                    let revision_baseline =
+                        target.since_revision.unwrap_or(target.baseline_revision);
+                    let message_baseline = target
+                        .since_message_count
+                        .unwrap_or(target.baseline_message_count);
+                    let message_count = summary
+                        .get("messageCount")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    rev > revision_baseline || message_count > message_baseline
                 }
                 "question_pending" => summary
                     .get("questionPending")
