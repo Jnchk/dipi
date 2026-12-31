@@ -13,9 +13,9 @@ pub mod runtime;
 pub mod store;
 
 pub use dipi_session_api::{
-    AbortReceipt, AbortScope, AggregateMode, AskResult, CancelWatchReceipt, ControlError,
-    InboxFilter, InboxMessage, InboxPage, ListFilter, MessagePage, NotifyMode, OnTargetError,
-    OutgoingMessage, QueueAction, QueueReceipt, ReplyReceipt, ReplySubmission,
+    AbortReceipt, AbortScope, AggregateMode, AskResult, CancelWatchReceipt, ClearedQueueItem,
+    ControlError, InboxFilter, InboxMessage, InboxPage, ListFilter, MessagePage, NotifyMode,
+    OnTargetError, OutgoingMessage, QueueAction, QueueReceipt, ReplyReceipt, ReplySubmission,
     RequestCancelReceipt, RequestQuery, RequestReceipt, RequestSpec, RequestStatusQuery, Requester,
     SendMode, SendReceipt, SessionControl, SessionControlPolicy, TargetSpec, WaitRequest,
     WaitResult, WatchFilter, WatchRequest, WatchResult, WatchSummary,

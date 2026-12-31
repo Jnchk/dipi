@@ -7,11 +7,12 @@ use async_trait::async_trait;
 use dipi_core::agent::{PromptOrigin, PromptSendMode, QueuedPrompt};
 use dipi_session_api::{
     AbortReceipt, AbortScope, AckReceipt, AggregateMode, AskResult, CancelWatchReceipt,
-    CompactReceipt, ControlError, FailedTarget, InboxFilter, InboxMessage, InboxPage, InboxSummary,
-    ListFilter, MessagePage, NotifyMode, OnTargetError, OutgoingMessage, QueueAction, QueueReceipt,
-    ReplyReceipt, ReplySubmission, RequestCancelReceipt, RequestReceipt, RequestSpec,
-    RequestStatusQuery, Requester, SendMode, SendReceipt, SessionControl, TargetSpec, WaitRequest,
-    WaitResult, WatchFilter, WatchRequest, WatchResult, WatchSummary, WatchTargetResult,
+    ClearedQueueItem, CompactReceipt, ControlError, FailedTarget, InboxFilter, InboxMessage,
+    InboxPage, InboxSummary, ListFilter, MessagePage, NotifyMode, OnTargetError, OutgoingMessage,
+    QueueAction, QueueReceipt, ReplyReceipt, ReplySubmission, RequestCancelReceipt, RequestReceipt,
+    RequestSpec, RequestStatusQuery, Requester, SendMode, SendReceipt, SessionControl, TargetSpec,
+    WaitRequest, WaitResult, WatchFilter, WatchRequest, WatchResult, WatchSummary,
+    WatchTargetResult,
 };
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -630,12 +631,24 @@ impl SessionControl for Hub {
                         "Invalid queue kind: {kind}"
                     )));
                 }
+                let max_text_bytes = self.inner.policy.max_inline_result_bytes();
                 let cleared = entry
                     .session
                     .clear_queue_items(&kind)
                     .await
                     .into_iter()
-                    .map(|p| p.id)
+                    .map(|(item_kind, p)| {
+                        let text = truncate_text(&p.text, max_text_bytes);
+                        let truncated = text != p.text;
+                        let origin = p.origin.and_then(|o| serde_json::to_value(o).ok());
+                        ClearedQueueItem {
+                            id: p.id,
+                            kind: item_kind,
+                            text,
+                            truncated,
+                            origin,
+                        }
+                    })
                     .collect();
                 Ok(QueueReceipt {
                     session_id: target.session_id.clone(),

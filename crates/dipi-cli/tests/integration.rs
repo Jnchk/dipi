@@ -8999,3 +8999,133 @@ fn non_live_session_delete_cleans_control_store_records() {
         let _ = child.start_kill();
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn session_queue_clear_returns_bounded_message_items() {
+    run_async(async {
+        let env = TestEnv::new("queue_clear_items");
+        let mock = MockLlm::start(vec![Scenario::SlowHeaders {
+            ms: 1500,
+            text: "slow clear target".into(),
+        }])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.write_settings(json!({
+            "defaultProvider": "mock",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "sessionControl": {"maxInlineResultBytes": 128}
+        }));
+        let socket = env.root.join("queue-clear.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": env.cwd.to_string_lossy()}),
+        )
+        .await;
+        let create = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid = create["data"]["sessionId"].as_str().unwrap().to_string();
+        let start = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({"type": "session_send", "sessionId": sid, "message": "start", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(start["success"], true, "{start}");
+        let long_text = format!("LONG_START {}", "x".repeat(1000));
+        let steer = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({"type": "session_send", "sessionId": sid, "message": long_text, "mode": "steer"}),
+        )
+        .await;
+        assert_eq!(steer["success"], true, "{steer}");
+        let queue = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({"type": "session_send", "sessionId": sid, "message": "short queue", "mode": "follow_up"}),
+        )
+        .await;
+        assert_eq!(queue["success"], true, "{queue}");
+        let inspect = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            6,
+            json!({"type": "session_inspect", "sessionId": sid}),
+        )
+        .await;
+        let steer_id = inspect["data"]["steeringItems"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let queue_id = inspect["data"]["followUpItems"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let clear = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            7,
+            json!({"type": "session_queue", "sessionId": sid, "action": "clear", "kind": "all"}),
+        )
+        .await;
+        assert_eq!(clear["success"], true, "{clear}");
+        let items = clear["data"]["cleared"].as_array().unwrap();
+        assert_eq!(items.len(), 2, "{clear}");
+        let steer_item = items.iter().find(|i| i["id"] == steer_id.as_str()).unwrap();
+        let queue_item = items.iter().find(|i| i["id"] == queue_id.as_str()).unwrap();
+        assert_eq!(steer_item["kind"], "steer", "{clear}");
+        assert_eq!(queue_item["kind"], "follow_up", "{clear}");
+        assert!(
+            queue_item["text"]
+                .as_str()
+                .unwrap()
+                .ends_with("short queue"),
+            "{clear}"
+        );
+        assert_eq!(queue_item["truncated"], false, "{clear}");
+        assert!(steer_item["text"].as_str().unwrap().contains("LONG_START"));
+        assert_eq!(steer_item["truncated"], true, "{clear}");
+        assert!(
+            steer_item["text"].as_str().unwrap().len() < long_text.len(),
+            "cleared text was not bounded: {clear}"
+        );
+        let after = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            8,
+            json!({"type": "session_inspect", "sessionId": sid}),
+        )
+        .await;
+        assert_eq!(after["data"]["steeringItems"].as_array().unwrap().len(), 0);
+        assert_eq!(after["data"]["followUpItems"].as_array().unwrap().len(), 0);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            9,
+            json!({"type": "session_abort", "sessionId": sid, "scope": "all"}),
+        )
+        .await;
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}

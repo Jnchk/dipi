@@ -782,13 +782,25 @@ impl AgentSession {
         (steering, follow_up)
     }
 
-    pub async fn clear_queue_items(&self, kind: &str) -> Vec<PendingPromptInfo> {
+    pub async fn clear_queue_items(&self, kind: &str) -> Vec<(String, PendingPromptInfo)> {
         let mut out = Vec::new();
         if kind == "all" || kind == "steer" {
-            out.extend(self.steering.lock().await.drain(..).map(|p| p.info()));
+            out.extend(
+                self.steering
+                    .lock()
+                    .await
+                    .drain(..)
+                    .map(|p| ("steer".to_string(), p.info())),
+            );
         }
         if kind == "all" || kind == "follow_up" || kind == "queue" || kind == "followUp" {
-            out.extend(self.follow_up.lock().await.drain(..).map(|p| p.info()));
+            out.extend(
+                self.follow_up
+                    .lock()
+                    .await
+                    .drain(..)
+                    .map(|p| ("follow_up".to_string(), p.info())),
+            );
         }
         if !out.is_empty() {
             self.emit_queue_update().await;

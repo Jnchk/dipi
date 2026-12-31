@@ -245,12 +245,26 @@ pub enum QueueAction {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ClearedQueueItem {
+    pub id: String,
+    /// Queue kind: `steer` or `follow_up`.
+    pub kind: String,
+    /// Bounded text preview of the cleared queued prompt.
+    pub text: String,
+    #[serde(default)]
+    pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct QueueReceipt {
     pub session_id: String,
     #[serde(default)]
     pub removed: bool,
     #[serde(default)]
-    pub cleared: Vec<String>,
+    pub cleared: Vec<ClearedQueueItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
