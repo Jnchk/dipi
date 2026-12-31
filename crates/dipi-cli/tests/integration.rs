@@ -9857,3 +9857,956 @@ fn session_queue_cancel_request_cancel_and_explicit_reply_edges() {
         let _ = child.start_kill();
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn pending_inbox_delivery_retries_after_queue_frees() {
+    run_async(async {
+        let env = TestEnv::new("pending_delivery_retry");
+        let mock_a = MockLlm::start(vec![
+            Scenario::SlowHeaders {
+                ms: 350,
+                text: "owner initial done".into(),
+            },
+            Scenario::text("retry woke owner"),
+        ])
+        .await;
+        let mock_b = MockLlm::start(vec![Scenario::text("retry reply")]).await;
+        write_multi_mock_models(&env, &[("mock-a", &mock_a.addr), ("mock-b", &mock_b.addr)]);
+        env.write_settings(json!({
+            "defaultProvider": "mock-a",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "retry": {"enabled": true, "maxRetries": 1, "baseDelayMs": 10, "maxAgentDelayMs": 100},
+            "sessionControl": {"watchPollIntervalMs": 50}
+        }));
+        let socket = env.root.join("pending-retry.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": env.cwd.to_string_lossy()}),
+        )
+        .await;
+        let create_a = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-a", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid_a = create_a["data"]["sessionId"].as_str().unwrap().to_string();
+        let create_b = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-b", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid_b = create_b["data"]["sessionId"].as_str().unwrap().to_string();
+        let start = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({"type": "session_send", "sessionId": sid_a, "message": "slow owner", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(start["success"], true, "{start}");
+        for i in 0..5 {
+            let steer = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                10 + i,
+                json!({
+                    "type": "session_send",
+                    "sessionId": sid_a,
+                    "message": format!("fill queue {i}"),
+                    "mode": "steer"
+                }),
+            )
+            .await;
+            assert_eq!(steer["success"], true, "{steer}");
+        }
+        let req = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            20,
+            json!({
+                "type": "session_request",
+                "sessionId": sid_b,
+                "message": "retry delivery",
+                "ownerSessionId": sid_a,
+                "notify": "auto",
+                "timeoutMs": 5000
+            }),
+        )
+        .await;
+        assert_eq!(req["success"], true, "{req}");
+        let group_id = req["data"]["groupId"].as_str().unwrap().to_string();
+        let mut inbox_id = String::new();
+        for _ in 0..200 {
+            let inbox = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                200,
+                json!({"type": "session_inbox_list", "ownerSessionId": sid_a}),
+            )
+            .await;
+            if let Some(msg) = inbox["data"]["messages"]
+                .as_array()
+                .and_then(|a| a.iter().find(|m| m["groupId"] == group_id.as_str()))
+            {
+                inbox_id = msg["inboxId"].as_str().unwrap_or("").to_string();
+                assert_eq!(msg["delivered"], false, "{inbox}");
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(!inbox_id.is_empty(), "inbox message missing");
+        // Let the delivery loop observe the full queue at least once.
+        tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+        let clear = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            21,
+            json!({"type": "session_queue", "sessionId": sid_a, "action": "clear", "kind": "all"}),
+        )
+        .await;
+        assert_eq!(clear["success"], true, "{clear}");
+        let mut delivered = false;
+        for _ in 0..300 {
+            let inbox = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                201,
+                json!({"type": "session_inbox_list", "ownerSessionId": sid_a}),
+            )
+            .await;
+            if let Some(msg) = inbox["data"]["messages"]
+                .as_array()
+                .and_then(|a| a.iter().find(|m| m["inboxId"] == inbox_id.as_str()))
+                && msg["delivered"] == true
+            {
+                delivered = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(delivered, "pending inbox delivery did not retry");
+        let marker = format!("[dipi inbox {inbox_id}]");
+        let mut woke = false;
+        let mut msgs_text = String::new();
+        for _ in 0..200 {
+            let msgs = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                202,
+                json!({"type": "session_messages", "sessionId": sid_a, "limit": 200}),
+            )
+            .await;
+            msgs_text = msgs.to_string();
+            if msgs_text.contains("retry woke owner")
+                && msgs_text.contains(&marker)
+                && msgs_text.contains("retry reply")
+            {
+                woke = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(woke, "owner did not receive retried inbox: {msgs_text}");
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn watch_quorum_continue_isolates_abnormal_target() {
+    run_async(async {
+        let env = TestEnv::new("watch_quorum_continue");
+        let mock_b = MockLlm::start(vec![Scenario::SlowHeaders {
+            ms: 2000,
+            text: "slow b".into(),
+        }])
+        .await;
+        let mock_c = MockLlm::start(vec![Scenario::SlowText {
+            first: "c".into(),
+            delay_ms: 300,
+            rest: " done".into(),
+        }])
+        .await;
+        let mock_d = MockLlm::start(vec![Scenario::SlowText {
+            first: "d".into(),
+            delay_ms: 450,
+            rest: " done".into(),
+        }])
+        .await;
+        write_multi_mock_models(
+            &env,
+            &[
+                ("mock-b", &mock_b.addr),
+                ("mock-c", &mock_c.addr),
+                ("mock-d", &mock_d.addr),
+            ],
+        );
+        env.write_settings(json!({
+            "defaultProvider": "mock-b",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "retry": {"enabled": true, "maxRetries": 1, "baseDelayMs": 10, "maxAgentDelayMs": 100},
+            "sessionControl": {"watchPollIntervalMs": 40}
+        }));
+        let socket = env.root.join("watch-quorum.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": env.cwd.to_string_lossy()}),
+        )
+        .await;
+        let create_session = |provider: &str| {
+            json!({
+                "type": "session_create",
+                "options": {"provider": provider, "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            })
+        };
+        let create_b = uds_rpc_raw(&mut reader, &mut writer, 2, create_session("mock-b")).await;
+        let sid_b = create_b["data"]["sessionId"].as_str().unwrap().to_string();
+        let create_c = uds_rpc_raw(&mut reader, &mut writer, 3, create_session("mock-c")).await;
+        let sid_c = create_c["data"]["sessionId"].as_str().unwrap().to_string();
+        let create_d = uds_rpc_raw(&mut reader, &mut writer, 4, create_session("mock-d")).await;
+        let sid_d = create_d["data"]["sessionId"].as_str().unwrap().to_string();
+        for (id, sid) in [(5u64, &sid_b), (6, &sid_c), (7, &sid_d)] {
+            let resp = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                id,
+                json!({"type": "session_send", "sessionId": sid, "message": "quorum work", "mode": "auto"}),
+            )
+            .await;
+            assert_eq!(resp["success"], true, "{resp}");
+        }
+        let watch = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            8,
+            json!({
+                "type": "session_watch",
+                "targets": [sid_b, sid_c, sid_d],
+                "mode": "quorum",
+                "quorum": 2,
+                "until": "idle",
+                "timeoutMs": 5000,
+                "notify": "none",
+                "onTargetError": "continue"
+            }),
+        )
+        .await;
+        assert_eq!(watch["success"], true, "{watch}");
+        assert_eq!(watch["data"]["status"], "pending", "{watch}");
+        let watch_id = watch["data"]["watchId"].as_str().unwrap().to_string();
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            9,
+            json!({"type": "session_abort", "sessionId": sid_b, "scope": "all"}),
+        )
+        .await;
+        let mut summary = Value::Null;
+        for _ in 0..250 {
+            let list = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                200,
+                json!({"type": "session_watch_list"}),
+            )
+            .await;
+            if let Some(w) = list["data"]["watches"]
+                .as_array()
+                .and_then(|a| a.iter().find(|w| w["watchId"] == watch_id.as_str()))
+                .cloned()
+                && w["status"] != "pending"
+            {
+                summary = w;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(summary["status"], "partialFailure", "{summary}");
+        assert_eq!(
+            summary["resultSummary"]["status"], "partialFailure",
+            "{summary}"
+        );
+        let failed = summary["resultSummary"]["failedTargets"]
+            .as_array()
+            .unwrap();
+        assert!(
+            failed
+                .iter()
+                .any(|f| f["sessionId"] == sid_b.as_str() && f["status"] == "targetAborted"),
+            "{summary}"
+        );
+        let targets = summary["resultSummary"]["targets"].as_array().unwrap();
+        let status_of = |sid: &str| {
+            targets
+                .iter()
+                .find(|t| t["sessionId"] == sid)
+                .and_then(|t| t["status"].as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        assert_eq!(status_of(&sid_b), "targetAborted", "{summary}");
+        assert_eq!(status_of(&sid_c), "satisfied", "{summary}");
+        assert_eq!(status_of(&sid_d), "satisfied", "{summary}");
+        // Pending watch cancellation is explicit and idempotent.
+        let pending_watch = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            202,
+            json!({
+                "type": "session_watch",
+                "targets": [sid_b],
+                "until": "question_pending",
+                "timeoutMs": 5000,
+                "notify": "none"
+            }),
+        )
+        .await;
+        assert_eq!(
+            pending_watch["data"]["status"], "pending",
+            "{pending_watch}"
+        );
+        let pending_id = pending_watch["data"]["watchId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let cancel = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            203,
+            json!({"type": "session_watch_cancel", "watchId": pending_id}),
+        )
+        .await;
+        assert_eq!(cancel["success"], true, "{cancel}");
+        assert_eq!(cancel["data"]["cancelled"], true, "{cancel}");
+        let cancel_again = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            204,
+            json!({"type": "session_watch_cancel", "watchId": pending_id}),
+        )
+        .await;
+        assert_eq!(cancel_again["data"]["cancelled"], true, "{cancel_again}");
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn session_policy_enabled_false_denies_agent_only() {
+    run_async(async {
+        let env = TestEnv::new("policy_enabled_false");
+        let mock = MockLlm::start(vec![Scenario::text("unused")]).await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.write_settings(json!({
+            "defaultProvider": "mock",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "retry": {"enabled": true, "maxRetries": 1, "baseDelayMs": 10, "maxAgentDelayMs": 100},
+            "sessionControl": {"enabled": false}
+        }));
+        let socket = env.root.join("policy-disabled.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": env.cwd.to_string_lossy()}),
+        )
+        .await;
+        let create = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {
+                    "provider": "mock",
+                    "model": "mock-model",
+                    "tools": ["+session_*"]
+                },
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid = create["data"]["sessionId"].as_str().unwrap().to_string();
+        mock.set_scenarios(vec![
+            Scenario::tool_calls(vec![MockToolCall {
+                id: "call_disabled_list".into(),
+                name: "session_list".into(),
+                args: json!({}),
+            }]),
+            Scenario::text("disabled done"),
+        ]);
+        let send = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({"type": "session_send", "sessionId": sid, "message": "check disabled", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(send["success"], true, "{send}");
+        let mut seen = false;
+        for _ in 0..200 {
+            let msgs = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                200,
+                json!({"type": "session_messages", "sessionId": sid, "limit": 100}),
+            )
+            .await;
+            let text = msgs.to_string();
+            if text.contains("Session control is disabled") && text.contains("disabled done") {
+                seen = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(seen, "agent action was not denied by enabled=false");
+        // Authenticated User RPC remains allowed even when agent control is off.
+        let user_list = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({"type": "session_list", "limit": 50}),
+        )
+        .await;
+        assert_eq!(user_list["success"], true, "{user_list}");
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn session_policy_target_filter_and_pending_request_quota() {
+    run_async(async {
+        let env = TestEnv::new("policy_targets_quota");
+        let outside = env.root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let mock_a = MockLlm::start(vec![Scenario::text("unused")]).await;
+        let mock_b = MockLlm::start(vec![Scenario::text("unused")]).await;
+        let mock_c = MockLlm::start(vec![Scenario::SlowHeaders {
+            ms: 3000,
+            text: "slow quota target".into(),
+        }])
+        .await;
+        write_multi_mock_models(
+            &env,
+            &[
+                ("mock-a", &mock_a.addr),
+                ("mock-b", &mock_b.addr),
+                ("mock-c", &mock_c.addr),
+            ],
+        );
+        let allowed_cwd = env.cwd.to_string_lossy().to_string();
+        env.write_settings(json!({
+            "defaultProvider": "mock-a",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "retry": {"enabled": true, "maxRetries": 1, "baseDelayMs": 10, "maxAgentDelayMs": 100},
+            "sessionControl": {
+                "enabled": true,
+                "allowedTargets": [format!("cwd:{allowed_cwd}")],
+                "maxPendingRequestsPerSession": 1
+            }
+        }));
+        let socket = env.root.join("policy-quota.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": allowed_cwd}),
+        )
+        .await;
+        let create_b = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-b", "model": "mock-model"},
+                "cwd": outside.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid_b = create_b["data"]["sessionId"].as_str().unwrap().to_string();
+        let create_c = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-c", "model": "mock-model"},
+                "cwd": allowed_cwd,
+            }),
+        )
+        .await;
+        let sid_c = create_c["data"]["sessionId"].as_str().unwrap().to_string();
+        let create_a = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({
+                "type": "session_create",
+                "options": {
+                    "provider": "mock-a",
+                    "model": "mock-model",
+                    "tools": ["+session_*"]
+                },
+                "cwd": allowed_cwd,
+            }),
+        )
+        .await;
+        let sid_a = create_a["data"]["sessionId"].as_str().unwrap().to_string();
+        mock_a.set_scenarios(vec![
+            Scenario::tool_calls(vec![
+                MockToolCall {
+                    id: "call_target_denied".into(),
+                    name: "session_send".into(),
+                    args: json!({"sessionId": sid_b, "message": "blocked target", "mode": "auto"}),
+                },
+                MockToolCall {
+                    id: "call_request_one".into(),
+                    name: "session_request".into(),
+                    args: json!({"sessionId": sid_c, "message": "quota one", "notify": "none", "timeoutMs": 4000}),
+                },
+            ]),
+            Scenario::tool_calls(vec![MockToolCall {
+                id: "call_request_two".into(),
+                name: "session_request".into(),
+                args: json!({"sessionId": sid_c, "message": "quota two", "notify": "none", "timeoutMs": 4000}),
+            }]),
+            Scenario::text("policy quota done"),
+        ]);
+        let send_a = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({"type": "session_send", "sessionId": sid_a, "message": "run policy quota", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(send_a["success"], true, "{send_a}");
+        let mut seen = false;
+        for _ in 0..300 {
+            let msgs = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                200,
+                json!({"type": "session_messages", "sessionId": sid_a, "limit": 200}),
+            )
+            .await;
+            let text = msgs.to_string();
+            if text.contains("not allowed")
+                && text.contains("Pending request limit reached")
+                && text.contains("policy quota done")
+            {
+                seen = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(
+            seen,
+            "policy target/quota outcome missing from A transcript"
+        );
+        assert!(
+            mock_b.requests().is_empty(),
+            "disallowed target received a model request"
+        );
+        assert_eq!(
+            mock_c.requests().len(),
+            1,
+            "second over-quota request was dispatched"
+        );
+        let c_msgs = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            201,
+            json!({"type": "session_messages", "sessionId": sid_c, "limit": 100}),
+        )
+        .await;
+        let c_text = c_msgs.to_string();
+        assert!(c_text.contains("quota one"), "{c_text}");
+        assert!(!c_text.contains("quota two"), "{c_text}");
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            6,
+            json!({"type": "session_abort", "sessionId": sid_c, "scope": "all"}),
+        )
+        .await;
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn session_cycle_depth_and_callback_hop_guards() {
+    run_async(async {
+        let env = TestEnv::new("cycle_depth_hops");
+        let mock_a = MockLlm::start(vec![Scenario::text("unused")]).await;
+        let mock_b = MockLlm::start(vec![Scenario::text("unused")]).await;
+        let mock_c = MockLlm::start(vec![Scenario::text("hop reply")]).await;
+        let mock_e = MockLlm::start(vec![Scenario::text("unused")]).await;
+        write_multi_mock_models(
+            &env,
+            &[
+                ("mock-a", &mock_a.addr),
+                ("mock-b", &mock_b.addr),
+                ("mock-c", &mock_c.addr),
+                ("mock-e", &mock_e.addr),
+            ],
+        );
+        let cwd = env.cwd.to_string_lossy().to_string();
+        env.write_settings(json!({
+            "defaultProvider": "mock-a",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "retry": {"enabled": true, "maxRetries": 1, "baseDelayMs": 10, "maxAgentDelayMs": 100},
+            "sessionControl": {
+                "enabled": true,
+                "maxDepth": 1,
+                "maxCallbackHops": 1,
+                "watchPollIntervalMs": 50
+            }
+        }));
+        let socket = env.root.join("cycle-depth-hops.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": cwd}),
+        )
+        .await;
+        let create_session = |id: u64, provider: &str, tools: bool| {
+            let options = if tools {
+                json!({"provider": provider, "model": "mock-model", "tools": ["+session_*"]})
+            } else {
+                json!({"provider": provider, "model": "mock-model"})
+            };
+            (
+                id,
+                json!({"type": "session_create", "options": options, "cwd": cwd}),
+            )
+        };
+        let (id, frame) = create_session(2, "mock-a", true);
+        let create_a = uds_rpc_raw(&mut reader, &mut writer, id, frame).await;
+        let sid_a = create_a["data"]["sessionId"].as_str().unwrap().to_string();
+        let (id, frame) = create_session(3, "mock-b", true);
+        let create_b = uds_rpc_raw(&mut reader, &mut writer, id, frame).await;
+        let sid_b = create_b["data"]["sessionId"].as_str().unwrap().to_string();
+        let (id, frame) = create_session(4, "mock-c", false);
+        let create_c = uds_rpc_raw(&mut reader, &mut writer, id, frame).await;
+        let sid_c = create_c["data"]["sessionId"].as_str().unwrap().to_string();
+        let (id, frame) = create_session(5, "mock-e", true);
+        let create_e = uds_rpc_raw(&mut reader, &mut writer, id, frame).await;
+        let sid_e = create_e["data"]["sessionId"].as_str().unwrap().to_string();
+
+        mock_a.set_scenarios(vec![
+            Scenario::tool_calls(vec![MockToolCall {
+                id: "call_a_to_b".into(),
+                name: "session_send".into(),
+                args: json!({"sessionId": sid_b, "message": "to b", "mode": "auto"}),
+            }]),
+            Scenario::text("a done"),
+        ]);
+        mock_b.set_scenarios(vec![
+            Scenario::tool_calls(vec![
+                MockToolCall {
+                    id: "call_b_cycle".into(),
+                    name: "session_send".into(),
+                    args: json!({"sessionId": sid_a, "message": "back", "mode": "auto"}),
+                },
+                MockToolCall {
+                    id: "call_b_depth".into(),
+                    name: "session_send".into(),
+                    args: json!({"sessionId": sid_c, "message": "too deep", "mode": "auto"}),
+                },
+            ]),
+            Scenario::text("b done"),
+        ]);
+        let send_a = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            10,
+            json!({"type": "session_send", "sessionId": sid_a, "message": "propagate", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(send_a["success"], true, "{send_a}");
+        let mut b_guarded = false;
+        for _ in 0..300 {
+            let msgs = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                200,
+                json!({"type": "session_messages", "sessionId": sid_b, "limit": 150}),
+            )
+            .await;
+            let text = msgs.to_string();
+            if text.contains("cycle_detected")
+                && text.contains("max_depth_exceeded")
+                && text.contains("b done")
+            {
+                b_guarded = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(b_guarded, "cycle/depth guards were not enforced");
+        assert!(
+            mock_c.requests().is_empty(),
+            "depth-rejected call still reached C"
+        );
+
+        // A callback-woken owner at maxCallbackHops=1 cannot issue request/ask/watch.
+        mock_e.set_scenarios(vec![
+            Scenario::tool_calls(vec![MockToolCall {
+                id: "call_hop_request".into(),
+                name: "session_request".into(),
+                args: json!({"sessionId": sid_c, "message": "hop blocked", "timeoutMs": 2000}),
+            }]),
+            Scenario::text("hop done"),
+        ]);
+        let req = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            11,
+            json!({
+                "type": "session_request",
+                "sessionId": sid_c,
+                "message": "hop seed",
+                "ownerSessionId": sid_e,
+                "notify": "auto",
+                "timeoutMs": 5000
+            }),
+        )
+        .await;
+        assert_eq!(req["success"], true, "{req}");
+        let mut e_guarded = false;
+        for _ in 0..300 {
+            let msgs = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                201,
+                json!({"type": "session_messages", "sessionId": sid_e, "limit": 150}),
+            )
+            .await;
+            let text = msgs.to_string();
+            if text.contains("max_callback_hops_exceeded") && text.contains("hop done") {
+                e_guarded = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(e_guarded, "callback hop guard was not enforced");
+        assert_eq!(
+            mock_c.requests().len(),
+            1,
+            "hop-rejected request still reached C"
+        );
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn queued_request_recovers_and_dispatches_after_restart() {
+    run_async(async {
+        let env = TestEnv::new("queued_request_recovery");
+        let mock_a = MockLlm::start(vec![Scenario::text("unused")]).await;
+        let mock_b = MockLlm::start(vec![
+            Scenario::SlowHeaders {
+                ms: 3000,
+                text: "crashed target".into(),
+            },
+            Scenario::text("queued recovered"),
+        ])
+        .await;
+        write_multi_mock_models(&env, &[("mock-a", &mock_a.addr), ("mock-b", &mock_b.addr)]);
+        env.write_settings(json!({
+            "defaultProvider": "mock-b",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "retry": {"enabled": true, "maxRetries": 1, "baseDelayMs": 10, "maxAgentDelayMs": 100},
+            "sessionControl": {"watchPollIntervalMs": 50}
+        }));
+        let socket = env.root.join("queued-recovery.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": env.cwd.to_string_lossy()}),
+        )
+        .await;
+        let create_a = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-a", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid_a = create_a["data"]["sessionId"].as_str().unwrap().to_string();
+        let create_b = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-b", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid_b = create_b["data"]["sessionId"].as_str().unwrap().to_string();
+        let block_b = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({"type": "session_send", "sessionId": sid_b, "message": "occupy target", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(block_b["success"], true, "{block_b}");
+        for _ in 0..100 {
+            let st = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                200,
+                json!({"type": "session_inspect", "sessionId": sid_b}),
+            )
+            .await;
+            if st["data"]["isStreaming"] == true && !mock_b.requests().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(
+            !mock_b.requests().is_empty(),
+            "target turn never reached model"
+        );
+        let req = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({
+                "type": "session_request",
+                "sessionId": sid_b,
+                "message": "queued survive",
+                "ownerSessionId": sid_a,
+                "notify": "none",
+                "timeoutMs": 10000
+            }),
+        )
+        .await;
+        assert_eq!(req["success"], true, "{req}");
+        let group_id = req["data"]["groupId"].as_str().unwrap().to_string();
+        let mut queued = false;
+        for _ in 0..100 {
+            let status = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                201,
+                json!({"type": "session_request_status", "groupId": group_id}),
+            )
+            .await;
+            if status["data"]["requests"][0]["status"] == "queued" {
+                queued = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(queued, "request was not queued behind busy target");
+        let _ = child.start_kill();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": env.cwd.to_string_lossy()}),
+        )
+        .await;
+        let mut recovered = false;
+        let mut last_status = Value::Null;
+        for _ in 0..300 {
+            let status = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                202,
+                json!({"type": "session_request_status", "groupId": group_id}),
+            )
+            .await;
+            last_status = status.clone();
+            let text = status.to_string();
+            if status["data"]["status"] == "completed" && text.contains("queued recovered") {
+                recovered = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(
+            recovered,
+            "queued request did not dispatch after restart: {last_status}"
+        );
+        assert_eq!(
+            mock_b.requests().len(),
+            2,
+            "queued request must dispatch exactly once after restart"
+        );
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}
