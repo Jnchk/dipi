@@ -1584,3 +1584,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-01 Audit follow-up: Google thought signatures
 
 - Preserved Google `thoughtSignature` on text parts (`textSignature`), thought parts, and function-call parts when building subsequent Google requests; streaming capture now also stores text-part signatures. Added AI unit regressions; docs synced.
+
+## 2027-01-01 Audit follow-up: provider diagnostic redaction
+
+- Credential-helper diagnostics now strip control characters and use the shared `dipi_ai::redact_sensitive` redactor instead of a local token-size heuristic. Added a regression with an alphabetic Bearer token; docs already describe shared redaction.

@@ -61,25 +61,8 @@ fn redact_diagnostic(input: &str) -> String {
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    let mut out = Vec::new();
-    for raw in cleaned.split_whitespace() {
-        let trimmed = raw.trim_matches(|c| matches!(c, '"' | '\'' | ',' | ';' | '(' | ')'));
-        let has_alpha = trimmed.chars().any(|c| c.is_ascii_alphabetic());
-        let has_digit = trimmed.chars().any(|c| c.is_ascii_digit());
-        let secret_like = (trimmed.len() >= 16
-            && has_alpha
-            && has_digit
-            && !trimmed.contains('/')
-            && !trimmed.contains('\\'))
-            || trimmed.starts_with("sk-")
-            || trimmed.starts_with("Bearer ");
-        if secret_like {
-            out.push("<redacted>".to_string());
-        } else {
-            out.push(raw.to_string());
-        }
-    }
-    let joined = out.join(" ");
+    let redacted = dipi_ai::redact::redact_sensitive(&cleaned);
+    let joined = redacted.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut truncated: String = joined.chars().take(300).collect();
     if joined.chars().count() > 300 {
         truncated.push_str(" …");
@@ -1003,13 +986,14 @@ mod tests {
         write_models(
             &agent_dir,
             "test-provider",
-            "!printf 'token sk-1234567890abcdef denied' >&2; exit 2",
+            "!printf 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz token sk-1234567890abcdef denied' >&2; exit 2",
         );
         let registry = ModelRegistry::load(&agent_dir, None);
         let err = registry.api_key_errors.get("test-provider").unwrap();
         assert!(err.contains("exit status 2"), "{err}");
         assert!(err.contains("<redacted>"), "{err}");
         assert!(!err.contains("sk-1234567890abcdef"), "{err}");
+        assert!(!err.contains("abcdefghijklmnopqrstuvwxyz"), "{err}");
     }
 
     #[cfg(unix)]

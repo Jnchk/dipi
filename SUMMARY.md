@@ -1022,3 +1022,7 @@
 ## 2027-01-01 Audit follow-up: Google thought signatures
 
 - Google request conversion now echoes `thoughtSignature` on thinking, text, and function-call parts captured from previous responses.
+
+## 2027-01-01 Audit follow-up: provider diagnostic redaction
+
+- Failed `!command` credential diagnostics use the shared secret redactor, covering alphabetic Bearer/header tokens as well as API-key shapes.
