@@ -120,25 +120,58 @@ fn resolve_configured_shell(raw: &str) -> Option<String> {
     None
 }
 
-const MAX_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
 const PREVIEW_TAIL_SLACK_BYTES: usize = 16 * 1024;
+const TAIL_KEEP_BYTES: usize = DEFAULT_MAX_BYTES * 2 + PREVIEW_TAIL_SLACK_BYTES;
 
-fn append_capture(output: &Mutex<Vec<u8>>, chunk: &[u8]) -> bool {
-    let mut out = output.lock().unwrap();
-    let remaining = MAX_CAPTURE_BYTES.saturating_sub(out.len());
-    if remaining == 0 {
-        return false;
-    }
-    out.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
-    true
+#[derive(Default)]
+struct CaptureState {
+    tail: Vec<u8>,
+    total_bytes: u64,
+    newline_count: u64,
+    last_line_bytes: usize,
+    ends_with_newline: bool,
 }
 
-fn preview_text(output: &Mutex<Vec<u8>>) -> String {
-    let out = output.lock().unwrap();
-    let start = out
+impl CaptureState {
+    fn push_chunk(&mut self, chunk: &[u8]) {
+        if chunk.is_empty() {
+            return;
+        }
+        self.total_bytes = self.total_bytes.saturating_add(chunk.len() as u64);
+        for &b in chunk {
+            if b == b'\n' {
+                self.newline_count = self.newline_count.saturating_add(1);
+                self.last_line_bytes = 0;
+            } else {
+                self.last_line_bytes = self.last_line_bytes.saturating_add(1);
+            }
+        }
+        self.ends_with_newline = chunk.last() == Some(&b'\n');
+        self.tail.extend_from_slice(chunk);
+        if self.tail.len() > TAIL_KEEP_BYTES {
+            let excess = self.tail.len() - TAIL_KEEP_BYTES;
+            self.tail.drain(..excess);
+        }
+    }
+
+    fn total_lines(&self) -> usize {
+        if self.total_bytes == 0 {
+            0
+        } else if self.ends_with_newline {
+            self.newline_count as usize
+        } else {
+            self.newline_count as usize + 1
+        }
+    }
+}
+
+fn preview_text(capture: &Mutex<CaptureState>) -> String {
+    let state = capture.lock().unwrap();
+    let start = state
+        .tail
         .len()
         .saturating_sub(DEFAULT_MAX_BYTES.saturating_add(PREVIEW_TAIL_SLACK_BYTES));
-    String::from_utf8_lossy(&out[start..]).into_owned()
+    String::from_utf8_lossy(&state.tail[start..]).into_owned()
 }
 
 /// Read newly appended bytes from the live output file. Using a regular file
@@ -147,13 +180,13 @@ fn preview_text(output: &Mutex<Vec<u8>>) -> String {
 async fn poll_capture(
     reader: &mut tokio::fs::File,
     offset: &mut u64,
-    output: &Arc<Mutex<Vec<u8>>>,
+    capture: &Arc<Mutex<CaptureState>>,
     on_update: Option<&UpdateCallback>,
 ) -> bool {
     let mut changed = false;
     let mut read_this_poll = 0usize;
     loop {
-        if output.lock().unwrap().len() >= MAX_CAPTURE_BYTES || read_this_poll >= 256 * 1024 {
+        if read_this_poll >= 256 * 1024 {
             break;
         }
         if reader
@@ -169,13 +202,13 @@ async fn poll_capture(
             Ok(n) => {
                 *offset = offset.saturating_add(n as u64);
                 read_this_poll += n;
-                append_capture(output, &buf[..n]);
+                capture.lock().unwrap().push_chunk(&buf[..n]);
                 changed = true;
             }
         }
     }
     if changed && let Some(cb) = on_update {
-        let text = preview_text(output);
+        let text = preview_text(capture);
         let trunc = truncate_tail(&text, None, None);
         cb(ToolResult {
             content: vec![dipi_ai::ContentBlock::text(trunc.content)],
@@ -330,12 +363,17 @@ impl crate::Tool for BashTool {
         cmd.envs(env_map);
 
         let started = std::time::Instant::now();
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to start shell: {e}"))?;
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                drop(live_file);
+                let _ = std::fs::remove_file(&live_path);
+                return Err(format!("Failed to start shell: {e}"));
+            }
+        };
         drop(live_file);
         let pid = child.id();
-        let output = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let capture = Arc::new(Mutex::new(CaptureState::default()));
         let mut reader = tokio::fs::File::open(&live_path)
             .await
             .map_err(|e| format!("Failed to open bash output file: {e}"))?;
@@ -376,7 +414,7 @@ impl crate::Tool for BashTool {
                 futures_util::pin_mut!(with_tick);
                 match with_tick.await {
                     futures_util::future::Either::Right(_) => {
-                        poll_capture(&mut reader, &mut read_offset, &output, on_update.as_ref())
+                        poll_capture(&mut reader, &mut read_offset, &capture, on_update.as_ref())
                             .await;
                     }
                     futures_util::future::Either::Left((
@@ -425,32 +463,38 @@ impl crate::Tool for BashTool {
             }
         };
         // Final drain of whatever the top-level shell wrote before exiting.
-        while poll_capture(&mut reader, &mut read_offset, &output, on_update.as_ref()).await {
-            if output.lock().unwrap().len() >= MAX_CAPTURE_BYTES {
-                break;
-            }
-        }
+        while poll_capture(&mut reader, &mut read_offset, &capture, on_update.as_ref()).await {}
         drop(reader);
-        let _ = std::fs::remove_file(&live_path);
-        dipi_ai::util::prune_temp_outputs(&temp_dir, "dipi-bash-", 64);
-
-        let raw = String::from_utf8_lossy(&output.lock().unwrap()).into_owned();
-        let truncation = truncate_tail(&raw, Some(DEFAULT_MAX_LINES), Some(DEFAULT_MAX_BYTES));
+        let (tail_bytes, total_lines, total_bytes, last_line_bytes) = {
+            let state = capture.lock().unwrap();
+            (
+                state.tail.clone(),
+                state.total_lines(),
+                state.total_bytes as usize,
+                state.last_line_bytes,
+            )
+        };
+        let raw = String::from_utf8_lossy(&tail_bytes).into_owned();
+        let mut truncation = truncate_tail(&raw, Some(DEFAULT_MAX_LINES), Some(DEFAULT_MAX_BYTES));
+        truncation.total_lines = total_lines;
+        truncation.total_bytes = total_bytes;
         let mut full_output_path = None;
         let mut full_output_error = None;
         let mut output_text = truncation.content.clone();
         if truncation.truncated {
-            let temp_dir = std::env::temp_dir();
-            dipi_ai::util::prune_temp_outputs(&temp_dir, "dipi-bash-", 64);
             let path = temp_dir.join(format!(
                 "dipi-bash-{}-{}.log",
                 std::process::id(),
                 chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
             ));
-            match dipi_ai::util::write_private_file(&path, raw.as_bytes()) {
-                Ok(_) => full_output_path = Some(path.to_string_lossy().into_owned()),
-                Err(e) => full_output_error = Some(e.to_string()),
+            match std::fs::rename(&live_path, &path) {
+                Ok(()) => full_output_path = Some(path.to_string_lossy().into_owned()),
+                Err(e) => {
+                    full_output_error = Some(e.to_string());
+                    let _ = std::fs::remove_file(&live_path);
+                }
             }
+            dipi_ai::util::prune_temp_outputs(&temp_dir, "dipi-bash-", 64);
             let full_msg = match (&full_output_path, &full_output_error) {
                 (Some(p), _) => format!("Full output: {p}"),
                 (None, Some(e)) => format!("Could not save the full output: {e}"),
@@ -466,7 +510,7 @@ impl crate::Tool for BashTool {
                     "\n\n[Showing last {} of line {} (line is {}). {}]",
                     format_size(truncation.output_bytes),
                     start_line,
-                    format_size(raw.lines().last().map(|l| l.len()).unwrap_or(0)),
+                    format_size(last_line_bytes),
                     full_msg
                 ));
             } else if truncation.truncated_by.as_deref() == Some("lines") {
@@ -481,6 +525,10 @@ impl crate::Tool for BashTool {
                     format_size(DEFAULT_MAX_BYTES)
                 ));
             }
+        }
+        if !truncation.truncated {
+            let _ = std::fs::remove_file(&live_path);
+            dipi_ai::util::prune_temp_outputs(&temp_dir, "dipi-bash-", 64);
         }
         let wall = started.elapsed().as_secs_f64();
         if aborted {
@@ -669,5 +717,37 @@ mod shell_tests {
             shell_invocation("cmd.exe", "echo hi").1,
             vec!["/C".to_string(), "echo hi".to_string()]
         );
+    }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bash_output_larger_than_capture_keeps_true_tail_and_full_file() {
+        let dir = std::env::temp_dir();
+        let ctx = ToolContext {
+            cwd: dir,
+            ..Default::default()
+        };
+        let result = crate::Tool::execute(
+            &BashTool,
+            json!({"command": "head -c 17825792 /dev/zero | tr '\\0' x; echo; echo END"}),
+            &ctx,
+            dipi_ai::CancelToken::new(),
+            None,
+        )
+        .await;
+        let result = result.expect("tool result");
+        let text = result.content[0].as_text().unwrap_or("");
+        assert!(
+            text.contains("END"),
+            "tail was missing from preview: {text}"
+        );
+        let full_path = result
+            .details
+            .as_ref()
+            .and_then(|d| d.get("fullOutputPath"))
+            .and_then(|v| v.as_str())
+            .expect("full output path");
+        let len = std::fs::metadata(full_path).unwrap().len();
+        assert!(len >= 17_825_792, "full output truncated: {len}");
+        let _ = std::fs::remove_file(full_path);
     }
 }
