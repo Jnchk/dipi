@@ -332,15 +332,13 @@ crates/dipi-tui/src/
       clipboard.rs
     notifications.rs
   render/
-    mod.rs            # 仅 orchestrator
-    frame.rs
-    header.rs
-    transcript.rs
-    editor.rs
-    overlays.rs
+    mod.rs            # orchestrator: sync state, build frame, diff/output
+    frame.rs          # frame emit/diff helpers
+    header.rs         # header bar
+    overlays.rs       # notification/terminal-cap overlays
     layout.rs
     footer.rs
-    sidebar.rs
+    sidebar.rs        # sidebar + right panel rendering helpers
     modal.rs
     ansi.rs
   transcript/

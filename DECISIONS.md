@@ -171,26 +171,24 @@
   preserve its public paths and TUI behavior; future GUI frontends depend on
   `dipi-client` rather than duplicating protocol/config/presentation logic.
   Presentation modules contain no ANSI/terminal/GUI toolkit types.
-- TUI crate extraction (2027-01-01): the 23k-line `crates/dipi-cli/src/tui.rs`
-  was moved into a dedicated `dipi-tui` workspace crate split by responsibility
-  (`theme`, `terminal`, `input`, `events`, `state`, `model`, `sessions`,
-  `notifications`, `editor`, `selection`, `clipboard`, `markdown`,
-  `transcript`, `app`, `render`, `runtime`) to keep the terminal frontend
-  separable from the CLI/serve adapter and to avoid further growth of one
-  monolithic file. `dipi-tui` depends only on `dipi-client`/`dipi-core`/
-  `dipi-ai`; it never depends on `dipi-cli`/`dipi-hub`/`dipi-mcp`/tools/skills/
-  session API. `debug_log` moved into `dipi-client` because both `dipi-cli`
-  (serve/doctor) and `dipi-tui` need it and `dipi-client` is the shared lower
-  layer. The only public API of `dipi-tui` is `run_tui` and `TuiReconnect`
-  (unchanged signatures/fields); internal modules and items are `pub(crate)`.
-  The later repository-structure refactor removed the temporary `dipi-cli`
-  compatibility re-exports and moved `debug_log` consumers to `dipi_client`
-  directly (see the 2027-01-01 structure refactor section below). Module
-  splitting was mechanical (visibility/import paths only, no behavior/layout/
-  text/protocol changes); golden fixtures moved with the tests unchanged
-  (`R100`). The split is locked by the 136 TUI unit tests, `debug_log` tests in
-  `dipi-client`, and the 68-test real-binary integration suite (including PTY
-  smoke).
+- TUI crate architecture (2027-01-01): terminal UI lives in `dipi-tui` with
+  responsibility modules (`theme`, `terminal`, `input`, `events`, `state`,
+  `model`, `sessions`, `notifications`, `editor`, `selection`, `clipboard`,
+  `markdown`, `transcript/{mod,render/{mod,phase,tool,thinking,prompt,entry},
+  activity}`, `app/{mod,events,input,rpc,notifications}`, `render/{mod,ansi,
+  layout,footer,sidebar,modal,frame,header,overlays}`, `runtime`) so the
+  terminal frontend stays separable from the CLI/serve adapter and no single
+  file owns multiple unrelated subsystems. `dipi-tui` depends only on
+  `dipi-client`/`dipi-core`/`dipi-ai`; it never depends on `dipi-cli`/`dipi-hub`/
+  `dipi-mcp`/tools/skills/session API. `debug_log` lives in `dipi-client` as the
+  shared lower-layer logging facility. The only public API of `dipi-tui` is
+  `run_tui` and `TuiReconnect`; internal modules and items stay `pub(crate)`.
+  `dipi-cli` is a thin binary entry (`main` + `doctor`) with no TUI/server
+  implementation and no compatibility re-exports; callers import the owning
+  crate directly. Module splitting preserves behavior/layout/text/protocol and
+  golden fixtures (`R100`); the architecture is locked by the 136 TUI unit
+  tests, `debug_log` tests in `dipi-client`, and the 68-test real-binary
+  integration suite (including PTY smoke).
 
 ## Known deviations / ceilings
 

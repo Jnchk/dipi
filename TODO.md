@@ -6,7 +6,7 @@
 
 ## TUI crate extraction (completed 2027-01-01)
 
-- Completed per [`docs/design_tui_crate_extraction.md`](docs/design_tui_crate_extraction.md): extracted `crates/dipi-tui` with responsibility modules, moved `debug_log` to `dipi-client`, migrated (temporary `dipi-cli` compatibility re-exports were later removed by the 2027-01-01 repository structure refactor), 136 TUI tests + 4 golden fixtures (`R100`) + performance benchmark, added compatibility test; verified fmt/clippy/workspace tests/PTY/e2e/legacy brand/Windows GNU/musl release/temp real-binary smoke and deployed `~/.me/bin/dipi`.
+- Completed per [`docs/design_tui_crate_extraction.md`](docs/design_tui_crate_extraction.md): extracted `crates/dipi-tui` with responsibility modules (`app/{events,input,rpc}`, `transcript/render/*`, split tests), moved `debug_log` to `dipi-client`, removed `dipi-cli` compatibility re-exports, migrated 136 TUI tests + 4 golden fixtures (`R100`) + performance benchmark; verified fmt/clippy/workspace tests/PTY/e2e/legacy brand/Windows GNU/musl release/temp real-binary smoke and deployed `~/.me/bin/dipi`.
 
 ## Session communication/control v2 (completed 2026-12-31; audit hardening 2027-01-01)
 
