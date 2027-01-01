@@ -1067,3 +1067,29 @@
 - Prompt origin provenance: `ToolContext.tool_call_id` carries the active tool call;
   `Requester`/durable request records preserve it, and `PromptOrigin.source_tool_call_id`
   is populated for direct send, request, and ask prompts.
+
+## 2027-01-01 Whole-repository audit hardening decisions
+
+- Provider stream errors: an explicit OpenAI-compatible SSE `error` event is a
+  provider failure, never a successful partial response; non-SSE/error body reads use
+  the same timeout and cancellation as request sends.
+- Compaction continuity: the compaction checkpoint stores the active `SystemMessage`
+  so the next request in the same run keeps system instructions.
+- Edit fuzzy matching maps normalized match offsets back to the original character
+  span and applies the replacement in place; unrelated whitespace/typographic characters
+  are never rewritten, and duplicate detection uses the same matching rule.
+- Storage privacy: session directories are `0700` and session JSONL plus bash/MCP temp
+  dumps are `0600` on Unix rather than relying on umask.
+- Bounded I/O: `read` streams lines, `grep` scans line-by-line with a 1 MB cap, `@file`
+  reuses attachment caps, and session metadata parsing streams JSONL/header-only lookups.
+- Shutdown lifecycle: `shutdown` signals the Hub token; the serve accept loop stops,
+  clears queues/aborts active turns and compaction with a bounded settle wait, releases
+  ControlStore, removes the socket, and returns normally instead of `process::exit`.
+- Session switching in embedded mode synchronizes the agent cwd and reloads project
+  resources/MCP/selection for the opened session.
+- Concurrency and scope: concurrent bash commands each have an independent abort token;
+  TUI ignores stale stats/files/commands responses from another session; `--tools`
+  MCP selection modifiers only affect MCP tools; `--models` filters the registry and
+  unknown long flags are errors.
+- Shared provider HTTP client (`OnceLock<reqwest::Client>`) reuses connection pools/TLS
+  sessions; `anyhow` was removed because it was only a `Result` alias.

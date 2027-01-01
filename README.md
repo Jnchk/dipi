@@ -275,7 +275,10 @@ custom endpoints and model metadata are defined in `models.json`.
 
 Provider requests use `retry.provider.timeoutMs` when set, otherwise
 `httpIdleTimeoutMs` (default 300000ms; the string `"disabled"` disables timeouts;
-the timeout covers initial sends and SSE idle waits). Generated headers include the
+the timeout covers initial sends, SSE idle waits, and non-SSE/error response body
+reads; abort cancels body reads too). Provider requests reuse one process-wide HTTP
+client/connection pool, and Google SSE events are emitted incrementally as chunks
+arrive. Generated headers include the
 dipi identity `User-Agent`; OpenRouter targets also receive `HTTP-Referer`,
 `X-OpenRouter-Title`, and `X-OpenRouter-Categories`; NVIDIA targets receive
 `X-BILLING-INVOKE-ORIGIN`; OpenCode targets (provider or `opencode.ai` host) receive
@@ -333,11 +336,14 @@ Default tools are `read`, `bash`, `edit`, `write`, `cd`, `ask_user`, and `mcp_ge
 output limits: `read` head and `bash` tail 2000 lines or 50KB; `grep` 100 matches or
 50KB (long lines cut at 500 chars); `find` 1000 results or 50KB; `ls` 500 entries or
 50KB (includes dotfiles, directories end in `/`). Truncated `bash` output writes the
-full stdout/stderr to a temp file and reports its path; `read` reports
-offset-continuation hints and supports `~`, `offset`, `limit`, and image detection
-(png/jpeg/gif/webp/bmp, attached only if the model supports images). `write` creates
-parent directories; `edit` supports multiple disjoint replacements, rejects empty,
-overlapping, ambiguous, or no-op edits, and preserves BOM/CRLF/CR line endings. `bash`
+full stdout/stderr to a private temp file and reports its path; `read` reads text
+incrementally by line (bounded memory) and reports offset-continuation hints, supports
+`~`, `offset`, `limit`, and image detection (png/jpeg/gif/webp/bmp, attached only if
+the model supports images; images over 10 MB are rejected before loading). `grep`
+scans files line-by-line with a 1 MB per-line buffer. `write` creates parent
+directories; `edit` supports multiple disjoint replacements, rejects empty,
+overlapping, ambiguous, or no-op edits, preserves BOM/CRLF/CR line endings, and fuzzy
+matching applies only to the matched span without rewriting unrelated file content. `bash`
 uses `shellPath` if it exists else `/bin/bash` then `sh`, prepends
 `shellCommandPrefix` on its own line, provides `DIPI_SESSION_ID`/`DIPI_SESSION_FILE`/
 `DIPI_PROVIDER`/`DIPI_MODEL`/`DIPI_REASONING_LEVEL`, accepts a finite positive timeout up
@@ -364,7 +370,8 @@ clears all or removes the 1-based image-then-text item. Attachments travel with 
 next prompt (text files as `<file name="...">` blocks before the message, images in
 `prompt.images`), are isolated per session, and clear after send, new/switch session,
 and `/clear`. CLI `@path` arguments inject the same `<file name="...">` text
-blocks and supported image content blocks.
+blocks and supported image content blocks using the shared attachment limits (10 MB
+image / 512 KiB text / binary rejection).
 
 The server validates prompt payload sizes as well: `prompt`/`steer`/`follow_up`
 requests whose image base64 exceeds the 10 MiB raw limit, or whose estimated frame
@@ -399,7 +406,9 @@ skill takes precedence over a prompt template with the same name. Prompt templat
 
 Sessions are append-only JSONL tree files at
 `<agent-dir>/sessions/--<encoded-cwd>--/<timestamp>_<session-id>.jsonl`
-(or directly under `--session-dir`). New/empty sessions persist their header
+(or directly under `--session-dir`). Session directories are `0700` and session files
+`0600` on Unix; session metadata parsing streams JSONL lines, and ID lookup reads only
+headers until candidates match. New/empty sessions persist their header
 immediately, and discovery, `/sessions`, `/resume`, `/delete <id>`, `-c/--continue`,
 and the interactive TUI's default startup resume scan all directories under
 `<agent-dir>/sessions` (not just the current working directory), so the same session
@@ -532,7 +541,8 @@ are intentionally removed rather than kept as a compatibility layer. Embedded
   dedup so owner wakes are effectively exactly-once. Offline owner sessions keep inbox
   entries without starting background model turns; delivery resumes after
   `session_open`/view subscription and retries `pending_delivery` messages when queue
-  capacity frees. `shutdown`/SIGTERM releases the store lock.
+  capacity frees. `shutdown`/SIGTERM cancels queued/active session work, waits briefly for sessions to
+settle, releases the store lock, and exits normally.
 - Built-in agent tools: `session_list`, `session_inspect`, `session_read`,
   `session_send`, `session_abort`, `session_queue`, `session_compact`,
   `session_request`, `session_reply`, `session_request_status`,
@@ -642,10 +652,12 @@ sessions with no view subscribers and no request/watch leases are evicted after
 demand. Stats/compaction checks estimate context tokens directly
 from session entries without cloning/parsing the whole conversation, JSONL loading
 streams lines with owned conversion, and glibc freed heap pages are trimmed after
-settle/compaction/prune. HTTP request headers are capped at 64 KiB and WebSocket
-payloads at 32 MiB; file RPCs cap `list_files`/`search_files` at 2000 entries
-(skipping `.git`, `node_modules`, `target`, `.dipi`, `dist`, `build`, `.next`, and
-`__pycache__`) and `read_file` at 512 KiB while rejecting cwd escapes and binary files.
+settle/compaction/prune. HTTP header/login-body reads time out after 10s, concurrent
+HTTP connections are capped at 128, request headers at 64 KiB, and WebSocket payloads
+at 32 MiB; file RPCs cap `list_files`/`search_files` at 2000 entries (skipping `.git`,
+`node_modules`, `target`, `.dipi`, `dist`, `build`, `.next`, and `__pycache__`, and
+without following symlink directories or escaping the workspace) and `read_file` at
+512 KiB while rejecting cwd escapes and binary files.
 `read_attachment` resolves a server path against the session cwd and reuses the shared
 attachment rules (images up to 10 MiB returned as base64, text truncated at 512 KiB,
 binary/directory/missing errors verbatim) for Web UI `/attach <path>`.
@@ -1031,7 +1043,9 @@ platforms. It provides:
   `dipi serve: running at ...`, live session count, and each live session's
   id/streaming tag/message count/path; exits 1 if the daemon is not running.
   `dipi serve stop [--socket <path>]` sends the daemon `shutdown`, prints
-  `Stopped dipi serve at ...`, and exits 1 when nothing is listening.
+  `Stopped dipi serve at ...`, and exits 1 when nothing is listening. Shutdown stops
+  accepting connections, clears/aborts live sessions with a bounded settle wait, then
+  releases ControlStore and removes the socket cleanly.
 - **Structured debug logging** is off by default. Enable with `--verbose` / server
   `--verbose` (writes `<agent_dir>/logs/debug.jsonl`) or `DIPI_DEBUG_LOG`:
   `1`/`true`/`on` (default file), `stderr`, `0`/`false`/`off` (disabled), or an explicit

@@ -90,3 +90,12 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
   `httpIdleTimeoutMs`) and abort continuation of queued steering/follow-up prompts are
   implemented; provider-specific streaming quirks remain in provider parity work.
 - Add `dipi mcp add/remove/list/login/logout` and `dipi auth` CLI subcommands.
+
+- 2027-01-01 whole-repository audit remediation completed (20 findings fixed with unit
+  tests): SSE error handling, post-compaction system prompt, frontmatter panic,
+  persistence failure propagation, fuzzy edit span mapping, private file perms, MCP tool
+  selection, HTTP limits, body read timeouts/cancel, bounded file reads, streaming
+  session metadata, graceful shutdown, stale TUI response filtering, embedded
+  switch_session cwd/resources, concurrent bash abort tokens, Google incremental SSE,
+  symlink-safe workspace tree, CLI `--models`/unknown flags, MCP override validation,
+  shared provider HTTP client + anyhow removal.

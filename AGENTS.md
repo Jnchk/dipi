@@ -770,11 +770,14 @@ changes in this repository unless the user explicitly overrides them.
   Built-in truncation defaults are 2000 lines / 50KB (`read` head, `bash` tail),
   100 matches / 50KB (`grep`, 500-char line truncation), 1000 results / 50KB (`find`),
   and 500 entries / 50KB (`ls`, includes dotfiles, directories suffixed `/`). Truncated
-  bash output saves full stdout/stderr to a temp file and reports its path; `read`
-  reports offset continuation hints and rejects a first line exceeding 50KB with a
-  `sed` command suggestion. `read` supports `offset`/`limit`, `~` expansion, and image
-  magic/extension detection (png/jpeg/gif/webp/bmp); images are base64-attached only
-  when the model supports image input, otherwise a text explanation is returned.
+  bash output saves full stdout/stderr to a private temp file and reports its path;
+  `read` streams text lines with bounded memory, reports offset continuation hints,
+  rejects a first line exceeding 50KB with a `sed` command suggestion, supports
+  `offset`/`limit` and `~` expansion, and detects images by magic/extension
+  (png/jpeg/gif/webp/bmp) while rejecting images over 10 MB before loading; images are
+  base64-attached only when the model supports image input, otherwise a text
+  explanation is returned. `grep` scans files line-by-line with a bounded 1 MB line
+  buffer while preserving context output.
   `write` creates parent directories. `edit` applies all `edits` against the original
   file, normalizes CRLF/CR to LF while preserving the file's original line-ending
   style/BOM, and rejects empty `oldText`, non-unique matches, overlapping edits, and
