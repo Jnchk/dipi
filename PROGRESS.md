@@ -1481,3 +1481,5 @@ Manual/PTY smoke tests performed:
 - Confine `read_attachment_payload` to the session working directory (canonical path check, symlink escape rejection); added traversal/symlink tests.
 
 - Clear pending prompt queues before aborting when replacing/switching/forking/cloning sessions; added two regression tests.
+
+- `edit` now rejects non-UTF-8 files instead of silently rewriting lossy bytes; added data-preservation test.

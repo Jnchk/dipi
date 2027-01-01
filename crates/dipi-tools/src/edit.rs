@@ -455,7 +455,8 @@ impl crate::Tool for EditTool {
             ));
         }
         let raw = std::fs::read(&abs).map_err(|e| format!("Could not edit file: {path}. {e}."))?;
-        let raw_str = String::from_utf8_lossy(&raw).into_owned();
+        let raw_str = String::from_utf8(raw)
+            .map_err(|_| format!("Could not edit file: {path}. File is not valid UTF-8."))?;
         let (bom, text) = split_bom(&raw_str);
         let normalized = normalize_to_lf(text);
         let new_normalized = apply_edits(&normalized, &edits, &path)?;
@@ -525,5 +526,41 @@ mod tests {
         }];
         let result = apply_edits(content, &edits, "file.txt").unwrap();
         assert_eq!(result, "value one\nvalue “two”\n");
+    }
+}
+
+#[cfg(test)]
+mod utf8_tests {
+    use super::*;
+    use crate::Tool;
+    use crate::types::ToolContext;
+
+    #[tokio::test]
+    async fn edit_rejects_invalid_utf8_without_modifying_the_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-edit-utf8-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("latin1.txt");
+        let original = b"caf\xe9\n";
+        std::fs::write(&path, original).unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let err = EditTool
+            .execute(
+                json!({"path": "latin1.txt", "edits": [{"oldText": "caf", "newText": "cafe"}]}),
+                &ctx,
+                dipi_ai::CancelToken::new(),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("not valid UTF-8"), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
