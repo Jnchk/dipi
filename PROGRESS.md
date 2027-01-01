@@ -1505,3 +1505,5 @@ Manual/PTY smoke tests performed:
 - Use `ensure_private_dir`/`write_private_file` for HTTP token creation; added Unix 0600/0700 ownership test (includes fetch_mcp_prompt caller update).
 
 - Cancel `RemoteSession` writer/reader tasks on close and make `request()` fail fast when closed; added reader-side-close regression test.
+
+- Add bounded timeout around remote WebSocket TCP/TLS/handshake startup; added stalled-listener test.

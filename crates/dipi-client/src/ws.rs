@@ -538,10 +538,9 @@ where
     Ok(())
 }
 
-/// Connect to a remote `dipi serve --http` endpoint via WebSocket. Bare
-/// `host:port` (or host) defaults to ws:// and port 8765; http/https map to
-/// ws/wss with standard ports.
-pub async fn connect_ws(raw_host: &str, token: Option<&str>) -> Result<WsStream, String> {
+const WS_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+async fn connect_ws_target(raw_host: &str, token: Option<&str>) -> Result<WsStream, String> {
     let target = parse_host_url(raw_host)?;
     let stream = TcpStream::connect((target.host.as_str(), target.port))
         .await
@@ -569,6 +568,27 @@ pub async fn connect_ws(raw_host: &str, token: Option<&str>) -> Result<WsStream,
         websocket_handshake(&mut stream, &target, token).await?;
         Ok(WsStream::new(stream))
     }
+}
+
+async fn connect_ws_with_timeout(
+    raw_host: &str,
+    token: Option<&str>,
+    timeout: std::time::Duration,
+) -> Result<WsStream, String> {
+    match tokio::time::timeout(timeout, connect_ws_target(raw_host, token)).await {
+        Ok(result) => result,
+        Err(_) => Err(format!(
+            "Timed out connecting to dipi serve at {raw_host} after {}s",
+            timeout.as_secs_f32()
+        )),
+    }
+}
+
+/// Connect to a remote `dipi serve --http` endpoint via WebSocket. Bare
+/// `host:port` (or host) defaults to ws:// and port 8765; http/https map to
+/// ws/wss with standard ports.
+pub async fn connect_ws(raw_host: &str, token: Option<&str>) -> Result<WsStream, String> {
+    connect_ws_with_timeout(raw_host, token, WS_CONNECT_TIMEOUT).await
 }
 
 #[cfg(test)]
@@ -611,5 +631,27 @@ mod tests {
             .map(|(i, b)| b ^ mask[i % 4])
             .collect();
         assert_eq!(payload, br#"{"type":"ping"}"#);
+    }
+    #[tokio::test]
+    async fn stalled_websocket_handshake_times_out() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (_socket, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        });
+        let started = std::time::Instant::now();
+        let err = match connect_ws_with_timeout(
+            &addr.to_string(),
+            None,
+            std::time::Duration::from_millis(120),
+        )
+        .await
+        {
+            Err(err) => err,
+            Ok(_) => panic!("expected handshake timeout"),
+        };
+        assert!(err.contains("Timed out connecting"), "{err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 }
