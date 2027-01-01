@@ -1487,3 +1487,5 @@ Manual/PTY smoke tests performed:
 - Fix `read` trailing-newline off-by-one: no phantom line; accurate offsets/limits/2000-line truncation; added tests.
 
 - Fix bash large-output handling: bounded rolling tail tracks true total lines/bytes; full output preserves the complete live file; added >16 MiB regression test.
+
+- Validate `session_ask` (and hub outgoing messages) with shared prompt/image payload limits; added oversized-image test.

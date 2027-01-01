@@ -187,6 +187,22 @@ fn inbox_message(m: &InboxRecord) -> InboxMessage {
     }
 }
 
+fn validate_outgoing_payload(msg: &OutgoingMessage) -> Result<(), ControlError> {
+    let images = Value::Array(
+        msg.images
+            .iter()
+            .map(|img| {
+                json!({
+                    "data": img.data,
+                    "mimeType": img.mime_type,
+                })
+            })
+            .collect(),
+    );
+    dipi_client::presentation::attachments::validate_prompt_payload(&msg.message, Some(&images))
+        .map_err(|e| ControlError::new("payload_too_large", e))
+}
+
 impl Hub {
     pub(crate) async fn list_sessions_internal(
         &self,
@@ -522,6 +538,7 @@ impl SessionControl for Hub {
                 ),
             ));
         }
+        validate_outgoing_payload(&msg)?;
         let (chain, depth, hops) = if req.is_agent() {
             self.check_sync_chain(req, &target.session_id, "send")
                 .await?
@@ -1984,6 +2001,7 @@ impl SessionControl for Hub {
                 ),
             ));
         }
+        validate_outgoing_payload(&msg)?;
         let (chain, depth, base_hops) = if req.is_agent() {
             self.check_sync_chain(req, &target.session_id, "ask")
                 .await?

@@ -1235,6 +1235,12 @@ pub async fn dispatch_rpc(
             let Some(message) = as_str(&value, "message").map(str::to_string) else {
                 return err("invalid_argument", "session_ask requires message".into());
             };
+            if let Err(e) = dipi_client::presentation::attachments::validate_prompt_payload(
+                &message,
+                value.get("images"),
+            ) {
+                return err("payload_too_large", e);
+            }
             let images = match json_image_attachments(&value) {
                 Ok(images) => images,
                 Err(e) => return err_control(e),
@@ -1373,6 +1379,40 @@ mod tests {
         .await;
         assert_eq!(response["success"], true, "{response}");
         assert!(!path.exists(), "saved session file should be deleted");
+        hub.shutdown();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+    #[tokio::test]
+    async fn session_ask_rejects_oversized_images_like_session_send() {
+        let max_b64 = dipi_client::presentation::attachments::max_image_base64_len();
+        let root = std::env::temp_dir().join(format!(
+            "dipi-hub-rpc-ask-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let hub = Hub::new(crate::HubConfig {
+            default_agent_dir: Some(root.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let launch = RpcLaunchContext::default();
+        let response = dispatch_rpc(
+            &hub,
+            &Requester::User,
+            &launch,
+            json!({
+                "type": "session_ask",
+                "id": 3,
+                "sessionId": "missing-session",
+                "message": "question",
+                "images": [{"data": "A".repeat(max_b64 + 1), "mimeType": "image/png"}]
+            }),
+        )
+        .await;
+        assert_eq!(response["success"], false, "{response}");
+        assert_eq!(response["errorCode"], "payload_too_large", "{response}");
         hub.shutdown();
         let _ = std::fs::remove_dir_all(&root);
     }
