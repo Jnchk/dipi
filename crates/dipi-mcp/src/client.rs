@@ -1300,7 +1300,7 @@ pub fn call_result_to_content(
         std::process::id(),
         chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
     ));
-    let save_result = std::fs::write(&path, combined.as_bytes());
+    let save_result = dipi_ai::util::write_private_file(&path, combined.as_bytes());
     let saved = save_result.is_ok();
     let where_msg = match &save_result {
         Ok(()) => format!(

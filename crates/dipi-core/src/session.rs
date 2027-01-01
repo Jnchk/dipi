@@ -892,7 +892,8 @@ impl SessionManager {
             return Ok(());
         }
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            dipi_ai::util::ensure_private_dir(parent)
+                .map_err(|e| format!("{}: {e}", parent.display()))?;
         }
         let full_entries;
         let entries: &[SessionEntry] = if self.pruned_entries {
@@ -908,7 +909,8 @@ impl SessionManager {
             out.push_str(&serde_json::to_string(&entry.to_value()).unwrap_or_default());
             out.push('\n');
         }
-        std::fs::write(path, out).map_err(|e| format!("{}: {e}", path.display()))
+        dipi_ai::util::write_private_file(path, out.as_bytes())
+            .map_err(|e| format!("{}: {e}", path.display()))
     }
 
     fn load_all_entries(&self) -> Vec<SessionEntry> {
@@ -1000,7 +1002,7 @@ impl SessionManager {
                 return Ok(());
             }
             if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)
+                dipi_ai::util::ensure_private_dir(parent)
                     .map_err(|e| format!("{}: {e}", parent.display()))?;
             }
             let mut out = String::new();
@@ -1010,7 +1012,8 @@ impl SessionManager {
                 out.push_str(&serde_json::to_string(&e.to_value()).unwrap_or_default());
                 out.push('\n');
             }
-            std::fs::write(&path, out).map_err(|e| format!("{}: {e}", path.display()))?;
+            dipi_ai::util::write_private_file(&path, out.as_bytes())
+                .map_err(|e| format!("{}: {e}", path.display()))?;
             self.flushed = true;
             return Ok(());
         }
@@ -1019,17 +1022,11 @@ impl SessionManager {
             self.rewrite_file()?;
             return Ok(());
         }
-        use std::io::Write;
         let line = format!(
             "{}\n",
             serde_json::to_string(&entry.to_value()).unwrap_or_default()
         );
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        file.write_all(line.as_bytes())
+        dipi_ai::util::append_private_line(&path, line.as_bytes())
             .map_err(|e| format!("{}: {e}", path.display()))
     }
 
@@ -1795,7 +1792,8 @@ impl SessionManager {
             .filter_map(SessionEntry::from_value_owned)
             .collect();
         if let Some(parent) = new_file.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            dipi_ai::util::ensure_private_dir(parent)
+                .map_err(|e| format!("{}: {e}", parent.display()))?;
         }
         let mut out = String::new();
         out.push_str(&serde_json::to_string(&header.to_value()).unwrap_or_default());
@@ -1804,7 +1802,8 @@ impl SessionManager {
             out.push_str(&serde_json::to_string(&entry.to_value()).unwrap_or_default());
             out.push('\n');
         }
-        std::fs::write(&new_file, out).map_err(|e| format!("{}: {e}", new_file.display()))?;
+        dipi_ai::util::write_private_file(&new_file, out.as_bytes())
+            .map_err(|e| format!("{}: {e}", new_file.display()))?;
         let leaf_id = entries.last().map(|e| e.id.clone());
         Ok(Self {
             cwd: target_cwd,
@@ -2550,5 +2549,40 @@ compacted summary",
         let fast2 = compacted.estimate_context_tokens_fast();
         assert_eq!(regular2, fast2);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod private_permissions_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn session_dir_and_files_are_owner_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent_dir = dir.path().join("agent");
+        let cwd = dir.path().join("project");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let mut session = SessionManager::create(&cwd, &agent_dir, None, true, None, None).unwrap();
+        let file = session.session_file.clone().unwrap();
+        assert_eq!(
+            std::fs::metadata(file.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        session
+            .append_message(&AgentMessage::User(dipi_ai::types::UserMessage::text("hi")))
+            .unwrap();
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 }

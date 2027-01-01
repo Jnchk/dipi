@@ -946,3 +946,4 @@
 - 修复空/未闭合 frontmatter 触发的切片 panic，frontmatter 解析改为按行安全处理并补充单测。
 - 会话持久化错误不再被静默吞掉：prompt/assistant/tool/bash 写入失败会中止或报错并暴露给客户端，补充单测。
 - `edit` 模糊匹配改为只替换命中区间并保留文件其余内容，补充单测。
+- 会话目录/JSONL、bash/MCP 临时输出文件在 Unix 下使用 0700/0600 owner-only 权限，补充单测。

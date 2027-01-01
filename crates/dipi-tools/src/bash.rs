@@ -265,12 +265,18 @@ impl crate::Tool for BashTool {
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
         ));
-        let live_file = std::fs::File::options()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(&live_path)
-            .map_err(|e| format!("Failed to create bash output file: {e}"))?;
+        let live_file = {
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true).write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            options
+                .open(&live_path)
+                .map_err(|e| format!("Failed to create bash output file: {e}"))?
+        };
         let stdout_file = live_file
             .try_clone()
             .map_err(|e| format!("Failed to clone bash output file: {e}"))?;
@@ -441,7 +447,7 @@ impl crate::Tool for BashTool {
                 std::process::id(),
                 chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
             ));
-            match std::fs::write(&path, raw.as_bytes()) {
+            match dipi_ai::util::write_private_file(&path, raw.as_bytes()) {
                 Ok(_) => full_output_path = Some(path.to_string_lossy().into_owned()),
                 Err(e) => full_output_error = Some(e.to_string()),
             }

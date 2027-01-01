@@ -296,6 +296,7 @@ changes in this repository unless the user explicitly overrides them.
 - **Readable contrast on dark terminals**: do not use dark ANSI magenta/purple + DIM for
   thinking; use a readable light color (currently 256-color `183`). Avoid overly dim
   low-contrast text for important content.
+- **Owner-private data files**: session directories are created `0700` and session JSONL files, bash live/full-output temp files, and MCP full-output temp files are created `0600` on Unix (`dipi_ai::util::ensure_private_dir` / `write_private_file` / `append_private_line`); never rely on default umask for files containing prompts, tool output, or secrets.
 - **Secret redaction for logs and errors**: use `dipi_ai::redact::redact_sensitive`
   before writing logs/diagnostics/error text: Authorization/X-API-Key headers,
   Bearer tokens, `token=`/`token:` query/field values, API keys/access tokens
