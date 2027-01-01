@@ -173,7 +173,7 @@ impl crate::Tool for ReadTool {
         let mut reader = BufReader::new(file);
         let mut total_file_lines = 0usize;
         let mut line_no = 0usize;
-        let mut last_terminated = true;
+        let mut file_ends_with_newline = false;
         let mut selected: Vec<String> = Vec::new();
         let mut selected_bytes = 0usize;
         let mut first_line_bytes = 0usize;
@@ -181,15 +181,8 @@ impl crate::Tool for ReadTool {
         loop {
             let next =
                 read_line_capped(&mut reader, MAX_TEXT_LINE_BYTES).map_err(|e| format!("{e}"))?;
-            let (bytes, actual_len, had_newline) = match next {
-                Some(value) => value,
-                None => {
-                    if total_file_lines == 0 || last_terminated {
-                        (Vec::new(), 0usize, false)
-                    } else {
-                        break;
-                    }
-                }
+            let Some((bytes, actual_len, had_newline)) = next else {
+                break;
             };
             let in_write = line_no >= start_line
                 && selection_end.is_none_or(|end| line_no < end)
@@ -211,18 +204,25 @@ impl crate::Tool for ReadTool {
             }
             total_file_lines = total_file_lines.saturating_add(1);
             line_no = line_no.saturating_add(1);
-            last_terminated = had_newline;
+            file_ends_with_newline = had_newline;
             if !had_newline {
                 break;
             }
         }
-        if start_line >= total_file_lines {
+        if (total_file_lines == 0 && start_line > 0) || start_line >= total_file_lines {
             return Err(format!(
                 "Offset {} is beyond end of file ({total_file_lines} lines total)",
                 offset.unwrap_or(0.0) as i64
             ));
         }
-        let selected_string = selected.join("\n");
+        let mut selected_string = selected.join("\n");
+        if storing
+            && !selected.is_empty()
+            && file_ends_with_newline
+            && selection_end.is_none_or(|end| end >= total_file_lines)
+        {
+            selected_string.push('\n');
+        }
         let mut truncation = if first_line_bytes > DEFAULT_MAX_BYTES {
             let mut trunc = truncate_head(&"x".repeat(DEFAULT_MAX_BYTES + 1), None, None);
             let selected_range = total_file_lines
@@ -356,5 +356,53 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("Image file too large"), "{err}");
+    }
+    #[tokio::test]
+    async fn read_handles_trailing_newline_offsets_limits_and_line_counts() {
+        let dir = temp_dir("trailing");
+        let path = dir.join("lines.txt");
+        std::fs::write(&path, "one\ntwo\n").unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let full = ReadTool
+            .execute(json!({"path": "lines.txt"}), &ctx, CancelToken::new(), None)
+            .await
+            .unwrap();
+        assert_eq!(full.content[0].as_text().unwrap(), "one\ntwo\n");
+        let limited = ReadTool
+            .execute(
+                json!({"path": "lines.txt", "offset": 1, "limit": 2}),
+                &ctx,
+                CancelToken::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        let limited_text = limited.content[0].as_text().unwrap();
+        assert!(!limited_text.contains("more lines"), "{limited_text}");
+        assert_eq!(limited_text, "one\ntwo\n");
+        let err = ReadTool
+            .execute(
+                json!({"path": "lines.txt", "offset": 3}),
+                &ctx,
+                CancelToken::new(),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("beyond end of file (2 lines total)"), "{err}");
+
+        let many = dir.join("many.txt");
+        std::fs::write(&many, "x\n".repeat(2000)).unwrap();
+        let result = ReadTool
+            .execute(json!({"path": "many.txt"}), &ctx, CancelToken::new(), None)
+            .await
+            .unwrap();
+        let text = result.content[0].as_text().unwrap();
+        assert!(!text.contains("Showing lines"), "{text}");
+        assert!(!text.contains("more lines"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
