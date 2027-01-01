@@ -113,12 +113,24 @@ impl std::error::Error for RpcFailure {}
 type PendingMap = Arc<StdMutex<HashMap<u64, oneshot::Sender<Result<Value, RpcFailure>>>>>;
 
 struct StdioTransport {
-    child: Child,
+    child: Mutex<Child>,
     stdin: Arc<Mutex<ChildStdin>>,
     pid: Option<u32>,
     pending: PendingMap,
     closed: Arc<StdMutex<Option<String>>>,
     reader_task: tokio::task::JoinHandle<()>,
+    reaped: std::sync::atomic::AtomicBool,
+}
+
+impl Drop for StdioTransport {
+    fn drop(&mut self) {
+        self.reader_task.abort();
+        if !self.reaped.load(std::sync::atomic::Ordering::SeqCst)
+            && let Some(pid) = self.pid
+        {
+            kill_process_group(pid, Signal::Kill);
+        }
+    }
 }
 
 struct HttpTransport {
@@ -873,9 +885,10 @@ impl McpClient {
         })
     }
 
-    pub async fn close(&mut self) -> Result<(), RpcFailure> {
-        match &mut self.transport {
+    pub async fn close(&self) -> Result<(), RpcFailure> {
+        match &self.transport {
             Transport::Stdio(s) => {
+                *s.closed.lock().unwrap() = Some("MCP client closed".into());
                 {
                     let mut stdin = s.stdin.lock().await;
                     let _ = stdin.shutdown().await;
@@ -883,15 +896,20 @@ impl McpClient {
                 if let Some(pid) = s.pid {
                     kill_process_group(pid, Signal::Term);
                 }
-                let _ = tokio::time::timeout(Duration::from_millis(500), s.child.wait()).await;
-                if let Ok(Some(_)) = s.child.try_wait() {
-                    // exited
-                } else {
+                let mut child = s.child.lock().await;
+                let exited = tokio::time::timeout(Duration::from_millis(500), child.wait())
+                    .await
+                    .ok()
+                    .and_then(|res| res.ok())
+                    .is_some();
+                if !exited {
                     if let Some(pid) = s.pid {
                         kill_process_group(pid, Signal::Kill);
                     }
-                    let _ = s.child.kill().await;
+                    let _ = child.kill().await;
+                    let _ = child.try_wait();
                 }
+                s.reaped.store(true, Ordering::SeqCst);
                 s.reader_task.abort();
                 Ok(())
             }
@@ -1102,12 +1120,13 @@ fn spawn_stdio(
     });
 
     Ok(StdioTransport {
-        child,
+        child: Mutex::new(child),
         stdin: Arc::new(Mutex::new(stdin)),
         pid,
         pending,
         closed,
         reader_task,
+        reaped: std::sync::atomic::AtomicBool::new(false),
     })
 }
 

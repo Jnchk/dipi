@@ -710,3 +710,36 @@ fn prompt_argument_parsing_supports_key_value_and_json() {
     assert!(parse_prompt_arguments("bare").is_err());
     assert!(parse_prompt_arguments("{\"x\":[1]}").is_err());
 }
+#[test]
+fn stdio_close_marks_disconnected_and_manager_shutdown_closes_clients() {
+    run_async(async {
+        let (transport, _, timeout, _) = mock_stdio_transport(3000, "close-mock");
+        let client = McpClient::connect("close-mock", &transport, timeout)
+            .await
+            .expect("connect");
+        assert!(client.is_connected());
+        client.close().await.unwrap();
+        assert!(!client.is_connected());
+        let err = client
+            .call_tool("echo", json!({"message": "x"}))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RpcFailure::Closed(_)), "{err}");
+
+        let server = mock_server("close-manager", transport, 3000);
+        let manager = McpManager::connect_all(&[server]).await;
+        assert!(
+            manager
+                .statuses
+                .get("close-manager")
+                .is_some_and(|s| s.connected)
+        );
+        manager.shutdown().await;
+        assert!(
+            manager
+                .clients
+                .get("close-manager")
+                .is_some_and(|client| !client.is_connected())
+        );
+    });
+}

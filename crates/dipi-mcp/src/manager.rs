@@ -215,6 +215,13 @@ impl McpManager {
         manager
     }
 
+    /// Close all connected server transports/process groups.
+    pub async fn shutdown(&self) {
+        for client in self.clients.values() {
+            let _ = client.close().await;
+        }
+    }
+
     pub fn tool(&self, exposed_name: &str) -> Option<&McpToolBinding> {
         self.tools.iter().find(|t| t.exposed_name == exposed_name)
     }

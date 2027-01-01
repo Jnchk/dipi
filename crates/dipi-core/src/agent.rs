@@ -2108,8 +2108,9 @@ impl AgentSession {
                         if cancel.is_cancelled() {
                             ToolResult::error("Operation aborted")
                         } else {
-                            let (content, is_error) =
-                                mcp.call_tool_as_result(&name, args, Some(&cancel)).await;
+                            let (content, is_error) = mcp
+                                .call_tool_as_result_with_cancel(&name, args, Some(&cancel))
+                                .await;
                             ToolResult {
                                 content,
                                 details: Some(json!({})),
@@ -3207,7 +3208,11 @@ impl AgentSession {
         let loaded = dipi_mcp::load_mcp_config(&agent_dir, &cwd, include_project);
         let (servers, _) = dipi_mcp::resolve_servers(&loaded, &cwd, &BTreeMap::new());
         let manager = McpManager::connect_all(&servers).await;
-        *self.mcp.write().unwrap() = Arc::new(manager);
+        let old = {
+            let mut slot = self.mcp.write().unwrap();
+            std::mem::replace(&mut *slot, Arc::new(manager))
+        };
+        old.shutdown().await;
         let mcp_names: Vec<String> = self
             .mcp_handle()
             .tools
