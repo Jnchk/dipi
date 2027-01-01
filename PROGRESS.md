@@ -1568,3 +1568,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-01 Audit follow-up: empty-file read
 
 - Fixed `ReadTool` rejecting a 0-byte file with "Offset 0 is beyond end of file"; empty files now return empty content and only positive offsets past EOF fail. Added a unit regression test; docs synced.
+
+## 2027-01-01 Audit follow-up: cd in a tool batch
+
+- Refreshed each sequential tool call's `ToolContext.cwd` from the live session cwd so a `cd` call affects later calls in the same assistant batch. Added core unit and CLI integration regressions; docs synced.

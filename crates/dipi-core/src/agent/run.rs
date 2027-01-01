@@ -779,11 +779,13 @@ impl AgentSession {
         let results = if has_sequential_tool {
             let mut results = Vec::with_capacity(tool_calls.len());
             for (index, (id, name, args)) in tool_calls.iter().enumerate() {
+                let mut call_ctx = ctx.clone();
+                call_ctx.cwd = self.cwd.read().await.clone();
                 results.push(
                     self.execute_single_tool(
                         index,
                         (id.clone(), name.clone(), args.clone()),
-                        ctx.clone(),
+                        call_ctx,
                         cancel.clone(),
                         event_bus.clone(),
                     )

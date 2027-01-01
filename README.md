@@ -349,7 +349,7 @@ output limits: `read` head and `bash` tail 2000 lines or 50KB; `grep` 100 matche
 50KB (long lines cut at 500 chars); `find` 1000 results or 50KB; `ls` 500 entries or
 50KB (includes dotfiles, directories end in `/`). Mutating tools (`write`, `edit`, `cd`,
 commands, and side-effecting tools) execute in request order even within one tool-call
-batch, while read-only tools remain parallel. `write`/`edit` replace files atomically
+batch, while read-only tools remain parallel. A successful `cd` updates the working directory for later tools in the same batch. `write`/`edit` replace files atomically
 via a same-directory temp file + fsync + rename (preserving target permissions where
 possible). Truncated `bash` output writes the
 full stdout/stderr to a private temp file and reports its path (even for output larger

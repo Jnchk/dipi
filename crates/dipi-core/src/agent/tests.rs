@@ -681,6 +681,32 @@ mod audit_regression_tests {
     }
 
     #[tokio::test]
+    async fn cd_tool_in_same_batch_updates_later_tool_cwd() {
+        let root = tempfile::tempdir().unwrap();
+        let (agent, _) = make_agent(root.path(), false).await;
+        std::fs::create_dir_all(root.path().join("cwd/sub")).unwrap();
+        let calls = vec![
+            ("c1".to_string(), "cd".to_string(), json!({"path": "sub"})),
+            (
+                "c2".to_string(),
+                "write".to_string(),
+                json!({"path": "note.txt", "content": "inside sub"}),
+            ),
+        ];
+        let results = agent
+            .execute_tool_batch(&calls, &dipi_ai::CancelToken::new(), &mut Vec::new())
+            .await;
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(|r| !r.is_error), "{results:?}");
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("cwd/sub/note.txt")).unwrap(),
+            "inside sub"
+        );
+        assert!(!root.path().join("cwd/note.txt").exists());
+        assert_eq!(agent.cwd().await, root.path().join("cwd/sub"));
+    }
+
+    #[tokio::test]
     async fn model_thinking_and_compaction_persistence_errors_are_returned() {
         let root = tempfile::tempdir().unwrap();
         let (agent, session_file) = make_agent(root.path(), true).await;

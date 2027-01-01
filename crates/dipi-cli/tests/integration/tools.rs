@@ -523,3 +523,36 @@ fn read_empty_file_returns_empty_tool_result() {
         assert_eq!(content, "");
     });
 }
+
+#[test]
+fn cd_and_write_in_one_tool_batch_use_new_cwd() {
+    run_async(async {
+        let env = TestEnv::new("cd_batch");
+        std::fs::create_dir_all(env.cwd.join("sub")).unwrap();
+        let mock = MockLlm::start(vec![
+            Scenario::tool_calls(vec![
+                MockToolCall {
+                    id: "call_cd".into(),
+                    name: "cd".into(),
+                    args: json!({"path": "sub"}),
+                },
+                MockToolCall {
+                    id: "call_write".into(),
+                    name: "write".into(),
+                    args: json!({"path": "note.txt", "content": "new cwd"}),
+                },
+            ]),
+            Scenario::text("Done"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let (code, _stdout, stderr) = env.run_cli(&["-p", "Change directory and write"], None).await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert_eq!(
+            std::fs::read_to_string(env.cwd.join("sub/note.txt")).unwrap(),
+            "new cwd"
+        );
+        assert!(!env.cwd.join("note.txt").exists());
+    });
+}

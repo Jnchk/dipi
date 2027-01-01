@@ -1006,3 +1006,7 @@
 ## 2027-01-01 Audit follow-up: empty-file read
 
 - `ReadTool` now reads empty files as empty content instead of returning an out-of-range offset error; offset past EOF still errors.
+
+## 2027-01-01 Audit follow-up: cd in a tool batch
+
+- Sequential tool batches refresh cwd per call, so `cd` followed by `read`/`write`/`edit`/`bash` in one assistant message uses the new directory.
