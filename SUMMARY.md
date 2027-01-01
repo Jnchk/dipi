@@ -957,3 +957,4 @@
 - 嵌入式 `switch_session` 会同步新会话 cwd 并重载项目资源，补充单测。
 - 并发 bash 调用使用独立取消 token，`abort_bash` 可同时取消全部运行中命令，补充单测。
 - Google provider SSE 事件改为流式即时处理，补充流式事件单测。
+- 工作区文件自动补全不跟随 symlink 目录，越界 symlink 文件被过滤，补充单测。

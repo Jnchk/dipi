@@ -1468,3 +1468,4 @@ Manual/PTY smoke tests performed:
 - 修复嵌入式 `AgentSession::switch_session` 未同步 cwd/资源的问题：切换后更新 `self.cwd`、`resources.options.cwd` 并 reload 项目上下文/skills/MCP/selection；补充跨 cwd 切换单测。
 - 修复并发 `session_bash` 争用单一 abort slot 的问题：改为 `HashMap<key, CancelToken>` 按每次调用登记，`abort_bash`/`signal_abort`/turn abort 取消所有活跃 bash，完成时仅移除自身 key；补充并发 abort 单测。
 - 修复 Google provider 先缓存整条 SSE 流再处理的问题：抽出 `process_google_value`，SSE 回调中即时解析、更新状态并发送 `TextDelta`/`ThinkingDelta`/tool 事件（非流式分支复用同一处理函数）；补充流式首 chunk 在流结束前产生事件单测。
+- 修复 `search_workspace_files`/`list_workspace_dir` 跟随 symlink 目录导致循环遍历和越界文件名暴露的问题：symlink 不再作为目录递归，且仅当 canonical target 位于 workspace root 内且为文件时列入；补充 symlink cycle/outside 单测。

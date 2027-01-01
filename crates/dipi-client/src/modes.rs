@@ -302,21 +302,30 @@ pub fn list_workspace_dir(cwd: &Path, requested: &str) -> Result<Value, String> 
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
-        let is_dir = file_type.is_dir()
-            || (file_type.is_symlink()
-                && std::fs::metadata(&path)
-                    .map(|meta| meta.is_dir())
-                    .unwrap_or(false));
         let Ok(relative) = path.strip_prefix(&root) else {
             continue;
         };
         let relative = relative.to_string_lossy().replace('\\', "/");
-        if is_dir {
+        if file_type.is_symlink() {
+            let Ok(real) = std::fs::canonicalize(&path) else {
+                continue;
+            };
+            if !real.starts_with(&root) {
+                continue;
+            }
+            if let Ok(meta) = std::fs::metadata(&path)
+                && meta.is_file()
+            {
+                files.push(relative);
+            }
+            continue;
+        }
+        if file_type.is_dir() {
             if is_skipped_dir_name(&name) {
                 continue;
             }
             dirs.push(relative);
-        } else if file_type.is_file() || file_type.is_symlink() {
+        } else if file_type.is_file() {
             files.push(relative);
         }
     }
@@ -362,18 +371,27 @@ fn collect_workspace_tree(
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
-        let is_dir = file_type.is_dir()
-            || (file_type.is_symlink()
-                && std::fs::metadata(&path)
-                    .map(|meta| meta.is_dir())
-                    .unwrap_or(false));
-        if is_dir {
+        if file_type.is_symlink() {
+            let Ok(real) = std::fs::canonicalize(&path) else {
+                continue;
+            };
+            if !real.starts_with(root) {
+                continue;
+            }
+            if let Ok(meta) = std::fs::metadata(&path)
+                && meta.is_file()
+            {
+                files.push(relative);
+            }
+            continue;
+        }
+        if file_type.is_dir() {
             if is_skipped_dir_name(&name) {
                 continue;
             }
             dirs.push(relative);
             collect_workspace_tree(&path, root, dirs, files, truncated);
-        } else if file_type.is_file() || file_type.is_symlink() {
+        } else if file_type.is_file() {
             files.push(relative);
         }
     }
@@ -1434,5 +1452,39 @@ mod tests {
             process_file_args(&[big_text.to_string_lossy().into_owned()], &dir).unwrap();
         assert!(text.len() < 600 * 1024, "text attachment must be capped");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn workspace_tree_does_not_follow_symlink_directories_or_escape_root() {
+        use std::os::unix::fs::symlink;
+        let dir = temp_dir("symlink-tree");
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+        symlink(&dir, dir.join("loop")).unwrap();
+        let outside = temp_dir("symlink-outside");
+        std::fs::write(outside.join("secret.txt"), "secret").unwrap();
+        symlink(outside.join("secret.txt"), dir.join("outside.txt")).unwrap();
+        let tree = search_workspace_files(&dir);
+        let dirs: Vec<String> = tree["dirs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
+        let files: Vec<String> = tree["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
+        assert!(dirs.contains(&"src".to_string()), "{dirs:?}");
+        assert!(
+            !dirs.iter().any(|d| d == "loop" || d.starts_with("loop/")),
+            "{dirs:?}"
+        );
+        assert!(files.contains(&"src/main.rs".to_string()), "{files:?}");
+        assert!(!files.iter().any(|f| f == "outside.txt"), "{files:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 }
