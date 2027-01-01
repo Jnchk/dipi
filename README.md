@@ -172,7 +172,9 @@ summarization: transport/send errors (`error sending request for url (...)`),
 DNS/connect/TLS/handshake failures, timeouts, stream read/EOF/JSON errors, HTTP
 408/409/425/429/5xx, and provider `overloaded`/rate-limit/5xx responses. Retries use
 exponential backoff, honor `Retry-After` up to the max delay, are abortable via
-cancel/`abort_retry`, and emit retry notifications/events. Permanent errors such as
+cancel/`abort_retry`, and emit retry notifications/events. Streaming SSE error
+events are returned as provider errors rather than treated as successful partial
+replies. Permanent errors such as
 missing API keys, invalid configuration, unsupported API types, and HTTP 4xx (except
 408/409/425/429) fail immediately without pointless retries. MCP HTTP transport calls
 also retry send/status/body/SSE-read failures (3 attempts with 100ms delay). Retry

@@ -1449,3 +1449,7 @@ Manual/PTY smoke tests performed:
 - 回归覆盖补充：request/queue/watch cancel、显式 reply 重复/已终结边界、watch continue/quorum、policy `enabled:false`/allowedTargets/pending request quota、cycle/depth/callback-hops、queued request 重启恢复、`pending_delivery` 自动重试、ephemeral ask 恢复取消、TUI 显式 v2 命令/reconnect 单次 open、非 live 删除清理、queue clear 有界 items、sinceMessageCount、sourceToolCallId、live preview、User inbox filter、ControlStore GC/备份回退/Windows 锁。
 - 文档同步：README、AGENTS、docs/design_session_communication.md、DECISIONS、PROGRESS、SUMMARY、TODO。
 - 验证：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets`（零警告）、`cargo test --workspace`（全部通过）、`scripts/check_legacy_brand.sh`、Windows GNU `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu` 与 `cargo build --release --target x86_64-pc-windows-gnu`、musl `cargo build --release --target x86_64-unknown-linux-musl` 全部通过；`~/.me/bin/dipi`（0.1.0）已部署并重启 `dipi-serve.service`（active）。
+
+## 2027-01-01 全仓审计整改
+
+- 修复 OpenAI 兼容 provider 流式 SSE `error` 事件被当成成功部分回复的问题：`consume_sse` 返回错误时始终返回错误（优先保留显式 SSE error），不再落入正常收尾逻辑；补充本地 mock SSE 单测“先文本后 error 事件”。

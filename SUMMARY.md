@@ -938,3 +938,7 @@
 - 完成全部审计项（高/中/低）并逐项提交：Agent request ACL 分离 requester/owner、`session_create` partial options 合并、早失败 run summary/error seq、settle/enqueue 竞态与原子队列上限、viewed delete 前缀保护、Windows 过期 ControlStore 锁回收、精确 abort scope、acked pending inbox 抑制投递、stored result 有界化/fullRef、ControlStore 有界 GC/紧凑快照/损坏回退备份、Hub control loop 弱引用、TUI 全量显式 v2 命令、`sinceMessageCount`、非 live 删除清理、TUI reconnect 单次 open、queue clear 有界 items、`sourceToolCallId`、live session list preview、create 订阅失败清理、User inbox filter 澄清、ephemeral ask 崩溃取消。
 - 发现并修复 `session_queue cancel` 的 `id` 与 RPC envelope 冲突，线上改用 `queueId`（工具兼容 `queueId`/`id`）。
 - 补充对应集成/单元回归测试与文档同步；fmt、clippy 零警告、全量 workspace 测试、legacy brand、Windows GNU check/release、musl release 均通过，已部署 `~/.me/bin/dipi` 0.1.0 并重启 `dipi-serve.service`。
+
+## 2027-01-01 全仓审计整改
+
+- OpenAI 兼容 SSE 流中的 `error` 事件现在会作为 provider 错误返回（不再把部分文本当成功回复），并补充单测。

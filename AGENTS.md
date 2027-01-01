@@ -163,7 +163,8 @@ changes in this repository unless the user explicitly overrides them.
   apply the same retry policy to compaction summarization requests. Backoff is
   `baseDelay * 2^(attempt-1)` capped at `maxAgentDelayMs` (never below the base
   delay), and `Retry-After` is honored capped to the same maximum; retries emit
-  `AgentEnd {will_retry:true}` / `AutoRetryStart` / `AutoRetryEnd`, while compaction
+  `AgentEnd {will_retry:true}` / `AutoRetryStart` / `AutoRetryEnd`; OpenAI-compatible
+SSE `error` events must surface as provider errors (never partial success), while compaction
   retries emit `SummarizationRetryScheduled` / `SummarizationRetryAttemptStart
   {source:"compaction"}` / `SummarizationRetryFinished`. A context-overflow error
   triggers one automatic compaction-and-retry (`reason:"overflow"`) when auto

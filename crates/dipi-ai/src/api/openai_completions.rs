@@ -677,12 +677,7 @@ pub async fn stream(
     .await;
 
     if let Err(err) = result {
-        if err.aborted {
-            return Err(err);
-        }
-        if stream_error.is_none() {
-            return Err(err);
-        }
+        return Err(stream_error.unwrap_or(err));
     }
 
     state.close_open(&sink);
@@ -700,4 +695,74 @@ pub async fn stream(
         message: state.message.clone(),
     });
     Ok(state.message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{Model, ThinkingLevel};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn sse_server(body: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+        format!("http://{addr}")
+    }
+
+    fn test_model(base_url: String) -> Model {
+        Model {
+            id: "test-model".into(),
+            name: "Test".into(),
+            api: "openai-completions".into(),
+            provider: "mock".into(),
+            base_url,
+            reasoning: false,
+            input: vec!["text".into()],
+            context_window: 100_000,
+            max_tokens: 4096,
+            cost: Default::default(),
+            headers: None,
+            compat: None,
+            input_limits: None,
+            thinking_level_map: None,
+            sampling_params: None,
+            sampling_params_by_thinking_level: None,
+            prompt_cache: None,
+            extra: Default::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn sse_error_event_is_returned_as_provider_error() {
+        crate::install_crypto_provider();
+        let base = sse_server(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n\
+             data: {\"error\":{\"message\":\"rate limited\"}}\n\n",
+        )
+        .await;
+        let mut req = StreamRequest::new(
+            test_model(base),
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.api_key = Some("test-key".into());
+        req.thinking_level = ThinkingLevel::Off;
+        let err = stream(req, EventSink::new(None)).await.unwrap_err();
+        assert!(err.message.contains("rate limited"), "{}", err.message);
+        assert!(!err.aborted);
+    }
 }
