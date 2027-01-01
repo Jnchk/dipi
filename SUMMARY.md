@@ -1046,3 +1046,7 @@
 ## 2027-01-01 Audit follow-up: header-only provider auth
 
 - Providers configured with `x-goog-api-key` or model-level auth headers (without an `apiKey` field) are now recognized as authenticated and can start requests.
+
+## 2027-01-01 Audit follow-up: RemoteSession close callback race
+
+- RemoteSession now delivers `ConnectionClosed` exactly once even when the socket closes while the TUI installs its close callback.

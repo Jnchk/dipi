@@ -143,7 +143,8 @@ impl RemoteSession {
         if closed.swap(true, Ordering::SeqCst) {
             return;
         }
-        if let Some(callback) = close_callback.read().unwrap().clone() {
+        let callback = close_callback.write().unwrap().take();
+        if let Some(callback) = callback {
             callback(message);
         }
     }
@@ -449,11 +450,18 @@ impl RemoteSession {
     }
 
     pub fn set_close_callback(&self, callback: CloseCallback) {
-        if self.closed.load(Ordering::SeqCst) {
+        let notify_immediately = {
+            let mut slot = self.close_callback.write().unwrap();
+            if self.closed.load(Ordering::SeqCst) {
+                true
+            } else {
+                *slot = Some(callback.clone());
+                false
+            }
+        };
+        if notify_immediately {
             callback("dipi serve connection closed".into());
-            return;
         }
-        *self.close_callback.write().unwrap() = Some(callback);
     }
 
     pub fn is_closed(&self) -> bool {
@@ -1162,4 +1170,38 @@ mod tests {
             drop(server);
         });
     }
+
+    #[test]
+    fn close_callback_is_never_missed_or_duplicated_across_close_race() {
+        use std::sync::Barrier;
+        for _ in 0..200 {
+            let (tx, _rx) = mpsc::channel(4);
+            let remote = RemoteSession::new(tx);
+            let hits = Arc::new(AtomicU64::new(0));
+            let barrier = Arc::new(Barrier::new(2));
+            let r1 = remote.clone();
+            let hits1 = hits.clone();
+            let b1 = barrier.clone();
+            let r2 = remote.clone();
+            let b2 = barrier.clone();
+            let t1 = std::thread::spawn(move || {
+                b1.wait();
+                r1.set_close_callback(Arc::new(move |_message| {
+                    hits1.fetch_add(1, Ordering::SeqCst);
+                }));
+            });
+            let t2 = std::thread::spawn(move || {
+                b2.wait();
+                RemoteSession::notify_closed(
+                    &r2.closed,
+                    &r2.close_callback,
+                );
+            });
+            t1.join().unwrap();
+            t2.join().unwrap();
+            assert_eq!(hits.load(Ordering::SeqCst), 1);
+            assert!(remote.is_closed());
+        }
+    }
+
 }

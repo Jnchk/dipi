@@ -1608,3 +1608,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-01 Audit follow-up: header-only provider auth
 
 - Auth resolution now checks the merged provider+model headers (including `x-goog-api-key` and model-level `Authorization`) for `has_auth`/`is_available`/`resolve_for_stream`, matching what provider clients actually send. Added core unit and CLI Google header-auth integration regressions; docs synced.
+
+## 2027-01-01 Audit follow-up: RemoteSession close callback race
+
+- Close notification and callback installation now synchronize under the callback write lock so a close racing with `set_close_callback` cannot miss or duplicate the notification. Added a concurrent unit regression.
