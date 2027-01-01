@@ -1568,3 +1568,45 @@ fn reconnect_opens_once_and_subscribes_to_returned_session_id() {
         assert_eq!(requests[2]["sessionId"], "canonical-fallback-sid");
     });
 }
+
+#[test]
+fn failed_normal_prompt_clears_streaming_and_restores_draft() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (client, _server) = tokio::io::duplex(64);
+    let remote = {
+        let _guard = rt.enter();
+        dipi_client::backend::RemoteSession::from_stream(client)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = TuiApp::new(
+        SessionBackend::Remote(remote),
+        PathBuf::from("/tmp"),
+        dir.path().to_path_buf(),
+    );
+    app.current_session_id = "s".into();
+    app.streaming = true;
+    app.entries.push(Entry::User {
+        text: "hello".into(),
+        image_count: 0,
+    });
+    app.optimistic_pending
+        .push(("op-1".into(), "hello".into()));
+    app.bg_context.insert(
+        "prompt#1".into(),
+        json!({"op_id": "op-1", "text": "hello", "delivery": "normal"}).to_string(),
+    );
+    app.bg_session.insert("prompt#1".into(), "s".into());
+    app.handle_rpc_result("prompt#1", Err("send failed".into()));
+    assert!(!app.streaming);
+    assert!(app.optimistic_pending.is_empty());
+    assert!(
+        !app.entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::User { .. }))
+    );
+    assert_eq!(app.editor.text(), "hello");
+    assert!(app.needs_snapshot);
+}

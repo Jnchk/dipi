@@ -1600,3 +1600,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-01 Audit follow-up: abort_retry event duplication
 
 - Added `AttemptOutcome.finished` so an aborted retry returns the already-emitted failure without re-emitting `MessageStart`/`MessageEnd`; final persistence still happens once. Added a CLI RPC integration regression counting assistant message events and persisted messages.
+
+## 2027-01-01 Audit follow-up: failed TUI prompt state
+
+- Normal idle prompt RPC failures now clear the optimistic `streaming` flag, request a fresh snapshot, and restore the editor text when the input is still empty; steer/queue failures leave the active streaming state untouched. Added a TUI unit regression.

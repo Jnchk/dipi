@@ -231,6 +231,10 @@ impl TuiApp {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
+                let delivery = parsed
+                    .get("delivery")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("normal");
                 if let Err(e) = result {
                     if !op_id.is_empty() {
                         self.optimistic_pending.retain(|(id, _)| id != &op_id);
@@ -239,6 +243,17 @@ impl TuiApp {
                         ) {
                             self.remove_entry_and_reindex(idx);
                         }
+                    }
+                    if delivery == "normal" {
+                        self.streaming = false;
+                        if !text.is_empty()
+                            && self.editor.is_empty()
+                            && self.pending_images.is_empty()
+                            && self.pending_text_files.is_empty()
+                        {
+                            self.editor.set_text(&text);
+                        }
+                        self.needs_snapshot = true;
                     }
                     self.prompt_rpc_failed = true;
                     self.notify_action(format!("Prompt failed: {e}"), "error");

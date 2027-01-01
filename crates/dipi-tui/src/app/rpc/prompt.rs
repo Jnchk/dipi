@@ -99,7 +99,13 @@ impl TuiApp {
                     obj.insert("clientOpId".into(), json!(op_id));
                 }
             }
-            let context = json!({"op_id": op_id, "text": text}).to_string();
+            let delivery_name = match delivery {
+                PromptDelivery::Normal => "normal",
+                PromptDelivery::Steer => "steer",
+                PromptDelivery::Queue => "queue",
+            };
+            let context =
+                json!({"op_id": op_id, "text": text, "delivery": delivery_name}).to_string();
             self.spawn_session_bg("prompt", "session_send", payload, Some(context));
             return;
         }

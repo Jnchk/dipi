@@ -669,7 +669,9 @@ Clients reject stale-session patches and request a fresh snapshot on revision ga
 disk, or large parsing (commands/refreshes/prompts run as background tasks), session
 switches replace state from snapshots without duplicate `session_messages`, and idle
 prompt submissions show a local optimistic user entry reconciled when the
-authoritative item arrives (failed prompts remove it and notify). On connection loss
+authoritative item arrives (failed prompts remove it and notify; a failed normal idle
+prompt also clears the optimistic streaming state, requests a fresh snapshot, and
+restores the editor text if the input is still empty). On connection loss
 pending requests fail with `dipi serve connection closed`, the TUI shows a persistent
 `Connection lost: ... — reconnecting …` notification and automatically retries with
 capped exponential backoff (1s, 2s, 4s, 8s, then 10s cap, continuing until success or
