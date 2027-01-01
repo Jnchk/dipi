@@ -375,7 +375,6 @@ struct ConnHandler {
     state: Arc<Mutex<ConnState>>,
     cancel: CancelToken,
     inflight: Arc<Semaphore>,
-    socket_path: PathBuf,
 }
 
 const SPAWNABLE_COMMANDS: &[&str] = &[
@@ -418,7 +417,7 @@ fn is_control_command(command: &str) -> bool {
 }
 
 impl ConnHandler {
-    fn new(hub: Arc<Hub>, out: OutQueue, cancel: CancelToken, socket_path: PathBuf) -> Self {
+    fn new(hub: Arc<Hub>, out: OutQueue, cancel: CancelToken) -> Self {
         Self {
             hub,
             out,
@@ -431,7 +430,6 @@ impl ConnHandler {
             })),
             cancel,
             inflight: Arc::new(Semaphore::new(PER_CONNECTION_INFLIGHT)),
-            socket_path,
         }
     }
 
@@ -677,16 +675,8 @@ impl ConnHandler {
                 crate::debug_log::log_event("serve", "shutdown_requested", json!({}));
                 self.send_rpc(command, started, response_success(id, "shutdown", None))
                     .await;
-                let socket_path = self.socket_path.clone();
-                let hub = self.hub.clone();
-                tokio::spawn(async move {
-                    hub.shutdown();
-                    hub.release_store_lock();
-                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                    let _ = std::fs::remove_file(&socket_path);
-                    let _ = tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                    std::process::exit(0);
-                });
+                self.hub.shutdown();
+                self.hub.notify_control();
             }
             _ => {
                 let launch = self.launch_context();
@@ -909,7 +899,7 @@ async fn route_connection_value(
     }
 }
 
-async fn run_local_connection<S>(stream: S, hub: Arc<Hub>, socket_path: PathBuf)
+async fn run_local_connection<S>(stream: S, hub: Arc<Hub>)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -951,7 +941,7 @@ where
             }
         }
     });
-    let handler = Arc::new(ConnHandler::new(hub, out, cancel.clone(), socket_path));
+    let handler = Arc::new(ConnHandler::new(hub, out, cancel.clone()));
     let (normal_tx, mut normal_rx) = mpsc::channel::<Value>(NORMAL_REQUEST_QUEUE_CAPACITY);
     let dispatcher = {
         let handler = handler.clone();
@@ -1258,7 +1248,7 @@ async fn run_ws_connection(
             }
         }
     });
-    let handler = Arc::new(ConnHandler::new(hub, out, cancel.clone(), PathBuf::new()));
+    let handler = Arc::new(ConnHandler::new(hub, out, cancel.clone()));
     let (normal_tx, mut normal_rx) = mpsc::channel::<Value>(NORMAL_REQUEST_QUEUE_CAPACITY);
     let dispatcher = {
         let handler = handler.clone();
@@ -1697,6 +1687,36 @@ async fn serve_stop(args: &[String]) -> i32 {
     }
 }
 
+async fn shutdown_hub_sessions(hub: &Arc<Hub>) {
+    hub.shutdown();
+    let entries = hub.inner.entries.lock().unwrap().clone();
+    for entry in &entries {
+        let _ = entry.session.clear_queue().await;
+    }
+    for entry in &entries {
+        entry.session.signal_abort();
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let busy = entries.iter().any(|entry| {
+            entry.session.is_streaming() || entry.session.is_compacting.load(Ordering::SeqCst)
+        });
+        if !busy || tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        for entry in &entries {
+            if entry.session.is_streaming() {
+                let _ = entry.session.clear_queue().await;
+                entry.session.signal_abort();
+            }
+            if entry.session.is_compacting.load(Ordering::SeqCst) {
+                entry.session.signal_compaction_abort();
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 pub async fn run_serve(args: &[String]) -> i32 {
     if args.first().map(String::as_str) == Some("status") {
         return serve_status(&args[1..]).await;
@@ -1877,6 +1897,7 @@ pub async fn run_serve(args: &[String]) -> i32 {
     #[cfg(unix)]
     let mut sigterm =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+    let shutdown_token = hub.inner.shutdown.clone();
     loop {
         #[cfg(unix)]
         let accept = {
@@ -1884,25 +1905,34 @@ pub async fn run_serve(args: &[String]) -> i32 {
                 tokio::select! {
                     accepted = local_listener.accept() => Some(accepted),
                     _ = sigterm.recv() => None,
+                    _ = shutdown_token.cancelled() => None,
                 }
             } else {
-                Some(local_listener.accept().await)
+                tokio::select! {
+                    accepted = local_listener.accept() => Some(accepted),
+                    _ = shutdown_token.cancelled() => None,
+                }
             }
         };
         #[cfg(not(unix))]
-        let accept = Some(local_listener.accept().await);
+        let accept = {
+            tokio::select! {
+                accepted = local_listener.accept() => Some(accepted),
+                _ = shutdown_token.cancelled() => None,
+            }
+        };
         let Some(accepted) = accept else {
-            hub.shutdown();
+            shutdown_hub_sessions(&hub).await;
             hub.release_store_lock();
             let _ = std::fs::remove_file(&socket);
+            tokio::time::sleep(Duration::from_millis(100)).await;
             return 0;
         };
         match accepted {
             Ok(stream) => {
                 let hub = hub.clone();
-                let socket_path = socket.clone();
                 tokio::spawn(async move {
-                    run_local_connection(stream, hub, socket_path).await;
+                    run_local_connection(stream, hub).await;
                 });
             }
             Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
@@ -2209,6 +2239,33 @@ mod tests {
                 .expect("server should close stalled request")
                 .unwrap();
             assert_eq!(n, 0, "stalled request must be closed, not answered");
+        });
+    }
+    #[test]
+    fn shutdown_helper_cancels_hub_and_releases_cleanly() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let dir = std::env::temp_dir().join(format!(
+                "dipi-shutdown-test-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let hub = HubBuilder::new()
+                .agent_dir(Some(dir.clone()))
+                .build()
+                .await
+                .unwrap();
+            shutdown_hub_sessions(&hub).await;
+            assert!(hub.inner.shutdown.is_cancelled());
+            hub.release_store_lock();
+            let _ = std::fs::remove_dir_all(&dir);
         });
     }
 }

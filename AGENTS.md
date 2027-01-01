@@ -1277,6 +1277,7 @@ changes in this repository unless the user explicitly overrides them.
   aborting target and without later background notify, returning `timedOut`/
   `cancelled`; internal request records are `ephemeral` and crash recovery cancels
   them instead of re-dispatching.
+- **Graceful shutdown**: `shutdown`/SIGTERM stops accepting new connections, clears queued prompts and aborts active turns/compaction, waits (bounded, 5s) for live sessions to settle, releases the ControlStore lock, removes the socket, and returns normally from `run_serve` (never `std::process::exit` mid-write).
 - **Durable ControlStore/inbox**: `<agent_dir>/session-control/` owner-private
   (`0700`/`0600` on Unix; Windows fallback), single-writer PID lock (same-process
   conflict errors; dead/zombie/Windows exited-process pid lock reclaimed), atomic
