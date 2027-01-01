@@ -66,7 +66,7 @@ pub(crate) async fn run_ws_connection(
     let cancel_fut = read_cancel.cancelled();
     futures_util::pin_mut!(cancel_fut);
     loop {
-        let read_fut = dipi_client::ws::read_ws_frame_checked(&mut read_half);
+        let read_fut = dipi_client::ws::read_ws_frame_with_mask(&mut read_half, Some(true));
         futures_util::pin_mut!(read_fut);
         let frame = match futures_util::future::select(read_fut, cancel_fut.as_mut()).await {
             futures_util::future::Either::Right(_) => break,
@@ -85,6 +85,22 @@ pub(crate) async fn run_ws_connection(
                     json!({"limit": MAX_WS_FRAGMENTED_BYTES, "transport": "websocket"}),
                 );
                 report_oversize = true;
+                break;
+            }
+            futures_util::future::Either::Left((
+                Err(dipi_client::ws::WsReadError::Protocol),
+                _,
+            )) => {
+                dipi_client::debug_log::log_event(
+                    "serve",
+                    "websocket_protocol_error",
+                    json!({"transport": "websocket"}),
+                );
+                let mut write = write_half.lock().await;
+                let _ = write
+                    .write_all(&dipi_client::ws::ws_frame(0x8, &1002u16.to_be_bytes()))
+                    .await;
+                let _ = write.flush().await;
                 break;
             }
         };

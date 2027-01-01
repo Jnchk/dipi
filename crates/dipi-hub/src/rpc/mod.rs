@@ -26,6 +26,16 @@ pub async fn dispatch_rpc(
     launch: &RpcLaunchContext,
     value: Value,
 ) -> Value {
+    dispatch_rpc_with_cancel(hub, requester, launch, value, None).await
+}
+
+pub async fn dispatch_rpc_with_cancel(
+    hub: &Arc<Hub>,
+    requester: &Requester,
+    launch: &RpcLaunchContext,
+    value: Value,
+    cancel: Option<dipi_ai::CancelToken>,
+) -> Value {
     let id = value.get("id").cloned();
     let command = match as_str(&value, "type") {
         Some(command) => command.to_string(),
@@ -76,7 +86,7 @@ pub async fn dispatch_rpc(
         | "session_fork_messages"
         | "session_last_assistant_text"
         | "session_export_html" => {
-            session::handle(hub, requester, launch, id, command, value).await
+            session::handle(hub, requester, launch, id, command, value, cancel.as_ref()).await
         }
         "session_list_files"
         | "session_search_files"

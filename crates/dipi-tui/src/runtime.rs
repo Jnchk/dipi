@@ -13,10 +13,39 @@ use dipi_client::terminal_caps::TerminalCapabilities;
 use dipi_client::terminal_caps::clipboard_command_from_env;
 use serde_json::Value;
 use serde_json::json;
+use std::collections::VecDeque;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::mpsc;
+
+fn startup_prompt_queue(plan: PromptPlan) -> VecDeque<(String, Vec<dipi_ai::types::ContentBlock>)> {
+    let mut queue = VecDeque::new();
+    if let Some(initial) = plan.initial_message {
+        queue.push_back((initial, plan.initial_images));
+    }
+    for message in plan.additional_messages {
+        queue.push_back((message, Vec::new()));
+    }
+    queue
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_prompt_queue_preserves_additional_messages_in_order() {
+        let plan = PromptPlan {
+            initial_message: Some("first".into()),
+            initial_images: Vec::new(),
+            additional_messages: vec!["second".into(), "third".into()],
+        };
+        let queue = startup_prompt_queue(plan);
+        let messages: Vec<String> = queue.into_iter().map(|(message, _)| message).collect();
+        assert_eq!(messages, vec!["first", "second", "third"]);
+    }
+}
 
 #[derive(Clone)]
 pub struct TuiReconnect {
@@ -292,9 +321,8 @@ pub async fn run_tui(
         app.sidebar_dirty = false;
         app.dirty = true;
     }
-    let mut initial_prompt: Option<(String, Vec<dipi_ai::types::ContentBlock>)> = plan
-        .initial_message
-        .map(|m| (m, plan.initial_images.clone()));
+    let mut pending_initial_prompts = startup_prompt_queue(plan);
+    let mut initial_in_flight_completion: Option<u64> = None;
     let mut next_render = std::time::Instant::now();
     let mut next_sidebar_live = std::time::Instant::now() + std::time::Duration::from_millis(800);
     let animation_interval = std::time::Duration::from_millis(ACTIVITY_FRAME_MS);
@@ -319,13 +347,36 @@ pub async fn run_tui(
         if app.should_quit {
             break;
         }
-        if initial_prompt.is_some() && !app.current_session_id.is_empty() && !app.connection_lost {
-            let (initial, images) = initial_prompt.take().unwrap();
+        if let Some(baseline) = initial_in_flight_completion
+            && !app.connection_lost
+        {
+            if app.prompt_rpc_failed {
+                app.streaming = false;
+                app.prompt_rpc_failed = false;
+                initial_in_flight_completion = None;
+            } else if app.prompt_completion_seq != baseline {
+                initial_in_flight_completion = None;
+            }
+        }
+        if initial_in_flight_completion.is_none()
+            && !pending_initial_prompts.is_empty()
+            && !app.current_session_id.is_empty()
+            && !app.connection_lost
+            && !app.streaming
+        {
+            let (message, images) = pending_initial_prompts.pop_front().unwrap();
+            app.prompt_rpc_failed = false;
+            let baseline = app.prompt_completion_seq;
             app.streaming = true;
             app.dirty = true;
-            let images = serde_json::to_value(&images).unwrap_or_else(|_| json!([]));
-            let payload = json!({"message": initial, "images": images, "mode": "auto"});
-            app.spawn_session_bg("prompt", "session_send", payload, None);
+            let images_json = serde_json::to_value(&images).unwrap_or_else(|_| json!([]));
+            let payload = json!({"message": message, "images": images_json, "mode": "auto"});
+            if app.spawn_session_bg("prompt", "session_send", payload, None) {
+                initial_in_flight_completion = Some(baseline);
+            } else {
+                app.streaming = false;
+                pending_initial_prompts.push_front((message, images));
+            }
         }
         if app.needs_snapshot && !app.connection_lost {
             app.needs_snapshot = false;

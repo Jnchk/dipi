@@ -57,6 +57,174 @@ async fn session_delete_rejects_arbitrary_files_and_deletes_saved_sessions() {
     hub.shutdown();
     let _ = std::fs::remove_dir_all(&root);
 }
+fn write_live_test_config(agent_dir: &std::path::Path) {
+    std::fs::write(
+        agent_dir.join("models.json"),
+        json!({"providers": {"mock": {
+            "baseUrl": "http://127.0.0.1:1/v1",
+            "api": "openai-completions",
+            "apiKey": "test-key",
+            "models": [{"id": "mock-model", "name": "Mock"}]
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        agent_dir.join("settings.json"),
+        json!({
+            "defaultProvider": "mock",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "retry": {"enabled": false}
+        })
+        .to_string(),
+    )
+    .unwrap();
+}
+
+fn live_test_args(
+    agent_dir: &std::path::Path,
+    session_id: Option<&str>,
+    session: Option<String>,
+) -> CliArgs {
+    CliArgs {
+        provider: Some("mock".into()),
+        model: Some("mock-model".into()),
+        agent_dir: Some(agent_dir.to_path_buf()),
+        session_id: session_id.map(str::to_string),
+        session,
+        no_mcp: true,
+        no_skills: true,
+        no_prompt_templates: true,
+        no_context_files: true,
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn destructive_live_session_ops_reject_ambiguous_prefix_and_outside_root() {
+    let root = std::env::temp_dir().join(format!(
+        "dipi-hub-rpc-destructive-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let agent_dir = root.join("agent");
+    let cwd = root.join("cwd");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    write_live_test_config(&agent_dir);
+    let hub = Hub::new(crate::HubConfig {
+        default_agent_dir: Some(agent_dir.clone()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let launch = RpcLaunchContext {
+        options: Some(live_test_args(&agent_dir, None, None)),
+        cwd: Some(cwd.clone()),
+    };
+    let (_, state_a, _) = hub
+        .build_entry(
+            live_test_args(&agent_dir, Some("ambig-a"), None),
+            cwd.clone(),
+        )
+        .await
+        .unwrap();
+    let (_, state_b, _) = hub
+        .build_entry(
+            live_test_args(&agent_dir, Some("ambig-b"), None),
+            cwd.clone(),
+        )
+        .await
+        .unwrap();
+    let file_a = PathBuf::from(state_a["sessionFile"].as_str().unwrap());
+    let file_b = PathBuf::from(state_b["sessionFile"].as_str().unwrap());
+    let ambiguous = dispatch_rpc(
+        &hub,
+        &Requester::User,
+        &launch,
+        json!({"type": "session_delete", "sessionId": "ambig", "id": 1}),
+    )
+    .await;
+    assert_eq!(ambiguous["success"], false, "{ambiguous}");
+    assert!(
+        ambiguous["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Ambiguous"),
+        "{ambiguous}"
+    );
+    assert!(file_a.exists() && file_b.exists());
+    assert!(hub.resolve_live("ambig-a").await.is_some());
+    assert!(hub.resolve_live("ambig-b").await.is_some());
+
+    // A live session opened from a path outside session roots cannot be
+    // deleted or renamed.
+    let outside = root.join("outside.jsonl");
+    std::fs::copy(&file_b, &outside).unwrap();
+    let outside_text = std::fs::read_to_string(&outside).unwrap().replacen(
+        &state_b["sessionId"].as_str().unwrap().to_string(),
+        "outside-session",
+        1,
+    );
+    std::fs::write(&outside, outside_text).unwrap();
+    let (_, outside_state, _) = hub
+        .build_entry(
+            live_test_args(
+                &agent_dir,
+                None,
+                Some(outside.to_string_lossy().into_owned()),
+            ),
+            cwd.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outside_state["sessionId"], "outside-session");
+    let delete_outside = dispatch_rpc(
+        &hub,
+        &Requester::User,
+        &launch,
+        json!({"type": "session_delete", "sessionId": "outside-session", "id": 2}),
+    )
+    .await;
+    assert_eq!(delete_outside["success"], false, "{delete_outside}");
+    assert!(outside.exists(), "outside-root session file must remain");
+    let rename_outside = dispatch_rpc(
+        &hub,
+        &Requester::User,
+        &launch,
+        json!({
+            "type": "session_rename",
+            "sessionPath": outside.to_string_lossy(),
+            "name": "hijacked",
+            "id": 3
+        }),
+    )
+    .await;
+    assert_eq!(rename_outside["success"], false, "{rename_outside}");
+    assert!(
+        !std::fs::read_to_string(&outside)
+            .unwrap()
+            .contains("hijacked")
+    );
+
+    // Exact live id deletion still works.
+    let delete_a = dispatch_rpc(
+        &hub,
+        &Requester::User,
+        &launch,
+        json!({"type": "session_delete", "sessionId": "ambig-a", "id": 4}),
+    )
+    .await;
+    assert_eq!(delete_a["success"], true, "{delete_a}");
+    assert!(!file_a.exists());
+    hub.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[tokio::test]
 async fn session_ask_rejects_oversized_images_like_session_send() {
     let max_b64 = dipi_client::presentation::attachments::max_image_base64_len();

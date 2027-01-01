@@ -122,11 +122,15 @@ pub fn ws_frame_masked(opcode: u8, payload: &[u8]) -> Vec<u8> {
 pub enum WsReadError {
     Io,
     TooLarge,
+    Protocol,
 }
 
-/// Read one complete WebSocket frame with explicit close/oversize reasons.
-pub async fn read_ws_frame_checked<R: AsyncRead + Unpin>(
+/// Read one complete WebSocket frame with explicit close/oversize/protocol
+/// reasons. `expect_masked` enforces RFC 6455 masking for the peer role
+/// (`Some(true)` for client-to-server, `Some(false)` for server-to-client).
+pub async fn read_ws_frame_with_mask<R: AsyncRead + Unpin>(
     stream: &mut R,
+    expect_masked: Option<bool>,
 ) -> Result<Option<(bool, u8, Vec<u8>)>, WsReadError> {
     let mut first = [0u8; 1];
     match stream.read_exact(&mut first).await {
@@ -140,8 +144,14 @@ pub async fn read_ws_frame_checked<R: AsyncRead + Unpin>(
         .await
         .map_err(|_| WsReadError::Io)?;
     let head = [first[0], second[0]];
+    if head[0] & 0x70 != 0 {
+        return Err(WsReadError::Protocol);
+    }
     let fin = head[0] & 0x80 != 0;
     let opcode = head[0] & 0x0f;
+    if !matches!(opcode, 0x0 | 0x1 | 0x2 | 0x8 | 0x9 | 0xA) {
+        return Err(WsReadError::Protocol);
+    }
     let masked = head[1] & 0x80 != 0;
     let mut len = (head[1] & 0x7f) as u64;
     if len == 126 {
@@ -158,6 +168,14 @@ pub async fn read_ws_frame_checked<R: AsyncRead + Unpin>(
             .await
             .map_err(|_| WsReadError::Io)?;
         len = u64::from_be_bytes(ext);
+    }
+    if opcode >= 0x8 && (!fin || len > 125) {
+        return Err(WsReadError::Protocol);
+    }
+    if let Some(expected) = expect_masked
+        && masked != expected
+    {
+        return Err(WsReadError::Protocol);
     }
     if len > MAX_WS_FRAGMENTED_BYTES as u64 {
         return Err(WsReadError::TooLarge);
@@ -182,6 +200,12 @@ pub async fn read_ws_frame_checked<R: AsyncRead + Unpin>(
         }
     }
     Ok(Some((fin, opcode, payload)))
+}
+
+pub async fn read_ws_frame_checked<R: AsyncRead + Unpin>(
+    stream: &mut R,
+) -> Result<Option<(bool, u8, Vec<u8>)>, WsReadError> {
+    read_ws_frame_with_mask(stream, None).await
 }
 
 /// Read one complete WebSocket frame, returning `None` on EOF/error/oversize.
@@ -347,7 +371,9 @@ async fn ws_reader_task<S>(
 {
     let mut fragmented: Vec<u8> = Vec::new();
     loop {
-        let Ok(Some((fin, opcode, payload))) = read_ws_frame_checked(&mut read_half).await else {
+        let Ok(Some((fin, opcode, payload))) =
+            read_ws_frame_with_mask(&mut read_half, Some(false)).await
+        else {
             break;
         };
         match opcode {
@@ -632,6 +658,34 @@ mod tests {
             .collect();
         assert_eq!(payload, br#"{"type":"ping"}"#);
     }
+    #[tokio::test]
+    async fn frame_reader_enforces_masking_role() {
+        let read = |bytes: Vec<u8>, expect: Option<bool>| async move {
+            let (mut writer, mut reader) = tokio::io::duplex(1024);
+            writer.write_all(&bytes).await.unwrap();
+            writer.shutdown().await.unwrap();
+            read_ws_frame_with_mask(&mut reader, expect).await
+        };
+        let unmasked = ws_frame(0x1, b"x");
+        assert_eq!(
+            read(unmasked.clone(), Some(true)).await,
+            Err(WsReadError::Protocol)
+        );
+        assert!(matches!(
+            read(unmasked, Some(false)).await,
+            Ok(Some((true, 0x1, _)))
+        ));
+        let masked = ws_frame_masked(0x1, b"x");
+        assert_eq!(
+            read(masked.clone(), Some(false)).await,
+            Err(WsReadError::Protocol)
+        );
+        assert!(matches!(
+            read(masked, Some(true)).await,
+            Ok(Some((true, 0x1, payload))) if payload == b"x"
+        ));
+    }
+
     #[tokio::test]
     async fn stalled_websocket_handshake_times_out() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

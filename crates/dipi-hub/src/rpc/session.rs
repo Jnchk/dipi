@@ -1,6 +1,62 @@
 use super::params::*;
 use super::*;
 
+fn session_file_roots(
+    agent_dir: &std::path::Path,
+    custom: Option<&std::path::Path>,
+) -> Vec<PathBuf> {
+    let mut roots = vec![agent_dir.join("sessions")];
+    if let Some(custom) = custom {
+        roots.push(custom.to_path_buf());
+    }
+    roots
+}
+
+fn validated_live_session_file(file: &str, roots: &[PathBuf]) -> Result<String, String> {
+    if file.is_empty() {
+        return Ok(String::new());
+    }
+    let real = dipi_session::validate_session_file_path(std::path::Path::new(file), roots)?;
+    Ok(real.to_string_lossy().into_owned())
+}
+
+async fn session_bash_response(
+    hub: &Arc<Hub>,
+    launch: &RpcLaunchContext,
+    value: &Value,
+    id: Option<Value>,
+    cancel: Option<&dipi_ai::CancelToken>,
+) -> Value {
+    let command_name = "session_bash";
+    let Some(sid) = as_str(value, "sessionId") else {
+        return rewrite_response(
+            modes::response_error(
+                id,
+                command_name,
+                "session_bash requires sessionId".to_string(),
+            ),
+            command_name,
+        );
+    };
+    let entry = match live_entry(hub, sid, launch).await {
+        Ok(entry) => entry,
+        Err(e) => return response_error(id, command_name, Some(&e.code), e.message),
+    };
+    let Some(command) = as_str(value, "command") else {
+        return rewrite_response(
+            modes::response_error(id, command_name, "bash requires command".to_string()),
+            command_name,
+        );
+    };
+    let exclude = as_bool(value, "excludeFromContext");
+    let bash_id = id.as_ref().and_then(Value::as_str).map(str::to_string);
+    let result = entry
+        .session
+        .run_bash_with_cancel(command, exclude, bash_id, cancel.cloned())
+        .await;
+    rewrite_response(response_success(id, "bash", Some(result)), command_name)
+}
+
 pub(crate) async fn handle(
     hub: &Arc<Hub>,
     requester: &Requester,
@@ -8,6 +64,7 @@ pub(crate) async fn handle(
     id: Option<Value>,
     command: String,
     value: Value,
+    cancel: Option<&dipi_ai::CancelToken>,
 ) -> Value {
     let err = |code: &str, message: String| -> Value {
         response_error(id.clone(), &command, Some(code), message)
@@ -181,17 +238,28 @@ pub(crate) async fn handle(
                     "session_delete requires sessionId or sessionPath".into(),
                 );
             }
-            if let Some((entry, state)) = hub.find_live(&target).await {
+            let (agent_dir, custom_session_dir, cwd) =
+                hub.launch_dirs(launch.options.as_ref(), launch.cwd.as_deref());
+            let roots = session_file_roots(&agent_dir, custom_session_dir.as_deref());
+            let live = match hub.find_live_unique(&target).await {
+                Ok(live) => live,
+                Err(e) => return err("invalid_argument", e),
+            };
+            if let Some((entry, state)) = live {
                 let sid = state
                     .get("sessionId")
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                let file = state
+                let raw_file = state
                     .get("sessionFile")
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
+                let file = match validated_live_session_file(&raw_file, &roots) {
+                    Ok(file) => file,
+                    Err(e) => return err("invalid_argument", e),
+                };
                 let _ = entry.session.abort().await;
                 let _ = entry.session.clear_queue().await;
                 if !file.is_empty() {
@@ -217,20 +285,18 @@ pub(crate) async fn handle(
                     Some(json!({"path": file, "sessionId": sid})),
                 );
             }
-            let (agent_dir, custom_session_dir, cwd) =
-                hub.launch_dirs(launch.options.as_ref(), launch.cwd.as_deref());
-            let Some(path) = dipi_session::resolve_session_path(
+            let path = match dipi_session::resolve_session_path_unique(
                 &target,
                 &agent_dir,
                 custom_session_dir.as_deref(),
                 &cwd,
-            ) else {
-                return err("session_not_found", format!("Session not found: {target}"));
+            ) {
+                Ok(Some(path)) => path,
+                Ok(None) => {
+                    return err("session_not_found", format!("Session not found: {target}"));
+                }
+                Err(e) => return err("invalid_argument", e),
             };
-            let mut roots = vec![agent_dir.join("sessions")];
-            if let Some(custom) = &custom_session_dir {
-                roots.push(custom.clone());
-            }
             let real = match dipi_session::validate_session_file_path(&path, &roots) {
                 Ok(real) => real,
                 Err(e) => return err("invalid_argument", e),
@@ -263,7 +329,18 @@ pub(crate) async fn handle(
                     if name.is_empty() {
                         return err("invalid_argument", "name is required".into());
                     }
-                    if let Some((entry, _)) = hub.find_live(path).await {
+                    let (agent_dir, custom_session_dir, cwd) =
+                        hub.launch_dirs(launch.options.as_ref(), launch.cwd.as_deref());
+                    let roots = session_file_roots(&agent_dir, custom_session_dir.as_deref());
+                    let live = match hub.find_live_unique(path).await {
+                        Ok(live) => live,
+                        Err(e) => return err("invalid_argument", e),
+                    };
+                    if let Some((entry, _)) = live {
+                        let raw_file = entry.session.session_file().await.unwrap_or_default();
+                        if let Err(e) = validated_live_session_file(&raw_file, &roots) {
+                            return err("invalid_argument", e);
+                        }
                         let res = entry.session.set_session_name(name).await;
                         return match res {
                             Ok(()) => response_success(
@@ -276,43 +353,40 @@ pub(crate) async fn handle(
                             Err(e) => err("invalid_argument", e),
                         };
                     }
-                    let (agent_dir, custom_session_dir, cwd) =
-                        hub.launch_dirs(launch.options.as_ref(), launch.cwd.as_deref());
-                    if let Some(real) = dipi_session::resolve_session_path(
+                    let real = match dipi_session::resolve_session_path_unique(
                         path,
                         &agent_dir,
                         custom_session_dir.as_deref(),
                         &cwd,
                     ) {
-                        let mut roots = vec![agent_dir.join("sessions")];
-                        if let Some(custom) = &custom_session_dir {
-                            roots.push(custom.clone());
-                        }
-                        let real = match dipi_session::validate_session_file_path(&real, &roots) {
-                            Ok(real) => real,
+                        Ok(Some(real)) => real,
+                        Ok(None) => return err("invalid_argument", "sessionId is required".into()),
+                        Err(e) => return err("invalid_argument", e),
+                    };
+                    let real = match dipi_session::validate_session_file_path(&real, &roots) {
+                        Ok(real) => real,
+                        Err(e) => return err("invalid_argument", e),
+                    };
+                    match dipi_session::SessionManager::open(
+                        &real,
+                        &agent_dir,
+                        custom_session_dir.as_deref(),
+                        true,
+                    ) {
+                        Ok(mut manager) => match manager.append_session_info(Some(name)) {
+                            Ok(_) => {
+                                return response_success(
+                                    id,
+                                    &command,
+                                    Some(json!({
+                                        "path": real.to_string_lossy(),
+                                        "name": name,
+                                    })),
+                                );
+                            }
                             Err(e) => return err("invalid_argument", e),
-                        };
-                        match dipi_session::SessionManager::open(
-                            &real,
-                            &agent_dir,
-                            custom_session_dir.as_deref(),
-                            true,
-                        ) {
-                            Ok(mut manager) => match manager.append_session_info(Some(name)) {
-                                Ok(_) => {
-                                    return response_success(
-                                        id,
-                                        &command,
-                                        Some(json!({
-                                            "path": real.to_string_lossy(),
-                                            "name": name,
-                                        })),
-                                    );
-                                }
-                                Err(e) => return err("invalid_argument", e),
-                            },
-                            Err(e) => return err("invalid_argument", e),
-                        }
+                        },
+                        Err(e) => return err("invalid_argument", e),
                     }
                 }
                 return err("invalid_argument", "sessionId is required".into());
@@ -688,7 +762,7 @@ pub(crate) async fn handle(
         "session_reload_resources" => {
             per_session_local(hub, launch, &value, "reload_resources", &command, id).await
         }
-        "session_bash" => per_session_local(hub, launch, &value, "bash", &command, id).await,
+        "session_bash" => session_bash_response(hub, launch, &value, id, cancel).await,
         "session_stats" => {
             per_session_local(hub, launch, &value, "get_session_stats", &command, id).await
         }

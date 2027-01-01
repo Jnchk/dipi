@@ -499,6 +499,62 @@ impl Hub {
         None
     }
 
+    /// Resolve a live session for destructive operations: exact id/path matches
+    /// win, and id prefixes are accepted only when unique.
+    pub async fn find_live_unique(
+        &self,
+        query: &str,
+    ) -> Result<Option<(Arc<SessionEntry>, Value)>, String> {
+        let entries = self.inner.entries.lock().unwrap().clone();
+        let mut exact = Vec::new();
+        let mut prefix = Vec::new();
+        for entry in entries {
+            let state = entry.session.get_state().await;
+            let sid = state
+                .get("sessionId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let file = state
+                .get("sessionFile")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let file_matches = !file.is_empty()
+                && !query.is_empty()
+                && (file == query
+                    || match (
+                        std::fs::canonicalize(file).ok(),
+                        std::fs::canonicalize(query).ok(),
+                    ) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => false,
+                    });
+            if file_matches || sid == query {
+                exact.push((entry, state));
+            } else if !query.is_empty() && sid.starts_with(query) {
+                prefix.push((entry, state));
+            }
+        }
+        if exact.len() == 1 {
+            return Ok(Some(exact.remove(0)));
+        }
+        if exact.len() > 1 {
+            return Err(format!(
+                "Ambiguous session query '{query}': matches {} live sessions",
+                exact.len()
+            ));
+        }
+        if prefix.len() == 1 {
+            return Ok(Some(prefix.remove(0)));
+        }
+        if prefix.len() > 1 {
+            return Err(format!(
+                "Ambiguous session id prefix '{query}': matches {} live sessions",
+                prefix.len()
+            ));
+        }
+        Ok(None)
+    }
+
     pub async fn resolve_live(&self, session_id: &str) -> Option<(Arc<SessionEntry>, Value)> {
         let entries = self.inner.entries.lock().unwrap().clone();
         for entry in entries {

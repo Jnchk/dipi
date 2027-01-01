@@ -380,10 +380,13 @@ impl AgentSession {
 
     pub async fn wait_until_idle(&self) {
         loop {
+            let notified = self.idle_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if !self.is_streaming() && !self.is_compacting.load(Ordering::SeqCst) {
                 return;
             }
-            self.idle_notify.notified().await;
+            notified.await;
         }
     }
 

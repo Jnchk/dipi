@@ -1,5 +1,13 @@
 use super::*;
 
+pub(crate) const MAX_LOCAL_CONNECTIONS: usize = 128;
+
+pub(crate) fn try_acquire_local_connection(
+    limiter: &Arc<Semaphore>,
+) -> Option<OwnedSemaphorePermit> {
+    limiter.clone().try_acquire_owned().ok()
+}
+
 pub(crate) fn idle_session_ttl() -> Duration {
     let secs = std::env::var("DIPI_IDLE_SESSION_TTL_SECS")
         .ok()
@@ -356,6 +364,7 @@ pub async fn run_serve(args: &[String]) -> i32 {
     let mut sigterm =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
     let shutdown_token = hub.inner.shutdown.clone();
+    let local_limiter = Arc::new(Semaphore::new(MAX_LOCAL_CONNECTIONS));
     loop {
         #[cfg(unix)]
         let accept = {
@@ -388,8 +397,18 @@ pub async fn run_serve(args: &[String]) -> i32 {
         };
         match accepted {
             Ok(stream) => {
+                let Some(permit) = try_acquire_local_connection(&local_limiter) else {
+                    dipi_client::debug_log::log_event(
+                        "serve",
+                        "connection_rejected",
+                        json!({"transport": "local", "limit": MAX_LOCAL_CONNECTIONS}),
+                    );
+                    drop(stream);
+                    continue;
+                };
                 let hub = hub.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     run_local_connection(stream, hub).await;
                 });
             }

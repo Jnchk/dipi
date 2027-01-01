@@ -185,6 +185,7 @@ impl TuiApp {
             }
             SessionEvent::AgentSettled { aborted } => {
                 self.streaming = false;
+                self.prompt_completion_seq = self.prompt_completion_seq.saturating_add(1);
                 self.sidebar_dirty = true;
                 if aborted {
                     self.notify_action("Generation aborted", "info");

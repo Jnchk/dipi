@@ -330,6 +330,118 @@ fn generated_http_token_file_and_parent_are_owner_private() {
 }
 
 #[test]
+fn local_connection_slots_are_bounded() {
+    let limiter = Arc::new(Semaphore::new(2));
+    let first = try_acquire_local_connection(&limiter).expect("first slot");
+    let second = try_acquire_local_connection(&limiter).expect("second slot");
+    assert!(
+        try_acquire_local_connection(&limiter).is_none(),
+        "extra connection must be rejected at limit"
+    );
+    drop(first);
+    assert!(try_acquire_local_connection(&limiter).is_some());
+    drop(second);
+}
+
+#[test]
+fn http_token_resolution_reports_persistence_failure() {
+    if std::env::var_os("DIPI_SERVE_TOKEN").is_some() {
+        return;
+    }
+    let root = std::env::temp_dir().join(format!(
+        "dipi-token-failure-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let blocker = root.join("not-a-directory");
+    std::fs::write(&blocker, "blocker").unwrap();
+    let socket = blocker.join("serve.sock");
+    let err = resolve_http_token(None, &socket).unwrap_err();
+    assert!(err.contains("HTTP token"), "{err}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn websocket_upgrade_enforces_version_headers_and_masking() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let (addr, _auth) = spawn_test_http("s3cret").await;
+        let key = "dGhlIHNhbXBsZSBub25jZQ==";
+        let bad_version = send_raw(
+            addr,
+            &format!(
+                "GET /ws?token=s3cret HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 12\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            bad_version.starts_with("HTTP/1.1 426 Upgrade Required"),
+            "{bad_version}"
+        );
+        assert!(bad_version.contains("Sec-WebSocket-Version: 13"));
+        let missing_upgrade = send_raw(
+            addr,
+            &format!(
+                "GET /ws?token=s3cret HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            missing_upgrade.starts_with("HTTP/1.1 400 Bad Request"),
+            "{missing_upgrade}"
+        );
+        let missing_connection = send_raw(
+            addr,
+            &format!(
+                "GET /ws?token=s3cret HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            missing_connection.starts_with("HTTP/1.1 400 Bad Request"),
+            "{missing_connection}"
+        );
+
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let handshake = format!(
+            "GET /ws?token=s3cret HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        );
+        stream.write_all(handshake.as_bytes()).await.unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            let n = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut byte))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(n > 0, "handshake closed early");
+            head.push(byte[0]);
+        }
+        assert!(String::from_utf8_lossy(&head).starts_with("HTTP/1.1 101"));
+        // Client-to-server frames must be masked; reject with a protocol close.
+        let unmasked = dipi_client::ws::ws_frame(0x1, br#"{"type":"ping","id":1}"#);
+        stream.write_all(&unmasked).await.unwrap();
+        let mut reply = [0u8; 8];
+        let n = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut reply))
+            .await
+            .unwrap()
+            .unwrap_or(0);
+        assert!(
+            n >= 4 && reply[0] == 0x88 && reply[1] == 0x02 && reply[2] == 0x03 && reply[3] == 0xEA,
+            "expected protocol close, got {:?}",
+            &reply[..n]
+        );
+    });
+}
+
+#[test]
 fn shutdown_helper_cancels_hub_and_releases_cleanly() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()

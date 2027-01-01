@@ -240,6 +240,7 @@ impl TuiApp {
                             self.remove_entry_and_reindex(idx);
                         }
                     }
+                    self.prompt_rpc_failed = true;
                     self.notify_action(format!("Prompt failed: {e}"), "error");
                     self.dirty = true;
                 }

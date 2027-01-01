@@ -182,10 +182,8 @@ dependencies = [
  "dipi-serve",
  "dipi-session",
  "dipi-tui",
- "futures-util",
  "serde_json",
  "tokio",
- "uuid",
 ]
 
 [[package]]
@@ -216,7 +214,6 @@ name = "dipi-core"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "chrono",
  "dipi-ai",
  "dipi-mcp",
  "dipi-session",

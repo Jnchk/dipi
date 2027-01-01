@@ -769,8 +769,13 @@ changes in this repository unless the user explicitly overrides them.
   `allowedTargets`, quotas/limits) as documented in README.
   Built-in truncation defaults are 2000 lines / 50KB (`read` head, `bash` tail),
   100 matches / 50KB (`grep`, 500-char line truncation), 1000 results / 50KB (`find`),
-  and 500 entries / 50KB (`ls`, includes dotfiles, directories suffixed `/`). Truncated
-  bash output saves full stdout/stderr to a private temp file and reports its path;
+  and 500 entries / 50KB (`ls`, includes dotfiles, directories suffixed `/`).
+  Tool batches containing any non-read-only tool execute those mutating tools in
+  request order (read-only-only batches stay parallel). `write`/`edit` replace files
+  atomically via same-directory temp+fsync+rename preserving target permissions where
+  possible. Truncated bash output saves full stdout/stderr to a private temp file and
+  reports its path; live output is hard-capped at 64 MiB with a truncation marker and
+  `fullOutputLimitReached` detail, using a distinct live-file prefix never pruned;
   `read` streams text lines with bounded memory, reports offset continuation hints,
   rejects a first line exceeding 50KB with a `sed` command suggestion, supports
   `offset`/`limit` and `~` expansion, and detects images by magic/extension
@@ -786,12 +791,14 @@ changes in this repository unless the user explicitly overrides them.
   duplicate detection uses the same matching rule as the applied match. `bash` uses configured `shellPath` only when it exists, falls
   back to `/bin/bash` then `sh`, prepends `shellCommandPrefix` on its own line, injects
   `DIPI_SESSION_ID`/`DIPI_SESSION_FILE`/`DIPI_PROVIDER`/`DIPI_MODEL`/`DIPI_REASONING_LEVEL`,
-  supports a finite positive `timeout` up to 2147483.647 seconds with no default, tracks
-  each concurrent `session_bash` cancel token independently so abort cancels all active
-  bash commands, kills the process group on timeout/abort, and returns `is_error=true` for nonzero exit
-  codes. stdout/stderr are captured to a private temp file and polled incrementally
-  into the bounded preview/capture (no pipe EOF wait), so a background child holding
-  output handles cannot hang the tool; clean up the temp file best-effort (Windows). `grep`/`find` honor the repo's gitignore approximation and `grep` supports
+  supports a finite positive `timeout` up to 2147483.647 seconds with no default;
+  explicit session abort cancels all active bash commands, while a cancelled
+  connection-scoped `session_bash` cancels only that connection's token/command, kills
+  the process group on timeout/abort, and returns `is_error=true` for nonzero exit
+  codes. stdout/stderr are drained through a bounded pipe writer into a private capped
+  temp file (no unbounded pipe or disk growth) with a bounded preview/capture, so a
+  background child holding output handles cannot hang the tool; clean up the temp file
+  best-effort (Windows). `grep`/`find` honor the repo's gitignore approximation and `grep` supports
   regex/literal/ignoreCase/glob/context/limit; `ls` includes dotfiles and sorts
   case-insensitively.
 - **Attachments**: `/attach <path>` (alias `/file`) takes exactly one path per call:
@@ -811,15 +818,17 @@ changes in this repository unless the user explicitly overrides them.
   images; pending attachments clear after send, on new/switch session, and `/clear`.
   CLI `@path` arguments inject `<file name="...">` text blocks and supported image
   content blocks.
-- **HTTP listener limits**: `dipi serve --http` accepts at most 128 concurrent connections (extra connections are dropped) and bounds HTTP header/login-body reads with a 10s timeout, closing stalled requests instead of accumulating tasks/sockets indefinitely.
+- **HTTP/local listener limits and WebSocket**: `dipi serve --http` accepts at most 128 concurrent connections and the local IPC accept loop also caps at 128 (extra connections are dropped); HTTP header/login-body reads are bounded with a 10s timeout. `/ws` validates `Upgrade: websocket`, `Connection: Upgrade`, and `Sec-WebSocket-Version: 13` (400/426 on mismatch), requires masked client frames, rejects masked server frames on the client, and validates protocol/reserved bits; malformed frames get a protocol close (1002). Token-file read/write failures fail HTTP startup cleanly.
 - **MCP config validation**: project `mcp.json` override entries validate/normalize `exposure` and `toolExposure` against the same allowed values as standalone server entries; invalid override values produce diagnostics and are not applied.
 - **MCP and transport limits**: MCP server timeout defaults to 60s. MCP tool names are
   `mcp__<server>__<tool>` sanitized to ASCII alphanumerics/underscore, max 64 chars,
   with an `_<8 hex>` SHA-256 suffix when too long or colliding; results over 20 KiB
   keep half head/half tail, append a truncation marker, and write the full content to a
   temp `.txt` file. Stdio reader lines are capped at 16 MiB, stdio stderr is
-  discarded (no MCP log files), and failed servers stay isolated. HTTP MCP requests
-  receiving `404` (lost session) clear the session id, reinitialize at most once
+  discarded (no MCP log files), and failed servers stay isolated. HTTP MCP response
+  bodies are hard-capped (8 MiB); SSE responses stop when the matching JSON-RPC id is
+  found and discard unrelated notifications rather than accumulating them. HTTP MCP
+  requests receiving `404` (lost session) clear the session id, reinitialize at most once
   (`initialize` + `notifications/initialized`), and retry the original request once;
   repeated failure returns the error. Server `instructions` are injected bounded
   (4000 chars/80 lines), redacted, and control-sanitized into the MCP system prompt.
@@ -832,9 +841,11 @@ changes in this repository unless the user explicitly overrides them.
   caps HTTP request headers at 64 KiB and WebSocket payloads at 32 MiB; idle live
   sessions evict after `DIPI_IDLE_SESSION_TTL_SECS` (default 120s, minimum 1s) with
   sweeps every `DIPI_PRUNE_INTERVAL_MS` (default 30000ms, minimum 50ms). `list_files`
-  and `search_files` cap at 2000 entries and skip `.git`, `node_modules`, `target`,
+  and `search_files` cap at 2000 entries with bounded traversal/top-K sorting (no
+  unbounded directory materialization) and skip `.git`, `node_modules`, `target`,
   `.dipi`, `dist`, `build`, `.next`, and `__pycache__`; `read_file` caps at 512 KiB and
-  rejects paths escaping canonical cwd or binary files.
+  rejects paths escaping canonical cwd or binary files. `find` also streams traversal
+  with a bounded top-K result set; `grep` streams files without materializing the tree.
 
 ## Cross-platform TUI, serve IPC, and tui.json
 
@@ -1072,6 +1083,9 @@ changes in this repository unless the user explicitly overrides them.
   optimistic entry is reconciled by text/op tracking and removed to avoid duplicates
   (streaming steer/queue prompts rely on the pending strips, avoiding double display).
   Prompt failures remove the optimistic entry and show an error notification.
+  Interactive startup queues all positional prompt messages and sends each subsequent
+  message only after the previous prompt settles (via `AgentSettled` event/view effect
+  or prompt RPC failure), matching print/JSON multi-message behavior.
 - Server wire framing and dispatch: UDS, Windows named pipe, and WebSocket share
   `dipi_client::framing::MAX_WIRE_FRAME_BYTES` (32 MiB); readers enforce it while
   reading (incremental bounded line reader / checked WS frames), oversize requests
@@ -1101,16 +1115,20 @@ changes in this repository unless the user explicitly overrides them.
   subscriptions detach and the dispatcher aborts. Debug-log events cover slow/error
   RPCs, frame too large, worker/queue rejection, slow-client disconnect, snapshot
   subscribe counts, and subscriber degraded/resync transitions.
-- **Session metadata parsing**: `parse_session_info` streams JSONL lines (no full-file read or unused message-array collection), and `resolve_session_path` reads only the first line/header to filter candidate IDs before parsing full info for matches.
+- **Session metadata parsing**: `parse_session_info` streams JSONL lines with a 32 MiB per-line cap (no full-file read or unused message-array collection); catalog scans skip directory/file symlinks and depth-limit recursion; and `resolve_session_path` reads only the first line/header to filter candidate IDs before parsing full info for matches.
 - Memory/backpressure invariants: local and remote protocol streams apply bounded
   buffering end-to-end. `dipi-client::ws::WsStream` bridges the socket to bounded
   duplex pipes (256 KiB each way) so a slow consumer stops reading the socket and a
   blocked socket backpressures writers instead of queuing unbounded frames;
   `RemoteSession` uses a bounded outgoing request queue (256) with a drop-guard
-  pending map. MCP stdio lines are capped at 16 MiB while reading, serve WebSocket
-  fragmented messages at 32 MiB total, bash captures at 16 MiB in memory with a
-  bounded tail preview per chunk, and truncated tool/MCP temp outputs prune to the
-  64 newest files. After compaction, `SessionManager` prunes pre-retention entries
+  pending map and a default 300s per-request timeout (long `session_bash`/
+  `session_wait`/`session_ask`/`session_send` opt out); view frames queue in arrival
+  order and are flushed before concurrently arriving frames once a callback installs.
+  MCP stdio lines are capped at 16 MiB while reading, serve WebSocket fragmented
+  messages at 32 MiB total, bash live output is capped at 64 MiB with a truncation
+  marker (bounded rolling tail in memory), and finalized tool/MCP temp outputs prune
+  to the 64 newest files without touching live bash files. After compaction,
+  `SessionManager` prunes pre-retention entries
   from memory (full JSONL history remains on disk and is lazily loaded for
   tree/fork/entry queries), and the view model replaces old transcript items with
   the projected post-compaction context messages so live server/TUI memory follows
@@ -1242,9 +1260,12 @@ changes in this repository unless the user explicitly overrides them.
   `session_view_unsubscribe`/`session_view_request_snapshot` manage resync;
   `session_create` merges partial request `options` over connection launch options and
   returns `sessionId`/state/diagnostics without full messages; `session_open` does the
-  same; `session_delete` rejects deleting the viewed session (matching id-prefix
-  semantics) and cleans requests/watches/inbox for both live and non-live saved
-  sessions; `session_send` auto starts idle/steers streaming/waits for compaction,
+  same; destructive `session_delete`/`session_rename` require exact or uniquely
+  matching session ids (ambiguous prefixes error) and validate canonical session files
+  under session storage roots in both live and saved branches; `session_delete`
+  rejects deleting the viewed session and cleans requests/watches/inbox for both live
+  and non-live saved sessions; `session_send` auto starts idle/steers streaming/waits
+  for compaction,
   while explicit steer/follow-up reject idle (`not_streaming`) and prompt rejects
   streaming (`already_streaming`). Queue items carry stable UUID ids and structured
   origin metadata; queue cancels use `queueId` (not `id`, reserved by the RPC envelope;
@@ -1268,7 +1289,7 @@ changes in this repository unless the user explicitly overrides them.
   RPCs are unrestricted by agent policy; User `session_reply` is always `forbidden`;
   Agent self-targeting mutating calls/requests/asks/waits/watches return
   `self_target`.
-- **Session persistence failures**: never silently discard session writes. User prompt persistence failure aborts the run with an error assistant before any model request; assistant/tool result persistence failures stop further turns and surface an error; `run_bash` reports `persistError` when persisting its `BashExecutionMessage` fails. Queued continuation prompts must not be dropped with `let _ =` when append fails.
+- **Session persistence failures**: never silently discard session writes. User prompt persistence failure aborts the run with an error assistant before any model request; assistant/tool result persistence failures stop further turns and surface an error; `run_bash` reports `persistError` when persisting its `BashExecutionMessage` fails. Model/thinking changes propagate persistence errors and only update memory after a successful append; compaction-status persistence failures are logged and surfaced as a visible error event. Session replacement (`new_session`, branch/fork) persists before committing in-memory fields so failures leave the old session intact. Queued continuation prompts must not be dropped with `let _ =` when append fails.
 - **Source and loop prevention**: cross-session prompts carry a visible source
   header and optional persisted `UserMessage.source`/`PromptOrigin` JSON
   (`skip_serializing_if`); they stay user-level untrusted content.
@@ -1382,3 +1403,22 @@ changes in this repository unless the user explicitly overrides them.
 - Unit regressions cover compaction deadlock, session path/delete/rename safety, attachment escapes, queue clearing before abort, non-UTF-8 edit, trailing-newline read, >16 MiB bash output, `session_ask` payload limits, cached-token costing, Google budget override, concurrent request/watch limits, TUI stale slash responses, MCP cancellation/close, atomic private writes, token permissions, closed RemoteSession, stalled WebSocket handshake, and JSON-mode exit status.
 - Serve e2e integration test covers compaction while streaming, attachment confinement, and arbitrary-file delete rejection.
 - Verification required: fmt, clippy zero warnings, full workspace tests, legacy brand check, Windows GNU check/release, musl release deploy, `dipi-serve.service` restart, and temporary serve functional smoke.
+
+## 2027-01-01 Third whole-repository audit hardening
+
+- **Wakeup safety**: `wait_until_idle`/`abort` (and compaction waits) create, pin, and `enable()` the `Notified` future before re-checking streaming/compacting flags so completion cannot be lost between check and await.
+- **Destructive session safety**: live destructive lookups accept exact id/path or a unique id prefix (ambiguous prefixes error); canonical session files under session roots are validated in both live and saved branches; persisted session parsing uses a 32 MiB line cap and skips symlink directories/depth-limited recursion.
+- **Tool ordering and atomicity**: batches containing mutating tools run those tools sequentially in request order while read-only tools remain parallel; `write`/`edit` use same-directory temp+fsync+rename preserving permissions.
+- **Persistence and persistence errors**: `set_model`/`cycle_model`/`set_thinking_level`/`cycle_thinking_level` propagate append failures and update memory only after success; compaction-status write failures are logged and emitted as visible errors.
+- **ControlStore locking**: stale locks are reclaimed by atomic rename-to-quarantine with re-check, and a lock guard removes the lock file on all early open errors; retry after a failed open sees no stale lock.
+- **Bounded streaming/network**: SSE lines/events are capped (1 MiB line, 4 MiB / 65536 data lines per event); MCP HTTP bodies are capped at 8 MiB and SSE stops on matching id while ignoring notifications; local IPC connections are capped at 128; WebSocket upgrade contract headers/version are validated and client frames must be masked; `RemoteSession` requests default to a 300s timeout with per-command opt-outs.
+- **Bash and temp files**: bash live output uses a distinct `dipi-live-bash-` prefix never matched by finalized `dipi-bash-` pruning, writes through bounded pipes to a 64 MiB capped file with a truncation marker/`fullOutputLimitReached`, and connection cancellation only cancels that connection's bash token.
+- **Bounded traversal**: workspace directory/tree listing, `find`, and `ls` use bounded top-K scans instead of materializing full listings before limits; `grep` streams walk entries; session catalog recursion is depth/symlink safe.
+- **View callback ordering**: remote view frames are queued and drained under a single delivery state so installing a callback cannot deliver a new frame ahead of already queued snapshot/patch frames.
+- **TUI multi-prompt startup**: interactive TUI queues all positional messages and sends each after the prior prompt settles (tracking AgentSettled events/view effects and prompt RPC failures).
+- **Dependency hygiene**: removed unused direct deps (`dipi-cli` `uuid`/`futures-util`, `dipi-core` `chrono`).
+
+## 2027-01-01 Third audit verification
+
+- Unit regressions cover lost-wakeup waiters, mutating-tool batch order, model/thinking/compaction persistence errors, per-call bash cancellation, atomic write permissions/cleanup, final-vs-live temp pruning, live output cap, SSE/MCP caps and early SSE stop, workspace/find bounded limits, session rollback, catalog line caps/symlink loops, unique destructive resolution, live/outside-root delete/rename guards, lock failure cleanup, remote request timeout and reentrant view ordering, WebSocket handshake/masking, token persistence failure, local connection cap, and TUI startup prompt queue/completion effect.
+- Verification required: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, full `cargo test --workspace` (including integration/PTY/golden/perf), `scripts/check_legacy_brand.sh`, Windows GNU check/release, musl release deploy to `~/.me/bin/dipi`, and isolated temp-HOME real-binary smoke.

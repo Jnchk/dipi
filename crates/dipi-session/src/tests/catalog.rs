@@ -115,6 +115,59 @@ fn parse_session_info_streams_and_finds_prefix() {
 }
 
 #[test]
+fn catalog_rejects_oversized_lines_and_resolves_destructive_ids_uniquely() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent_dir = dir.path().join("agent");
+    let cwd = dir.path().join("cwd");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let oversized = dir.path().join("oversized.jsonl");
+    std::fs::write(&oversized, format!("{}\n", "x".repeat(2048))).unwrap();
+    assert!(
+        crate::catalog::parse_session_header_limited(&oversized, 512).is_none(),
+        "oversized header line must be rejected"
+    );
+    assert!(
+        crate::catalog::parse_session_info_limited(&oversized, 512).is_none(),
+        "oversized line must not allocate/parse"
+    );
+    let a = SessionManager::create(&cwd, &agent_dir, None, true, Some("dup-a"), None).unwrap();
+    let b = SessionManager::create(&cwd, &agent_dir, None, true, Some("dup-b"), None).unwrap();
+    let path_a = a.session_file.clone().unwrap();
+    let path_b = b.session_file.clone().unwrap();
+    let err = crate::resolve_session_path_unique("dup", &agent_dir, None, &cwd).unwrap_err();
+    assert!(err.contains("Ambiguous"), "{err}");
+    assert_eq!(
+        crate::resolve_session_path_unique("dup-a", &agent_dir, None, &cwd).unwrap(),
+        Some(path_a)
+    );
+    assert_eq!(
+        crate::resolve_session_path_unique(&path_b.to_string_lossy(), &agent_dir, None, &cwd)
+            .unwrap(),
+        Some(path_b)
+    );
+    let _ = std::fs::remove_dir_all(dir.path());
+}
+
+#[cfg(unix)]
+#[test]
+fn catalog_does_not_follow_directory_symlink_loops() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let agent_dir = dir.path().join("agent");
+    let cwd = dir.path().join("cwd");
+    let sessions = agent_dir.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let session = SessionManager::create(&cwd, &agent_dir, None, true, None, None).unwrap();
+    let path = session.session_file.clone().unwrap();
+    symlink(&sessions, sessions.join("loop")).unwrap();
+    let listed = list_sessions_in_dir(&sessions);
+    assert_eq!(listed.len(), 1, "symlink loop must not duplicate sessions");
+    assert_eq!(listed[0].path, path);
+}
+
+#[test]
 fn validate_session_file_rejects_arbitrary_and_escaped_files() {
     let root = std::env::temp_dir().join(format!(
         "dipi-session-validate-{}-{}",

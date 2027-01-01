@@ -161,12 +161,8 @@ impl ConnHandler {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let entry = self
-            .hub
-            .resolve_live(&session_id)
-            .await
-            .map(|(entry, _)| entry);
-        if command == "session_bash" && entry.is_none() {
+        let entry_exists = self.hub.resolve_live(&session_id).await.is_some();
+        if command == "session_bash" && !entry_exists {
             let response = match self.hub.resolve_live(&session_id).await {
                 Some(_) => {
                     response_error(value.get("id").cloned(), &command, "Session is not live")
@@ -208,27 +204,30 @@ impl ConnHandler {
         };
         let out = self.out.clone();
         let cancel = self.cancel.clone();
+        let worker_cancel = cancel.clone();
         let hub = self.hub.clone();
         let command_for_task = command.clone();
         let id = value.get("id").cloned();
         tokio::spawn(async move {
             let mut cancel_fut = Box::pin(cancel.cancelled());
-            let mut work = Box::pin(hub_rpc(&hub, &launch, value));
+            let mut work = Box::pin(hub_rpc_with_cancel(
+                &hub,
+                &launch,
+                value,
+                Some(worker_cancel),
+            ));
             let result = match futures_util::future::select(work.as_mut(), cancel_fut.as_mut())
                 .await
             {
                 futures_util::future::Either::Left((result, _)) => result,
                 futures_util::future::Either::Right((_, _)) => {
                     if command_for_task == "session_bash" {
-                        if let Some(entry) = entry {
-                            entry.session.abort_bash();
-                            match tokio::time::timeout(Duration::from_secs(5), work.as_mut()).await
-                            {
-                                Ok(result) => result,
-                                Err(_) => return,
-                            }
-                        } else {
-                            return;
+                        // The connection cancel token was also passed into this
+                        // bash call, so only this connection's command was
+                        // cancelled; wait briefly for its result.
+                        match tokio::time::timeout(Duration::from_secs(5), work.as_mut()).await {
+                            Ok(result) => result,
+                            Err(_) => return,
                         }
                     } else {
                         return;

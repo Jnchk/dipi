@@ -291,16 +291,32 @@ impl SessionManager {
         })
     }
 
+    fn write_session_file(
+        path: &Path,
+        header: &SessionHeader,
+        entries: &[SessionEntry],
+    ) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            dipi_ai::util::ensure_private_dir(parent)
+                .map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        let mut out = String::new();
+        out.push_str(&serde_json::to_string(&header.to_value()).unwrap_or_default());
+        out.push('\n');
+        for entry in entries {
+            out.push_str(&serde_json::to_string(&entry.to_value()).unwrap_or_default());
+            out.push('\n');
+        }
+        dipi_ai::util::write_private_file_atomic(path, out.as_bytes())
+            .map_err(|e| format!("{}: {e}", path.display()))
+    }
+
     fn rewrite_file(&self) -> Result<(), String> {
         let Some(path) = &self.session_file else {
             return Ok(());
         };
         if !self.persist {
             return Ok(());
-        }
-        if let Some(parent) = path.parent() {
-            dipi_ai::util::ensure_private_dir(parent)
-                .map_err(|e| format!("{}: {e}", parent.display()))?;
         }
         let full_entries;
         let entries: &[SessionEntry] = if self.pruned_entries {
@@ -309,15 +325,7 @@ impl SessionManager {
         } else {
             &self.entries
         };
-        let mut out = String::new();
-        out.push_str(&serde_json::to_string(&self.header.to_value()).unwrap_or_default());
-        out.push('\n');
-        for entry in entries {
-            out.push_str(&serde_json::to_string(&entry.to_value()).unwrap_or_default());
-            out.push('\n');
-        }
-        dipi_ai::util::write_private_file_atomic(path, out.as_bytes())
-            .map_err(|e| format!("{}: {e}", path.display()))
+        Self::write_session_file(path, &self.header, entries)
     }
 
     pub(crate) fn load_all_entries(&self) -> Vec<SessionEntry> {
@@ -572,32 +580,39 @@ impl SessionManager {
         if let Some(id) = id {
             assert_valid_session_id(id)?;
         }
-        self.session_id = id.map(|s| s.to_string()).unwrap_or_else(new_session_uuid);
+        let session_id = id.map(|s| s.to_string()).unwrap_or_else(new_session_uuid);
         let timestamp = now_iso();
         let session_dir = self
             .custom_session_dir
             .clone()
             .unwrap_or_else(|| default_session_dir(&self.agent_dir, &self.cwd));
-        self.session_dir = session_dir.clone();
-        self.session_file = if self.persist {
-            Some(session_dir.join(format!("{}_{}.jsonl", file_timestamp(), self.session_id)))
+        let session_file = if self.persist {
+            Some(session_dir.join(format!("{}_{}.jsonl", file_timestamp(), session_id)))
         } else {
             None
         };
-        self.header = SessionHeader {
+        let header = SessionHeader {
             version: CURRENT_SESSION_VERSION,
-            id: self.session_id.clone(),
+            id: session_id.clone(),
             timestamp,
             cwd: self.cwd.to_string_lossy().into_owned(),
             parent_session: parent_session.map(|s| s.to_string()),
             extra: Map::new(),
         };
+        if self.persist {
+            let path = session_file.as_ref().expect("persisted new session path");
+            Self::write_session_file(path, &header, &[])?;
+        }
+        // Commit in-memory state only after the new header is persisted.
+        self.session_id = session_id;
+        self.session_dir = session_dir;
+        self.session_file = session_file;
+        self.header = header;
         self.entries.clear();
         self.leaf_id = None;
-        self.flushed = false;
+        self.flushed = self.persist;
         self.migrated = false;
         self.reset_pruned_state();
-        self.persist_new_header()?;
         Ok(())
     }
     pub fn create_branched_session(
@@ -639,18 +654,22 @@ impl SessionManager {
         };
         let entries: Vec<SessionEntry> =
             path.iter().filter(|e| e.kind != "label").cloned().collect();
+        let has_conversation = entries.iter().any(|e| {
+            e.kind == "message" && matches!(entry_message_role(e), Some("user" | "assistant"))
+        });
+        let persisted = self.persist && has_conversation;
+        if persisted {
+            Self::write_session_file(&new_file, &header, &entries)?;
+        }
+        // Commit in-memory state only after the new file is persisted.
         self.header = header;
         self.session_id = new_session_id;
         self.session_file = Some(new_file.clone());
         self.entries = entries;
         self.leaf_id = self.entries.last().map(|e| e.id.clone());
-        self.flushed = false;
+        self.flushed = persisted;
         self.migrated = false;
         self.reset_pruned_state();
-        if self.persist && self.has_conversation() {
-            self.rewrite_file()?;
-            self.flushed = true;
-        }
         Ok(new_file)
     }
 

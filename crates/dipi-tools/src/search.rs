@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use dipi_ai::{CancelToken, ContentBlock};
 use regex::RegexBuilder;
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{BinaryHeap, VecDeque};
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
@@ -81,45 +81,26 @@ impl GitIgnore {
     }
 }
 
-fn walk_files(root: &Path, cancel: &CancelToken) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    let gi = GitIgnore::load(root);
-    let root_is_dir = root.is_dir();
-    let root_for_rel = if root_is_dir {
-        root.to_path_buf()
-    } else {
-        root.parent().unwrap_or(root).to_path_buf()
-    };
-    for entry in WalkDir::new(root)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|e| {
-            let name = e.file_name().to_string_lossy();
-            name != ".git"
-        })
-    {
-        if cancel.is_cancelled() {
-            break;
-        }
-        let Ok(entry) = entry else { continue };
-        if !entry.file_type().is_file() && !entry.file_type().is_symlink() {
-            continue;
-        }
-        let path = entry.path();
-        if entry.file_type().is_symlink() && !path.is_file() {
-            continue;
-        }
-        let rel = path
-            .strip_prefix(&root_for_rel)
-            .map(to_posix)
-            .unwrap_or_else(|_| to_posix(path));
-        if gi.is_ignored(&rel) {
-            continue;
-        }
-        files.push(path.to_path_buf());
+struct LsHeapEntry {
+    sort_key: (String, String),
+    rendered: String,
+}
+
+impl PartialEq for LsHeapEntry {
+    fn eq(&self, other: &Self) -> bool {
+        self.sort_key == other.sort_key
     }
-    files.sort();
-    files
+}
+impl Eq for LsHeapEntry {}
+impl Ord for LsHeapEntry {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.sort_key.cmp(&other.sort_key)
+    }
+}
+impl PartialOrd for LsHeapEntry {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 fn push_grep_output(
@@ -226,10 +207,35 @@ impl crate::Tool for GrepTool {
         } else {
             search_path.parent().unwrap_or(&search_path).to_path_buf()
         };
-        let files: Vec<PathBuf> = if is_dir {
-            walk_files(&search_path, &cancel)
+        let files: Box<dyn Iterator<Item = PathBuf>> = if is_dir {
+            let root = root_for_rel.clone();
+            let gi = GitIgnore::load(&search_path);
+            Box::new(
+                WalkDir::new(search_path.clone())
+                    .follow_links(false)
+                    .into_iter()
+                    .filter_entry(|e| e.file_name().to_string_lossy() != ".git")
+                    .filter_map(move |entry| {
+                        let entry = entry.ok()?;
+                        if !entry.file_type().is_file() && !entry.file_type().is_symlink() {
+                            return None;
+                        }
+                        let path = entry.path();
+                        if entry.file_type().is_symlink() && !path.is_file() {
+                            return None;
+                        }
+                        let rel = path
+                            .strip_prefix(&root)
+                            .map(to_posix)
+                            .unwrap_or_else(|_| to_posix(path));
+                        if gi.is_ignored(&rel) {
+                            return None;
+                        }
+                        Some(path.to_path_buf())
+                    }),
+            )
         } else {
-            vec![search_path.clone()]
+            Box::new(std::iter::once(search_path.clone()))
         };
         let mut output_lines: Vec<String> = Vec::new();
         let mut match_count = 0usize;
@@ -463,31 +469,41 @@ impl crate::Tool for FindTool {
         } else {
             search_path.parent().unwrap_or(&search_path).to_path_buf()
         };
-        let mut results = Vec::new();
+        let mut result_heap: BinaryHeap<String> = BinaryHeap::new();
         let mut result_limit_reached = false;
-        let gi = GitIgnore::load(&relative_root);
-        let mut entries: Vec<PathBuf> = Vec::new();
-        if search_path.is_file() {
-            entries.push(search_path.clone());
+        let search_is_file = search_path.is_file();
+        let entries: Box<dyn Iterator<Item = PathBuf>> = if search_is_file {
+            Box::new(std::iter::once(search_path.clone()))
         } else {
-            for entry in WalkDir::new(&search_path)
-                .follow_links(false)
-                .into_iter()
-                .filter_entry(|e| e.file_name().to_string_lossy() != ".git")
-            {
-                if cancel.is_cancelled() {
-                    return Err("Operation aborted".into());
-                }
-                let Ok(entry) = entry else { continue };
-                if entry.file_type().is_dir() {
-                    continue;
-                }
-                entries.push(entry.path().to_path_buf());
-            }
-        }
-        entries.sort();
+            let root = relative_root.clone();
+            let gi = GitIgnore::load(&relative_root);
+            Box::new(
+                WalkDir::new(search_path.clone())
+                    .follow_links(false)
+                    .into_iter()
+                    .filter_entry(|e| e.file_name().to_string_lossy() != ".git")
+                    .filter_map(move |entry| {
+                        let entry = entry.ok()?;
+                        if entry.file_type().is_dir() {
+                            return None;
+                        }
+                        let path = entry.path().to_path_buf();
+                        let rel = path
+                            .strip_prefix(&root)
+                            .map(to_posix)
+                            .unwrap_or_else(|_| to_posix(&path));
+                        if gi.is_ignored(&rel) {
+                            return None;
+                        }
+                        Some(path)
+                    }),
+            )
+        };
         for path in entries {
-            let rel = if search_path.is_file() {
+            if cancel.is_cancelled() {
+                return Err("Operation aborted".into());
+            }
+            let rel = if search_is_file {
                 path.file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default()
@@ -496,9 +512,6 @@ impl crate::Tool for FindTool {
                     .map(to_posix)
                     .unwrap_or_else(|_| to_posix(&path))
             };
-            if !search_path.is_file() && gi.is_ignored(&rel) {
-                continue;
-            }
             let candidate = if is_absolute {
                 to_posix(&path)
             } else {
@@ -507,12 +520,16 @@ impl crate::Tool for FindTool {
             if !path_glob_match(&pattern, &candidate, false) {
                 continue;
             }
-            if results.len() >= limit {
+            if result_heap.len() >= limit {
                 result_limit_reached = true;
-                break;
+                result_heap.push(rel);
+                result_heap.pop();
+            } else {
+                result_heap.push(rel);
             }
-            results.push(rel);
         }
+        let mut results = result_heap.into_vec();
+        results.sort();
         if results.is_empty() {
             return Ok(ToolResult {
                 content: vec![ContentBlock::text("No files found matching pattern")],
@@ -606,24 +623,29 @@ impl crate::Tool for LsTool {
             return Err(format!("Not a directory: {}", dir.display()));
         }
         let read = std::fs::read_dir(&dir).map_err(|e| format!("Cannot read directory: {e}"))?;
-        let mut entries: Vec<String> = read
-            .filter_map(|e| e.ok().and_then(|e| e.file_name().into_string().ok()))
-            .collect();
-        entries.sort_by_key(|a| a.to_lowercase());
-        let mut results = Vec::new();
+        let mut heap: BinaryHeap<LsHeapEntry> = BinaryHeap::new();
         let mut entry_limit_reached = false;
-        for entry in entries {
-            if results.len() >= limit {
-                entry_limit_reached = true;
-                break;
-            }
-            let full = dir.join(&entry);
+        for entry in read.flatten() {
+            let Ok(entry_name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let full = dir.join(&entry_name);
             let Ok(meta) = std::fs::metadata(&full) else {
                 continue;
             };
             let suffix = if meta.is_dir() { "/" } else { "" };
-            results.push(format!("{entry}{suffix}"));
+            heap.push(LsHeapEntry {
+                sort_key: (entry_name.to_lowercase(), entry_name.clone()),
+                rendered: format!("{entry_name}{suffix}"),
+            });
+            if heap.len() > limit {
+                heap.pop();
+                entry_limit_reached = true;
+            }
         }
+        let mut entries: Vec<LsHeapEntry> = heap.into_vec();
+        entries.sort_by(|a, b| a.sort_key.cmp(&b.sort_key));
+        let results: Vec<String> = entries.into_iter().map(|e| e.rendered).collect();
         if results.is_empty() {
             return Ok(ToolResult {
                 content: vec![ContentBlock::text("(empty directory)")],
@@ -676,6 +698,32 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[tokio::test]
+    async fn find_applies_limit_to_sorted_top_results() {
+        let dir = temp_dir("find-limit");
+        for name in ["c.txt", "a.txt", "b.txt", "d.txt"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let result = FindTool
+            .execute(
+                json!({"pattern": "*.txt", "limit": 2}),
+                &ctx,
+                CancelToken::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        let text = result.content[0].as_text().unwrap();
+        assert!(text.starts_with("a.txt\nb.txt"), "{text}");
+        let details = result.details.unwrap();
+        assert_eq!(details["resultLimitReached"], 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

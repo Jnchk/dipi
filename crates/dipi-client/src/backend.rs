@@ -9,7 +9,7 @@ use dipi_ai::types::AgentMessage;
 use dipi_core::agent::{AgentSession, EventBus};
 use dipi_core::events::SessionEvent;
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -33,10 +33,12 @@ pub enum ViewFrame {
 pub type ViewCallback = Arc<dyn Fn(ViewFrame) + Send + Sync>;
 #[derive(Default)]
 struct PendingView {
+    callback: Option<ViewCallback>,
     snapshot: Option<SessionSnapshot>,
-    frames: Vec<ViewFrame>,
+    frames: VecDeque<ViewFrame>,
     needs_resync: bool,
     partial_snapshot: Option<PartialSnapshot>,
+    delivering: bool,
 }
 
 struct PartialSnapshot {
@@ -47,6 +49,16 @@ struct PartialSnapshot {
 }
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
 const REMOTE_OUTGOING_QUEUE_CAPACITY: usize = 256;
+pub const DEFAULT_REMOTE_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+
+fn remote_request_timeout(command: &str) -> Option<Duration> {
+    match command {
+        // These requests intentionally block for arbitrary caller-controlled
+        // durations; the caller owns their cancellation/timeout policy.
+        "session_bash" | "session_wait" | "session_ask" | "session_send" => None,
+        _ => Some(DEFAULT_REMOTE_REQUEST_TIMEOUT),
+    }
+}
 
 struct PendingRequestGuard {
     pending: PendingMap,
@@ -96,7 +108,6 @@ pub struct RemoteSession {
     pub tx: mpsc::Sender<Value>,
     pending: PendingMap,
     next_id: AtomicU64,
-    view_callback: Arc<RwLock<Option<ViewCallback>>>,
     pending_view: Arc<Mutex<PendingView>>,
     closed: Arc<AtomicBool>,
     close_callback: SharedCloseCallback,
@@ -109,7 +120,6 @@ impl RemoteSession {
             tx,
             pending: Arc::new(Mutex::new(HashMap::new())),
             next_id: AtomicU64::new(1),
-            view_callback: Arc::new(RwLock::new(None)),
             pending_view: Arc::new(Mutex::new(PendingView::default())),
             closed: Arc::new(AtomicBool::new(false)),
             close_callback: Arc::new(RwLock::new(None)),
@@ -138,12 +148,7 @@ impl RemoteSession {
         }
     }
 
-    fn dispatch_frame(
-        frame: Value,
-        pending: &PendingMap,
-        view_callback: &Arc<RwLock<Option<ViewCallback>>>,
-        pending_view: &Arc<Mutex<PendingView>>,
-    ) {
+    fn dispatch_frame(frame: Value, pending: &PendingMap, pending_view: &Arc<Mutex<PendingView>>) {
         match frame.get("type").and_then(|v| v.as_str()) {
             Some("response") => {
                 let Some(id) = frame.get("id").and_then(|v| v.as_u64()) else {
@@ -236,7 +241,7 @@ impl RemoteSession {
                     items: partial.items,
                     meta: partial.meta,
                 };
-                Self::deliver_view(view_callback, pending_view, ViewFrame::Snapshot(snapshot));
+                Self::deliver_view(pending_view, ViewFrame::Snapshot(snapshot));
             }
             Some("snapshot") => {
                 let Some(snapshot_value) = frame.get("snapshot") else {
@@ -247,7 +252,7 @@ impl RemoteSession {
                 else {
                     return;
                 };
-                Self::deliver_view(view_callback, pending_view, ViewFrame::Snapshot(snapshot));
+                Self::deliver_view(pending_view, ViewFrame::Snapshot(snapshot));
             }
             Some("patch") => {
                 let Some(patch_value) = frame.get("patch") else {
@@ -256,7 +261,7 @@ impl RemoteSession {
                 let Ok(patch) = serde_json::from_value::<SessionPatch>(patch_value.clone()) else {
                     return;
                 };
-                Self::deliver_view(view_callback, pending_view, ViewFrame::Patch(patch));
+                Self::deliver_view(pending_view, ViewFrame::Patch(patch));
             }
             Some("resync_required") => {
                 let session_id = frame
@@ -264,45 +269,66 @@ impl RemoteSession {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                Self::deliver_view(
-                    view_callback,
-                    pending_view,
-                    ViewFrame::ResyncRequired { session_id },
-                );
+                Self::deliver_view(pending_view, ViewFrame::ResyncRequired { session_id });
             }
             _ => {}
         }
     }
 
-    fn deliver_view(
-        view_callback: &Arc<RwLock<Option<ViewCallback>>>,
-        pending_view: &Arc<Mutex<PendingView>>,
-        frame: ViewFrame,
-    ) {
-        let callback = view_callback.read().unwrap().clone();
-        if let Some(callback) = callback {
-            callback(frame);
-            return;
-        }
-        let mut pending = pending_view.lock().unwrap();
-        match frame {
-            ViewFrame::Snapshot(snapshot) => {
-                pending.snapshot = Some(snapshot);
-                pending.frames.clear();
-                pending.needs_resync = false;
-            }
-            ViewFrame::Patch(patch) => {
-                if pending.frames.len() >= 512 {
-                    pending.frames.clear();
-                    pending.needs_resync = true;
+    fn deliver_view(pending_view: &Arc<Mutex<PendingView>>, frame: ViewFrame) {
+        let should_drain = {
+            let mut pending = pending_view.lock().unwrap();
+            if pending.callback.is_some() {
+                pending.frames.push_back(frame);
+                if pending.delivering {
+                    false
                 } else {
-                    pending.frames.push(ViewFrame::Patch(patch));
+                    pending.delivering = true;
+                    true
                 }
+            } else {
+                match frame {
+                    ViewFrame::Snapshot(snapshot) => {
+                        pending.snapshot = Some(snapshot);
+                        pending.frames.clear();
+                        pending.needs_resync = false;
+                    }
+                    ViewFrame::Patch(patch) => {
+                        if pending.frames.len() >= 512 {
+                            pending.frames.clear();
+                            pending.needs_resync = true;
+                        } else {
+                            pending.frames.push_back(ViewFrame::Patch(patch));
+                        }
+                    }
+                    ViewFrame::ResyncRequired { .. } => {
+                        pending.frames.clear();
+                        pending.needs_resync = true;
+                    }
+                }
+                false
             }
-            ViewFrame::ResyncRequired { .. } => {
-                pending.frames.clear();
-                pending.needs_resync = true;
-            }
+        };
+        if should_drain {
+            Self::drain_view(pending_view);
+        }
+    }
+
+    fn drain_view(pending_view: &Arc<Mutex<PendingView>>) {
+        loop {
+            let next = {
+                let mut pending = pending_view.lock().unwrap();
+                let Some(callback) = pending.callback.clone() else {
+                    pending.delivering = false;
+                    return;
+                };
+                let Some(frame) = pending.frames.pop_front() else {
+                    pending.delivering = false;
+                    return;
+                };
+                (callback, frame)
+            };
+            next.0(next.1);
         }
     }
 
@@ -353,7 +379,6 @@ impl RemoteSession {
         });
 
         let pending_reader = session.pending.clone();
-        let view_callback_reader = session.view_callback.clone();
         let pending_view_reader = session.pending_view.clone();
         let closed_reader = session.closed.clone();
         let close_cb_reader = session.close_callback.clone();
@@ -385,12 +410,7 @@ impl RemoteSession {
                 let Ok(frame) = serde_json::from_str::<Value>(trimmed) else {
                     continue;
                 };
-                Self::dispatch_frame(
-                    frame,
-                    &pending_reader,
-                    &view_callback_reader,
-                    &pending_view_reader,
-                );
+                Self::dispatch_frame(frame, &pending_reader, &pending_view_reader);
             }
             cancel_reader.cancel();
             Self::fail_pending(&pending_reader, &close_message);
@@ -400,24 +420,31 @@ impl RemoteSession {
     }
 
     pub fn set_view_callback(&self, callback: ViewCallback) {
-        *self.view_callback.write().unwrap() = Some(callback.clone());
-        let pending = {
+        let should_drain = {
             let mut pending = self.pending_view.lock().unwrap();
-            let mut frames = Vec::new();
+            let mut frames = VecDeque::new();
             if let Some(snapshot) = pending.snapshot.take() {
-                frames.push(ViewFrame::Snapshot(snapshot));
+                frames.push_back(ViewFrame::Snapshot(snapshot));
             }
             if pending.needs_resync {
-                frames.push(ViewFrame::ResyncRequired {
+                frames.push_back(ViewFrame::ResyncRequired {
                     session_id: String::new(),
                 });
             }
             frames.append(&mut pending.frames);
             pending.needs_resync = false;
-            frames
+            pending.callback = Some(callback);
+            pending.frames = frames;
+            if pending.frames.is_empty() {
+                pending.delivering = false;
+                false
+            } else {
+                pending.delivering = true;
+                true
+            }
         };
-        for frame in pending {
-            callback(frame);
+        if should_drain {
+            Self::drain_view(&self.pending_view);
         }
     }
 
@@ -434,6 +461,16 @@ impl RemoteSession {
     }
 
     pub async fn request(&self, command: &str, args: Value) -> Result<Value, String> {
+        self.request_with_timeout(command, args, remote_request_timeout(command))
+            .await
+    }
+
+    pub async fn request_with_timeout(
+        &self,
+        command: &str,
+        args: Value,
+        timeout: Option<Duration>,
+    ) -> Result<Value, String> {
         if self.is_closed() {
             return Err("dipi serve connection closed".to_string());
         }
@@ -455,7 +492,19 @@ impl RemoteSession {
             drop(guard);
             return Err("dipi serve connection closed".to_string());
         }
-        let response = receiver.await;
+        let response = match timeout {
+            Some(duration) => match tokio::time::timeout(duration, receiver).await {
+                Ok(response) => response,
+                Err(_) => {
+                    drop(guard);
+                    return Err(format!(
+                        "Request timed out after {}ms: {command}",
+                        duration.as_millis()
+                    ));
+                }
+            },
+            None => receiver.await,
+        };
         drop(guard);
         response.map_err(|_| "dipi serve connection closed".to_string())?
     }
@@ -1015,6 +1064,78 @@ mod tests {
             assert_eq!(requests[2]["sessionId"], "created-sid");
         });
     }
+    #[test]
+    fn remote_request_times_out_and_drops_pending_entry() {
+        block_on(async {
+            let (client, mut server) = tokio::io::duplex(1024);
+            let session = RemoteSession::from_stream(client);
+            let server_task = tokio::spawn(async move {
+                let mut line = String::new();
+                let mut reader = BufReader::new(&mut server);
+                let _ = reader.read_line(&mut line).await;
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            });
+            let started = Instant::now();
+            let err = session
+                .request_with_timeout("slow", json!({}), Some(Duration::from_millis(60)))
+                .await
+                .unwrap_err();
+            assert!(err.contains("timed out"), "{err}");
+            assert!(started.elapsed() < Duration::from_secs(1));
+            assert!(
+                session.pending.lock().unwrap().is_empty(),
+                "timed-out request must be removed from pending map"
+            );
+            server_task.abort();
+        });
+    }
+
+    #[test]
+    fn view_callback_preserves_queued_frames_before_reentrant_delivery() {
+        block_on(async {
+            let (tx, _rx) = mpsc::channel(4);
+            let remote = RemoteSession::new(tx);
+            let snapshot = SessionSnapshot {
+                protocol_version: VIEW_PROTOCOL_VERSION,
+                session_id: "s".into(),
+                revision: 1,
+                items: Vec::new(),
+                meta: ViewMeta {
+                    session_id: "s".into(),
+                    ..Default::default()
+                },
+            };
+            let patch = |revision| SessionPatch {
+                protocol_version: VIEW_PROTOCOL_VERSION,
+                session_id: "s".into(),
+                base_revision: revision - 1,
+                revision,
+                ops: Vec::new(),
+                effects: Vec::new(),
+            };
+            RemoteSession::deliver_view(&remote.pending_view, ViewFrame::Snapshot(snapshot));
+            RemoteSession::deliver_view(&remote.pending_view, ViewFrame::Patch(patch(2)));
+            let seen: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+            let seen_cb = seen.clone();
+            let triggered = Arc::new(AtomicBool::new(false));
+            let triggered_cb = triggered.clone();
+            let pending_view = remote.pending_view.clone();
+            let patch3 = patch(3);
+            remote.set_view_callback(Arc::new(move |frame| {
+                let revision = match &frame {
+                    ViewFrame::Snapshot(s) => s.revision,
+                    ViewFrame::Patch(p) => p.revision,
+                    ViewFrame::ResyncRequired { .. } => 0,
+                };
+                seen_cb.lock().unwrap().push(revision);
+                if !triggered_cb.swap(true, Ordering::SeqCst) {
+                    RemoteSession::deliver_view(&pending_view, ViewFrame::Patch(patch3.clone()));
+                }
+            }));
+            assert_eq!(*seen.lock().unwrap(), vec![1, 2, 3]);
+        });
+    }
+
     #[test]
     fn request_after_reader_side_close_fails_immediately() {
         block_on(async {

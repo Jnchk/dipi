@@ -88,6 +88,24 @@ fn workspace_file_listing_and_safe_read() {
 }
 
 #[test]
+fn workspace_listing_and_tree_are_bounded_and_sorted() {
+    let dir = temp_dir("bounded-files");
+    for i in 0..(MAX_FILE_ENTRIES + 5) {
+        std::fs::write(dir.join(format!("f{i:05}.txt")), "x").unwrap();
+    }
+    let root = list_workspace_dir(&dir, "").unwrap();
+    assert_eq!(root["truncated"], true, "{root}");
+    let files = root["files"].as_array().unwrap();
+    assert_eq!(files.len(), MAX_FILE_ENTRIES);
+    assert_eq!(files[0], "f00000.txt");
+    assert_eq!(files[MAX_FILE_ENTRIES - 1], format!("f{:05}.txt", MAX_FILE_ENTRIES - 1));
+    let tree = search_workspace_files(&dir);
+    assert_eq!(tree["files"].as_array().unwrap().len(), MAX_FILE_ENTRIES);
+    assert_eq!(tree["truncated"], true);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn prompt_request_validation_rejects_oversized_images() {
     use crate::presentation::attachments::max_image_base64_len;
     let max_b64 = max_image_base64_len();

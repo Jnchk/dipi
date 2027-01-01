@@ -474,7 +474,7 @@ impl crate::Tool for EditTool {
         if cancel.is_cancelled() {
             return Err("Operation aborted".into());
         }
-        std::fs::write(&abs, final_content.as_bytes())
+        dipi_ai::util::write_file_atomic(&abs, final_content.as_bytes())
             .map_err(|e| format!("Could not write file: {e}"))?;
         let mut details = serde_json::Map::new();
         details.insert("diff".into(), json!(diff));

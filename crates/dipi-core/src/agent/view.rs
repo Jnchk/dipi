@@ -19,19 +19,19 @@ impl AgentSession {
             return Err(format!("Model not found: {provider}/{model_id}"));
         };
         let clamped = model.clamp_thinking(*self.thinking_level.read().await);
-        *self.model.write().await = model.clone();
-        *self.thinking_level.write().await = clamped;
         {
             let mut session = self.session.lock().await;
-            let _ = session.append_model_change(provider, model_id);
+            session.append_model_change(provider, model_id)?;
         }
+        *self.model.write().await = model.clone();
+        *self.thinking_level.write().await = clamped;
         Ok(model)
     }
 
-    pub async fn cycle_model(&self) -> Option<Value> {
+    pub async fn cycle_model(&self) -> Result<Option<Value>, String> {
         let models = self.available_models();
         if models.len() <= 1 {
-            return None;
+            return Ok(None);
         }
         let current = self.model.read().await.clone();
         let idx = models
@@ -40,47 +40,47 @@ impl AgentSession {
             .unwrap_or(0);
         let next = models[(idx + 1) % models.len()].clone();
         let thinking = next.clamp_thinking(*self.thinking_level.read().await);
-        *self.model.write().await = next.clone();
-        *self.thinking_level.write().await = thinking;
         {
             let mut session = self.session.lock().await;
-            let _ = session.append_model_change(&next.provider, &next.id);
+            session.append_model_change(&next.provider, &next.id)?;
         }
-        Some(json!({
+        *self.model.write().await = next.clone();
+        *self.thinking_level.write().await = thinking;
+        Ok(Some(json!({
             "model": serde_json::to_value(&next).unwrap_or(Value::Null),
             "thinkingLevel": thinking.as_str(),
             "isScoped": false
-        }))
+        })))
     }
 
     pub fn available_thinking_levels(&self, model: &Model) -> Vec<ThinkingLevel> {
         ThinkingLevel::supported_for(model.reasoning, model.thinking_level_map.as_ref())
     }
 
-    pub async fn set_thinking_level(&self, level: ThinkingLevel) -> ThinkingLevel {
+    pub async fn set_thinking_level(&self, level: ThinkingLevel) -> Result<ThinkingLevel, String> {
         let model = self.model.read().await.clone();
         let clamped = model.clamp_thinking(level);
-        *self.thinking_level.write().await = clamped;
         {
             let mut session = self.session.lock().await;
-            let _ = session.append_thinking_level_change(clamped.as_str());
+            session.append_thinking_level_change(clamped.as_str())?;
         }
+        *self.thinking_level.write().await = clamped;
         self.emit(SessionEvent::ThinkingLevelChanged {
             level: clamped.as_str().to_string(),
         });
-        clamped
+        Ok(clamped)
     }
 
-    pub async fn cycle_thinking_level(&self) -> Option<ThinkingLevel> {
+    pub async fn cycle_thinking_level(&self) -> Result<Option<ThinkingLevel>, String> {
         let model = self.model.read().await.clone();
         let levels = self.available_thinking_levels(&model);
         if levels.len() <= 1 {
-            return None;
+            return Ok(None);
         }
         let current = *self.thinking_level.read().await;
         let idx = levels.iter().position(|l| *l == current).unwrap_or(0);
         let next = levels[(idx + 1) % levels.len()];
-        Some(self.set_thinking_level(next).await)
+        Ok(Some(self.set_thinking_level(next).await?))
     }
 
     pub fn set_steering_mode(&self, mode: &str) -> Result<(), String> {

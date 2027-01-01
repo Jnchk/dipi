@@ -236,6 +236,45 @@ compacted summary",
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn failed_new_session_and_branch_leave_manager_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent_dir = dir.path().join("agent");
+    let cwd = dir.path().join("project");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut mgr =
+        SessionManager::create(&cwd, &agent_dir, None, true, Some("original-id"), None).unwrap();
+    mgr.append_message(&AgentMessage::User(UserMessage::text("hello")))
+        .unwrap();
+    let leaf = mgr.get_leaf_id().unwrap().to_string();
+    let old_id = mgr.session_id.clone();
+    let old_file = mgr.session_file.clone();
+    let old_leaf = mgr.leaf_id.clone();
+    let old_header = mgr.header.id.clone();
+    let old_entries = mgr.entries.len();
+    let blocker = dir.path().join("not-a-directory");
+    std::fs::write(&blocker, "blocker").unwrap();
+    mgr.custom_session_dir = Some(blocker.clone());
+
+    assert!(mgr.new_session(Some("failed-new"), None).is_err());
+    assert_eq!(mgr.session_id, old_id);
+    assert_eq!(mgr.session_file, old_file);
+    assert_eq!(mgr.leaf_id, old_leaf);
+    assert_eq!(mgr.header.id, old_header);
+    assert_eq!(mgr.entries.len(), old_entries);
+
+    assert!(
+        mgr.create_branched_session(&leaf, Some("failed-branch"))
+            .is_err()
+    );
+    assert_eq!(mgr.session_id, old_id);
+    assert_eq!(mgr.session_file, old_file);
+    assert_eq!(mgr.leaf_id, old_leaf);
+    assert_eq!(mgr.header.id, old_header);
+    assert_eq!(mgr.entries.len(), old_entries);
+}
+
 #[cfg(unix)]
 #[test]
 fn session_dir_and_files_are_owner_private() {

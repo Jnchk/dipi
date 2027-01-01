@@ -1,5 +1,12 @@
 use super::*;
 
+fn is_parallel_safe_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "read" | "grep" | "find" | "ls" | "ask_user" | "mcp_get_prompt"
+    )
+}
+
 impl AgentSession {
     pub async fn submit(
         self: &Arc<Self>,
@@ -212,9 +219,16 @@ impl AgentSession {
 
     pub async fn abort(&self) {
         self.signal_abort();
-        // Wait for the active run (or compaction) to settle.
-        while self.is_streaming() || self.is_compacting.load(Ordering::SeqCst) {
-            self.idle_notify.notified().await;
+        // Wait for the active run (or compaction) to settle. Register the
+        // waiter before re-checking so a concurrent completion cannot be lost.
+        loop {
+            let notified = self.idle_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if !self.is_streaming() && !self.is_compacting.load(Ordering::SeqCst) {
+                return;
+            }
+            notified.await;
         }
     }
 
@@ -756,88 +770,42 @@ impl AgentSession {
                 args: args.clone(),
             });
         }
-        let futures = tool_calls
+        // Mutating tools must execute in request order so concurrent edits to
+        // the same file, cwd changes, and commands see a deterministic state.
+        // Purely read-only tool batches remain parallel.
+        let has_sequential_tool = tool_calls
             .iter()
-            .enumerate()
-            .map(|(index, (id, name, args))| {
-                let id = id.clone();
-                let name = name.clone();
-                let args = args.clone();
-                let tool_registry = &self.tool_registry;
-                let mcp = self.mcp_handle();
-                let cancel = cancel.clone();
-                let mut ctx = ctx.clone();
-                ctx.tool_call_id = Some(id.clone());
-                let event_bus = event_bus.clone();
-                let this = self;
-                let started = std::time::Instant::now();
-                async move {
-                    let update_bus = event_bus.clone();
-                    let update_id = id.clone();
-                    let update_name = name.clone();
-                    let update_args = args.clone();
-                    let update: UpdateCallback = Arc::new(move |partial: ToolResult| {
-                        let partial_json = tool_result_to_event_json(
-                            &partial.content,
-                            &partial.details,
-                            &partial.structured_content,
-                            partial.is_error,
-                        );
-                        update_bus.emit(SessionEvent::ToolExecutionUpdate {
-                            tool_call_id: update_id.clone(),
-                            tool_name: update_name.clone(),
-                            args: update_args.clone(),
-                            partial_result: partial_json,
-                        });
-                    });
-                    let outcome = if name == "ask_user" {
-                        if cancel.is_cancelled() {
-                            ToolResult::error("Operation aborted")
-                        } else {
-                            let call_id = id.clone();
-                            this.execute_ask_user_tool(&call_id, args, cancel.clone())
-                                .await
-                        }
-                    } else if name == "cd" {
-                        if cancel.is_cancelled() {
-                            ToolResult::error("Operation aborted")
-                        } else {
-                            this.execute_cd_tool(args).await
-                        }
-                    } else if name == "mcp_get_prompt" {
-                        if cancel.is_cancelled() {
-                            ToolResult::error("Operation aborted")
-                        } else {
-                            this.execute_mcp_get_prompt_tool(args, cancel.clone()).await
-                        }
-                    } else if mcp.tool(&name).is_some() {
-                        if cancel.is_cancelled() {
-                            ToolResult::error("Operation aborted")
-                        } else {
-                            let (content, is_error) = mcp
-                                .call_tool_as_result_with_cancel(&name, args, Some(&cancel))
-                                .await;
-                            ToolResult {
-                                content,
-                                details: Some(json!({})),
-                                structured_content: None,
-                                is_error,
-                            }
-                        }
-                    } else if cancel.is_cancelled() {
-                        ToolResult::error("Operation aborted")
-                    } else {
-                        tool_registry
-                            .execute(&name, args, &ctx, cancel.clone(), Some(update))
-                            .await
-                    };
-                    // Millisecond truncation: genuinely sub-millisecond calls
-                    // record 0ms (the TUI renders 0 as `<1ms`).
-                    let duration = started.elapsed().as_millis() as u64;
-                    (index, id, name, outcome, duration)
-                }
-            });
-        let results = join_all(futures).await;
+            .any(|(_, name, _)| !is_parallel_safe_tool(name));
+        let results = if has_sequential_tool {
+            let mut results = Vec::with_capacity(tool_calls.len());
+            for (index, (id, name, args)) in tool_calls.iter().enumerate() {
+                results.push(
+                    self.execute_single_tool(
+                        index,
+                        (id.clone(), name.clone(), args.clone()),
+                        ctx.clone(),
+                        cancel.clone(),
+                        event_bus.clone(),
+                    )
+                    .await,
+                );
+            }
+            results
+        } else {
+            let futures = tool_calls
+                .iter()
+                .enumerate()
+                .map(|(index, (id, name, args))| {
+                    self.execute_single_tool(
+                        index,
+                        (id.clone(), name.clone(), args.clone()),
+                        ctx.clone(),
+                        cancel.clone(),
+                        event_bus.clone(),
+                    )
+                });
+            join_all(futures).await
+        };
         let mut messages = Vec::new();
         for (index, id, name, result, duration) in results {
             if tool_calls.get(index).is_none() {
@@ -861,6 +829,81 @@ impl AgentSession {
             });
         }
         messages
+    }
+
+    async fn execute_single_tool(
+        &self,
+        index: usize,
+        call: (String, String, Value),
+        mut ctx: ToolContext,
+        cancel: dipi_ai::CancelToken,
+        event_bus: EventBus,
+    ) -> (usize, String, String, ToolResult, u64) {
+        let (id, name, args) = call;
+        ctx.tool_call_id = Some(id.clone());
+        let update_bus = event_bus.clone();
+        let update_id = id.clone();
+        let update_name = name.clone();
+        let update_args = args.clone();
+        let update: UpdateCallback = Arc::new(move |partial: ToolResult| {
+            let partial_json = tool_result_to_event_json(
+                &partial.content,
+                &partial.details,
+                &partial.structured_content,
+                partial.is_error,
+            );
+            update_bus.emit(SessionEvent::ToolExecutionUpdate {
+                tool_call_id: update_id.clone(),
+                tool_name: update_name.clone(),
+                args: update_args.clone(),
+                partial_result: partial_json,
+            });
+        });
+        let started = std::time::Instant::now();
+        let mcp = self.mcp_handle();
+        let outcome = if name == "ask_user" {
+            if cancel.is_cancelled() {
+                ToolResult::error("Operation aborted")
+            } else {
+                self.execute_ask_user_tool(&id, args, cancel.clone()).await
+            }
+        } else if name == "cd" {
+            if cancel.is_cancelled() {
+                ToolResult::error("Operation aborted")
+            } else {
+                self.execute_cd_tool(args).await
+            }
+        } else if name == "mcp_get_prompt" {
+            if cancel.is_cancelled() {
+                ToolResult::error("Operation aborted")
+            } else {
+                self.execute_mcp_get_prompt_tool(args, cancel.clone()).await
+            }
+        } else if mcp.tool(&name).is_some() {
+            if cancel.is_cancelled() {
+                ToolResult::error("Operation aborted")
+            } else {
+                let (content, is_error) = mcp
+                    .call_tool_as_result_with_cancel(&name, args, Some(&cancel))
+                    .await;
+                ToolResult {
+                    content,
+                    details: Some(json!({})),
+                    structured_content: None,
+                    is_error,
+                }
+            }
+        } else if cancel.is_cancelled() {
+            ToolResult::error("Operation aborted")
+        } else {
+            self.tool_registry
+                .execute(&name, args, &ctx, cancel.clone(), Some(update))
+                .await
+        };
+        // Millisecond truncation: genuinely sub-millisecond calls record 0ms
+        // (the TUI renders 0 as `<1ms`).
+        let duration = started.elapsed().as_millis() as u64;
+        (index, id, name, outcome, duration)
     }
 
     pub(crate) async fn run_assistant_with_retries(
@@ -888,8 +931,7 @@ impl AgentSession {
                 );
             }
             let messages = {
-                let mut session = self.session.lock().await;
-                let _ = &mut session;
+                let session = self.session.lock().await;
                 session.build_session_context(None).messages
             };
             let llm_messages = convert_to_llm(&messages);

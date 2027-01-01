@@ -164,6 +164,64 @@ pub fn write_private_file_atomic(path: &Path, contents: &[u8]) -> std::io::Resul
     result
 }
 
+/// Atomically replace a regular file using a same-directory temp file, fsync,
+/// and rename. Preserves the existing target permissions when possible.
+pub fn write_file_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("data");
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(
+        ".{file_name}.tmp-{}-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
+        seq
+    ));
+    let existing_permissions = std::fs::metadata(path).ok().map(|m| m.permissions());
+    let result = (|| -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(contents)?;
+        file.sync_all()?;
+        if let Some(permissions) = existing_permissions {
+            file.set_permissions(permissions)?;
+        }
+        drop(file);
+        if let Err(first) = std::fs::rename(&tmp, path) {
+            #[cfg(windows)]
+            {
+                let _ = std::fs::remove_file(path);
+                std::fs::rename(&tmp, path).map_err(|e| {
+                    std::io::Error::new(
+                        e.kind(),
+                        format!("replace {}: {e} (first: {first})", path.display()),
+                    )
+                })?;
+            }
+            #[cfg(not(windows))]
+            {
+                return Err(std::io::Error::new(
+                    first.kind(),
+                    format!("rename {}: {first}", path.display()),
+                ));
+            }
+        }
+        #[cfg(unix)]
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
 /// Append one line to a private data file, creating it with owner-only (0600)
 /// permissions on Unix.
 pub fn append_private_line(path: &Path, line: &[u8]) -> std::io::Result<()> {
@@ -264,6 +322,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn write_file_atomic_preserves_permissions_and_cleans_temp_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-util-atomic-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("source.txt");
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        write_file_atomic(&path, b"new content").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new content");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp files left: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn prune_temp_outputs_keeps_newest_files() {
         let dir = std::env::temp_dir().join(format!(
@@ -288,6 +374,30 @@ mod tests {
         assert_eq!(remaining.len(), 2, "{remaining:?}");
         assert!(remaining.contains(&"dipi-test-3.log".to_string()));
         assert!(remaining.contains(&"dipi-test-4.log".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prune_temp_outputs_does_not_delete_live_bash_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-util-live-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let live = dir.join("dipi-live-bash-1-1.log");
+        std::fs::write(&live, "active").unwrap();
+        for i in 0..5 {
+            std::fs::write(dir.join(format!("dipi-bash-{i}.log")), "done").unwrap();
+        }
+        prune_temp_outputs(&dir, "dipi-bash-", 2);
+        assert!(live.exists(), "active live output file must not be pruned");
+        let remaining: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(remaining.len(), 3, "{remaining:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

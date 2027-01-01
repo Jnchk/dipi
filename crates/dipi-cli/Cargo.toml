@@ -19,5 +19,3 @@ dipi-tui = { path = "../dipi-tui" }
 dipi-serve = { path = "../dipi-serve" }
 serde_json.workspace = true
 tokio.workspace = true
-futures-util.workspace = true
-uuid.workspace = true

@@ -7,7 +7,7 @@ pub mod types;
 
 pub use catalog::{
     default_session_title, find_most_recent_session, list_sessions_in_dir, parse_session_info,
-    resolve_session_path, validate_session_file_path,
+    resolve_session_path, resolve_session_path_unique, validate_session_file_path,
 };
 pub use context::{
     estimate_tokens_message_value, normalize_message_value, parse_agent_message_value,

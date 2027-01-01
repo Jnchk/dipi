@@ -1158,3 +1158,17 @@
 - Dependency direction: `dipi-cli -> dipi-serve -> dipi-hub -> dipi-core ->
   dipi-session -> dipi-ai`; `dipi-cli -> dipi-tui -> dipi-client/dipi-core`;
   `dipi-client -> dipi-session/dipi-core/dipi-ai`; no cycles.
+
+## 2027-01-01 Third whole-repository audit decisions
+
+- Wait/abort loops register and enable the `Notify` waiter before re-checking state, matching the existing compaction wait pattern so completion notifications cannot be lost.
+- Destructive session lookup uses exact id/path matches or a uniquely matching prefix (both live and saved catalogs); ambiguity is an explicit error. Live files are still validated against canonical session roots before delete/rename.
+- A tool batch with any non-read-only tool executes mutating calls sequentially in model order; read-only-only batches retain parallel execution.
+- Persistence is the source of truth before in-memory mutation for model/thinking/session replacement; compaction-status write failures both log to stderr and emit a visible assistant error event.
+- ControlStore stale locks are reclaimed by renaming the lock file to a unique quarantine name, re-checking the moved file, and removing it only if still stale; the acquired lock guard cleans up on all early returns.
+- `write`/`edit` use a same-directory temp file + fsync + rename (Windows replace fallback) while preserving target permissions where possible; private session/token files keep owner-only helpers.
+- Bash live output is streamed via bounded pipe readers to a distinct live temp file capped at 64 MiB with a marker; finalized files retain the separate `dipi-bash-` prefix so pruning never touches active files.
+- SSE/MCP/remote-stream caps are hard limits that return structured errors (or stop at matching id for MCP SSE) instead of buffering unbounded data.
+- `RemoteSession` defaults to a 300s request timeout with opt-out for intentionally long calls (`session_bash`, `session_wait`, `session_ask`, `session_send`); timeouts drop the pending entry.
+- View delivery keeps a single queued delivery state; callback installation and frame delivery share that boundary to preserve snapshot-before-patch ordering even for reentrant delivery.
+- WebSocket clients must mask frames and servers must not; upgrade requires `Upgrade: websocket`, `Connection: Upgrade`, and `Sec-WebSocket-Version: 13`, with 426 + advertised version for unsupported versions.

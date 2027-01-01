@@ -281,7 +281,10 @@ client/connection pool, and Google SSE events are emitted incrementally as chunk
 arrive. Google honors `settings.thinkingBudgets` through the request budget map with
 the same documented defaults (`minimal=1024`, `low=2048`, `medium=8192`, `high=16384`);
 OpenAI-compatible and Responses cached prompt tokens (`cached_tokens`) are charged at
-the cache-read rate rather than double-counted at the input rate. Generated headers include the
+the cache-read rate rather than double-counted at the input rate. SSE parsing is
+bounded while reading: a single line is capped at 1 MiB and an accumulated event at
+4 MiB / 65536 data lines, returning a non-retryable provider error instead of
+buffering an unbounded stream. Generated headers include the
 dipi identity `User-Agent`; OpenRouter targets also receive `HTTP-Referer`,
 `X-OpenRouter-Title`, and `X-OpenRouter-Categories`; NVIDIA targets receive
 `X-BILLING-INVOKE-ORIGIN`; OpenCode targets (provider or `opencode.ai` host) receive
@@ -321,10 +324,14 @@ ASCII alphanumerics/underscore, max 64 chars; longer or colliding names get an
 8-hex SHA-256 suffix). Large text results (>20 KB) keep half head/half tail, append
 a truncation marker, and save the full output to a temp file. Default server timeout
 is 60s; stdio lines are capped at 16 MiB; stdio stderr is discarded (no MCP log
-files). HTTP requests receiving `404` (lost session) clear the session id and
+files). HTTP response bodies are read with an 8 MiB hard cap (oversized responses
+return an MCP `response too large` transport error), and SSE responses stop once the
+matching JSON-RPC id arrives while ignoring unrelated notifications instead of
+accumulating them. HTTP requests receiving `404` (lost session) clear the session id and
 reinitialize at most once before retrying the request once. Server `instructions`
 are injected bounded/redacted/sanitized into the MCP system prompt. Truncated
-tool/MCP full outputs in the temp directory are pruned to the newest 64 files;
+finalized tool/MCP full outputs in the temp directory are pruned to the newest 64 files
+(active bash live files use a distinct prefix and are never pruned);
 MCP stdio line caps and serve WebSocket fragment caps are enforced while reading,
 and remote WebSocket transport uses bounded duplex buffers for backpressure.
 
@@ -340,9 +347,14 @@ MCP prompts:
 Default tools are `read`, `bash`, `edit`, `write`, `cd`, `ask_user`, and `mcp_get_prompt`. Built-in
 output limits: `read` head and `bash` tail 2000 lines or 50KB; `grep` 100 matches or
 50KB (long lines cut at 500 chars); `find` 1000 results or 50KB; `ls` 500 entries or
-50KB (includes dotfiles, directories end in `/`). Truncated `bash` output writes the
+50KB (includes dotfiles, directories end in `/`). Mutating tools (`write`, `edit`, `cd`,
+commands, and side-effecting tools) execute in request order even within one tool-call
+batch, while read-only tools remain parallel. `write`/`edit` replace files atomically
+via a same-directory temp file + fsync + rename (preserving target permissions where
+possible). Truncated `bash` output writes the
 full stdout/stderr to a private temp file and reports its path (even for output larger
-than the 16 MiB in-memory capture window); `read` reads text
+than the bounded in-memory preview window); live output files are hard-capped at 64 MiB
+with an explicit truncation marker and `fullOutputLimitReached` detail. `read` reads text
 incrementally by line (bounded memory), counts real lines without a phantom trailing
 newline line, and reports offset-continuation hints, supports
 `~`, `offset`, `limit`, and image detection (png/jpeg/gif/webp/bmp, attached only if
@@ -356,11 +368,11 @@ uses `shellPath` if it exists else `/bin/bash` then `sh`, prepends
 `DIPI_PROVIDER`/`DIPI_MODEL`/`DIPI_REASONING_LEVEL`, accepts a finite positive timeout up
 to 2147483.647 seconds (no default), kills the process group on timeout/abort, and
 returns an error result for nonzero exits. stdout/stderr are captured to a private
-temp file (incrementally polled, with a bounded rolling tail for live previews and true
-line/byte counts) rather than inherited pipes, so background children holding the output
-handles can never hang the tool after the top-level shell exits; truncated full output
-is the complete live file and non-truncated temp files are removed/best-effort cleaned
-on Windows. `grep` supports regex/literal/ignoreCase/
+temp capture (stdout/stderr pipes drained through a bounded writer with a bounded rolling
+tail for live previews and true line/byte counts), while background children holding the
+output handles cannot hang the tool after the top-level shell exits; truncated full output
+is the finalized file (capped at 64 MiB with marker) and non-truncated temp files are
+removed/best-effort cleaned on Windows. `grep` supports regex/literal/ignoreCase/
 glob/context/limit and respects the gitignore approximation; `find` respects
 gitignore and does not follow symlinks.
 
@@ -417,9 +429,13 @@ Sessions are append-only JSONL tree files at
 (or directly under `--session-dir`). Session directories are `0700` and session files
 `0600` on Unix; full session JSONL rewrites use an atomic same-directory temp file +
 fsync + rename; session metadata parsing streams JSONL lines, and ID lookup reads only
-headers until candidates match. `session_delete`/rename only accept valid `.jsonl`
-session files under session storage (never arbitrary paths), and empty session queries
-resolve to no session. New/empty sessions persist their header
+headers until candidates match; metadata lines are bounded at 32 MiB and directory
+symlinks are never followed during catalog scans. `session_delete`/rename only accept
+valid `.jsonl` session files under session storage in both live and saved branches
+(never arbitrary paths), and destructive ids must match exactly or by an unambiguous
+prefix; empty session queries resolve to no session. `new_session` and fork/branch
+persistence failures roll back without mutating the active in-memory session. New/empty
+sessions persist their header
 immediately, and discovery, `/sessions`, `/resume`, `/delete <id>`, `-c/--continue`,
 and the interactive TUI's default startup resume scan all directories under
 `<agent-dir>/sessions` (not just the current working directory), so the same session
@@ -494,9 +510,11 @@ are intentionally removed rather than kept as a compatibility layer. Embedded
   `session_resolve`, `session_create`, `session_open` (session id/path/query; also
   loads persisted sessions into live memory), `session_view_subscribe`,
   `session_view_unsubscribe`, `session_view_request_snapshot`, `session_delete`
-  (rejects deleting the viewed session including id-prefix forms; callers switch view
-  first; deletes clean up ControlStore requests/watches/inbox even for non-live saved
-  sessions), `session_rename`, `session_set_workspace_name`, `session_set_cwd`.
+  (rejects deleting the viewed session including id-prefix forms, requires exact or
+  unique session ids and validates session files under storage roots; callers switch
+  view first; deletes clean up ControlStore requests/watches/inbox even for non-live
+  saved sessions), `session_rename` (same destructive id/file guards),
+  `session_set_workspace_name`, `session_set_cwd`.
   `session_create` merges partial `options` over the connection launch options. `session_list`
   live entries include `lastAssistantTextPreview`.
 - Per-target session operations: `session_inspect`, `session_messages`,
@@ -539,8 +557,10 @@ are intentionally removed rather than kept as a compatibility layer. Embedded
   `session_request` ACL checks use the Agent requester identity independently from the
   reply-delivery owner.
 - Durable ControlStore: `<agent_dir>/session-control/` (owner-private dir/file,
-  single-writer lock with stale-owner recovery including dead-process checks on Windows,
-  atomic temp+fsync+rename compact JSON writes, versioned state, corrupt-file quarantine,
+  single-writer lock with stale-owner recovery including dead-process checks on Windows;
+  stale locks are reclaimed by quarantining via rename and the acquired lock guard removes
+  the lock on every early open error, atomic temp+fsync+rename compact JSON writes,
+  versioned state, corrupt-file quarantine,
   and a backup snapshot fallback that restores the last valid state before starting
   clean). Requests, groups, watches, inbox, outbox/delivery status, and idempotency keys
   persist before accepted/ack or wake; terminal requests/groups/watches and the dedup
@@ -657,8 +677,10 @@ Compaction completion is session-scoped: event frames include `sessionId`, the
 latest compaction status (`status`, `reason`, `tokensBefore`, `tokensAfter`,
 `errorMessage`) is exposed via `session_inspect` and
 `session_messages.liveState.compaction`,
-and each completed attempt is persisted as a `compaction_result` JSONL entry. If
-`/compact` finishes after switching to another session (or after a serve restart),
+and each completed attempt is persisted as a `compaction_result` JSONL entry.
+Model/thinking switches and compaction-status persistence failures are surfaced as
+errors (and a visible assistant error for compaction status) instead of being silently
+ignored. If `/compact` finishes after switching to another session (or after a serve restart),
 switching back restores the compaction summary/status and updated context; live
 failure/cancellation entries are one-shot transcript history and are not re-shown at
 the bottom from persisted error state.
@@ -671,8 +693,12 @@ demand. Stats/compaction checks estimate context tokens directly
 from session entries without cloning/parsing the whole conversation, JSONL loading
 streams lines with owned conversion, and glibc freed heap pages are trimmed after
 settle/compaction/prune. HTTP header/login-body reads time out after 10s, concurrent
-HTTP connections are capped at 128, request headers at 64 KiB, and WebSocket payloads
-at 32 MiB; file RPCs cap `list_files`/`search_files` at 2000 entries (skipping `.git`,
+HTTP and local IPC connections are each capped at 128, request headers at 64 KiB, and
+WebSocket payloads at 32 MiB. `/ws` validates `Upgrade: websocket`,
+`Connection: Upgrade`, and `Sec-WebSocket-Version: 13` (400/426 on mismatch) and
+enforces client-frame masking/protocol checks; token-file read/write failures fail
+startup instead of printing a misleading token path. File RPCs cap
+`list_files`/`search_files` at 2000 entries using bounded top-K scans (skipping `.git`,
 `node_modules`, `target`, `.dipi`, `dist`, `build`, `.next`, and `__pycache__`, and
 without following symlink directories or escaping the workspace) and `read_file` at
 512 KiB while rejecting cwd escapes and binary files.
@@ -1119,7 +1145,11 @@ platforms. It provides:
   and revision). All transports (UDS, Windows named pipe, WebSocket) enforce the
   same 32 MiB logical frame limit while reading/writing; oversize input returns an
   explicit error then closes, and oversize output becomes a structured error rather
-  than a silent disconnect. Serve uses the explicit-target v2 `session_*` protocol
+  than a silent disconnect. Remote requests default to a 300s timeout (intentionally
+  long commands such as `session_bash`, `session_wait`, `session_ask`, `session_send`
+  opt out); timed-out pending entries are dropped. Local IPC and HTTP listener
+  connection slots are each capped at 128; interactive TUI initial positional prompts
+  beyond the first are queued and sent after the previous prompt settles. Serve uses the explicit-target v2 `session_*` protocol
   described under Session control above; connections carry only launch options/cwd
   and an optional view subscription (`session_view_subscribe`), never an implicit
   current/attached command target. `session_messages` accepts `limit`/`offset`/`tail`
@@ -1139,8 +1169,9 @@ platforms. It provides:
   certificates through the platform verifier; it speaks the same JSONL protocol as
   local IPC. When enabled:
   - `GET /health` returns `{"ok":true,"service":"dipi-serve"}`;
-  - `GET /ws?token=...` upgrades to a WebSocket speaking the same JSON protocol
-    (masked text frames, fragmentation, ping/pong, close; auth also accepts
+  - `GET /ws?token=...` validates the RFC 6455 upgrade headers/version and upgrades to a
+    WebSocket speaking the same JSON protocol (masked client text frames required,
+    unmasked server frames, fragmentation, ping/pong, close; auth also accepts
     `Authorization: Bearer <token>`);
   - `GET /` and `/index.html` return `404 Not Found` — no HTML/Web UI is served;
   - browser session auth (for a static Web UI fronted by nginx): `POST /auth/login`
@@ -1157,8 +1188,8 @@ platforms. It provides:
   - `--token` / `DIPI_SERVE_TOKEN` / persisted `<socket>.token` (`0600`, parent dir
     `0700` created atomically before writing) supplies
     the auth token. Without an explicit token a random token is generated and written
-    to `<socket>.token`; startup prints the HTTP/WebSocket health URL and, when
-    attached to a TTY, the token.
+    to `<socket>.token`; failures reading/creating that file abort startup. Startup
+    prints the HTTP/WebSocket health URL and, when attached to a TTY, the token.
 - **Security**: `--http` binds exactly the address you pass (default examples use
   loopback). The service can execute shell tools and modify files as your user, so do
   not expose it unauthenticated. Remote access should use an SSH tunnel or a

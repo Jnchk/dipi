@@ -3,9 +3,10 @@ use crate::types::{ToolContext, ToolResult, UpdateCallback};
 use async_trait::async_trait;
 use dipi_ai::CancelToken;
 use serde_json::{Value, json};
+use std::io::Write;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 fn json_schema() -> Value {
@@ -122,6 +123,8 @@ fn resolve_configured_shell(raw: &str) -> Option<String> {
 
 const PREVIEW_TAIL_SLACK_BYTES: usize = 16 * 1024;
 const TAIL_KEEP_BYTES: usize = DEFAULT_MAX_BYTES * 2 + PREVIEW_TAIL_SLACK_BYTES;
+const MAX_LIVE_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
+const LIVE_OUTPUT_LIMIT_MARKER: &[u8] = b"\n[dipi: output truncated at 64 MiB limit]\n";
 
 #[derive(Default)]
 struct CaptureState {
@@ -165,57 +168,111 @@ impl CaptureState {
     }
 }
 
-fn preview_text(capture: &Mutex<CaptureState>) -> String {
-    let state = capture.lock().unwrap();
-    let start = state
-        .tail
-        .len()
-        .saturating_sub(DEFAULT_MAX_BYTES.saturating_add(PREVIEW_TAIL_SLACK_BYTES));
-    String::from_utf8_lossy(&state.tail[start..]).into_owned()
+struct CaptureSink {
+    capture: CaptureState,
+    file: Option<std::fs::File>,
+    written: u64,
+    limit_reached: bool,
+    file_error: Option<String>,
+    dirty: bool,
 }
 
-/// Read newly appended bytes from the live output file. Using a regular file
-/// (instead of stdout/stderr pipes) means background grandchildren inheriting
-/// the shell's output handles can never block the tool waiting for EOF.
-async fn poll_capture(
-    reader: &mut tokio::fs::File,
-    offset: &mut u64,
-    capture: &Arc<Mutex<CaptureState>>,
-    on_update: Option<&UpdateCallback>,
-) -> bool {
-    let mut changed = false;
-    let mut read_this_poll = 0usize;
-    loop {
-        if read_this_poll >= 256 * 1024 {
-            break;
+impl CaptureSink {
+    fn push_chunk(&mut self, chunk: &[u8]) {
+        if chunk.is_empty() {
+            return;
         }
-        if reader
-            .seek(std::io::SeekFrom::Start(*offset))
-            .await
-            .is_err()
-        {
-            break;
+        self.capture.push_chunk(chunk);
+        self.dirty = true;
+        let Some(file) = self.file.as_mut() else {
+            return;
+        };
+        if self.limit_reached {
+            return;
         }
-        let mut buf = [0u8; 8192];
-        match reader.read(&mut buf).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                *offset = offset.saturating_add(n as u64);
-                read_this_poll += n;
-                capture.lock().unwrap().push_chunk(&buf[..n]);
-                changed = true;
+        let remaining = MAX_LIVE_OUTPUT_BYTES.saturating_sub(self.written);
+        let take = (chunk.len() as u64).min(remaining) as usize;
+        if take > 0 {
+            if let Err(e) = file.write_all(&chunk[..take]) {
+                self.file_error = Some(format!("Failed writing bash output file: {e}"));
+                self.limit_reached = true;
+                return;
+            }
+            self.written = self.written.saturating_add(take as u64);
+        }
+        if (chunk.len() as u64) > remaining {
+            self.limit_reached = true;
+            if let Err(e) = file.write_all(LIVE_OUTPUT_LIMIT_MARKER) {
+                self.file_error = Some(format!("Failed writing bash output limit marker: {e}"));
             }
         }
     }
-    if changed && let Some(cb) = on_update {
-        let text = preview_text(capture);
-        let trunc = truncate_tail(&text, None, None);
-        cb(ToolResult {
-            content: vec![dipi_ai::ContentBlock::text(trunc.content)],
-            ..Default::default()
-        });
+}
+
+fn preview_text(capture: &CaptureState) -> String {
+    let start = capture
+        .tail
+        .len()
+        .saturating_sub(DEFAULT_MAX_BYTES.saturating_add(PREVIEW_TAIL_SLACK_BYTES));
+    String::from_utf8_lossy(&capture.tail[start..]).into_owned()
+}
+
+fn emit_capture_update(sink: &Arc<Mutex<CaptureSink>>, on_update: Option<&UpdateCallback>) {
+    let Some(cb) = on_update else {
+        return;
+    };
+    let text = {
+        let mut state = sink.lock().unwrap();
+        if !state.dirty {
+            return;
+        }
+        state.dirty = false;
+        preview_text(&state.capture)
+    };
+    let trunc = truncate_tail(&text, None, None);
+    cb(ToolResult {
+        content: vec![dipi_ai::ContentBlock::text(trunc.content)],
+        ..Default::default()
+    });
+}
+
+fn spawn_pipe_reader<R>(
+    pipe: Option<R>,
+    sink: Arc<Mutex<CaptureSink>>,
+) -> Option<tokio::task::JoinHandle<()>>
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    let mut pipe = pipe?;
+    Some(tokio::spawn(async move {
+        let mut buf = [0u8; 8192];
+        loop {
+            match pipe.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if let Ok(mut state) = sink.lock() {
+                        state.push_chunk(&buf[..n]);
+                    }
+                }
+            }
+        }
+    }))
+}
+
+async fn finish_reader_tasks(mut tasks: Vec<tokio::task::JoinHandle<()>>) {
+    let wait = async {
+        for task in &mut tasks {
+            let _ = task.await;
+        }
+    };
+    if tokio::time::timeout(std::time::Duration::from_millis(100), wait)
+        .await
+        .is_err()
+    {
+        for task in &mut tasks {
+            task.abort();
+        }
     }
-    changed
 }
 
 pub struct BashTool;
@@ -293,14 +350,16 @@ impl crate::Tool for BashTool {
 
         let (shell_exec, shell_args) = shell_invocation(&shell, &resolved_command);
         let temp_dir = std::env::temp_dir();
+        // Keep live files under a distinct prefix so finalized-output pruning
+        // can never unlink an in-flight command's output file.
         let live_path = temp_dir.join(format!(
-            "dipi-bash-live-{}-{}.log",
+            "dipi-live-bash-{}-{}.log",
             std::process::id(),
             chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
         ));
         let live_file = {
             let mut options = std::fs::OpenOptions::new();
-            options.read(true).write(true).create_new(true);
+            options.write(true).create_new(true);
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt;
@@ -310,18 +369,20 @@ impl crate::Tool for BashTool {
                 .open(&live_path)
                 .map_err(|e| format!("Failed to create bash output file: {e}"))?
         };
-        let stdout_file = live_file
-            .try_clone()
-            .map_err(|e| format!("Failed to clone bash output file: {e}"))?;
-        let stderr_file = live_file
-            .try_clone()
-            .map_err(|e| format!("Failed to clone bash output file: {e}"))?;
+        let sink = Arc::new(Mutex::new(CaptureSink {
+            capture: CaptureState::default(),
+            file: Some(live_file),
+            written: 0,
+            limit_reached: false,
+            file_error: None,
+            dirty: false,
+        }));
         let mut cmd = Command::new(&shell_exec);
         cmd.args(&shell_args)
             .current_dir(&cwd)
             .stdin(Stdio::null())
-            .stdout(Stdio::from(stdout_file))
-            .stderr(Stdio::from(stderr_file));
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         #[cfg(unix)]
         {
             cmd.process_group(0);
@@ -366,18 +427,14 @@ impl crate::Tool for BashTool {
         let mut child = match cmd.spawn() {
             Ok(child) => child,
             Err(e) => {
-                drop(live_file);
+                drop(sink);
                 let _ = std::fs::remove_file(&live_path);
                 return Err(format!("Failed to start shell: {e}"));
             }
         };
-        drop(live_file);
         let pid = child.id();
-        let capture = Arc::new(Mutex::new(CaptureState::default()));
-        let mut reader = tokio::fs::File::open(&live_path)
-            .await
-            .map_err(|e| format!("Failed to open bash output file: {e}"))?;
-        let mut read_offset = 0u64;
+        let stdout_task = spawn_pipe_reader(child.stdout.take(), sink.clone());
+        let stderr_task = spawn_pipe_reader(child.stderr.take(), sink.clone());
 
         let deadline = timeout_secs
             .map(|s| tokio::time::Instant::now() + std::time::Duration::from_secs_f64(s));
@@ -414,8 +471,7 @@ impl crate::Tool for BashTool {
                 futures_util::pin_mut!(with_tick);
                 match with_tick.await {
                     futures_util::future::Either::Right(_) => {
-                        poll_capture(&mut reader, &mut read_offset, &capture, on_update.as_ref())
-                            .await;
+                        emit_capture_update(&sink, on_update.as_ref());
                     }
                     futures_util::future::Either::Left((
                         futures_util::future::Either::Left((
@@ -438,20 +494,16 @@ impl crate::Tool for BashTool {
                 }
             }
         };
-        let status = match wait_event {
-            WaitEvent::Done(Ok(status)) => status,
-            WaitEvent::Done(Err(e)) => {
-                drop(reader);
-                let _ = std::fs::remove_file(&live_path);
-                return Err(format!("Failed waiting for shell: {e}"));
-            }
+        let wait_result = match wait_event {
+            WaitEvent::Done(Ok(status)) => Ok(status),
+            WaitEvent::Done(Err(e)) => Err(format!("Failed waiting for shell: {e}")),
             WaitEvent::Timeout => {
                 timed_out = true;
                 kill_group(pid);
                 child
                     .wait()
                     .await
-                    .map_err(|e| format!("Failed waiting for shell: {e}"))?
+                    .map_err(|e| format!("Failed waiting for shell: {e}"))
             }
             WaitEvent::Aborted => {
                 aborted = true;
@@ -459,19 +511,40 @@ impl crate::Tool for BashTool {
                 child
                     .wait()
                     .await
-                    .map_err(|e| format!("Failed waiting for shell: {e}"))?
+                    .map_err(|e| format!("Failed waiting for shell: {e}"))
             }
         };
-        // Final drain of whatever the top-level shell wrote before exiting.
-        while poll_capture(&mut reader, &mut read_offset, &capture, on_update.as_ref()).await {}
-        drop(reader);
-        let (tail_bytes, total_lines, total_bytes, last_line_bytes) = {
-            let state = capture.lock().unwrap();
+        let tasks: Vec<tokio::task::JoinHandle<()>> =
+            [stdout_task, stderr_task].into_iter().flatten().collect();
+        let status = match wait_result {
+            Ok(status) => {
+                // Drain output still buffered in the pipes, then stop waiting
+                // on handles held by lingering background grandchildren.
+                finish_reader_tasks(tasks).await;
+                status
+            }
+            Err(e) => {
+                for task in tasks {
+                    task.abort();
+                }
+                if let Ok(mut state) = sink.lock() {
+                    state.file.take();
+                }
+                let _ = std::fs::remove_file(&live_path);
+                return Err(e);
+            }
+        };
+        emit_capture_update(&sink, on_update.as_ref());
+        let (tail_bytes, total_lines, total_bytes, last_line_bytes, limit_reached, file_error) = {
+            let mut state = sink.lock().unwrap();
+            state.file.take();
             (
-                state.tail.clone(),
-                state.total_lines(),
-                state.total_bytes as usize,
-                state.last_line_bytes,
+                state.capture.tail.clone(),
+                state.capture.total_lines(),
+                state.capture.total_bytes as usize,
+                state.capture.last_line_bytes,
+                state.limit_reached,
+                state.file_error.take(),
             )
         };
         let raw = String::from_utf8_lossy(&tail_bytes).into_owned();
@@ -479,7 +552,7 @@ impl crate::Tool for BashTool {
         truncation.total_lines = total_lines;
         truncation.total_bytes = total_bytes;
         let mut full_output_path = None;
-        let mut full_output_error = None;
+        let mut full_output_error = file_error;
         let mut output_text = truncation.content.clone();
         if truncation.truncated {
             let path = temp_dir.join(format!(
@@ -496,6 +569,10 @@ impl crate::Tool for BashTool {
             }
             dipi_ai::util::prune_temp_outputs(&temp_dir, "dipi-bash-", 64);
             let full_msg = match (&full_output_path, &full_output_error) {
+                (Some(p), _) if limit_reached => format!(
+                    "Full output: {p} (truncated at {} limit; further output discarded)",
+                    format_size(MAX_LIVE_OUTPUT_BYTES as usize)
+                ),
                 (Some(p), _) => format!("Full output: {p}"),
                 (None, Some(e)) => format!("Could not save the full output: {e}"),
                 _ => String::new(),
@@ -557,6 +634,9 @@ impl crate::Tool for BashTool {
             }
             if let Some(e) = &full_output_error {
                 map.insert("fullOutputError".into(), json!(e));
+            }
+            if limit_reached {
+                map.insert("fullOutputLimitReached".into(), json!(true));
             }
             Some(Value::Object(map))
         } else {
@@ -718,6 +798,48 @@ mod shell_tests {
             vec!["/C".to_string(), "echo hi".to_string()]
         );
     }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bash_live_output_file_is_capped_with_marker() {
+        let dir = std::env::temp_dir();
+        let ctx = ToolContext {
+            cwd: dir,
+            ..Default::default()
+        };
+        let result = crate::Tool::execute(
+            &BashTool,
+            json!({"command": "head -c 68157440 /dev/zero | tr '\\0' x"}),
+            &ctx,
+            dipi_ai::CancelToken::new(),
+            None,
+        )
+        .await
+        .expect("tool result");
+        let details = result.details.as_ref().expect("details");
+        assert_eq!(details["fullOutputLimitReached"], true, "{details}");
+        let full_path = details["fullOutputPath"]
+            .as_str()
+            .expect("full output path");
+        let len = std::fs::metadata(full_path).unwrap().len() as usize;
+        assert!(
+            len <= MAX_LIVE_OUTPUT_BYTES as usize + LIVE_OUTPUT_LIMIT_MARKER.len(),
+            "live output file exceeded cap: {len}"
+        );
+        assert!(
+            std::fs::read(full_path)
+                .unwrap()
+                .windows(LIVE_OUTPUT_LIMIT_MARKER.len())
+                .any(|w| w == LIVE_OUTPUT_LIMIT_MARKER),
+            "limit marker missing from full output file"
+        );
+        let text = result.content[0].as_text().unwrap_or("");
+        assert!(
+            text.contains("truncated at 64.0MB limit"),
+            "missing full-output limit note"
+        );
+        let _ = std::fs::remove_file(full_path);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn bash_output_larger_than_capture_keeps_true_tail_and_full_file() {

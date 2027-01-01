@@ -18,6 +18,28 @@ fn sidebar_layout_helpers() {
     assert!(viewport.lines.is_empty());
 }
 #[test]
+fn view_agent_settled_effect_advances_completion_counter() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (client, _server) = tokio::io::duplex(64);
+    let remote = {
+        let _guard = rt.enter();
+        dipi_client::backend::RemoteSession::from_stream(client)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = TuiApp::new(
+        SessionBackend::Remote(remote),
+        PathBuf::from("/tmp"),
+        dir.path().to_path_buf(),
+    );
+    let before = app.prompt_completion_seq;
+    app.apply_view_effect(dipi_client::view_model::ViewEffect::AgentSettled { aborted: false });
+    assert_eq!(app.prompt_completion_seq, before + 1);
+}
+
+#[test]
 fn apply_commands_data_labels_skills_with_tag_and_skips_duplicate_template() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()

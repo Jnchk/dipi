@@ -7,7 +7,7 @@ use dipi_client::local_ipc;
 use dipi_client::modes::{response_error, response_success};
 use dipi_hub::broadcaster::ViewSink;
 use dipi_hub::hub::SessionEntry as HubSessionEntry;
-use dipi_hub::rpc::{RpcLaunchContext, dispatch_rpc};
+use dipi_hub::rpc::{RpcLaunchContext, dispatch_rpc, dispatch_rpc_with_cancel};
 use dipi_hub::{Hub, HubBuilder};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -35,6 +35,15 @@ fn response_error_with_code(
 
 async fn hub_rpc(hub: &Arc<Hub>, launch: &RpcLaunchContext, value: Value) -> Value {
     dispatch_rpc(hub, &dipi_hub::Requester::User, launch, value).await
+}
+
+async fn hub_rpc_with_cancel(
+    hub: &Arc<Hub>,
+    launch: &RpcLaunchContext,
+    value: Value,
+    cancel: Option<CancelToken>,
+) -> Value {
+    dispatch_rpc_with_cancel(hub, &dipi_hub::Requester::User, launch, value, cancel).await
 }
 #[cfg(unix)]
 fn set_private_permissions(path: &Path, mode: u32) {

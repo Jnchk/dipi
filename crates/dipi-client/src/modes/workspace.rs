@@ -1,10 +1,35 @@
 use super::*;
 use dipi_core::agent::AgentSession;
 use serde_json::Value;
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 pub(crate) const MAX_FILE_ENTRIES: usize = 2000;
 pub(crate) const MAX_FILE_READ_BYTES: usize = 512 * 1024;
+
+struct NamedValue<T> {
+    name: OsString,
+    value: T,
+}
+
+impl<T> PartialEq for NamedValue<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+impl<T> Eq for NamedValue<T> {}
+impl<T> Ord for NamedValue<T> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.name.cmp(&other.name)
+    }
+}
+impl<T> PartialOrd for NamedValue<T> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
 
 pub(crate) fn is_skipped_dir_name(name: &str) -> bool {
     matches!(
@@ -49,18 +74,12 @@ pub fn list_workspace_dir(cwd: &Path, requested: &str) -> Result<Value, String> 
     };
     let entries =
         std::fs::read_dir(&real).map_err(|e| format!("Cannot read directory {requested}: {e}"))?;
-    let mut items: Vec<_> = entries.flatten().collect();
-    items.sort_by_key(|entry| entry.file_name());
-    let mut dirs = Vec::new();
-    let mut files = Vec::new();
+    let mut heap: BinaryHeap<NamedValue<(bool, String)>> = BinaryHeap::new();
     let mut truncated = false;
-    for entry in items {
-        if dirs.len() + files.len() >= MAX_FILE_ENTRIES {
-            truncated = true;
-            break;
-        }
+    for entry in entries.flatten() {
+        let name_os = entry.file_name();
+        let name = name_os.to_string_lossy().to_string();
         let path = entry.path();
-        let name = entry.file_name().to_string_lossy().to_string();
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
@@ -68,7 +87,7 @@ pub fn list_workspace_dir(cwd: &Path, requested: &str) -> Result<Value, String> 
             continue;
         };
         let relative = relative.to_string_lossy().replace('\\', "/");
-        if file_type.is_symlink() {
+        let classified = if file_type.is_symlink() {
             let Ok(real) = std::fs::canonicalize(&path) else {
                 continue;
             };
@@ -78,21 +97,43 @@ pub fn list_workspace_dir(cwd: &Path, requested: &str) -> Result<Value, String> 
             if let Ok(meta) = std::fs::metadata(&path)
                 && meta.is_file()
             {
-                files.push(relative);
+                Some((false, relative))
+            } else {
+                None
             }
-            continue;
-        }
-        if file_type.is_dir() {
+        } else if file_type.is_dir() {
             if is_skipped_dir_name(&name) {
-                continue;
+                None
+            } else {
+                Some((true, relative))
             }
-            dirs.push(relative);
         } else if file_type.is_file() {
-            files.push(relative);
+            Some((false, relative))
+        } else {
+            None
+        };
+        if let Some(value) = classified {
+            heap.push(NamedValue {
+                name: name_os,
+                value,
+            });
+            if heap.len() > MAX_FILE_ENTRIES {
+                heap.pop();
+                truncated = true;
+            }
         }
     }
-    dirs.sort();
-    files.sort();
+    let mut items: Vec<_> = heap.into_vec();
+    items.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    for item in items {
+        if item.value.0 {
+            dirs.push(item.value.1);
+        } else {
+            files.push(item.value.1);
+        }
+    }
     Ok(json!({
         "cwd": root.to_string_lossy(),
         "path": current_rel,
@@ -110,21 +151,19 @@ pub(crate) fn collect_workspace_tree(
     files: &mut Vec<String>,
     truncated: &mut bool,
 ) {
-    if dirs.len() + files.len() >= MAX_FILE_ENTRIES {
+    let remaining = MAX_FILE_ENTRIES.saturating_sub(dirs.len() + files.len());
+    if remaining == 0 {
         *truncated = true;
         return;
     }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let mut items: Vec<_> = entries.flatten().collect();
-    items.sort_by_key(|entry| entry.file_name());
-    for entry in items {
-        if dirs.len() + files.len() >= MAX_FILE_ENTRIES {
-            *truncated = true;
-            return;
-        }
-        let name = entry.file_name().to_string_lossy().to_string();
+    let mut heap: BinaryHeap<NamedValue<(bool, String, PathBuf)>> = BinaryHeap::new();
+    let mut dir_truncated = false;
+    for entry in entries.flatten() {
+        let name_os = entry.file_name();
+        let name = name_os.to_string_lossy().to_string();
         let path = entry.path();
         let Ok(relative) = path.strip_prefix(root) else {
             continue;
@@ -133,7 +172,7 @@ pub(crate) fn collect_workspace_tree(
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
-        if file_type.is_symlink() {
+        let classified = if file_type.is_symlink() {
             let Ok(real) = std::fs::canonicalize(&path) else {
                 continue;
             };
@@ -143,17 +182,47 @@ pub(crate) fn collect_workspace_tree(
             if let Ok(meta) = std::fs::metadata(&path)
                 && meta.is_file()
             {
-                files.push(relative);
+                Some((false, relative, path))
+            } else {
+                None
             }
-            continue;
-        }
-        if file_type.is_dir() {
+        } else if file_type.is_dir() {
             if is_skipped_dir_name(&name) {
-                continue;
+                None
+            } else {
+                Some((true, relative, path))
             }
+        } else if file_type.is_file() {
+            Some((false, relative, path))
+        } else {
+            None
+        };
+        if let Some(value) = classified {
+            heap.push(NamedValue {
+                name: name_os,
+                value,
+            });
+            if heap.len() > remaining {
+                heap.pop();
+                dir_truncated = true;
+            }
+        }
+    }
+    if dir_truncated {
+        *truncated = true;
+    }
+    let mut items: Vec<_> = heap.into_vec();
+    items.sort_by(|a, b| a.name.cmp(&b.name));
+    for item in items {
+        if dirs.len() + files.len() >= MAX_FILE_ENTRIES {
+            *truncated = true;
+            return;
+        }
+        let (is_dir, relative, path) = item.value;
+        if is_dir {
             dirs.push(relative);
             collect_workspace_tree(&path, root, dirs, files, truncated);
-        } else if file_type.is_file() {
+        } else {
             files.push(relative);
         }
     }

@@ -9,14 +9,34 @@ pub(crate) struct HttpTransport {
     pub(crate) protocol_version: Arc<StdMutex<String>>,
 }
 
+pub(crate) const MAX_MCP_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+
 pub(crate) async fn read_mcp_response_text(
-    response: reqwest::Response,
+    mut response: reqwest::Response,
     timeout_ms: u64,
     context: &str,
 ) -> Result<String, RpcFailure> {
-    match tokio::time::timeout(Duration::from_millis(timeout_ms), response.text()).await {
-        Ok(Ok(text)) => Ok(text),
-        Ok(Err(e)) => Err(RpcFailure::Transport(format!("{context} failed: {e}"))),
+    let work = async {
+        let mut body = Vec::new();
+        loop {
+            let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|e| RpcFailure::Transport(format!("{context} failed: {e}")))?
+            else {
+                break;
+            };
+            if body.len().saturating_add(chunk.len()) > MAX_MCP_RESPONSE_BYTES {
+                return Err(RpcFailure::Transport(format!(
+                    "MCP HTTP response too large (> {MAX_MCP_RESPONSE_BYTES} bytes)"
+                )));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(String::from_utf8_lossy(&body).into_owned())
+    };
+    match tokio::time::timeout(Duration::from_millis(timeout_ms), work).await {
+        Ok(result) => result,
         Err(_) => Err(RpcFailure::Timeout),
     }
 }

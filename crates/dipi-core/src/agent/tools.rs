@@ -332,7 +332,18 @@ impl AgentSession {
         exclude_from_context: bool,
         id: Option<String>,
     ) -> Value {
-        let cancel = dipi_ai::CancelToken::new();
+        self.run_bash_with_cancel(command, exclude_from_context, id, None)
+            .await
+    }
+
+    pub async fn run_bash_with_cancel(
+        &self,
+        command: &str,
+        exclude_from_context: bool,
+        id: Option<String>,
+        cancel_token: Option<dipi_ai::CancelToken>,
+    ) -> Value {
+        let cancel = cancel_token.unwrap_or_default();
         let bash_key = format!(
             "{}:{}",
             id.clone().unwrap_or_default(),
@@ -363,8 +374,7 @@ impl AgentSession {
             tool_call_id: id.clone(),
         };
         drop(session);
-        let last_text = Arc::new(StdMutex::new(String::new()));
-        let last_for_update = last_text.clone();
+        let last_for_update = Arc::new(StdMutex::new(String::new()));
         let id_for_update = id.clone();
         let event_bus = self.events.lock().unwrap().clone();
         let update_cb: UpdateCallback = Arc::new(move |partial: ToolResult| {
@@ -388,7 +398,6 @@ impl AgentSession {
                 });
             }
         });
-        let started = std::time::Instant::now();
         let result = self
             .tool_registry
             .execute(
@@ -399,8 +408,6 @@ impl AgentSession {
                 Some(update_cb),
             )
             .await;
-        let _ = started;
-        let _ = &last_text;
         self.bash_abort_tokens.lock().unwrap().remove(&bash_key);
         let raw_text = result
             .content

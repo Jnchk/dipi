@@ -187,11 +187,22 @@ pub struct StoreCandidate {
     pub state: StoreState,
 }
 
+struct StoreLock {
+    path: PathBuf,
+    file: File,
+}
+
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        let _ = self.file.flush();
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 pub struct ControlStore {
     dir: PathBuf,
     state_path: PathBuf,
-    lock_path: PathBuf,
-    lock_file: Option<File>,
+    lock: Mutex<Option<StoreLock>>,
     state: Mutex<StoreState>,
 }
 
@@ -234,7 +245,9 @@ impl ControlStore {
         set_dir_mode(&dir);
         let state_path = dir.join("state.json");
         let lock_path = dir.join("control.lock");
-        let lock_file = acquire_lock(&lock_path)?;
+        // Keep the lock guard alive across every early-return path; dropping it
+        // removes the lock file on unsupported version/load errors.
+        let lock = acquire_lock(&lock_path)?;
         let (mut state, restored_from_backup) = load_state(&state_path)?;
         if state.version == 0 {
             state.version = STORE_VERSION;
@@ -252,8 +265,7 @@ impl ControlStore {
         Ok(Self {
             dir,
             state_path,
-            lock_path,
-            lock_file: Some(lock_file),
+            lock: Mutex::new(Some(lock)),
             state: Mutex::new(state),
         })
     }
@@ -265,7 +277,8 @@ impl ControlStore {
     /// Best-effort immediate lock release for graceful daemon shutdown paths
     /// that exit without dropping every owner.
     pub fn release_lock(&self) {
-        let _ = std::fs::remove_file(&self.lock_path);
+        let guard = self.lock.lock().unwrap().take();
+        drop(guard);
     }
 
     pub fn state_path(&self) -> &Path {
@@ -365,26 +378,19 @@ impl ControlStore {
     }
 }
 
-impl Drop for ControlStore {
-    fn drop(&mut self) {
-        if let Some(mut file) = self.lock_file.take() {
-            let _ = file.flush();
-        }
-        let _ = std::fs::remove_file(&self.lock_path);
-    }
-}
-
-fn acquire_lock(path: &Path) -> Result<File, ControlError> {
+fn acquire_lock(path: &Path) -> Result<StoreLock, ControlError> {
     match OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(mut file) => {
             let _ = write!(file, "{}", std::process::id());
             let _ = file.sync_all();
             set_file_mode(path);
-            Ok(file)
+            Ok(StoreLock {
+                path: path.to_path_buf(),
+                file,
+            })
         }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            if lock_is_stale(path) {
-                let _ = std::fs::remove_file(path);
+            if lock_is_stale(path) && reclaim_stale_lock(path) {
                 return acquire_lock(path);
             }
             Err(ControlError::storage(format!(
@@ -393,6 +399,41 @@ fn acquire_lock(path: &Path) -> Result<File, ControlError> {
             )))
         }
         Err(e) => Err(ControlError::storage(format!("acquire control lock: {e}"))),
+    }
+}
+
+/// Atomically move a stale lock out of the way before creating a new one.
+/// Re-checking the moved file closes the check/remove race where another
+/// process replaced the stale lock with a fresh one in between.
+fn reclaim_stale_lock(path: &Path) -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("control.lock");
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let quarantine = parent.join(format!(
+        ".{file_name}.stale-{}-{nanos}-{seq}",
+        std::process::id()
+    ));
+    if std::fs::rename(path, &quarantine).is_err() {
+        return false;
+    }
+    if lock_is_stale(&quarantine) {
+        let _ = std::fs::remove_file(&quarantine);
+        true
+    } else {
+        // We raced with another owner; put its fresh lock back when possible.
+        if std::fs::rename(&quarantine, path).is_err() {
+            let _ = std::fs::remove_file(&quarantine);
+        }
+        false
     }
 }
 
@@ -704,6 +745,24 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.code, "storage_error");
         assert!(store.snapshot().dedup_idempotency.is_empty());
+    }
+
+    #[test]
+    fn failed_open_removes_lock_file_for_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let agent = root.path().join("agent");
+        let control_dir = agent.join("session-control");
+        std::fs::create_dir_all(&control_dir).unwrap();
+        std::fs::write(control_dir.join("state.json"), br#"{"version":999}"#).unwrap();
+        let err = ControlStore::open(&agent).unwrap_err();
+        assert_eq!(err.code, "storage_error");
+        assert!(
+            !control_dir.join("control.lock").exists(),
+            "failed open must release the lock file"
+        );
+        std::fs::remove_file(control_dir.join("state.json")).unwrap();
+        let store = ControlStore::open(&agent).unwrap();
+        assert!(store.snapshot().requests.is_empty());
     }
 
     #[test]

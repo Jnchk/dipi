@@ -135,6 +135,7 @@ impl TuiApp {
         match effect {
             ViewEffect::AgentSettled { aborted } => {
                 self.streaming = false;
+                self.prompt_completion_seq = self.prompt_completion_seq.saturating_add(1);
                 self.sidebar_dirty = true;
                 self.context_dirty = true;
                 if aborted {

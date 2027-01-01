@@ -73,7 +73,7 @@ impl crate::Tool for WriteTool {
         if cancel.is_cancelled() {
             return Err("Operation aborted".into());
         }
-        std::fs::write(&abs, content.as_bytes())
+        dipi_ai::util::write_file_atomic(&abs, content.as_bytes())
             .map_err(|e| format!("Failed to write {}: {e}", abs.display()))?;
         Ok(ToolResult {
             content: vec![ContentBlock::text(format!("Successfully wrote to {path}"))],

@@ -23,17 +23,32 @@ pub(crate) fn resolve_http_token(arg: Option<String>, socket: &Path) -> Result<S
         return Ok(token);
     }
     let token_path = local_ipc::token_path_for_socket(socket);
-    if let Ok(existing) = std::fs::read_to_string(&token_path) {
-        let trimmed = existing.trim();
-        if !trimmed.is_empty() {
-            return Ok(trimmed.to_string());
+    match std::fs::read_to_string(&token_path) {
+        Ok(existing) => {
+            let trimmed = existing.trim();
+            if !trimmed.is_empty() {
+                return Ok(trimmed.to_string());
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "Cannot read HTTP token file {}: {e}",
+                token_path.display()
+            ));
         }
     }
     let token = random_token();
     if let Some(parent) = token_path.parent() {
-        let _ = dipi_ai::util::ensure_private_dir(parent);
+        dipi_ai::util::ensure_private_dir(parent).map_err(|e| {
+            format!(
+                "Cannot create HTTP token directory {}: {e}",
+                parent.display()
+            )
+        })?;
     }
-    let _ = dipi_ai::util::write_private_file(&token_path, token.as_bytes());
+    dipi_ai::util::write_private_file(&token_path, token.as_bytes())
+        .map_err(|e| format!("Cannot write HTTP token file {}: {e}", token_path.display()))?;
     Ok(token)
 }
 
@@ -183,6 +198,14 @@ pub(crate) fn query_token(path: &str) -> Option<String> {
     None
 }
 
+fn header_has_token(headers: &HashMap<String, String>, name: &str, token: &str) -> bool {
+    headers.get(name).is_some_and(|value| {
+        value
+            .split(',')
+            .any(|part| part.trim().eq_ignore_ascii_case(token))
+    })
+}
+
 pub(crate) async fn handle_http_connection(
     mut stream: TcpStream,
     hub: Arc<Hub>,
@@ -315,7 +338,35 @@ pub(crate) async fn handle_http_connection(
                 .await;
                 return;
             }
-            let Some(key) = req.headers.get("sec-websocket-key").cloned() else {
+            if req.headers.get("sec-websocket-version").map(|v| v.trim()) != Some("13") {
+                let _ = write_http_response_with_headers(
+                    &mut stream,
+                    "426 Upgrade Required",
+                    "application/json",
+                    &[("Sec-WebSocket-Version", "13")],
+                    r#"{"error":"unsupported WebSocket version"}"#,
+                )
+                .await;
+                return;
+            }
+            if !header_has_token(&req.headers, "upgrade", "websocket")
+                || !header_has_token(&req.headers, "connection", "upgrade")
+            {
+                let _ = write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json",
+                    r#"{"error":"invalid WebSocket upgrade headers"}"#,
+                )
+                .await;
+                return;
+            }
+            let Some(key) = req
+                .headers
+                .get("sec-websocket-key")
+                .map(|k| k.trim().to_string())
+                .filter(|k| !k.is_empty())
+            else {
                 let _ = write_http_response(
                     &mut stream,
                     "400 Bad Request",

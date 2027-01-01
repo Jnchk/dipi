@@ -255,6 +255,99 @@ mod concurrent_bash_tests {
         assert_eq!(r1["cancelled"], true, "{r1}");
         assert_eq!(r2["cancelled"], true, "{r2}");
     }
+
+    #[tokio::test]
+    async fn per_call_cancel_token_only_aborts_its_own_command() {
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        let cwd = root.path().join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let settings = Settings {
+            retry: Some(RetrySettings {
+                enabled: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, Some("test-key".into())));
+        let model: Model = serde_json::from_value(json!({
+            "id": "mock-model",
+            "name": "Mock",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": "http://127.0.0.1:1/v1"
+        }))
+        .unwrap();
+        let session = SessionManager::create(&cwd, &agent_dir, None, false, None, None).unwrap();
+        let resources = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: cwd.clone(),
+            agent_dir: agent_dir.clone(),
+            ..Default::default()
+        });
+        let agent = AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir: agent_dir.clone(),
+                cwd: cwd.clone(),
+                session_dir: None,
+                no_session: true,
+            },
+            settings,
+            registry,
+            resources,
+            session,
+            model,
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::default(),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+        })
+        .await;
+        let token1 = dipi_ai::CancelToken::new();
+        let token2 = dipi_ai::CancelToken::new();
+        let a1 = agent.clone();
+        let a2 = agent.clone();
+        let token1_for_task = token1.clone();
+        let token2_for_task = token2.clone();
+        let t1 = tokio::spawn(async move {
+            a1.run_bash_with_cancel("sleep 5", false, Some("b1".into()), Some(token1_for_task))
+                .await
+        });
+        let t2 = tokio::spawn(async move {
+            a2.run_bash_with_cancel(
+                "sleep 0.2; echo still-running",
+                false,
+                Some("b2".into()),
+                Some(token2_for_task),
+            )
+            .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        token1.cancel();
+        let r1 = tokio::time::timeout(std::time::Duration::from_secs(3), t1)
+            .await
+            .expect("cancelled command should finish")
+            .unwrap();
+        let r2 = tokio::time::timeout(std::time::Duration::from_secs(3), t2)
+            .await
+            .expect("other command should finish")
+            .unwrap();
+        assert_eq!(r1["cancelled"], true, "{r1}");
+        assert_eq!(r2["cancelled"], false, "{r2}");
+        assert_eq!(r2["exitCode"], 0, "{r2}");
+        assert!(
+            r2["output"]
+                .as_str()
+                .unwrap_or("")
+                .contains("still-running"),
+            "{r2}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -477,5 +570,143 @@ mod session_queue_clear_tests {
             "queued follow-up was still present when abort fired"
         );
         assert_eq!(agent.pending_count().await, 0);
+    }
+}
+
+#[cfg(test)]
+mod audit_regression_tests {
+    use super::*;
+    use crate::config::RetrySettings;
+    use crate::context::ResourceLoaderOptions;
+    use crate::extensions::NoopExtensionHost;
+
+    async fn make_agent(
+        root: &std::path::Path,
+        persist: bool,
+    ) -> (Arc<AgentSession>, std::path::PathBuf) {
+        let agent_dir = root.join("agent");
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let settings = Settings {
+            retry: Some(RetrySettings {
+                enabled: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, Some("test-key".into())));
+        let model = ModelRegistry::load(&agent_dir, Some("test-key".into()))
+            .find("openai", "gpt-5.1")
+            .expect("builtin model");
+        let session = SessionManager::create(&cwd, &agent_dir, None, persist, None, None).unwrap();
+        let session_file = session.session_file.clone();
+        let resources = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: cwd.clone(),
+            agent_dir: agent_dir.clone(),
+            ..Default::default()
+        });
+        let agent = AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir,
+                cwd,
+                session_dir: None,
+                no_session: false,
+            },
+            settings,
+            registry,
+            resources,
+            session,
+            model,
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::default(),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+        })
+        .await;
+        (agent, session_file.unwrap_or_default())
+    }
+
+    #[tokio::test]
+    async fn wait_until_idle_and_abort_finish_when_completion_races() {
+        let root = tempfile::tempdir().unwrap();
+        let (agent, _) = make_agent(root.path(), false).await;
+        for _ in 0..100 {
+            agent.is_streaming.store(true, Ordering::SeqCst);
+            let waiting = agent.clone();
+            let waiting_task = tokio::spawn(async move { waiting.wait_until_idle().await });
+            let aborting = agent.clone();
+            let abort_task = tokio::spawn(async move { aborting.abort().await });
+            tokio::task::yield_now().await;
+            agent.is_streaming.store(false, Ordering::SeqCst);
+            agent.notify_idle();
+            tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                waiting_task.await.unwrap();
+                abort_task.await.unwrap();
+            })
+            .await
+            .expect("idle waiter must not lose the completion notification");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn mutating_tool_batch_runs_in_request_order() {
+        let root = tempfile::tempdir().unwrap();
+        let (agent, _) = make_agent(root.path(), false).await;
+        let calls = vec![
+            (
+                "c1".to_string(),
+                "bash".to_string(),
+                json!({"command": "sleep 0.2; echo first > order.txt"}),
+            ),
+            (
+                "c2".to_string(),
+                "bash".to_string(),
+                json!({"command": "echo second > order.txt"}),
+            ),
+        ];
+        let results = agent
+            .execute_tool_batch(&calls, &dipi_ai::CancelToken::new(), &mut Vec::new())
+            .await;
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(|r| !r.is_error), "{results:?}");
+        let content = std::fs::read_to_string(root.path().join("cwd/order.txt")).unwrap();
+        assert_eq!(content.trim(), "second");
+    }
+
+    #[tokio::test]
+    async fn model_thinking_and_compaction_persistence_errors_are_returned() {
+        let root = tempfile::tempdir().unwrap();
+        let (agent, session_file) = make_agent(root.path(), true).await;
+        let original_model = agent.model().await;
+        let original_thinking = agent.thinking_level().await;
+        std::fs::remove_file(&session_file).unwrap();
+        std::fs::create_dir(&session_file).unwrap();
+
+        assert!(agent.set_model("openai", "gpt-4o").await.is_err());
+        assert_eq!(agent.model().await.id, original_model.id);
+        assert!(agent.cycle_model().await.is_err());
+        assert_eq!(agent.model().await.id, original_model.id);
+        assert!(agent.set_thinking_level(ThinkingLevel::High).await.is_err());
+        assert_eq!(agent.thinking_level().await, original_thinking);
+        assert!(agent.cycle_thinking_level().await.is_err());
+        assert_eq!(agent.thinking_level().await, original_thinking);
+
+        agent.live.lock().unwrap().compaction = Some(CompactionStatus {
+            id: "c1".into(),
+            reason: "manual".into(),
+            status: "done".into(),
+            tokens_before: Some(10),
+            tokens_after: Some(5),
+            error_message: None,
+        });
+        let sid = agent.session_id().await;
+        assert!(agent.persist_latest_compaction_status(&sid).await.is_err());
     }
 }

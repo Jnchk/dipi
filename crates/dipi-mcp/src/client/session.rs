@@ -267,9 +267,8 @@ impl McpClient {
                 let status = response.status();
                 if status.as_u16() == 404 && method != "initialize" && !reinitialized {
                     reinitialized = true;
-                    let _ =
-                        tokio::time::timeout(Duration::from_millis(timeout_ms), response.bytes())
-                            .await;
+                    let _ = read_mcp_response_text(response, timeout_ms, "MCP HTTP 404 body read")
+                        .await;
                     self.http_reinitialize(h, timeout_ms).await?;
                     continue 'request;
                 }
@@ -322,23 +321,37 @@ impl McpClient {
                     .to_ascii_lowercase();
                 if content_type.contains("text/event-stream") {
                     let cancel = dipi_ai::CancelToken::new();
-                    let mut values = Vec::new();
+                    let mut found: Option<Result<Value, RpcFailure>> = None;
                     let result = dipi_ai::api::sse::consume_sse(
                         response,
                         &cancel,
                         Some(timeout_ms),
                         |event| {
+                            if found.is_some() {
+                                return Ok(());
+                            }
                             let data = event.data.trim();
                             if !data.is_empty()
                                 && data != "[DONE]"
                                 && let Ok(v) = serde_json::from_str::<Value>(data)
+                                && v.get("id").and_then(|i| i.as_u64()) == Some(id)
                             {
-                                values.push(v);
+                                found = Some(if let Some(error) = v.get("error") {
+                                    Err(error_from_value(error))
+                                } else {
+                                    Ok(v.get("result").cloned().unwrap_or(Value::Null))
+                                });
+                                // Stop reading after the matching response so
+                                // unlimited server notifications cannot accumulate.
+                                cancel.cancel();
                             }
                             Ok(())
                         },
                     )
                     .await;
+                    if let Some(res) = found {
+                        return res;
+                    }
                     if let Err(e) = result {
                         last_error = Some(RpcFailure::Transport(format!(
                             "MCP SSE read failed: {}",
@@ -350,29 +363,14 @@ impl McpClient {
                         }
                         break;
                     }
-                    let found = values.into_iter().find_map(|v| {
-                        if v.get("id").and_then(|i| i.as_u64()) == Some(id) {
-                            if let Some(error) = v.get("error") {
-                                return Some(Err(error_from_value(error)));
-                            }
-                            return Some(Ok(v.get("result").cloned().unwrap_or(Value::Null)));
-                        }
-                        None
-                    });
-                    return match found {
-                        Some(res) => res,
-                        None => {
-                            last_error = Some(RpcFailure::Transport(
-                                "MCP SSE response did not contain a response for the request"
-                                    .into(),
-                            ));
-                            if attempt < 2 {
-                                tokio::time::sleep(Duration::from_millis(100)).await;
-                                continue;
-                            }
-                            break;
-                        }
-                    };
+                    last_error = Some(RpcFailure::Transport(
+                        "MCP SSE response did not contain a response for the request".into(),
+                    ));
+                    if attempt < 2 {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
+                    break;
                 }
                 let text = match read_mcp_response_text(response, timeout_ms, "MCP HTTP body read")
                     .await

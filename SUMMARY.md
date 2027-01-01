@@ -994,3 +994,11 @@
   `dipi-tui/src/tests/*`（136 项单测），保留全部断言与测试名称；新增 serve 参数解析
   单测。验证：fmt、clippy 零警告、全量 workspace 测试、legacy brand、Windows GNU
   check/release、musl release 部署、临时真实二进制冒烟均通过。
+
+## 2027-01-01 Third whole-repository audit hardening
+
+- Fixed concurrency/data-loss risks: lost wakeups in wait/abort, ambiguous destructive session operations and live-root validation gaps, parallel mutating tool races, silently ignored model/thinking/compaction persistence errors, ControlStore stale-lock race/leak, non-atomic `write`/`edit`, and session replacement committing before persistence.
+- Hardened bounded I/O and lifecycle: SSE line/event caps, MCP 8 MiB body cap + early SSE stop, bash bounded pipe capture with 64 MiB live cap/marker and distinct live-file prefix, workspace/find/ls bounded top-K scans, grep streaming traversal, session catalog symlink/depth/32 MiB line caps, remote request 300s timeout, local IPC 128-connection cap.
+- Fixed TUI/protocol behavior: interactive TUI sends additional positional prompts sequentially after settlement; remote view callback installation preserves queued frame order; `session_bash` connection cancellation is per-connection; `/ws` validates RFC 6455 handshake headers/version and masking/protocol bits; HTTP token persistence errors fail startup.
+- Removed unused direct deps (`dipi-cli` `uuid`/`futures-util`, `dipi-core` `chrono`); added focused regression tests and synced README/AGENTS/DECISIONS/PROGRESS/SUMMARY/TODO.
+- Verification: fmt, clippy zero warnings, full workspace tests (68 integration/e2e, 138 TUI, 18 serve, 15 hub, 14 session, plus tools/core/client/ai/mcp/skills/session-api suites), legacy-brand check, Windows GNU check/release, musl release build, isolated real-binary smoke, and atomic deployment to `~/.me/bin/dipi` (0.1.0) all passed.

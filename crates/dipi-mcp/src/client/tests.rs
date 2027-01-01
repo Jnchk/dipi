@@ -32,6 +32,151 @@ mod timeout_tests {
         assert!(matches!(err, RpcFailure::Timeout), "{err}");
     }
     #[tokio::test]
+    async fn http_response_body_over_cap_is_rejected() {
+        dipi_ai::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            let total = MAX_MCP_RESPONSE_BYTES + 1;
+            let _ = socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await;
+            let chunk = vec![b'x'; 64 * 1024];
+            let mut sent = 0usize;
+            while sent < total {
+                let n = (total - sent).min(chunk.len());
+                if socket.write_all(&chunk[..n]).await.is_err() {
+                    break;
+                }
+                sent += n;
+            }
+        });
+        let response = reqwest::Client::new()
+            .get(format!("http://{addr}"))
+            .send()
+            .await
+            .unwrap();
+        let err = read_mcp_response_text(response, 5000, "MCP large body")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RpcFailure::Transport(_)), "{err}");
+        assert!(err.to_string().contains("too large"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn sse_stops_once_matching_response_arrives() {
+        dipi_ai::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 64 * 1024];
+                    let mut pending = String::new();
+                    loop {
+                        let n = match socket.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => n,
+                        };
+                        pending.push_str(&String::from_utf8_lossy(&buf[..n]));
+                        let Some(pos) = pending.find("\r\n\r\n") else {
+                            continue;
+                        };
+                        let head = pending[..pos].to_string();
+                        let len = head
+                            .lines()
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())?
+                            })
+                            .unwrap_or(0);
+                        let body_start = pos + 4;
+                        while pending.len() < body_start + len {
+                            let n = match socket.read(&mut buf).await {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => n,
+                            };
+                            pending.push_str(&String::from_utf8_lossy(&buf[..n]));
+                        }
+                        let body = pending[body_start..body_start + len].to_string();
+                        pending = pending[body_start + len..].to_string();
+                        let Ok(msg) = serde_json::from_str::<Value>(&body) else {
+                            continue;
+                        };
+                        let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+                        if let Some(id) = msg.get("id").cloned() {
+                            if method == "initialize" {
+                                let result = json!({"jsonrpc":"2.0","id":id,"result":{
+                                    "protocolVersion": LATEST_PROTOCOL_VERSION,
+                                    "capabilities": {"tools": {}},
+                                    "serverInfo": {"name":"sse-cap","version":"1"}
+                                }});
+                                let text = serde_json::to_string(&result).unwrap();
+                                let resp = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                                    text.len(),
+                                    text
+                                );
+                                let _ = socket.write_all(resp.as_bytes()).await;
+                            } else {
+                                let notification = json!({"jsonrpc":"2.0","method":"notifications/progress","params":{}});
+                                let result = json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":"done"}]}});
+                                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+                                let _ = socket.write_all(head.as_bytes()).await;
+                                let _ = socket
+                                    .write_all(format!("data: {notification}\n\n").as_bytes())
+                                    .await;
+                                let _ = socket
+                                    .write_all(format!("data: {result}\n\n").as_bytes())
+                                    .await;
+                                // Keep the body open: the client must stop as soon as
+                                // it sees the matching response.
+                                tokio::time::sleep(Duration::from_secs(30)).await;
+                            }
+                        } else {
+                            let _ = socket
+                                .write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n")
+                                .await;
+                        }
+                    }
+                });
+            }
+        });
+        let client = McpClient {
+            name: "sse-cap".into(),
+            transport: Transport::Http(HttpTransport {
+                client: reqwest::Client::new(),
+                url: format!("http://{addr}/mcp"),
+                headers: Vec::new(),
+                session_id: Arc::new(StdMutex::new(None)),
+                protocol_version: Arc::new(StdMutex::new(LATEST_PROTOCOL_VERSION.to_string())),
+            }),
+            next_id: AtomicU64::new(1),
+            timeout_ms: 10_000,
+            info: ServerInfo::default(),
+        };
+        let started = std::time::Instant::now();
+        let result = client.call_tool("x", json!({})).await.unwrap();
+        assert_eq!(result.content[0]["text"], "done");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "SSE response should finish once matching id arrives"
+        );
+    }
+
+    #[tokio::test]
     async fn http_call_tool_aborts_promptly_on_cancel() {
         dipi_ai::install_crypto_provider();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

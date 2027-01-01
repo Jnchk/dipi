@@ -30,10 +30,14 @@ pub(crate) async fn handle(
                 Err(e) => Err(err(e)),
             }
         }
-        "cycle_model" => {
-            let data = session.cycle_model().await.unwrap_or(Value::Null);
-            Ok(response_success(id, "cycle_model", Some(data)))
-        }
+        "cycle_model" => match session.cycle_model().await {
+            Ok(data) => Ok(response_success(
+                id,
+                "cycle_model",
+                Some(data.unwrap_or(Value::Null)),
+            )),
+            Err(e) => Err(err(e)),
+        },
         "get_available_models" => {
             let models = session.available_models();
             Ok(response_success(
@@ -42,13 +46,19 @@ pub(crate) async fn handle(
                 Some(json!({"models": serde_json::to_value(models).unwrap_or(json!([]))})),
             ))
         }
-        "cycle_thinking_level" => {
-            let data = match session.cycle_thinking_level().await {
-                Some(level) => json!({"level": level.as_str()}),
-                None => Value::Null,
-            };
-            Ok(response_success(id, "cycle_thinking_level", Some(data)))
-        }
+        "cycle_thinking_level" => match session.cycle_thinking_level().await {
+            Ok(Some(level)) => Ok(response_success(
+                id,
+                "cycle_thinking_level",
+                Some(json!({"level": level.as_str()})),
+            )),
+            Ok(None) => Ok(response_success(
+                id,
+                "cycle_thinking_level",
+                Some(Value::Null),
+            )),
+            Err(e) => Err(err(e)),
+        },
         "get_available_thinking_levels" => {
             let model = session.model().await;
             let levels: Vec<&str> = session
@@ -111,12 +121,14 @@ pub(crate) async fn handle(
             let Some(level) = dipi_ai::ThinkingLevel::parse(&level_str) else {
                 return Err(err(format!("Invalid thinking level: {level_str}")));
             };
-            let clamped = session.set_thinking_level(level).await;
-            Ok(response_success(
-                id,
-                "set_thinking_level",
-                Some(json!({"level": clamped.as_str()})),
-            ))
+            match session.set_thinking_level(level).await {
+                Ok(clamped) => Ok(response_success(
+                    id,
+                    "set_thinking_level",
+                    Some(json!({"level": clamped.as_str()})),
+                )),
+                Err(e) => Err(err(e)),
+            }
         }
         "list_live_sessions" => {
             let state = session.get_state().await;

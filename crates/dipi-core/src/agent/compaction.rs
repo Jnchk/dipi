@@ -65,8 +65,16 @@ impl AgentSession {
                     will_retry: false,
                     error_message: Some(msg.clone()),
                 });
-                self.persist_latest_compaction_status(&compaction_session_id)
-                    .await;
+                if let Err(err) = self
+                    .persist_latest_compaction_status(&compaction_session_id)
+                    .await
+                {
+                    eprintln!(
+                        "Warning: failed to persist compaction status: {}",
+                        dipi_ai::redact::redact_sensitive(&err)
+                    );
+                    self.emit_persistence_error(&err).await;
+                }
                 self.is_compacting.store(false, Ordering::SeqCst);
                 self.notify_idle();
                 return Err(msg);
@@ -183,31 +191,42 @@ impl AgentSession {
                 self.error_seq.fetch_add(1, Ordering::SeqCst);
             }
         }
-        self.persist_latest_compaction_status(&compaction_session_id)
-            .await;
+        if let Err(err) = self
+            .persist_latest_compaction_status(&compaction_session_id)
+            .await
+        {
+            eprintln!(
+                "Warning: failed to persist compaction status: {}",
+                dipi_ai::redact::redact_sensitive(&err)
+            );
+            self.emit_persistence_error(&err).await;
+        }
         self.is_compacting.store(false, Ordering::SeqCst);
         self.notify_idle();
         result
     }
 
-    pub(crate) async fn persist_latest_compaction_status(&self, session_id: &str) {
+    pub(crate) async fn persist_latest_compaction_status(
+        &self,
+        session_id: &str,
+    ) -> Result<(), String> {
         let status = self
             .live
             .lock()
             .ok()
             .and_then(|live| live.compaction.clone());
         let Some(status) = status else {
-            return;
+            return Ok(());
         };
-        let Ok(value) = serde_json::to_value(&status) else {
-            return;
-        };
+        let value = serde_json::to_value(&status)
+            .map_err(|e| format!("serialize compaction status: {e}"))?;
         let mut session = self.session.lock().await;
         if session.session_id != session_id {
-            return;
+            return Ok(());
         }
         let mut fields = serde_json::Map::new();
         fields.insert("compaction".into(), value);
-        let _ = session.append_raw("compaction_result", fields);
+        session.append_raw("compaction_result", fields)?;
+        Ok(())
     }
 }
