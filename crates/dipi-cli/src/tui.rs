@@ -4656,18 +4656,27 @@ impl TuiApp {
                 }
             }
             "stats" => {
-                if let Ok(stats) = result {
+                let matches = context
+                    .as_deref()
+                    .is_none_or(|sid| sid.is_empty() || sid == self.current_session_id);
+                if matches && let Ok(stats) = result {
                     self.apply_context_stats(&stats);
                 }
             }
             "commands" => {
-                if let Ok(data) = result {
+                let matches = context
+                    .as_deref()
+                    .is_none_or(|sid| sid.is_empty() || sid == self.current_session_id);
+                if matches && let Ok(data) = result {
                     self.apply_commands_data(&data);
                     self.update_autocomplete();
                 }
             }
             "files" => {
-                if let Ok(data) = result {
+                let matches = context
+                    .as_deref()
+                    .is_none_or(|sid| sid.is_empty() || sid == self.current_session_id);
+                if matches && let Ok(data) = result {
                     self.apply_workspace_data(&data);
                     self.update_autocomplete();
                 }
@@ -13636,13 +13645,8 @@ pub async fn run_tui(
         }
         if app.context_dirty && app.has_session() && !app.connection_lost {
             app.context_dirty = false;
-            spawn_backend_rpc(
-                &tx,
-                &app.backend,
-                "stats".into(),
-                "session_stats",
-                json!({"sessionId": app.current_session_id}),
-            );
+            let sid = app.current_session_id.clone();
+            app.spawn_session_bg("stats", "session_stats", Value::Null, Some(sid));
         }
         if let Some(slash) = app.pending_slash.take() {
             app.handle_slash_command(&slash);
@@ -13785,21 +13789,22 @@ pub async fn run_tui(
         }
         if app.sidebar_dirty && !app.connection_lost {
             app.sidebar_dirty = false;
-            let commands_tag = app.new_bg_tag("commands", None);
+            let sid = app.current_session_id.clone();
+            let commands_tag = app.new_bg_tag("commands", Some(sid.clone()));
             spawn_backend_rpc(
                 &tx,
                 &app.backend,
                 commands_tag,
                 "session_commands",
-                json!({"sessionId": app.current_session_id}),
+                json!({"sessionId": sid}),
             );
-            let files_tag = app.new_bg_tag("files", None);
+            let files_tag = app.new_bg_tag("files", Some(sid.clone()));
             spawn_backend_rpc(
                 &tx,
                 &app.backend,
                 files_tag,
                 "session_search_files",
-                json!({"sessionId": app.current_session_id}),
+                json!({"sessionId": sid}),
             );
             let sessions_tag = app.new_bg_tag("sessions", None);
             spawn_backend_rpc(
@@ -22771,6 +22776,56 @@ mod tests {
                 .any(|entry| matches!(entry, Entry::CompactionFailure { .. })),
             "stale response leaked a compaction failure into the new session"
         );
+    }
+
+    #[test]
+    fn stale_stats_and_files_rpc_responses_from_other_session_are_ignored() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        app.current_session_id = "s-new".into();
+        app.workspace_cwd = "/tmp".into();
+        app.bg_context.insert("stats#1".into(), "s-old".into());
+        app.handle_rpc_result(
+            "stats#1",
+            Ok(json!({
+                "sessionId": "s-old",
+                "contextUsage": {"tokens": 999, "contextWindow": 1000, "percent": 99.9}
+            })),
+        );
+        assert_eq!(app.context_usage.tokens, 0);
+        app.bg_context.insert("files#1".into(), "s-old".into());
+        app.handle_rpc_result(
+            "files#1",
+            Ok(json!({
+                "cwd": "/old",
+                "dirs": ["old-dir"],
+                "files": ["old-file"]
+            })),
+        );
+        assert_eq!(app.workspace_cwd, "/tmp");
+        assert!(app.workspace_files.is_empty());
+        app.bg_context.insert("stats#2".into(), "s-new".into());
+        app.handle_rpc_result(
+            "stats#2",
+            Ok(json!({
+                "sessionId": "s-new",
+                "contextUsage": {"tokens": 50, "contextWindow": 1000, "percent": 5.0}
+            })),
+        );
+        assert_eq!(app.context_usage.tokens, 50);
     }
 
     #[test]

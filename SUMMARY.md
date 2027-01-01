@@ -953,3 +953,4 @@
 - `read`/`grep` 改为有界流式读取，`@file` 复用附件大小/二进制限制，补充单测。
 - 会话列表解析改为流式读取并移除无用消息收集，会话 ID 查找先扫描文件头过滤，补充单测。
 - `dipi serve shutdown` 改为正常退出流程：先排空/取消活跃会话并等待落定，再释放 store lock 和 socket，补充单测。
+- TUI 忽略来自旧 session 的 `stats`/`files`/`commands` 异步响应，补充单测。
