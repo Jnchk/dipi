@@ -204,16 +204,8 @@ pub fn parse_args(args: &[String]) -> CliArgs {
         } else if let Some(rest) = arg.strip_prefix('@') {
             out.file_args.push(rest.to_string());
         } else if arg.starts_with("--") {
-            // Unknown long flags are ignored; consume a value if present.
-            if let Some(eq) = arg.find('=') {
-                let _ = eq;
-            } else if i + 1 < args.len()
-                && !args[i + 1].starts_with('-')
-                && !args[i + 1].starts_with('@')
-            {
-                // Record unknown flag + next arg as value.
-                i += 1;
-            }
+            out.diagnostics
+                .push(("error".into(), format!("Unknown option: {arg}")));
         } else if arg.starts_with('-') && arg.len() > 1 {
             out.diagnostics
                 .push(("error".into(), format!("Unknown option: {arg}")));
@@ -251,7 +243,7 @@ Models:
   --model <pattern>              Select model by ID, name, provider/id, optional :<thinking>
   --api-key <key>                Non-persistent API key override
   --thinking <level>             off, minimal, low, medium, high, xhigh, max
-  --models <patterns>            Comma-separated model scope
+  --models <patterns>            Comma-separated model allowlist (id/name substrings or * wildcards)
   --list-models [search]         List available models and exit
 
 Sessions:
@@ -297,4 +289,24 @@ Other:
                                  or set DIPI_DEBUG_LOG=1|stderr|<path>; default off)
 "
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_long_flags_are_errors_instead_of_silently_swallowed() {
+        let args = parse_args(&["--modle".into(), "gpt-4".into(), "hello".into()]);
+        assert!(
+            args.diagnostics
+                .iter()
+                .any(|(level, message)| level == "error"
+                    && message.contains("Unknown option: --modle")),
+            "{:?}",
+            args.diagnostics
+        );
+        let args = parse_args(&["--tools".into(), "read".into()]);
+        assert!(args.diagnostics.is_empty(), "{:?}", args.diagnostics);
+    }
 }

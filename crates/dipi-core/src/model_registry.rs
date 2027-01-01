@@ -766,6 +766,39 @@ impl ModelRegistry {
         })
     }
 
+    /// Restrict the registry to models matching any `--models` scope pattern.
+    /// Patterns are comma-free individual entries; `*` wildcard matching and
+    /// case-insensitive substring matches on provider/id, id, and name are accepted.
+    pub fn filter_models(&mut self, patterns: &[String]) {
+        let scopes: Vec<String> = patterns
+            .iter()
+            .map(|pattern| pattern.trim().to_ascii_lowercase())
+            .filter(|pattern| !pattern.is_empty())
+            .collect();
+        if scopes.is_empty() {
+            return;
+        }
+        self.models.retain(|model| {
+            let id = model.id.to_ascii_lowercase();
+            let provider = model.provider.to_ascii_lowercase();
+            let full = format!("{provider}/{id}");
+            let name = model.name.to_ascii_lowercase();
+            scopes.iter().any(|scope| {
+                if scope.contains('*') {
+                    crate::config::tool_pattern_match(scope, &full)
+                        || crate::config::tool_pattern_match(scope, &id)
+                        || crate::config::tool_pattern_match(scope, &name)
+                } else {
+                    full == *scope
+                        || id == *scope
+                        || id.contains(scope.as_str())
+                        || name.contains(scope.as_str())
+                        || full.contains(scope.as_str())
+                }
+            })
+        });
+    }
+
     pub fn list_model_lines(&self, search: Option<&str>) -> Vec<String> {
         let q = search.map(|s| s.to_lowercase());
         let mut lines = Vec::new();
@@ -992,5 +1025,40 @@ mod tests {
             registry.provider_api_key("test-provider").as_deref(),
             Some(expected.as_str())
         );
+    }
+    #[test]
+    fn model_scope_filter_restricts_resolution_and_listing() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent_dir = dir.path().join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::write(
+            agent_dir.join("models.json"),
+            json!({
+                "providers": {
+                    "test-provider": {
+                        "api": "openai-completions",
+                        "baseUrl": "http://127.0.0.1:1/v1",
+                        "apiKey": "k",
+                        "models": [
+                            {"id": "alpha-model", "name": "Alpha"},
+                            {"id": "beta-model", "name": "Beta"}
+                        ]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut registry = ModelRegistry::load(&agent_dir, None);
+        registry.filter_models(&["beta".to_string()]);
+        assert!(registry.find("test-provider", "beta-model").is_some());
+        assert!(registry.find("test-provider", "alpha-model").is_none());
+        assert!(
+            registry
+                .resolve_model(Some("test-provider"), Some("alpha-model"))
+                .is_err()
+        );
+        registry.filter_models(&["test-provider/*".to_string()]);
+        assert!(registry.find("test-provider", "beta-model").is_some());
     }
 }

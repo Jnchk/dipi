@@ -209,7 +209,11 @@ pub async fn setup(args: &CliArgs, cwd: PathBuf) -> Result<SetupOutput, String> 
     };
 
     let session_cwd = session.cwd.clone();
-    let registry = Arc::new(ModelRegistry::load(&agent_dir, args.api_key.clone()));
+    let mut registry = ModelRegistry::load(&agent_dir, args.api_key.clone());
+    if let Some(patterns) = &args.models {
+        registry.filter_models(patterns);
+    }
+    let registry = Arc::new(registry);
     diagnostics.extend(registry.diagnostics.clone());
 
     let context = session.build_session_context(None);

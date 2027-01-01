@@ -118,8 +118,11 @@ async fn async_main() -> i32 {
 
     if let Some(search) = &args.list_models {
         let agent_dir = resolve_agent_dir(&args, &cwd);
-        let registry =
+        let mut registry =
             dipi_core::model_registry::ModelRegistry::load(&agent_dir, args.api_key.clone());
+        if let Some(patterns) = &args.models {
+            registry.filter_models(patterns);
+        }
         for line in registry.list_model_lines(search.as_deref()) {
             println!("{line}");
         }
