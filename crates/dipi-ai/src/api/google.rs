@@ -262,19 +262,18 @@ pub async fn stream(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let chunks: Vec<String> = if content_type.contains("text/event-stream") {
-        let mut datas = Vec::new();
+    if content_type.contains("text/event-stream") {
         let signal = req.signal.clone();
         let idle = req.timeout_ms;
         consume_sse(response, &signal, idle, |event| {
             let data = event.data.trim();
-            if !data.is_empty() {
-                datas.push(data.to_string());
+            if data.is_empty() {
+                return Ok(());
             }
-            Ok(())
+            let value = parse_data_json(data)?;
+            process_google_value(&req, &mut state, &sink, &value)
         })
         .await?;
-        datas
     } else {
         let text = super::read_response_text(
             response,
@@ -290,100 +289,11 @@ pub async fn stream(
             ))
         })?;
         if let Some(arr) = value.as_array() {
-            arr.iter().map(|v| v.to_string()).collect()
+            for item in arr {
+                process_google_value(&req, &mut state, &sink, item)?;
+            }
         } else {
-            vec![value.to_string()]
-        }
-    };
-
-    for data in chunks {
-        let value = parse_data_json(&data)?;
-        if let Some(err) = value.get("error") {
-            let msg = err
-                .get("message")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| err.to_string());
-            return Err(ProviderError::transport(msg));
-        }
-        if let Some(feedback) = value.get("promptFeedback")
-            && let Some(reason) = feedback.get("blockReason").and_then(|v| v.as_str())
-        {
-            return Err(ProviderError::new(format!(
-                "Google prompt blocked: {reason}"
-            )));
-        }
-        if let Some(usage) = value.get("usageMetadata") {
-            apply_usage(&req, &mut state.message, usage);
-        }
-        if let Some(candidate) = value.pointer("/candidates/0") {
-            if let Some(parts) = candidate
-                .pointer("/content/parts")
-                .and_then(|v| v.as_array())
-            {
-                for part in parts {
-                    if let Some(function_call) = part.get("functionCall") {
-                        state.close_open(&sink);
-                        let name = function_call
-                            .get("name")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let args = function_call
-                            .get("args")
-                            .cloned()
-                            .unwrap_or_else(|| json!({}));
-                        let id = function_call
-                            .get("id")
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.to_string())
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| {
-                                state.tool_counter += 1;
-                                format!("call_{}_{}", name, state.tool_counter)
-                            });
-                        let idx = state.message.content.len();
-                        state.message.content.push(ContentBlock::ToolCall {
-                            id,
-                            name,
-                            arguments: args.clone(),
-                            thought_signature: part
-                                .get("thoughtSignature")
-                                .and_then(|v| v.as_str())
-                                .map(|s| s.to_string()),
-                            namespace: None,
-                        });
-                        sink.send(AssistantStreamEvent::ToolcallStart {
-                            content_index: idx,
-                            partial: state.message.clone(),
-                        });
-                        sink.send(AssistantStreamEvent::ToolcallDelta {
-                            content_index: idx,
-                            delta: serde_json::to_string(&args).unwrap_or_default(),
-                            partial: state.message.clone(),
-                        });
-                        sink.send(AssistantStreamEvent::ToolcallEnd {
-                            content_index: idx,
-                            partial: state.message.clone(),
-                        });
-                        continue;
-                    }
-                    if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
-                        let is_thought = part
-                            .get("thought")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false);
-                        let sig = part
-                            .get("thoughtSignature")
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.to_string());
-                        state.append_text_or_thinking(text, is_thought, sig, &sink);
-                    }
-                }
-            }
-            if let Some(reason) = candidate.get("finishReason").and_then(|v| v.as_str()) {
-                state.finish_reason = Some(reason.to_string());
-            }
+            process_google_value(&req, &mut state, &sink, &value)?;
         }
     }
 
@@ -400,6 +310,102 @@ pub async fn stream(
         message: state.message.clone(),
     });
     Ok(state.message)
+}
+
+fn process_google_value(
+    req: &StreamRequest,
+    state: &mut GoogleState,
+    sink: &EventSink,
+    value: &Value,
+) -> Result<(), ProviderError> {
+    if let Some(err) = value.get("error") {
+        let msg = err
+            .get("message")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| err.to_string());
+        return Err(ProviderError::transport(msg));
+    }
+    if let Some(feedback) = value.get("promptFeedback")
+        && let Some(reason) = feedback.get("blockReason").and_then(|v| v.as_str())
+    {
+        return Err(ProviderError::new(format!(
+            "Google prompt blocked: {reason}"
+        )));
+    }
+    if let Some(usage) = value.get("usageMetadata") {
+        apply_usage(req, &mut state.message, usage);
+    }
+    if let Some(candidate) = value.pointer("/candidates/0") {
+        if let Some(parts) = candidate
+            .pointer("/content/parts")
+            .and_then(|v| v.as_array())
+        {
+            for part in parts {
+                if let Some(function_call) = part.get("functionCall") {
+                    state.close_open(sink);
+                    let name = function_call
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let args = function_call
+                        .get("args")
+                        .cloned()
+                        .unwrap_or_else(|| json!({}));
+                    let id = function_call
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| {
+                            state.tool_counter += 1;
+                            format!("call_{}_{}", name, state.tool_counter)
+                        });
+                    let idx = state.message.content.len();
+                    state.message.content.push(ContentBlock::ToolCall {
+                        id,
+                        name,
+                        arguments: args.clone(),
+                        thought_signature: part
+                            .get("thoughtSignature")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string()),
+                        namespace: None,
+                    });
+                    sink.send(AssistantStreamEvent::ToolcallStart {
+                        content_index: idx,
+                        partial: state.message.clone(),
+                    });
+                    sink.send(AssistantStreamEvent::ToolcallDelta {
+                        content_index: idx,
+                        delta: serde_json::to_string(&args).unwrap_or_default(),
+                        partial: state.message.clone(),
+                    });
+                    sink.send(AssistantStreamEvent::ToolcallEnd {
+                        content_index: idx,
+                        partial: state.message.clone(),
+                    });
+                    continue;
+                }
+                if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
+                    let is_thought = part
+                        .get("thought")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let sig = part
+                        .get("thoughtSignature")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
+                    state.append_text_or_thinking(text, is_thought, sig, sink);
+                }
+            }
+        }
+        if let Some(reason) = candidate.get("finishReason").and_then(|v| v.as_str()) {
+            state.finish_reason = Some(reason.to_string());
+        }
+    }
+    Ok(())
 }
 
 fn apply_usage(req: &StreamRequest, message: &mut AssistantMessage, usage: &Value) {
@@ -530,5 +536,86 @@ impl GoogleState {
                 partial: self.message.clone(),
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod streaming_tests {
+    use super::*;
+    use crate::types::{LlmMessage, Model, ThinkingLevel};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn google_sse_events_are_emitted_before_stream_ends() {
+        crate::install_crypto_provider();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (finish_tx, finish_rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            socket
+                .write_all(
+                    b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"first\"}]}}]}\n\n",
+                )
+                .await
+                .unwrap();
+            socket.flush().await.unwrap();
+            let _ = finish_rx.await;
+            socket
+                .write_all(
+                    b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"second\"}]},\"finishReason\":\"STOP\"}]}\n\n",
+                )
+                .await
+                .unwrap();
+            let _ = socket.shutdown().await;
+        });
+        let model: Model = serde_json::from_value(json!({
+            "id": "gemini-test",
+            "name": "Gemini Test",
+            "api": "google-generative-ai",
+            "provider": "google",
+            "baseUrl": format!("http://{addr}")
+        }))
+        .unwrap();
+        let mut req = StreamRequest::new(
+            model,
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.api_key = Some("test-key".into());
+        req.thinking_level = ThinkingLevel::Off;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(async move { stream(req, EventSink::new(Some(tx))).await });
+        let mut saw_delta = false;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let event = tokio::time::timeout(remaining, rx.recv())
+                .await
+                .expect("timed out waiting for streaming event")
+                .expect("event channel closed");
+            if matches!(event, crate::types::AssistantStreamEvent::TextDelta { .. }) {
+                saw_delta = true;
+                break;
+            }
+        }
+        assert!(
+            saw_delta,
+            "first SSE chunk must emit a TextDelta before stream end"
+        );
+        let _ = finish_tx.send(());
+        let message = task.await.unwrap().unwrap();
+        assert_eq!(message.text(), "firstsecond");
     }
 }
