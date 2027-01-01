@@ -1,6 +1,5 @@
 use crate::broadcaster::ViewSink;
 use crate::hub::{Hub, SessionEntry, parse_aggregate_targets};
-use crate::store::now_ms;
 use dipi_client::cli::CliArgs;
 use dipi_client::modes;
 use dipi_session_api::{
@@ -1321,11 +1320,6 @@ pub fn subscribe_entry(hub: &Arc<Hub>, entry: &Arc<SessionEntry>, sink: Arc<dyn 
     hub.subscribe_broadcaster(entry, sink)
 }
 
-/// Unused timestamp helper retained for future RPC audit fields.
-pub fn rpc_now_ms() -> i64 {
-    now_ms()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1337,7 +1331,10 @@ mod tests {
         let root = std::env::temp_dir().join(format!(
             "dipi-hub-rpc-delete-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         let agent_dir = root.join("agent");
         let cwd = root.join("cwd");
@@ -1388,7 +1385,10 @@ mod tests {
         let root = std::env::temp_dir().join(format!(
             "dipi-hub-rpc-ask-{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
         ));
         std::fs::create_dir_all(&root).unwrap();
         let hub = Hub::new(crate::HubConfig {

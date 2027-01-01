@@ -161,7 +161,6 @@ dependencies = [
 name = "dipi-ai"
 version = "0.1.0"
 dependencies = [
- "base64",
  "chrono",
  "futures-util",
  "reqwest",
@@ -182,8 +181,6 @@ dependencies = [
  "dipi-core",
  "dipi-hub",
  "dipi-mcp",
- "dipi-session-api",
- "dipi-skills",
  "futures-util",
  "libc",
  "serde",
@@ -240,15 +237,12 @@ name = "dipi-hub"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "chrono",
  "dipi-ai",
  "dipi-client",
  "dipi-core",
  "dipi-mcp",
  "dipi-session-api",
  "dipi-skills",
- "dipi-tools",
- "futures-util",
  "libc",
  "serde",
  "serde_json",

@@ -13,8 +13,7 @@ use crate::tools_registry::{ToolRegistry, ToolSelection, resolve_tool_selection}
 use dipi_ai::api::{EventSink, StreamRequest, stream_model};
 use dipi_ai::types::{
     AgentMessage, AssistantMessage, AssistantStreamEvent, BashExecutionMessage, ContentBlock,
-    LlmMessage, Model, StopReason, SystemMessage, ThinkingLevel, ToolDefinition, UserMessage,
-    now_ms,
+    Model, StopReason, SystemMessage, ThinkingLevel, ToolDefinition, now_ms,
 };
 use dipi_mcp::{
     McpManager, McpPromptResult, parse_prompt_arguments, prompt_result_parts,
@@ -2600,17 +2599,6 @@ impl AgentSession {
         let _ = session.append_raw("compaction_result", fields);
     }
 
-    pub async fn compact(
-        &self,
-        custom_instructions: Option<&str>,
-    ) -> Result<CompactionResult, String> {
-        if self.is_streaming() {
-            self.abort().await;
-        }
-        self.run_compaction_internal("manual", custom_instructions, true)
-            .await
-    }
-
     // ========================================================================
     // Model / thinking / state commands
     // ========================================================================
@@ -3254,12 +3242,6 @@ fn is_context_overflow(message: &str) -> bool {
     .iter()
     .any(|needle| lower.contains(needle))
 }
-
-/// Build system message for a fresh session (useful for tests and CLI startup header).
-#[allow(clippy::too_many_arguments)]
-// Silence unused import warnings for types retained for boundary documentation.
-#[allow(dead_code)]
-fn _unused(_: LlmMessage, _: SystemMessage, _: UserMessage) {}
 
 #[cfg(test)]
 mod persistence_tests {

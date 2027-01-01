@@ -1,8 +1,10 @@
 use crate::config::normalize_path;
 use dipi_ai::types::{
-    AgentMessage, AssistantMessage, BranchSummaryMessage, CompactionSummaryMessage, ContentBlock,
-    CustomMessage, MessageContent, SystemMessage, ToolResultMessage, Usage, UserMessage, now_ms,
+    AgentMessage, BranchSummaryMessage, CompactionSummaryMessage, ContentBlock, CustomMessage,
+    MessageContent, Usage, now_ms,
 };
+#[cfg(test)]
+use dipi_ai::types::{AssistantMessage, ToolResultMessage, UserMessage};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::BufRead;
@@ -2167,10 +2169,6 @@ fn html_escape(s: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
 }
-
-// Kept imports for API completeness.
-#[allow(dead_code)]
-fn _unused(_: SystemMessage, _: UserMessage, _: AssistantMessage, _: ToolResultMessage) {}
 
 #[cfg(test)]
 mod tests {

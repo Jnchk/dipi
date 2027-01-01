@@ -56,14 +56,6 @@ pub fn pipe_name_for_path(path: &Path) -> String {
     format!(r"\\.\pipe\dipi-serve-{hash:016x}")
 }
 
-#[cfg(unix)]
-pub fn cleanup_socket_file(path: &Path) {
-    let _ = std::fs::remove_file(path);
-}
-
-#[cfg(windows)]
-pub fn cleanup_socket_file(_path: &Path) {}
-
 /// Path used for the persisted HTTP/WebSocket auth token. For a literal
 /// Windows pipe path the token lives under the user temp dir, because a pipe
 /// path is not a filesystem file.
