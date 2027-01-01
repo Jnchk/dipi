@@ -1489,3 +1489,5 @@ Manual/PTY smoke tests performed:
 - Fix bash large-output handling: bounded rolling tail tracks true total lines/bytes; full output preserves the complete live file; added >16 MiB regression test.
 
 - Validate `session_ask` (and hub outgoing messages) with shared prompt/image payload limits; added oversized-image test.
+
+- Fix OpenAI-compatible/Responses usage accounting: subtract cached prompt tokens from input before costing; added cached-cost tests.

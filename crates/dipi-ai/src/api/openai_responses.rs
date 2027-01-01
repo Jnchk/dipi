@@ -155,7 +155,7 @@ fn map_stop_reason(status: Option<&str>, has_tools: bool, incomplete: Option<&st
 
 fn apply_usage(req: &StreamRequest, message: &mut AssistantMessage, usage: &Value) {
     let mut u = Usage::default();
-    u.input = usage
+    let input_tokens = usage
         .get("input_tokens")
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
@@ -167,13 +167,14 @@ fn apply_usage(req: &StreamRequest, message: &mut AssistantMessage, usage: &Valu
         .pointer("/input_tokens_details/cached_tokens")
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
+    u.input = input_tokens.saturating_sub(u.cache_read);
     u.reasoning = usage
         .pointer("/output_tokens_details/reasoning_tokens")
         .and_then(|v| v.as_u64());
     u.total_tokens = usage
         .get("total_tokens")
         .and_then(|v| v.as_u64())
-        .unwrap_or(u.input + u.output);
+        .unwrap_or(input_tokens + u.output);
     u.recalc_cost(&req.model);
     message.usage = u;
 }
@@ -636,5 +637,58 @@ impl ResponsesState {
             reason: self.message.stop_reason,
             message: self.message.clone(),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{Model, ModelCost};
+
+    #[test]
+    fn responses_usage_cost_does_not_double_count_cached_tokens() {
+        let model = Model {
+            id: "test".into(),
+            name: "Test".into(),
+            api: "openai-responses".into(),
+            provider: "mock".into(),
+            base_url: "http://127.0.0.1:1".into(),
+            reasoning: false,
+            input: vec!["text".into()],
+            context_window: 100_000,
+            max_tokens: 4096,
+            cost: ModelCost {
+                input: 1.0,
+                output: 2.0,
+                cache_read: 0.1,
+                cache_write: 0.0,
+            },
+            headers: None,
+            compat: None,
+            input_limits: None,
+            thinking_level_map: None,
+            sampling_params: None,
+            sampling_params_by_thinking_level: None,
+            prompt_cache: None,
+            extra: Default::default(),
+        };
+        let req = StreamRequest::new(model, vec![]);
+        let mut message = AssistantMessage::empty(&req.model);
+        apply_usage(
+            &req,
+            &mut message,
+            &json!({
+                "input_tokens": 1000,
+                "output_tokens": 100,
+                "total_tokens": 1100,
+                "input_tokens_details": {"cached_tokens": 400}
+            }),
+        );
+        assert_eq!(message.usage.input, 600);
+        assert_eq!(message.usage.cache_read, 400);
+        assert_eq!(message.usage.total(), 1100);
+        assert!((message.usage.cost.input - 0.0006).abs() < 1e-12);
+        assert!((message.usage.cost.cache_read - 0.00004).abs() < 1e-12);
+        assert!((message.usage.cost.cache_write - 0.0).abs() < 1e-12);
     }
 }

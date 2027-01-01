@@ -477,7 +477,7 @@ impl OutputState {
 
 fn apply_usage(req: &StreamRequest, message: &mut AssistantMessage, usage_val: &Value) {
     let mut usage = Usage::default();
-    usage.input = usage_val
+    let prompt_tokens = usage_val
         .get("prompt_tokens")
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
@@ -485,14 +485,15 @@ fn apply_usage(req: &StreamRequest, message: &mut AssistantMessage, usage_val: &
         .get("completion_tokens")
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
-    usage.total_tokens = usage_val
-        .get("total_tokens")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(usage.input + usage.output);
     usage.cache_read = usage_val
         .pointer("/prompt_tokens_details/cached_tokens")
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
+    usage.input = prompt_tokens.saturating_sub(usage.cache_read);
+    usage.total_tokens = usage_val
+        .get("total_tokens")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(prompt_tokens + usage.output);
     usage.cache_write = 0;
     usage.reasoning = usage_val
         .pointer("/completion_tokens_details/reasoning_tokens")
@@ -767,5 +768,25 @@ mod tests {
         let err = stream(req, EventSink::new(None)).await.unwrap_err();
         assert!(err.message.contains("rate limited"), "{}", err.message);
         assert!(!err.aborted);
+    }
+    #[test]
+    fn usage_cost_does_not_double_count_cached_tokens() {
+        let model = test_model("http://127.0.0.1:1".into());
+        let req = StreamRequest::new(model, vec![]);
+        let mut message = AssistantMessage::empty(&req.model);
+        apply_usage(
+            &req,
+            &mut message,
+            &json!({
+                "prompt_tokens": 1000,
+                "completion_tokens": 100,
+                "total_tokens": 1100,
+                "prompt_tokens_details": {"cached_tokens": 400}
+            }),
+        );
+        assert_eq!(message.usage.input, 600);
+        assert_eq!(message.usage.cache_read, 400);
+        assert_eq!(message.usage.output, 100);
+        assert_eq!(message.usage.total(), 1100);
     }
 }
