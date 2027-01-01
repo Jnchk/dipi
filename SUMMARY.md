@@ -1014,3 +1014,7 @@
 ## 2027-01-01 Audit follow-up: system prompt refresh
 
 - Stored system prompts now refresh on cwd changes (including compaction checkpoints), resource/MCP reloads, and session open/fork setup instead of staying frozen with the first prompt.
+
+## 2027-01-01 Audit follow-up: structured bash results
+
+- Bash status (exit code, cancel, timeout, output) now comes from structured tool fields, so command output containing status-like marker text is not misclassified or truncated.

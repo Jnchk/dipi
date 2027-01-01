@@ -608,21 +608,11 @@ impl crate::Tool for BashTool {
             dipi_ai::util::prune_temp_outputs(&temp_dir, "dipi-bash-", 64);
         }
         let wall = started.elapsed().as_secs_f64();
-        if aborted {
-            output_text = append_status(&output_text, "Command aborted");
-            return Err(output_text);
-        }
-        if timed_out {
-            output_text = append_status(
-                &output_text,
-                &format!(
-                    "Command timed out after {} seconds",
-                    timeout_secs.unwrap_or(0.0)
-                ),
-            );
-            return Err(output_text);
-        }
-        let exit_code = status.code().unwrap_or(1);
+        let exit_code = if aborted || timed_out {
+            None
+        } else {
+            Some(status.code().unwrap_or(1))
+        };
         let details = if truncation.truncated {
             let mut map = serde_json::Map::new();
             map.insert(
@@ -644,10 +634,38 @@ impl crate::Tool for BashTool {
         };
         let structured = json!({
             "output": truncation.content,
+            "rendered_output": output_text,
             "truncated": truncation.truncated,
             "exit_code": exit_code,
+            "cancelled": aborted,
+            "timed_out": timed_out,
             "wall_time_seconds": (wall * 10.0).round() / 10.0,
         });
+        if aborted {
+            output_text = append_status(&output_text, "Command aborted");
+            return Ok(ToolResult {
+                content: vec![dipi_ai::ContentBlock::text(output_text)],
+                details,
+                structured_content: Some(structured),
+                is_error: true,
+            });
+        }
+        if timed_out {
+            output_text = append_status(
+                &output_text,
+                &format!(
+                    "Command timed out after {} seconds",
+                    timeout_secs.unwrap_or(0.0)
+                ),
+            );
+            return Ok(ToolResult {
+                content: vec![dipi_ai::ContentBlock::text(output_text)],
+                details,
+                structured_content: Some(structured),
+                is_error: true,
+            });
+        }
+        let exit_code = exit_code.unwrap_or(1);
         if exit_code != 0 {
             let text = append_status(
                 &output_text,
@@ -798,6 +816,32 @@ mod shell_tests {
             vec!["/C".to_string(), "echo hi".to_string()]
         );
     }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bash_timeout_reports_structured_state() {
+        let dir = std::env::temp_dir();
+        let ctx = ToolContext {
+            cwd: dir,
+            ..Default::default()
+        };
+        let result = crate::Tool::execute(
+            &BashTool,
+                json!({"command": "sleep 5", "timeout": 0.05}),
+                &ctx,
+                dipi_ai::CancelToken::new(),
+                None,
+            )
+            .await
+            .expect("timeout returns an error tool result");
+        assert!(result.is_error);
+        let text = result.content[0].as_text().unwrap_or("");
+        assert!(text.contains("Command timed out"), "{text}");
+        let structured = result.structured_content.expect("structured content");
+        assert_eq!(structured["timed_out"], true, "{structured}");
+        assert_eq!(structured["cancelled"], false, "{structured}");
+        assert_eq!(structured["exit_code"], Value::Null, "{structured}");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn bash_live_output_file_is_capped_with_marker() {

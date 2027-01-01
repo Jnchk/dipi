@@ -1576,3 +1576,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-01 Audit follow-up: system prompt refresh
 
 - Added a shared system-message refresh helper that rewrites both plain `System` entries and compaction checkpoint `systemMessage` values. It runs on `cd`/`set_cwd`, `/reload` resource+MCP refresh, and session setup/open/fork; core unit and CLI RPC integration regressions cover checkpoint cwd updates and mid-session reload. Docs synced.
+
+## 2027-01-01 Audit follow-up: structured bash results
+
+- `BashTool` now returns timeout/abort as structured error results carrying `exit_code`, `cancelled`, `timed_out`, `rendered_output`, and truncation details instead of losing them in plain error text. `run_bash`/`session_bash` read those fields; output that merely prints `Command aborted` or `Command exited with code N` stays a successful command. Added tools unit, core agent, and CLI RPC integration regressions; docs synced.

@@ -368,7 +368,9 @@ uses `shellPath` if it exists else `/bin/bash` then `sh`, prepends
 `shellCommandPrefix` on its own line, provides `DIPI_SESSION_ID`/`DIPI_SESSION_FILE`/
 `DIPI_PROVIDER`/`DIPI_MODEL`/`DIPI_REASONING_LEVEL`, accepts a finite positive timeout up
 to 2147483.647 seconds (no default), kills the process group on timeout/abort, and
-returns an error result for nonzero exits. stdout/stderr are captured to a private
+returns an error result for nonzero exits/timeouts/aborts. Bash results carry structured
+`exit_code`, `cancelled`, `timed_out`, and `rendered_output` fields; RPC/session bash
+status consumes those fields instead of parsing output text. stdout/stderr are captured to a private
 temp capture (stdout/stderr pipes drained through a bounded writer with a bounded rolling
 tail for live previews and true line/byte counts), while background children holding the
 output handles cannot hang the tool after the top-level shell exits; truncated full output

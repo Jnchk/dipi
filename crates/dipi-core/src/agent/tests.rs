@@ -707,6 +707,37 @@ mod audit_regression_tests {
     }
 
     #[tokio::test]
+    async fn bash_status_comes_from_structured_result_not_output_text() {
+        let root = tempfile::tempdir().unwrap();
+        let (agent, _) = make_agent(root.path(), false).await;
+        let aborted_text = agent
+            .run_bash("echo Command aborted", false, Some("b1".into()))
+            .await;
+        assert_eq!(aborted_text["cancelled"], false, "{aborted_text}");
+        assert_eq!(aborted_text["exitCode"], 0, "{aborted_text}");
+        assert_eq!(aborted_text["timedOut"], false, "{aborted_text}");
+        assert!(
+            aborted_text["output"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Command aborted"),
+            "{aborted_text}"
+        );
+        let marker_text = agent
+            .run_bash("echo Command exited with code 7", false, Some("b2".into()))
+            .await;
+        assert_eq!(marker_text["cancelled"], false, "{marker_text}");
+        assert_eq!(marker_text["exitCode"], 0, "{marker_text}");
+        assert!(
+            marker_text["output"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Command exited with code 7"),
+            "{marker_text}"
+        );
+    }
+
+    #[tokio::test]
     async fn model_thinking_and_compaction_persistence_errors_are_returned() {
         let root = tempfile::tempdir().unwrap();
         let (agent, session_file) = make_agent(root.path(), true).await;

@@ -417,22 +417,43 @@ impl AgentSession {
             )
             .await;
         self.bash_abort_tokens.lock().unwrap().remove(&bash_key);
+        let structured = result.structured_content.as_ref();
+        let cancelled = structured
+            .and_then(|v| v.get("cancelled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let timed_out = structured
+            .and_then(|v| v.get("timed_out"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let exit_code = if cancelled || timed_out {
+            None
+        } else {
+            structured
+                .and_then(|v| v.get("exit_code"))
+                .and_then(Value::as_i64)
+                .map(|code| code as i32)
+                .or(if result.is_error { Some(1) } else { Some(0) })
+        };
         let raw_text = result
             .content
             .iter()
             .filter_map(|b| b.as_text())
             .collect::<Vec<_>>()
             .join("\n");
-        let cancelled = raw_text.contains("Command aborted");
-        let exit_code = if cancelled {
-            None
-        } else if let Some(pos) = raw_text.find("Command exited with code ") {
-            raw_text[pos + "Command exited with code ".len()..]
-                .split_whitespace()
-                .next()
-                .and_then(|s| s.parse::<i32>().ok())
-        } else {
-            Some(0)
+        let output = match structured
+            .and_then(|v| v.get("rendered_output"))
+            .and_then(Value::as_str)
+        {
+            Some(rendered) if rendered.is_empty() => {
+                if result.is_error {
+                    raw_text
+                } else {
+                    "(no output)".to_string()
+                }
+            }
+            Some(rendered) => rendered.to_string(),
+            None => raw_text,
         };
         let details = result.details.clone().unwrap_or(Value::Null);
         let truncated = details
@@ -448,13 +469,6 @@ impl AgentSession {
             .get("fullOutputError")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
-        let output = if let Some(idx) = raw_text.find("\n\nCommand exited with code ") {
-            raw_text[..idx].to_string()
-        } else if let Some(idx) = raw_text.find("\n\nCommand aborted") {
-            raw_text[..idx].to_string()
-        } else {
-            raw_text.clone()
-        };
         // Persist BashExecutionMessage into session.
         let mut session = self.session.lock().await;
         let bash_msg = AgentMessage::BashExecution(BashExecutionMessage {
@@ -487,6 +501,7 @@ impl AgentSession {
             },
         );
         response.insert("cancelled".into(), json!(cancelled));
+        response.insert("timedOut".into(), json!(timed_out));
         response.insert("truncated".into(), json!(truncated));
         if let Some(p) = full_output_path {
             response.insert("fullOutputPath".into(), json!(p));

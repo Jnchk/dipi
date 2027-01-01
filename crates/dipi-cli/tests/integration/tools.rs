@@ -594,3 +594,49 @@ fn reload_resources_refreshes_mid_session_system_prompt() {
         assert_eq!(code, 0);
     });
 }
+
+
+#[test]
+fn bash_rpc_does_not_misread_status_markers_in_output() {
+    run_async(async {
+        let env = TestEnv::new("bash_markers");
+        let mock = MockLlm::start(vec![]).await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let mut rpc = RpcClient::start(&env, &["--no-session"]).await;
+        let (resp, _) = rpc
+            .command(
+                "b1",
+                json!({"type": "bash", "command": "echo Command aborted"}),
+            )
+            .await;
+        assert_eq!(resp["success"], true, "{resp}");
+        assert_eq!(resp["data"]["cancelled"], false, "{resp}");
+        assert_eq!(resp["data"]["exitCode"], 0, "{resp}");
+        assert!(
+            resp["data"]["output"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Command aborted"),
+            "{resp}"
+        );
+        let (resp, _) = rpc
+            .command(
+                "b2",
+                json!({"type": "bash", "command": "echo Command exited with code 7"}),
+            )
+            .await;
+        assert_eq!(resp["success"], true, "{resp}");
+        assert_eq!(resp["data"]["exitCode"], 0, "{resp}");
+        assert_eq!(resp["data"]["cancelled"], false, "{resp}");
+        assert!(
+            resp["data"]["output"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Command exited with code 7"),
+            "{resp}"
+        );
+        let code = rpc.close().await;
+        assert_eq!(code, 0);
+    });
+}
