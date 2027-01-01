@@ -191,6 +191,8 @@ non-positive value disables only the percentage trigger). Per-model
 per `keepRecentTokens` (default 20000; if the total is smaller, the newest valid cut
 point is kept and preceding turns are summarized), carries prior read/modified file
 lists plus paths seen in summarized `read`/`write`/`edit` calls into the checkpoint
+(the active system prompt is also carried on the compaction checkpoint so the next
+request in the same run keeps its system instructions)
 (`<read-files>`/`<modified-files>`, excluding modified paths from read), and supports
 `/compact <instructions>` via `Additional focus: ...`. Manual `/compact` ignores the
 threshold and retains its always-compact `force_if_empty` behavior. Summary requests

@@ -164,7 +164,7 @@ changes in this repository unless the user explicitly overrides them.
   `baseDelay * 2^(attempt-1)` capped at `maxAgentDelayMs` (never below the base
   delay), and `Retry-After` is honored capped to the same maximum; retries emit
   `AgentEnd {will_retry:true}` / `AutoRetryStart` / `AutoRetryEnd`; OpenAI-compatible
-SSE `error` events must surface as provider errors (never partial success), while compaction
+  SSE `error` events must surface as provider errors (never partial success), while compaction
   retries emit `SummarizationRetryScheduled` / `SummarizationRetryAttemptStart
   {source:"compaction"}` / `SummarizationRetryFinished`. A context-overflow error
   triggers one automatic compaction-and-retry (`reason:"overflow"`) when auto
@@ -743,7 +743,7 @@ SSE `error` events must surface as provider errors (never partial success), whil
   errors. Recent context selection accumulates backwards until `keepRecentTokens`,
   keeping the newest valid cut point when the total is smaller than the budget; if
   the cut point is mid-turn, the turn prefix is folded into the same summary.
-- **Compaction checkpoints and file operations**: checkpoint details preserve prior
+- **Compaction checkpoints preserve the active system message**: `finalize_compaction` stores the current `SystemMessage` in the compaction checkpoint's `systemMessage` so requests after auto/overflow compaction in the same run still include system instructions; `entry_to_context_messages` projects it before the summary. Checkpoint details preserve prior
   `readFiles`/`modifiedFiles` lists from dipi-created compactions (not `fromHook`
   ones), add paths from assistant `read`/`write`/`edit` tool calls in the summarized
   range, and exclude paths touched by `write`/`edit` from `readFiles`. The summary text

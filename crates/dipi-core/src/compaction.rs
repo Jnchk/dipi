@@ -564,13 +564,24 @@ pub fn finalize_compaction(
         "readFiles": preparation.read_files,
         "modifiedFiles": preparation.modified_files
     });
+    // Keep the current system prompt attached to the compaction checkpoint so
+    // the next request in the same run still has its system instructions.
+    let system_message = session
+        .build_session_context(None)
+        .messages
+        .iter()
+        .rev()
+        .find_map(|message| match message {
+            AgentMessage::System(_) => serde_json::to_value(message).ok(),
+            _ => None,
+        });
     let entry = if preparation.retain_none || preparation.first_kept_entry_id.is_none() {
         session.append_compaction_retain_none(
             &summary,
             preparation.tokens_before,
             Some(&outcome.usage),
             Some(details.clone()),
-            None,
+            system_message,
         )?
     } else {
         session.append_compaction(
@@ -579,7 +590,7 @@ pub fn finalize_compaction(
             preparation.tokens_before,
             Some(&outcome.usage),
             Some(details.clone()),
-            None,
+            system_message,
         )?
     };
     let first_kept = entry
@@ -744,5 +755,68 @@ mod context_estimate_tests {
         let tokens3 = estimate_context_tokens(&post);
         assert!(tokens3 < 1000, "stale kept usage leaked: {tokens3}");
         assert!(tokens3 > 0);
+    }
+}
+
+#[cfg(test)]
+mod finalize_tests {
+    use super::*;
+    use dipi_ai::types::SystemMessage;
+
+    fn model() -> Model {
+        serde_json::from_value(json!({
+            "id": "mock-model",
+            "name": "Mock",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": "http://127.0.0.1:1"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn compaction_checkpoint_keeps_system_prompt_for_same_run_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session =
+            SessionManager::create(dir.path(), dir.path(), None, false, None, None).unwrap();
+        session
+            .append_message(&AgentMessage::System(SystemMessage::with_text(
+                "SYSTEM RULES",
+            )))
+            .unwrap();
+        session
+            .append_message(&AgentMessage::User(dipi_ai::types::UserMessage::text(
+                "question",
+            )))
+            .unwrap();
+        let mut assistant = AssistantMessage::empty(&model());
+        assistant.stop_reason = StopReason::Stop;
+        assistant.content = vec![ContentBlock::text("answer")];
+        session
+            .append_message(&AgentMessage::Assistant(assistant))
+            .unwrap();
+        let prep = prepare_compaction(&session, &Settings::default(), &model(), true)
+            .expect("nothing to compact");
+        let outcome = SummarizationOutcome {
+            text: "summary".into(),
+            usage: Usage::default(),
+        };
+        let result = finalize_compaction(&mut session, &prep, outcome).unwrap();
+        assert!(result.summary.contains("summary"));
+        let context = session.build_session_context(None);
+        assert!(
+            matches!(
+                context.messages.first(),
+                Some(AgentMessage::System(message)) if message.text().contains("SYSTEM RULES")
+            ),
+            "system prompt missing after compaction: {:?}",
+            context.messages
+        );
+        assert!(
+            context
+                .messages
+                .iter()
+                .any(|message| matches!(message, AgentMessage::CompactionSummary(_)))
+        );
     }
 }
