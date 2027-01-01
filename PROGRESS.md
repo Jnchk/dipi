@@ -1616,3 +1616,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-01 Audit follow-up: dead agent state cleanup
 
 - Removed the never-read `system_message_written` flag and stores, the unused `_new_messages` parameter of `execute_tool_batch`, and an empty tool-result branch; no behavior change.
+
+## 2027-01-01 Audit follow-up: OpenAI Responses toolcall_end duplication
+
+- Responses streaming now remembers finalized tool indices so `output_item.done` and the end-of-stream sweep emit exactly one `ToolcallEnd` per function call. Added an SSE unit regression.

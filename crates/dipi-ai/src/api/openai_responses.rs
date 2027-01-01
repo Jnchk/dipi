@@ -217,6 +217,7 @@ pub async fn stream(
         open_thinking: None,
         tool_map: HashMap::new(),
         tool_buffers: HashMap::new(),
+        finalized_tools: std::collections::HashSet::new(),
     };
     state.message.thinking_level = Some(req.thinking_level);
     sink.send(AssistantStreamEvent::Start {
@@ -530,6 +531,7 @@ struct ResponsesState {
     open_thinking: Option<usize>,
     tool_map: HashMap<u64, usize>,
     tool_buffers: HashMap<usize, String>,
+    finalized_tools: std::collections::HashSet<usize>,
 }
 
 impl ResponsesState {
@@ -595,6 +597,9 @@ impl ResponsesState {
     }
 
     fn finalize_tool(&mut self, idx: usize, sink: &EventSink) {
+        if !self.finalized_tools.insert(idx) {
+            return;
+        }
         if let Some(buffer) = self.tool_buffers.get(&idx) {
             let trimmed = buffer.trim();
             let parsed = if trimmed.is_empty() {
@@ -691,4 +696,62 @@ mod tests {
         assert!((message.usage.cost.cache_read - 0.00004).abs() < 1e-12);
         assert!((message.usage.cost.cache_write - 0.0).abs() < 1e-12);
     }
+
+    #[tokio::test]
+    async fn sse_function_call_emits_single_toolcall_end() {
+        use crate::types::{AssistantStreamEvent, ContentBlock, ThinkingLevel};
+        crate::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = concat!(
+            "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"\"}}\n\n",
+            "data: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"delta\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}\n\n",
+            "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
+        );
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, response.as_bytes()).await;
+        });
+        let model: Model = serde_json::from_value(json!({
+            "id": "test",
+            "name": "Test",
+            "api": "openai-responses",
+            "provider": "mock",
+            "baseUrl": format!("http://{addr}")
+        }))
+        .unwrap();
+        let mut req = StreamRequest::new(
+            model,
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.api_key = Some("test-key".into());
+        req.thinking_level = ThinkingLevel::Off;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(async move { stream(req, EventSink::new(Some(tx))).await });
+        let mut ends = 0usize;
+        while let Some(event) = rx.recv().await {
+            if matches!(event, AssistantStreamEvent::ToolcallEnd { .. }) {
+                ends += 1;
+            }
+        }
+        let message = task.await.unwrap().unwrap();
+        assert_eq!(ends, 1, "expected exactly one toolcall_end event");
+        assert!(matches!(
+            &message.content[0],
+            ContentBlock::ToolCall { arguments, .. }
+                if arguments["path"] == "a.txt"
+        ));
+    }
+
 }

@@ -1054,3 +1054,7 @@
 ## 2027-01-01 Audit follow-up: dead agent state cleanup
 
 - Removed unused agent prompt-state flag and dead tool-batch parameters/branches.
+
+## 2027-01-01 Audit follow-up: OpenAI Responses toolcall_end duplication
+
+- OpenAI Responses function calls emit a single `toolcall_end` event instead of finalizing twice.
