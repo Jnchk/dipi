@@ -4764,3 +4764,143 @@ fn e2e_compaction_while_streaming_and_session_path_guards() {
         let _ = child.start_kill();
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn compaction_while_streaming_runs_queued_prompt_after_compaction() {
+    run_async(async {
+        let env = TestEnv::new("compact-queued-order");
+        let mock = MockLlm::start(vec![
+            Scenario::SlowText {
+                first: "partial".into(),
+                delay_ms: 1200,
+                rest: "done".into(),
+            },
+            Scenario::text("## Goal\ncompacted summary"),
+            Scenario::text("queued reply after compaction"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.write_settings(json!({
+            "defaultProvider": "mock",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "retry": {"enabled": false}
+        }));
+        let socket = env.root.join("compact-queued-order.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_client::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let init = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({
+                "type": "init_client",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(init["success"], true, "{init}");
+        let create = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(create["success"], true, "{create}");
+        let sid = create["data"]["sessionId"].as_str().unwrap().to_string();
+        let send = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({"type": "session_send", "sessionId": sid, "message": "long answer", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(send["success"], true, "{send}");
+        for _ in 0..100 {
+            if !mock.requests().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let queued = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({
+                "type": "session_send",
+                "sessionId": sid,
+                "message": "queued after compact",
+                "mode": "follow_up"
+            }),
+        )
+        .await;
+        assert_eq!(queued["success"], true, "{queued}");
+        assert_eq!(queued["data"]["disposition"], "queued", "{queued}");
+        let compact = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({"type": "session_compact", "sessionId": sid}),
+        )
+        .await;
+        assert_eq!(compact["success"], true, "{compact}");
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+        loop {
+            let state = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                200,
+                json!({"type": "session_inspect", "sessionId": sid}),
+            )
+            .await;
+            if mock.requests().len() >= 3
+                && state["data"]["isStreaming"] == false
+                && state["data"]["isCompacting"] == false
+                && state["data"]["pendingMessageCount"] == 0
+            {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "queued prompt/compaction did not settle: requests={} state={state}",
+                mock.requests().len()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        let reqs = mock.requests();
+        assert_eq!(reqs.len(), 3, "expected compaction then queued prompt");
+        let first_body = serde_json::to_string(&reqs[1].1).unwrap();
+        assert!(
+            first_body.contains("conversation to summarize")
+                || first_body.contains("structured context checkpoint"),
+            "second request was not compaction: {first_body}"
+        );
+        let second_body = serde_json::to_string(&reqs[2].1).unwrap();
+        assert!(
+            second_body.contains("queued after compact"),
+            "third request was not the queued prompt: {second_body}"
+        );
+        let messages = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            201,
+            json!({"type": "session_messages", "sessionId": sid, "limit": 50}),
+        )
+        .await;
+        assert!(
+            messages.to_string().contains("queued reply after compaction"),
+            "{messages}"
+        );
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}

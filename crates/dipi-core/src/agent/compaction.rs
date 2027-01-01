@@ -25,8 +25,37 @@ impl AgentSession {
                     force_if_empty,
                 )
                 .await;
+            this.resume_pending_after_compaction().await;
         });
         Ok(())
+    }
+
+    pub(crate) async fn resume_pending_after_compaction(self: &Arc<Self>) {
+        let _dispatch = self.dispatch_lock.lock().await;
+        if self.is_streaming() || self.is_compacting.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.pending_count().await == 0 {
+            return;
+        }
+        if self
+            .is_streaming
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let prompts = self.drain_continuation_queue().await;
+        if prompts.is_empty() {
+            self.is_streaming.store(false, Ordering::SeqCst);
+            self.notify_idle();
+            return;
+        }
+        let clone = self.clone();
+        drop(_dispatch);
+        tokio::spawn(async move {
+            clone.run_loop_with_prompts(prompts).await;
+        });
     }
 
     pub async fn run_compaction_internal(

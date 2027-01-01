@@ -264,6 +264,14 @@ impl AgentSession {
         &self,
         initial_prompt: Option<QueuedPrompt>,
     ) -> PromptRunResult {
+        self.run_loop_with_prompts(initial_prompt.into_iter().collect())
+            .await
+    }
+
+    pub(crate) async fn run_loop_with_prompts(
+        &self,
+        initial_prompts: Vec<QueuedPrompt>,
+    ) -> PromptRunResult {
         let mut cancel = dipi_ai::CancelToken::new();
         *self.abort_slot.lock().unwrap() = Some(cancel.clone());
         let mut result = PromptRunResult::default();
@@ -280,10 +288,10 @@ impl AgentSession {
             return self.settle_startup_failure(result, new_messages, err).await;
         }
 
-        if let Some(prompt) = initial_prompt
-            && let Err(err) = self.append_and_emit_user(&prompt, &mut new_messages).await
-        {
-            return self.settle_startup_failure(result, new_messages, err).await;
+        for prompt in &initial_prompts {
+            if let Err(err) = self.append_and_emit_user(prompt, &mut new_messages).await {
+                return self.settle_startup_failure(result, new_messages, err).await;
+            }
         }
 
         let mut turn_count: u32 = 0;
@@ -294,6 +302,9 @@ impl AgentSession {
                 if cancel.is_cancelled() {
                     any_aborted = true;
                     run_aborted.store(true, Ordering::SeqCst);
+                    if self.is_compacting.load(Ordering::SeqCst) {
+                        break;
+                    }
                     let continuation = self.drain_continuation_queue().await;
                     if continuation.is_empty() {
                         break;
@@ -411,7 +422,7 @@ impl AgentSession {
                             final_error: result.error.clone(),
                         });
                     }
-                    if aborted {
+                    if aborted && !self.is_compacting.load(Ordering::SeqCst) {
                         let continuation = self.drain_continuation_queue().await;
                         if !continuation.is_empty() {
                             // Compatibility abort semantics: queued steering/follow-up
@@ -543,6 +554,7 @@ impl AgentSession {
             // a concurrent send/steer cannot enqueue into an already-finished run.
             let mut dispatch = Some(self.dispatch_lock.lock().await);
             let has_pending = result.error.is_none()
+                && !self.is_compacting.load(Ordering::SeqCst)
                 && (!self.steering.lock().await.is_empty()
                     || !self.follow_up.lock().await.is_empty());
             if has_pending {

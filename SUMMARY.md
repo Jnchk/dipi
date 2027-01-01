@@ -1030,3 +1030,7 @@
 ## 2027-01-01 Audit follow-up: excluded bash context accounting
 
 - Excluded bash execution output no longer inflates context percentage/token estimates or participates in compaction selection.
+
+## 2027-01-01 Audit follow-up: compaction order with queued prompts
+
+- `/compact` during streaming now compacts before running queued prompts; the queue is preserved and resumed after compaction instead of running an extra un-compacted turn first.

@@ -681,6 +681,27 @@ mod audit_regression_tests {
     }
 
     #[tokio::test]
+    async fn resume_pending_after_compaction_waits_for_compacting_flag() {
+        let root = tempfile::tempdir().unwrap();
+        let (agent, _) = make_agent(root.path(), false).await;
+        agent
+            .push_follow_up(QueuedPrompt::new("queued after compact".into(), Vec::new()))
+            .await;
+        agent.is_compacting.store(true, Ordering::SeqCst);
+        agent.resume_pending_after_compaction().await;
+        assert_eq!(agent.pending_count().await, 1);
+        assert!(!agent.is_streaming());
+        agent.is_compacting.store(false, Ordering::SeqCst);
+        agent.resume_pending_after_compaction().await;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while agent.is_streaming() {
+            assert!(tokio::time::Instant::now() < deadline, "queued run did not settle");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(agent.pending_count().await, 0);
+    }
+
+    #[tokio::test]
     async fn cd_tool_in_same_batch_updates_later_tool_cwd() {
         let root = tempfile::tempdir().unwrap();
         let (agent, _) = make_agent(root.path(), false).await;

@@ -1592,3 +1592,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-01 Audit follow-up: excluded bash context accounting
 
 - Excluded `bashExecution` messages (`excludeFromContext: true`) now contribute zero tokens to fast/regular context estimates and are filtered from compaction cut-point, keep-recent, and summarization selection. Added core unit and CLI RPC stats integration regressions; docs synced.
+
+## 2027-01-01 Audit follow-up: compaction order with queued prompts
+
+- A compaction-triggered abort now stops the run without draining queued steer/follow-up prompts; after compaction finishes `resume_pending_after_compaction` starts the preserved queue in order. Added a core unit guard test and an e2e serve test that verifies summary request precedes the queued prompt. Docs synced.

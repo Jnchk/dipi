@@ -646,7 +646,8 @@ cancelled on disconnect while accepted session work (prompts/compaction) continu
 `session_compact` starts compaction in the background and returns `{"started":true}`
 immediately (progress/results arrive via events/liveState/`session_inspect`); starting
 compaction while streaming aborts only the turn and waits for streaming to stop without
-deadlocking on the compaction flag; `session_abort` signals cancellation and returns
+deadlocking on the compaction flag; queued steer/follow-up prompts wait until after
+compaction completes instead of running before the summary request; `session_abort` signals cancellation and returns
 `{"accepted":true}` immediately on both serve and embedded paths. Embedded
 `compact`/`abort` keep the same immediate-return behavior. Session replacement
 (new/switch/fork/clone) clears pending prompt queues before aborting so old queued
