@@ -1460,3 +1460,4 @@ Manual/PTY smoke tests performed:
 - 修复会话和临时输出文件默认 world-readable 的问题：新增共享 `ensure_private_dir`（0700）/`write_private_file`/`append_private_line`（0600）；session JSONL 目录/文件、bash live 与 full output、MCP full output 均使用 owner-only 权限；补充 Unix 权限单测。
 - 修复 `--tools` MCP 选择逻辑：删除 `!starts_with("mcp__") || false || match` 的错误谓词；仅 MCP `+`/`-` 修饰符作用于 MCP（`-mcp__foo__*` 只移除匹配项），普通列表中的 `mcp__*` 作为 MCP 子集选择，非 MCP 工具不再影响 MCP 工具集；补充组合选择/排除单测。
 - 修复 HTTP 监听无超时/无连接上限的资源耗尽风险：`handle_http_connection` 对请求头/登录 body 读取使用超时，accept 循环使用 `MAX_HTTP_CONNECTIONS` semaphore 拒绝超限连接；补充慢请求超时关闭单测。
+- 修复 provider/MCP 响应体读取绕过 timeout/取消的问题：新增 `read_response_bytes`/`read_response_text`（timeout + `CancelToken` select），所有 provider 非 SSE 回退和 HTTP 错误体读取使用它；MCP HTTP 的 404/错误/成功 body 读取受 timeout 约束；补充慢响应体超时/取消单测。

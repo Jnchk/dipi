@@ -146,7 +146,9 @@ pub async fn send_request(
     let status = result.status();
     if !status.is_success() {
         let headers = result.headers().clone();
-        let body = result.text().await.unwrap_or_default();
+        let body = read_response_text(result, signal, timeout_ms, "Reading error response")
+            .await
+            .unwrap_or_default();
         let msg = sse::error_body_snippet(&body);
         return Err(ProviderError::status(
             status.as_u16(),
@@ -155,6 +157,50 @@ pub async fn send_request(
         ));
     }
     Ok(result)
+}
+
+/// Read a complete response body with the request timeout and abort token applied.
+pub async fn read_response_bytes(
+    response: reqwest::Response,
+    signal: &CancelToken,
+    timeout_ms: Option<u64>,
+    context: &str,
+) -> Result<Vec<u8>, ProviderError> {
+    let work = async {
+        let fut = response.bytes();
+        if let Some(ms) = timeout_ms.filter(|ms| *ms > 0) {
+            match tokio::time::timeout(std::time::Duration::from_millis(ms), fut).await {
+                Ok(res) => res
+                    .map(|bytes| bytes.to_vec())
+                    .map_err(|e| ProviderError::from_reqwest(context, e)),
+                Err(_) => Err(ProviderError::transport(format!(
+                    "{context} timed out after {ms}ms"
+                ))),
+            }
+        } else {
+            fut.await
+                .map(|bytes| bytes.to_vec())
+                .map_err(|e| ProviderError::from_reqwest(context, e))
+        }
+    };
+    let cancel = signal.cancelled();
+    futures_util::pin_mut!(work);
+    futures_util::pin_mut!(cancel);
+    match futures_util::future::select(work, cancel).await {
+        futures_util::future::Either::Left((res, _)) => res,
+        futures_util::future::Either::Right((_, _)) => Err(ProviderError::aborted()),
+    }
+}
+
+/// Read a response body as lossy UTF-8 with the configured timeout and abort token.
+pub async fn read_response_text(
+    response: reqwest::Response,
+    signal: &CancelToken,
+    timeout_ms: Option<u64>,
+    context: &str,
+) -> Result<String, ProviderError> {
+    let bytes = read_response_bytes(response, signal, timeout_ms, context).await?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 pub fn apply_headers(
@@ -441,5 +487,47 @@ mod tests {
             ThinkingLevel::Low
         );
         assert_eq!(model.clamp_thinking(ThinkingLevel::Max), ThinkingLevel::Max);
+    }
+    async fn stalled_body_server() -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{")
+                .await;
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn response_body_reads_honor_timeout_and_cancel() {
+        crate::install_crypto_provider();
+        let client = reqwest::Client::new();
+        let url = stalled_body_server().await;
+        let response = client.get(&url).send().await.unwrap();
+        let started = std::time::Instant::now();
+        let err = read_response_text(response, &CancelToken::new(), Some(80), "test body")
+            .await
+            .unwrap_err();
+        assert!(err.message.contains("timed out"), "{}", err.message);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+
+        let url = stalled_body_server().await;
+        let response = client.get(&url).send().await.unwrap();
+        let cancel = CancelToken::new();
+        let cancel_clone = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            cancel_clone.cancel();
+        });
+        let err = read_response_text(response, &cancel, Some(5_000), "test body")
+            .await
+            .unwrap_err();
+        assert!(err.aborted, "{}", err.message);
     }
 }

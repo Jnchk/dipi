@@ -141,6 +141,18 @@ pub struct McpClient {
     info: ServerInfo,
 }
 
+async fn read_mcp_response_text(
+    response: reqwest::Response,
+    timeout_ms: u64,
+    context: &str,
+) -> Result<String, RpcFailure> {
+    match tokio::time::timeout(Duration::from_millis(timeout_ms), response.text()).await {
+        Ok(Ok(text)) => Ok(text),
+        Ok(Err(e)) => Err(RpcFailure::Transport(format!("{context} failed: {e}"))),
+        Err(_) => Err(RpcFailure::Timeout),
+    }
+}
+
 impl McpClient {
     pub async fn connect(
         name: &str,
@@ -372,12 +384,17 @@ impl McpClient {
                 let status = response.status();
                 if status.as_u16() == 404 && method != "initialize" && !reinitialized {
                     reinitialized = true;
-                    let _ = response.bytes().await;
+                    let _ =
+                        tokio::time::timeout(Duration::from_millis(timeout_ms), response.bytes())
+                            .await;
                     self.http_reinitialize(h, timeout_ms).await?;
                     continue 'request;
                 }
                 if status.as_u16() == 408 || status.as_u16() == 429 || status.as_u16() >= 500 {
-                    let text = response.text().await.unwrap_or_default();
+                    let text =
+                        read_mcp_response_text(response, timeout_ms, "MCP HTTP error body read")
+                            .await
+                            .unwrap_or_default();
                     last_error = Some(RpcFailure::Transport(format!(
                         "MCP HTTP request failed with status {}: {}",
                         status.as_u16(),
@@ -393,7 +410,10 @@ impl McpClient {
                     return Ok(Value::Null);
                 }
                 if !status.is_success() {
-                    let text = response.text().await.unwrap_or_default();
+                    let text =
+                        read_mcp_response_text(response, timeout_ms, "MCP HTTP error body read")
+                            .await
+                            .unwrap_or_default();
                     // Error bodies may carry JSON-RPC error details.
                     if let Ok(v) = serde_json::from_str::<Value>(&text)
                         && let Some(err) = v.get("error")
@@ -471,12 +491,15 @@ impl McpClient {
                         }
                     };
                 }
-                let text = match response.text().await {
+                let text = match read_mcp_response_text(response, timeout_ms, "MCP HTTP body read")
+                    .await
+                {
                     Ok(text) => text,
                     Err(e) => {
-                        last_error = Some(RpcFailure::Transport(format!(
-                            "MCP HTTP body read failed: {e}"
-                        )));
+                        if matches!(e, RpcFailure::Timeout) {
+                            return Err(e);
+                        }
+                        last_error = Some(e);
                         if attempt < 2 {
                             tokio::time::sleep(Duration::from_millis(100)).await;
                             continue;
@@ -1325,4 +1348,35 @@ pub fn call_result_to_content(
         None
     };
     (new_content, full_path)
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn stalled_http_body_read_times_out() {
+        dipi_ai::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{")
+                .await;
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+        let response = reqwest::Client::new()
+            .get(format!("http://{addr}"))
+            .send()
+            .await
+            .unwrap();
+        let err = read_mcp_response_text(response, 80, "MCP test body")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RpcFailure::Timeout), "{err}");
+    }
 }

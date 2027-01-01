@@ -572,10 +572,13 @@ pub async fn stream(
 
     if !content_type.contains("text/event-stream") {
         // Non-streaming JSON fallback.
-        let text = response
-            .text()
-            .await
-            .map_err(|e| ProviderError::from_reqwest("Failed reading response", e))?;
+        let text = super::read_response_text(
+            response,
+            &req.signal,
+            req.timeout_ms,
+            "Failed reading response",
+        )
+        .await?;
         let value: Value = serde_json::from_str(&text).map_err(|e| {
             ProviderError::transport(format!(
                 "Invalid JSON response: {e}: {}",
