@@ -1515,3 +1515,6 @@ Manual/PTY smoke tests performed:
 - Remove dead helpers (`cleanup_socket_file`, `rpc_now_ms`, unused `AgentSession::compact`, `_unused` placeholders), share session validation, and prune 6 unused direct dependencies; workspace check passes.
 
 - Add serve e2e integration test covering compaction during streaming, read_attachment workspace confinement, and session_delete arbitrary-file rejection.
+
+- Final validation for second audit remediation: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets` (zero warnings), full `cargo test --workspace` (all suites green), `scripts/check_legacy_brand.sh`, Windows GNU `cargo check --workspace --all-targets` and `cargo build --release`, and static musl release build passed.
+- Stabilized watch/wait abort regression tests so user abort is issued while streams are actively running; manual release-binary smoke verified mock provider print/JSON flows, JSON-mode failure exit status, `serve status`, authenticated HTTP `/health`, and `serve stop`. Deployed static musl binary atomically to `~/.me/bin/dipi` (`--version` 0.1.0).

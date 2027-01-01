@@ -6714,6 +6714,19 @@ fn session_watch_wait_ask_and_inbox_lifecycle() {
             json!({"type": "session_send", "sessionId": sid_b, "message": "abort watch", "mode": "auto"}),
         )
         .await;
+        for _ in 0..200 {
+            let st = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                209,
+                json!({"type": "session_inspect", "sessionId": sid_b}),
+            )
+            .await;
+            if st["data"]["isStreaming"] == true {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
         let watch_abort = uds_rpc_raw(
             &mut reader,
             &mut writer,
@@ -6902,13 +6915,46 @@ fn session_watch_wait_ask_and_inbox_lifecycle() {
             json!({"type": "session_send", "sessionId": sid_c, "message": "wait abort c", "mode": "auto"}),
         )
         .await;
+        for sid in [&sid_b, &sid_c] {
+            for _ in 0..200 {
+                let st = uds_rpc_raw(
+                    &mut reader,
+                    &mut writer,
+                    216,
+                    json!({"type": "session_inspect", "sessionId": sid}),
+                )
+                .await;
+                if st["data"]["isStreaming"] == true {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }
+        let stream_abort = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut abort_reader, mut abort_writer) = split_local(stream_abort);
         let _ = uds_rpc_raw(
-            &mut reader,
-            &mut writer,
-            16,
-            json!({"type": "session_abort", "sessionId": sid_b, "scope": "all"}),
+            &mut abort_reader,
+            &mut abort_writer,
+            160,
+            json!({
+                "type": "init_client",
+                "options": {"provider": "mock-a", "model": "mock-model"},
+                "cwd": cwd_string,
+            }),
         )
         .await;
+        let abort_sid = sid_b.clone();
+        let abort_task = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+            let resp = uds_rpc_raw(
+                &mut abort_reader,
+                &mut abort_writer,
+                16,
+                json!({"type": "session_abort", "sessionId": abort_sid, "scope": "all"}),
+            )
+            .await;
+            assert_eq!(resp["success"], true, "{resp}");
+        });
         let wait_partial = uds_rpc_raw(
             &mut reader,
             &mut writer,
@@ -6922,6 +6968,7 @@ fn session_watch_wait_ask_and_inbox_lifecycle() {
             }),
         )
         .await;
+        abort_task.await.unwrap();
         assert_eq!(wait_partial["success"], true, "{wait_partial}");
         assert_eq!(
             wait_partial["data"]["status"], "partialFailure",

@@ -99,3 +99,5 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
   switch_session cwd/resources, concurrent bash abort tokens, Google incremental SSE,
   symlink-safe workspace tree, CLI `--models`/unknown flags, MCP override validation,
   shared provider HTTP client + anyhow removal.
+
+- 2027-01-01 second whole-repository audit remediation completed (20 findings): compaction deadlock, session delete/read_attachment path safety, queue clearing on session replacement, non-UTF-8 edit, read trailing-newline accounting, bash >16 MiB full output, session_ask limits, OpenAI cached cost, Google thinking budgets, atomic control quotas/idempotency, stale TUI session responses, MCP cancellation/close, atomic session writes, token permissions, closed RemoteSession, WebSocket timeout, JSON-mode exit status, dead code/unused dependencies, with unit + serve e2e coverage.

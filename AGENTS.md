@@ -1334,3 +1334,22 @@ changes in this repository unless the user explicitly overrides them.
   quota, cycle/depth/callback-hops guards, ephemeral ask crash cancellation,
   queue-clear bounded items and disconnect cleanup, PTY smoke, legacy-brand check,
   Windows GNU check/build, musl release deploy and `dipi-serve.service` restart.
+
+## 2027-01-01 Second whole-repository audit hardening
+
+- **Compaction start**: `AgentSession::start_compaction` signals abort and waits only for `is_streaming()` to become false; it must never call `abort()` while its own `is_compacting` flag is set. Starting compaction while streaming uses the turn-abort path and must emit `CompactionStart`/`CompactionEnd` without deadlock. Session replacement (`new_session`, `switch_session`, `fork`, `clone_session`) clears pending steering/follow-up queues before aborting so abort continuation cannot execute discarded prompts.
+- **Session file safety**: all RPC delete/rename paths validate canonical session files under session storage roots with `.jsonl` extension and a valid session header via `dipi_core::session::validate_session_file_path`; `resolve_session_path` rejects arbitrary files and empty queries. `session_delete` propagates file-removal errors.
+- **Attachment safety**: `read_attachment_payload` canonicalizes the session workspace and target and rejects paths outside the workspace (including symlink escapes); RPC/API errors retain the shared attachment messages.
+- **Tool correctness**: `edit` rejects non-UTF-8 files instead of lossy rewriting. `read` must not synthesize a phantom trailing line for files ending with `\n` (accurate offsets/limits/line counts). `bash` maintains a bounded rolling tail with true total line/byte counts and preserves the complete live output file as `fullOutputPath` even for >16 MiB output.
+- **Usage and thinking budgets**: OpenAI-compatible and Responses usage subtract cached prompt tokens from `input` before pricing; Google honors `StreamRequest.thinking_budgets` with documented default budgets.
+- **Control concurrency**: request/watch quotas and idempotency keys are enforced inside the single `ControlStore::mutate` transaction; duplicate idempotency requests return the existing receipt rather than an error.
+- **TUI session isolation**: background RPC tags carry the target session id; session-scoped slash/state responses from another session are ignored after switching. `--mode json` exits nonzero on failed/aborted prompts.
+- **Transport resilience**: `RemoteSession` cancels its reader/writer tasks on close and `request()` fails fast when closed; WebSocket/TCP/TLS handshake startup is timeout-bounded; HTTP token files are written with owner-private helpers (`0700` parent/`0600` file).
+- **MCP lifecycle**: `McpManager::shutdown`/`McpClient::close(&self)` close stdio clients and process groups on reload/shutdown; session abort tokens propagate through MCP `call_tool`/`get_prompt` HTTP/SSE/stdio waits and returns `Operation aborted`.
+- **Storage durability**: session JSONL full rewrites/fork creation use atomic private temp+fsync+rename (`write_private_file_atomic`).
+
+## 2027-01-01 Second audit verification
+
+- Unit regressions cover compaction deadlock, session path/delete/rename safety, attachment escapes, queue clearing before abort, non-UTF-8 edit, trailing-newline read, >16 MiB bash output, `session_ask` payload limits, cached-token costing, Google budget override, concurrent request/watch limits, TUI stale slash responses, MCP cancellation/close, atomic private writes, token permissions, closed RemoteSession, stalled WebSocket handshake, and JSON-mode exit status.
+- Serve e2e integration test covers compaction while streaming, attachment confinement, and arbitrary-file delete rejection.
+- Verification required: fmt, clippy zero warnings, full workspace tests, legacy brand check, Windows GNU check/release, musl release deploy, `dipi-serve.service` restart, and temporary serve functional smoke.

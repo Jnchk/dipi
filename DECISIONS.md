@@ -1093,3 +1093,16 @@
   unknown long flags are errors.
 - Shared provider HTTP client (`OnceLock<reqwest::Client>`) reuses connection pools/TLS
   sessions; `anyhow` was removed because it was only a `Result` alias.
+
+## 2027-01-01 Second whole-repository audit decisions
+
+- Compaction start reserves `is_compacting` before waiting for the active turn to stop, so its wait loop checks only `is_streaming` (and `abort()` remains the general wait for both streaming and compaction).
+- Session-file validation is centralized in `dipi_core::session::validate_session_file_path`; the hub delete/rename RPC and embedded `modes` helpers share it, rejecting arbitrary files, symlink escapes, non-JSONL files, and files without a dipi session header.
+- Attachment RPC reads use the session workspace as a security boundary; missing-file/error strings remain the shared attachment error messages while existing outside paths are rejected after canonicalization.
+- Bash output uses a bounded rolling tail (true counts maintained incrementally) plus the live disk file for complete full output instead of a capped in-memory 16 MiB copy; `fullOutputPath` preserves the complete file.
+- OpenAI-compatible/Responses usage follows the provider subset semantics: cached tokens are removed from input and billed only at the cache-read rate; totals still use provider `total_tokens` when supplied.
+- Control request/watch quota and idempotency decisions move inside `mutate` because snapshot prechecks race under concurrent clients; concurrent duplicate idempotency returns the existing receipt.
+- TUI background RPC tags now carry target session identity alongside command-specific context; stale responses are dropped rather than applied to the newly viewed session.
+- Remote transport teardown is explicit: `RemoteSession` has a cancel token that wakes/ends both background tasks; `request()` rejects closed sessions; connect/handshake uses a 10s timeout.
+- MCP client identity is cancel-aware and closeable through shared references (`close(&self)` uses a mutex-guarded child and kills the process group); manager reload/shutdown closes old clients; process-group drop cleanup is a fallback.
+- Session full rewrites use `dipi_ai::util::write_private_file_atomic` (private temp file + fsync + rename, Windows replace fallback) matching ControlStore durability.

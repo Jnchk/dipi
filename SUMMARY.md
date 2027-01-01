@@ -962,3 +962,14 @@
 - MCP project override 的 exposure/toolExposure 现在会校验有效值，非法值仅告警并忽略，补充单测。
 - Provider 复用共享 HTTP client 连接池；移除未实际使用的 `anyhow` 依赖。
 - 验证：fmt、clippy 零警告、全量 workspace 测试、legacy brand、Windows GNU check/release、musl release 均通过；已部署 `~/.me/bin/dipi` 0.1.0、重启 `dipi-serve.service` 并完成临时 serve 启停自测。
+
+## 2027-01-01 Second whole-repository audit fixes
+
+- Fixed `/compact` while streaming deadlock; session switch/new/fork/clone clear pending queues before abort.
+- Hardened session file operations: canonical validated session paths for delete/rename, reject arbitrary/empty paths, atomic private session JSONL rewrites, propagate delete errors.
+- Confined `read_attachment` to the workspace (canonical path, symlink escapes rejected); `session_ask` shares prompt/image payload limits.
+- Tool correctness: non-UTF-8 edit rejection; trailing-newline `read` line/offset accounting; complete bash full output with bounded rolling tail beyond 16 MiB.
+- Provider accounting: OpenAI-compatible/Responses cached tokens no longer double-charged; Google honors `thinkingBudgets` overrides/defaults.
+- Concurrency/UI: atomic control request/watch quotas and idempotency; TUI ignores stale session-scoped RPC responses; `--mode json` exits nonzero on prompt failure/abort.
+- Reliability/security: owner-private HTTP token creation; closed `RemoteSession` fail-fast/task cleanup; bounded WebSocket connect/handshake timeout; abort-cancelled MCP calls; MCP client/process-group close on reload; dead helpers and 6 unused direct dependencies removed.
+- Verification: added unit/integration/e2e tests for all items; full validation, release deploy, docs sync, and push recorded in PROGRESS.md.

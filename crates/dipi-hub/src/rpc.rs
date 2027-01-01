@@ -463,13 +463,13 @@ pub async fn dispatch_rpc(
             };
             let file = real.to_string_lossy().to_string();
             let session_id = dipi_core::session::parse_session_info(&real).map(|info| info.id);
-            if let Err(e) = std::fs::remove_file(&real) {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    return err(
-                        "storage_error",
-                        format!("Cannot delete session file {file}: {e}"),
-                    );
-                }
+            if let Err(e) = std::fs::remove_file(&real)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return err(
+                    "storage_error",
+                    format!("Cannot delete session file {file}: {e}"),
+                );
             }
             hub.remove_live_by_file(&file).await;
             crate::engine::cleanup_session_control(

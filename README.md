@@ -278,7 +278,10 @@ Provider requests use `retry.provider.timeoutMs` when set, otherwise
 the timeout covers initial sends, SSE idle waits, and non-SSE/error response body
 reads; abort cancels body reads too). Provider requests reuse one process-wide HTTP
 client/connection pool, and Google SSE events are emitted incrementally as chunks
-arrive. Generated headers include the
+arrive. Google honors `settings.thinkingBudgets` through the request budget map with
+the same documented defaults (`minimal=1024`, `low=2048`, `medium=8192`, `high=16384`);
+OpenAI-compatible and Responses cached prompt tokens (`cached_tokens`) are charged at
+the cache-read rate rather than double-counted at the input rate. Generated headers include the
 dipi identity `User-Agent`; OpenRouter targets also receive `HTTP-Referer`,
 `X-OpenRouter-Title`, and `X-OpenRouter-Categories`; NVIDIA targets receive
 `X-BILLING-INVOKE-ORIGIN`; OpenCode targets (provider or `opencode.ai` host) receive
@@ -310,7 +313,9 @@ supported level, then lower, then `off`.
 Supported: stdio and Streamable HTTP transports, `initialize` /
 `notifications/initialized`, `tools/list` pagination, `tools/call`, and prompts
 (`prompts/list` pagination + cache, `prompts/get`), per-request timeout,
-header/env/command expansion, process cleanup, and isolation of failed servers.
+header/env/command expansion, process cleanup (clients and process groups close on
+reload/shutdown), abort-aware in-flight tool/prompt cancellation, and isolation of
+failed servers.
 MCP resources are not exposed. Tools are named `mcp__<server>__<tool>` (sanitized to
 ASCII alphanumerics/underscore, max 64 chars; longer or colliding names get an
 8-hex SHA-256 suffix). Large text results (>20 KB) keep half head/half tail, append
@@ -336,23 +341,26 @@ Default tools are `read`, `bash`, `edit`, `write`, `cd`, `ask_user`, and `mcp_ge
 output limits: `read` head and `bash` tail 2000 lines or 50KB; `grep` 100 matches or
 50KB (long lines cut at 500 chars); `find` 1000 results or 50KB; `ls` 500 entries or
 50KB (includes dotfiles, directories end in `/`). Truncated `bash` output writes the
-full stdout/stderr to a private temp file and reports its path; `read` reads text
-incrementally by line (bounded memory) and reports offset-continuation hints, supports
+full stdout/stderr to a private temp file and reports its path (even for output larger
+than the 16 MiB in-memory capture window); `read` reads text
+incrementally by line (bounded memory), counts real lines without a phantom trailing
+newline line, and reports offset-continuation hints, supports
 `~`, `offset`, `limit`, and image detection (png/jpeg/gif/webp/bmp, attached only if
 the model supports images; images over 10 MB are rejected before loading). `grep`
 scans files line-by-line with a 1 MB per-line buffer. `write` creates parent
 directories; `edit` supports multiple disjoint replacements, rejects empty,
-overlapping, ambiguous, or no-op edits, preserves BOM/CRLF/CR line endings, and fuzzy
+non-UTF-8, overlapping, ambiguous, or no-op edits, preserves BOM/CRLF/CR line endings, and fuzzy
 matching applies only to the matched span without rewriting unrelated file content. `bash`
 uses `shellPath` if it exists else `/bin/bash` then `sh`, prepends
 `shellCommandPrefix` on its own line, provides `DIPI_SESSION_ID`/`DIPI_SESSION_FILE`/
 `DIPI_PROVIDER`/`DIPI_MODEL`/`DIPI_REASONING_LEVEL`, accepts a finite positive timeout up
 to 2147483.647 seconds (no default), kills the process group on timeout/abort, and
 returns an error result for nonzero exits. stdout/stderr are captured to a private
-temp file (incrementally polled into the bounded 16 MiB memory buffer/preview) rather
-than inherited pipes, so background children holding the output handles can never
-hang the tool after the top-level shell exits; the temp file is removed/best-effort
-cleaned on Windows. `grep` supports regex/literal/ignoreCase/
+temp file (incrementally polled, with a bounded rolling tail for live previews and true
+line/byte counts) rather than inherited pipes, so background children holding the output
+handles can never hang the tool after the top-level shell exits; truncated full output
+is the complete live file and non-truncated temp files are removed/best-effort cleaned
+on Windows. `grep` supports regex/literal/ignoreCase/
 glob/context/limit and respects the gitignore approximation; `find` respects
 gitignore and does not follow symlinks.
 
@@ -407,8 +415,11 @@ skill takes precedence over a prompt template with the same name. Prompt templat
 Sessions are append-only JSONL tree files at
 `<agent-dir>/sessions/--<encoded-cwd>--/<timestamp>_<session-id>.jsonl`
 (or directly under `--session-dir`). Session directories are `0700` and session files
-`0600` on Unix; session metadata parsing streams JSONL lines, and ID lookup reads only
-headers until candidates match. New/empty sessions persist their header
+`0600` on Unix; full session JSONL rewrites use an atomic same-directory temp file +
+fsync + rename; session metadata parsing streams JSONL lines, and ID lookup reads only
+headers until candidates match. `session_delete`/rename only accept valid `.jsonl`
+session files under session storage (never arbitrary paths), and empty session queries
+resolve to no session. New/empty sessions persist their header
 immediately, and discovery, `/sessions`, `/resume`, `/delete <id>`, `-c/--continue`,
 and the interactive TUI's default startup resume scan all directories under
 `<agent-dir>/sessions` (not just the current working directory), so the same session
@@ -442,7 +453,8 @@ records omit cumulative partial messages and carry
 
 JSONL commands on stdin, responses and events on stdout. This embedded `-p`/`--mode
 json`/`--mode rpc` path keeps its local single-session command set and is separate
-from the `dipi serve` targeted v2 protocol below. Commands include
+from the `dipi serve` targeted v2 protocol below. `--mode json` exits nonzero when
+the last prompt fails or is aborted (matching print mode). Commands include
 `prompt`, `steer`, `follow_up`, `abort`, `clear_queue`, `cancel_queue_item`,
 `answer_question`, `new_session`, `switch_session`, `fork`, `clone`, `delete_session`,
 `rename_session`, `resolve_session`, `list_sessions`, `list_live_sessions`,
@@ -602,10 +614,13 @@ immediate; mutations are ordered in a per-connection dispatcher (`session_open` 
 `session_send` to the same target keeps arrival order) and connection-scoped work is
 cancelled on disconnect while accepted session work (prompts/compaction) continues.
 `session_compact` starts compaction in the background and returns `{"started":true}`
-immediately (progress/results arrive via events/liveState/`session_inspect`);
-`session_abort` signals cancellation and returns `{"accepted":true}` immediately on
-both serve and embedded paths. Embedded `compact`/`abort` keep the same
-immediate-return behavior. All
+immediately (progress/results arrive via events/liveState/`session_inspect`); starting
+compaction while streaming aborts only the turn and waits for streaming to stop without
+deadlocking on the compaction flag; `session_abort` signals cancellation and returns
+`{"accepted":true}` immediately on both serve and embedded paths. Embedded
+`compact`/`abort` keep the same immediate-return behavior. Session replacement
+(new/switch/fork/clone) clears pending prompt queues before aborting so old queued
+prompts do not run before switching. All
 transports share a 32 MiB wire frame limit with bounded readers and explicit
 oversize errors instead of silent disconnects. Each connection has prioritized
 byte-budgeted outbound queues (response/control vs bulk snapshot/patch): bulk
@@ -658,9 +673,10 @@ at 32 MiB; file RPCs cap `list_files`/`search_files` at 2000 entries (skipping `
 `node_modules`, `target`, `.dipi`, `dist`, `build`, `.next`, and `__pycache__`, and
 without following symlink directories or escaping the workspace) and `read_file` at
 512 KiB while rejecting cwd escapes and binary files.
-`read_attachment` resolves a server path against the session cwd and reuses the shared
+`read_attachment` resolves a server path against the session cwd, rejects canonical
+targets outside that workspace (including symlink escapes), and reuses the shared
 attachment rules (images up to 10 MiB returned as base64, text truncated at 512 KiB,
-binary/directory/missing errors verbatim) for Web UI `/attach <path>`.
+binary/directory/missing errors verbatim).
 
 The interactive terminal UI is implemented directly with ANSI escapes and raw input
 (no external TUI crate): POSIX `termios`/`poll` on Linux/macOS and Windows Console
@@ -986,6 +1002,8 @@ platforms. It provides:
   modifyOtherKeys (`ESC[27;5;13~`), `ESC[13;5~`, and legacy `Alt+Enter`
   (`ESC CR`/`ESC LF`) sequences remain parsed opportunistically; no enhanced
   keyboard protocol is enabled and other extended newline forms are not advertised.
+- Session-scoped background RPC responses (model/thinking/context/name/workspace/MCP/etc.)
+  are ignored when the user has switched to another session before they arrive.
 - Slash commands: `/help`, `/clear`, `/new [dir]`, `/cd [dir]` / `/cwd`, `/sessions [query]`,
   `/resume [n|id|path|query]` (query matches session name, workspace label, cwd, path,
   or id; newest-first), `/delete [n|id|path]`, `/model [pattern]`, `/models`,
@@ -1131,7 +1149,10 @@ platforms. It provides:
     `/ws` accepts `Authorization: Bearer <token>`, `?token=<token>`, or the
     `dipi_session` cookie (checked in that order); tickets live in memory only, so
     a serve restart logs browsers out, and the table is capped at 1024 entries;
-  - `--token` / `DIPI_SERVE_TOKEN` / persisted `<socket>.token` (`0600`) supplies
+    remote WebSocket TCP/TLS connect plus HTTP upgrade handshake startup are bounded
+    by a timeout (10s) so stalled peers fail instead of hanging the client;
+  - `--token` / `DIPI_SERVE_TOKEN` / persisted `<socket>.token` (`0600`, parent dir
+    `0700` created atomically before writing) supplies
     the auth token. Without an explicit token a random token is generated and written
     to `<socket>.token`; startup prints the HTTP/WebSocket health URL and, when
     attached to a TTY, the token.

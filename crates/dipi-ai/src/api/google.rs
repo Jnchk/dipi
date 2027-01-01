@@ -172,7 +172,7 @@ fn build_body(req: &StreamRequest) -> Value {
             .thinking_budgets
             .get(req.thinking_level.as_str())
             .copied()
-            .unwrap_or_else(|| match req.thinking_level {
+            .unwrap_or(match req.thinking_level {
                 crate::types::ThinkingLevel::Minimal => 1024,
                 crate::types::ThinkingLevel::Low => 2048,
                 crate::types::ThinkingLevel::Medium => 8192,

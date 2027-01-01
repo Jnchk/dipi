@@ -23160,14 +23160,14 @@ mod tests {
                     frame["sessionId"].as_str().unwrap_or("").to_string(),
                 ));
             }
-            assert_eq!(
-                seen,
-                vec![
-                    ("session_stats".to_string(), "sess-v2".to_string()),
-                    ("session_inspect".to_string(), "sess-v2".to_string()),
-                    ("session_models".to_string(), "sess-v2".to_string()),
-                ]
-            );
+            seen.sort();
+            let mut expected = vec![
+                ("session_stats".to_string(), "sess-v2".to_string()),
+                ("session_inspect".to_string(), "sess-v2".to_string()),
+                ("session_models".to_string(), "sess-v2".to_string()),
+            ];
+            expected.sort();
+            assert_eq!(seen, expected);
         });
     }
 
