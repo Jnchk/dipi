@@ -94,6 +94,76 @@ pub fn write_private_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     file.write_all(contents)
 }
 
+/// Atomically replace a private data file using a same-directory temp file,
+/// fsync, and rename. Falls back to remove+rename on Windows when replacing an
+/// existing target fails.
+pub fn write_private_file_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("data");
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(
+        ".{file_name}.tmp-{}-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
+        seq
+    ));
+    let result = (|| -> std::io::Result<()> {
+        #[cfg(unix)]
+        let mut file = {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&tmp)?
+        };
+        #[cfg(not(unix))]
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(contents)?;
+        file.sync_all()?;
+        drop(file);
+        if let Err(first) = std::fs::rename(&tmp, path) {
+            #[cfg(windows)]
+            {
+                let _ = std::fs::remove_file(path);
+                std::fs::rename(&tmp, path).map_err(|e| {
+                    std::io::Error::new(
+                        e.kind(),
+                        format!("replace {}: {e} (first: {first})", path.display()),
+                    )
+                })?;
+            }
+            #[cfg(not(windows))]
+            {
+                return Err(std::io::Error::new(
+                    first.kind(),
+                    format!("rename {}: {first}", path.display()),
+                ));
+            }
+        }
+        #[cfg(unix)]
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
 /// Append one line to a private data file, creating it with owner-only (0600)
 /// permissions on Unix.
 pub fn append_private_line(path: &Path, line: &[u8]) -> std::io::Result<()> {
@@ -185,6 +255,12 @@ mod tests {
             0o600
         );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\ntwo\n");
+        write_private_file_atomic(&file, b"atomic\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "atomic\n");
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

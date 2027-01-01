@@ -910,7 +910,7 @@ impl SessionManager {
             out.push_str(&serde_json::to_string(&entry.to_value()).unwrap_or_default());
             out.push('\n');
         }
-        dipi_ai::util::write_private_file(path, out.as_bytes())
+        dipi_ai::util::write_private_file_atomic(path, out.as_bytes())
             .map_err(|e| format!("{}: {e}", path.display()))
     }
 
@@ -1013,7 +1013,7 @@ impl SessionManager {
                 out.push_str(&serde_json::to_string(&e.to_value()).unwrap_or_default());
                 out.push('\n');
             }
-            dipi_ai::util::write_private_file(&path, out.as_bytes())
+            dipi_ai::util::write_private_file_atomic(&path, out.as_bytes())
                 .map_err(|e| format!("{}: {e}", path.display()))?;
             self.flushed = true;
             return Ok(());
@@ -1803,7 +1803,7 @@ impl SessionManager {
             out.push_str(&serde_json::to_string(&entry.to_value()).unwrap_or_default());
             out.push('\n');
         }
-        dipi_ai::util::write_private_file(&new_file, out.as_bytes())
+        dipi_ai::util::write_private_file_atomic(&new_file, out.as_bytes())
             .map_err(|e| format!("{}: {e}", new_file.display()))?;
         let leaf_id = entries.last().map(|e| e.id.clone());
         Ok(Self {
