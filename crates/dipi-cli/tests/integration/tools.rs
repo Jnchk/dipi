@@ -640,3 +640,34 @@ fn bash_rpc_does_not_misread_status_markers_in_output() {
         assert_eq!(code, 0);
     });
 }
+
+#[test]
+fn excluded_bash_output_does_not_inflate_context_usage() {
+    run_async(async {
+        let env = TestEnv::new("excluded_bash");
+        let mock = MockLlm::start(vec![]).await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let mut rpc = RpcClient::start(&env, &["--no-session"]).await;
+        let (before, _) = rpc
+            .command("s0", json!({"type": "get_session_stats"}))
+            .await;
+        assert_eq!(before["success"], true, "{before}");
+        let before_tokens = before["data"]["contextUsage"]["tokens"].as_u64().unwrap();
+        let command = format!("echo {}", "x".repeat(3000));
+        let (bash, _) = rpc
+            .command(
+                "b1",
+                json!({"type": "bash", "command": command, "excludeFromContext": true}),
+            )
+            .await;
+        assert_eq!(bash["success"], true, "{bash}");
+        let (after, _) = rpc
+            .command("s1", json!({"type": "get_session_stats"}))
+            .await;
+        let after_tokens = after["data"]["contextUsage"]["tokens"].as_u64().unwrap();
+        assert_eq!(after_tokens, before_tokens, "{before} -> {after}");
+        let code = rpc.close().await;
+        assert_eq!(code, 0);
+    });
+}

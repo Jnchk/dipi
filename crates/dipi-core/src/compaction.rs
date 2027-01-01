@@ -106,7 +106,13 @@ pub fn estimate_tokens_message(message: &AgentMessage) -> u64 {
                 .sum();
             chars.div_ceil(4) as u64 + 4
         }
-        AgentMessage::BashExecution(b) => estimate_tokens_text(&b.output) + 10,
+        AgentMessage::BashExecution(b) => {
+            if b.exclude_from_context == Some(true) {
+                0
+            } else {
+                estimate_tokens_text(&b.output) + 10
+            }
+        }
         AgentMessage::Custom(c) => {
             let chars = match &c.content {
                 MessageContent::Text(s) => s.chars().count(),
@@ -181,6 +187,13 @@ pub fn should_auto_compact(
     };
     let threshold_tokens = (context_window as f64 * percent / 100.0).ceil() as u64;
     context_tokens >= threshold_tokens
+}
+
+fn is_excluded_from_context(message: &AgentMessage) -> bool {
+    matches!(
+        message,
+        AgentMessage::BashExecution(b) if b.exclude_from_context == Some(true)
+    )
 }
 
 fn is_cut_point_message(message: &AgentMessage) -> bool {
@@ -291,7 +304,11 @@ pub fn prepare_compaction(
     // Valid cut points.
     let mut cut_points = Vec::new();
     for (idx, (_, msgs)) in projected.iter().enumerate().skip(boundary_start) {
-        if projected[idx].0.kind != "compaction" && msgs.iter().any(is_cut_point_message) {
+        if projected[idx].0.kind != "compaction"
+            && msgs
+                .iter()
+                .any(|m| !is_excluded_from_context(m) && is_cut_point_message(m))
+        {
             cut_points.push(idx);
         }
     }
@@ -300,7 +317,12 @@ pub fn prepare_compaction(
         let mut accumulated = 0u64;
         let mut found = false;
         for i in (boundary_start..projected.len()).rev() {
-            let tokens: u64 = projected[i].1.iter().map(estimate_tokens_message).sum();
+            let tokens: u64 = projected[i]
+                .1
+                .iter()
+                .filter(|m| !is_excluded_from_context(m))
+                .map(estimate_tokens_message)
+                .sum();
             if tokens == 0 {
                 continue;
             }
@@ -325,23 +347,39 @@ pub fn prepare_compaction(
     }
     // Find turn start for split turns (assistant cut point) and gather messages.
     let cut_entry = &projected[cut_index];
-    let starts_turn = cut_entry.1.iter().any(is_turn_start_message);
+    let starts_turn = cut_entry
+        .1
+        .iter()
+        .any(|m| !is_excluded_from_context(m) && is_turn_start_message(m));
     let mut history_end = cut_index;
     let mut turn_prefix = Vec::new();
     if !starts_turn
         && !cut_entry.1.is_empty()
         && let Some(turn_start) = (boundary_start..=cut_index)
             .rev()
-            .find(|i| projected[*i].1.iter().any(is_turn_start_message))
+            .find(|i| {
+                projected[*i]
+                    .1
+                    .iter()
+                    .any(|m| !is_excluded_from_context(m) && is_turn_start_message(m))
+            })
     {
         history_end = turn_start;
         for (_, msgs) in &projected[turn_start..cut_index] {
-            turn_prefix.extend(msgs.iter().filter(|m| m.role() != "system").cloned());
+            turn_prefix.extend(
+                msgs.iter()
+                    .filter(|m| m.role() != "system" && !is_excluded_from_context(m))
+                    .cloned(),
+            );
         }
     }
     let mut messages_to_summarize: Vec<AgentMessage> = projected[boundary_start..history_end]
         .iter()
-        .flat_map(|(_, msgs)| msgs.iter().filter(|m| m.role() != "system").cloned())
+        .flat_map(|(_, msgs)| {
+            msgs.iter()
+                .filter(|m| m.role() != "system" && !is_excluded_from_context(m))
+                .cloned()
+        })
         .collect();
     if !turn_prefix.is_empty() {
         // Fold turn prefix into the same summarization request; preserves context.
@@ -355,7 +393,11 @@ pub fn prepare_compaction(
         }
         messages_to_summarize = projected[boundary_start..]
             .iter()
-            .flat_map(|(_, msgs)| msgs.iter().filter(|m| m.role() != "system").cloned())
+            .flat_map(|(_, msgs)| {
+                msgs.iter()
+                    .filter(|m| m.role() != "system" && !is_excluded_from_context(m))
+                    .cloned()
+            })
             .collect();
         if messages_to_summarize.is_empty() {
             return None;
@@ -904,5 +946,56 @@ mod session_projection_token_tests {
         let fast2 = compacted.estimate_context_tokens_fast();
         assert_eq!(regular2, fast2);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod excluded_bash_tests {
+    use super::*;
+    use dipi_ai::types::{BashExecutionMessage, UserMessage};
+
+    #[test]
+    fn excluded_bash_is_ignored_by_context_estimates_and_compaction_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session =
+            SessionManager::create(dir.path(), dir.path(), None, false, None, None).unwrap();
+        let user = AgentMessage::User(UserMessage::text("hello"));
+        session.append_message(&user).unwrap();
+        let base_fast = session.estimate_context_tokens_fast();
+        let excluded = AgentMessage::BashExecution(BashExecutionMessage {
+            command: "echo huge".into(),
+            output: "x".repeat(4000),
+            exit_code: Some(0),
+            cancelled: false,
+            truncated: false,
+            full_output_path: None,
+            full_output_error: None,
+            exclude_from_context: Some(true),
+            timestamp: 1,
+        });
+        session.append_message(&excluded).unwrap();
+        assert_eq!(session.estimate_context_tokens_fast(), base_fast);
+        let projected = session.build_session_context(None).messages;
+        assert_eq!(estimate_context_tokens(&projected), base_fast);
+        assert_eq!(estimate_tokens_message(&excluded), 0);
+        let model: Model = serde_json::from_value(json!({
+            "id": "mock-model",
+            "name": "Mock",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": "http://127.0.0.1:1"
+        }))
+        .unwrap();
+        let prep = prepare_compaction(&session, &Settings::default(), &model, false);
+        if let Some(prep) = prep {
+            assert!(
+                !prep
+                    .messages_to_summarize
+                    .iter()
+                    .any(|m| matches!(m, AgentMessage::BashExecution(_))),
+                "{:?}",
+                prep.messages_to_summarize
+            );
+        }
     }
 }

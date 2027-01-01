@@ -1026,3 +1026,7 @@
 ## 2027-01-01 Audit follow-up: provider diagnostic redaction
 
 - Failed `!command` credential diagnostics use the shared secret redactor, covering alphabetic Bearer/header tokens as well as API-key shapes.
+
+## 2027-01-01 Audit follow-up: excluded bash context accounting
+
+- Excluded bash execution output no longer inflates context percentage/token estimates or participates in compaction selection.

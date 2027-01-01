@@ -1588,3 +1588,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-01 Audit follow-up: provider diagnostic redaction
 
 - Credential-helper diagnostics now strip control characters and use the shared `dipi_ai::redact_sensitive` redactor instead of a local token-size heuristic. Added a regression with an alphabetic Bearer token; docs already describe shared redaction.
+
+## 2027-01-01 Audit follow-up: excluded bash context accounting
+
+- Excluded `bashExecution` messages (`excludeFromContext: true`) now contribute zero tokens to fast/regular context estimates and are filtered from compaction cut-point, keep-recent, and summarization selection. Added core unit and CLI RPC stats integration regressions; docs synced.

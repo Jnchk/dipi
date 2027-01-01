@@ -218,6 +218,13 @@ pub fn estimate_tokens_message_value(value: &Value) -> u64 {
             chars.div_ceil(4) as u64 + 4
         }
         "bashExecution" => {
+            if value
+                .get("excludeFromContext")
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
+                return 0;
+            }
             let chars = value
                 .get("output")
                 .and_then(Value::as_str)
