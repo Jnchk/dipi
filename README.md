@@ -235,7 +235,9 @@ expanded.
 
 API keys resolve in order: `--api-key` > `auth.json` > `models.json` `apiKey` >
 provider environment variables (e.g. `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
-`GEMINI_API_KEY`, `OPENROUTER_API_KEY`, etc.). Config values support `$VAR`,
+`GEMINI_API_KEY`, `OPENROUTER_API_KEY`, etc.). Auth-header configurations also satisfy
+auth checks when `Authorization`, `x-api-key`, `x-goog-api-key`, or `api-key` is set in
+provider headers or model-level headers. Config values support `$VAR`,
 `${VAR}`, `$$`/`$!` escaping, leading `~`, and `!command` shell resolution.
 Model/auth config resolution always uses the **server-owned** context: the
 resolved agent/config directory (default `~/.dipi`, `--agent-dir`, or

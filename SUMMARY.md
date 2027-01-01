@@ -1042,3 +1042,7 @@
 ## 2027-01-01 Audit follow-up: failed TUI prompt state
 
 - A failed normal prompt RPC no longer leaves the TUI stuck in streaming state; it clears the busy flag, asks for a snapshot, and restores the draft text.
+
+## 2027-01-01 Audit follow-up: header-only provider auth
+
+- Providers configured with `x-goog-api-key` or model-level auth headers (without an `apiKey` field) are now recognized as authenticated and can start requests.

@@ -1604,3 +1604,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-01 Audit follow-up: failed TUI prompt state
 
 - Normal idle prompt RPC failures now clear the optimistic `streaming` flag, request a fresh snapshot, and restore the editor text when the input is still empty; steer/queue failures leave the active streaming state untouched. Added a TUI unit regression.
+
+## 2027-01-01 Audit follow-up: header-only provider auth
+
+- Auth resolution now checks the merged provider+model headers (including `x-goog-api-key` and model-level `Authorization`) for `has_auth`/`is_available`/`resolve_for_stream`, matching what provider clients actually send. Added core unit and CLI Google header-auth integration regressions; docs synced.

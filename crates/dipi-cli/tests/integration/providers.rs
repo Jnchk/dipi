@@ -331,3 +331,41 @@ fn abort_retry_does_not_emit_duplicate_error_assistant_events() {
         assert_eq!(code, 0);
     });
 }
+
+#[test]
+fn google_x_goog_api_key_header_auth_without_api_key_field_works() {
+    run_async(async {
+        let env = TestEnv::new("google_header_auth");
+        let mock = MockLlm::start(vec![Scenario::text("google header reply")]).await;
+        std::fs::write(
+            env.agent_dir.join("models.json"),
+            json!({
+                "providers": {
+                    "mock": {
+                        "baseUrl": mock.addr,
+                        "api": "google-generative-ai",
+                        "headers": {"x-goog-api-key": "header-only-key"},
+                        "models": [{
+                            "id": "mock-model",
+                            "name": "Mock Model",
+                            "input": ["text", "image"],
+                            "contextWindow": 128000,
+                            "maxTokens": 8192
+                        }]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        env.default_settings();
+        let (code, stdout, stderr) = env.run_cli(&["-p", "Hi"], None).await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("google header reply"));
+        let headers = mock.headers();
+        assert_eq!(
+            headers[0].get("x-goog-api-key").map(String::as_str),
+            Some("header-only-key")
+        );
+    });
+}

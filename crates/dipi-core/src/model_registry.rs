@@ -602,14 +602,24 @@ impl ModelRegistry {
         if self.provider_api_key(provider).is_some() {
             return true;
         }
-        let headers = self.provider_headers(provider);
-        headers
-            .keys()
-            .any(|k| k.eq_ignore_ascii_case("authorization") || k.eq_ignore_ascii_case("x-api-key"))
+        headers_have_auth(&self.provider_headers(provider))
+    }
+
+    pub fn model_has_auth(&self, model: &Model) -> bool {
+        if self.provider_api_key(&model.provider).is_some() {
+            return true;
+        }
+        if headers_have_auth(&self.provider_headers(&model.provider)) {
+            return true;
+        }
+        model
+            .headers
+            .as_ref()
+            .is_some_and(headers_have_auth)
     }
 
     pub fn is_available(&self, model: &Model) -> bool {
-        self.has_auth(&model.provider)
+        self.model_has_auth(model)
     }
 
     pub fn available_models(&self) -> Vec<Model> {
@@ -727,7 +737,13 @@ impl ModelRegistry {
 
     pub fn resolve_for_stream(&self, model: &Model) -> Result<ResolvedModel, ProviderError> {
         let api_key = self.provider_api_key(&model.provider);
-        if api_key.is_none() && !self.has_auth(&model.provider) {
+        let mut headers = self.provider_headers(&model.provider);
+        if let Some(mh) = &model.headers {
+            for (k, v) in mh {
+                headers.insert(k.clone(), v.clone());
+            }
+        }
+        if api_key.is_none() && !headers_have_auth(&headers) {
             if let Some(error) = self.api_key_errors.get(&model.provider) {
                 return Err(ProviderError::new(error.clone()).with_retryable(false));
             }
@@ -735,12 +751,6 @@ impl ModelRegistry {
                 "No API key found for provider \"{}\"",
                 model.provider
             )));
-        }
-        let mut headers = self.provider_headers(&model.provider);
-        if let Some(mh) = &model.headers {
-            for (k, v) in mh {
-                headers.insert(k.clone(), v.clone());
-            }
         }
         Ok(ResolvedModel {
             model: model.clone(),
@@ -803,6 +813,15 @@ impl ModelRegistry {
     pub fn all_models(&self) -> Vec<Model> {
         self.models.clone()
     }
+}
+
+fn headers_have_auth(headers: &BTreeMap<String, String>) -> bool {
+    headers.keys().any(|k| {
+        k.eq_ignore_ascii_case("authorization")
+            || k.eq_ignore_ascii_case("x-api-key")
+            || k.eq_ignore_ascii_case("x-goog-api-key")
+            || k.eq_ignore_ascii_case("api-key")
+    })
 }
 
 fn parse_headers(
@@ -1045,4 +1064,73 @@ mod tests {
         registry.filter_models(&["test-provider/*".to_string()]);
         assert!(registry.find("test-provider", "beta-model").is_some());
     }
+
+#[cfg(test)]
+mod header_auth_tests {
+    use super::*;
+
+    #[test]
+    fn x_goog_api_key_provider_header_satisfies_auth() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent_dir = dir.path().join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::write(
+            agent_dir.join("models.json"),
+            json!({
+                "providers": {
+                    "google-header": {
+                        "api": "google-generative-ai",
+                        "baseUrl": "http://127.0.0.1:1",
+                        "headers": {"x-goog-api-key": "header-key"},
+                        "models": [{"id": "gemini-header"}]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let registry = ModelRegistry::load(&agent_dir, None);
+        assert!(registry.has_auth("google-header"));
+        let model = registry.find("google-header", "gemini-header").unwrap();
+        assert!(registry.is_available(&model));
+        let resolved = registry.resolve_for_stream(&model).unwrap();
+        assert_eq!(
+            resolved.headers.get("x-goog-api-key").map(String::as_str),
+            Some("header-key")
+        );
+    }
+
+    #[test]
+    fn model_level_auth_header_satisfies_auth() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent_dir = dir.path().join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::write(
+            agent_dir.join("models.json"),
+            json!({
+                "providers": {
+                    "model-header": {
+                        "api": "openai-completions",
+                        "baseUrl": "http://127.0.0.1:1",
+                        "models": [{
+                            "id": "model-auth",
+                            "headers": {"Authorization": "Bearer model-key"}
+                        }]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let registry = ModelRegistry::load(&agent_dir, None);
+        let model = registry.find("model-header", "model-auth").unwrap();
+        assert!(registry.is_available(&model));
+        let resolved = registry.resolve_for_stream(&model).unwrap();
+        assert_eq!(
+            resolved.headers.get("Authorization").map(String::as_str),
+            Some("Bearer model-key")
+        );
+    }
+}
+
 }
