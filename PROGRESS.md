@@ -1501,3 +1501,5 @@ Manual/PTY smoke tests performed:
 - Thread session cancel tokens through MCP call_tool/get_prompt HTTP/stdio requests so abort interrupts in-flight MCP work; added stalled HTTP cancellation test.
 
 - Session JSONL full rewrites/fork creation now use `write_private_file_atomic` (temp+fsync+rename); added util permission/atomic test.
+
+- Use `ensure_private_dir`/`write_private_file` for HTTP token creation; added Unix 0600/0700 ownership test (includes fetch_mcp_prompt caller update).

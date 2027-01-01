@@ -1049,11 +1049,9 @@ fn resolve_http_token(arg: Option<String>, socket: &Path) -> Result<String, Stri
     }
     let token = random_token();
     if let Some(parent) = token_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = dipi_ai::util::ensure_private_dir(parent);
     }
-    if std::fs::write(&token_path, &token).is_ok() {
-        set_private_permissions(&token_path, 0o600);
-    }
+    let _ = dipi_ai::util::write_private_file(&token_path, token.as_bytes());
     Ok(token)
 }
 
@@ -2241,6 +2239,37 @@ mod tests {
             assert_eq!(n, 0, "stalled request must be closed, not answered");
         });
     }
+    #[cfg(unix)]
+    #[test]
+    fn generated_http_token_file_and_parent_are_owner_private() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::env::var_os("DIPI_SERVE_TOKEN").is_some() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!(
+            "dipi-token-perm-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let dir = root.join("run");
+        let socket = dir.join("serve.sock");
+        let token_path = local_ipc::token_path_for_socket(&socket);
+        let token = resolve_http_token(None, &socket).unwrap();
+        assert!(!token.is_empty());
+        assert_eq!(
+            std::fs::metadata(&token_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn shutdown_helper_cancels_hub_and_releases_cleanly() {
         let rt = tokio::runtime::Builder::new_current_thread()

@@ -1138,7 +1138,10 @@ pub async fn dispatch_command(session: &Arc<AgentSession>, value: Value) -> Resu
                 return Err(err("get_mcp_prompt requires name".into()));
             };
             let args_text = as_string(&value, "arguments").unwrap_or_default();
-            match session.fetch_mcp_prompt(&server, &name, &args_text).await {
+            match session
+                .fetch_mcp_prompt(&server, &name, &args_text, None)
+                .await
+            {
                 Ok(result) => {
                     let (text, images) = dipi_mcp::prompt_result_parts(&result);
                     let images: Vec<Value> = images
