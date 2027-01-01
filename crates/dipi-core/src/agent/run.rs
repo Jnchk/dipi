@@ -383,9 +383,10 @@ impl AgentSession {
                 };
                 result.last_assistant = Some(assistant_message.clone());
                 let persist_error = self
-                    .persist_and_emit_assistant_final(
+                    .persist_and_emit_assistant_final_full(
                         &assistant_message,
                         attempt_outcome.started,
+                        attempt_outcome.finished,
                         &mut new_messages,
                     )
                     .await
@@ -690,19 +691,32 @@ impl AgentSession {
         started: bool,
         new_messages: &mut Vec<AgentMessage>,
     ) -> Result<(), String> {
+        self.persist_and_emit_assistant_final_full(assistant, started, false, new_messages)
+            .await
+    }
+
+    pub(crate) async fn persist_and_emit_assistant_final_full(
+        &self,
+        assistant: &AssistantMessage,
+        started: bool,
+        already_finished: bool,
+        new_messages: &mut Vec<AgentMessage>,
+    ) -> Result<(), String> {
         let message = AgentMessage::Assistant(assistant.clone());
         let persisted = {
             let mut session = self.session.lock().await;
             session.append_message(&message)
         };
-        if !started {
-            self.emit(SessionEvent::MessageStart {
+        if !already_finished {
+            if !started {
+                self.emit(SessionEvent::MessageStart {
+                    message: message.clone(),
+                });
+            }
+            self.emit(SessionEvent::MessageEnd {
                 message: message.clone(),
             });
         }
-        self.emit(SessionEvent::MessageEnd {
-            message: message.clone(),
-        });
         new_messages.push(message);
         persisted.map(|_| ())
     }
@@ -941,6 +955,7 @@ impl AgentSession {
                     AttemptOutcome {
                         retried_attempt,
                         started: false,
+                        finished: false,
                     },
                 );
             }
@@ -959,6 +974,7 @@ impl AgentSession {
                         AttemptOutcome {
                             retried_attempt,
                             started: false,
+                            finished: false,
                         },
                     );
                 }
@@ -1073,6 +1089,7 @@ impl AgentSession {
                                 AttemptOutcome {
                                     retried_attempt,
                                     started: false,
+                                    finished: false,
                                 },
                             );
                         }
@@ -1082,6 +1099,7 @@ impl AgentSession {
                             AttemptOutcome {
                                 retried_attempt,
                                 started,
+                                finished: true,
                             },
                         );
                     }
@@ -1107,6 +1125,7 @@ impl AgentSession {
                 AttemptOutcome {
                     retried_attempt,
                     started,
+                    finished: false,
                 },
             );
         }

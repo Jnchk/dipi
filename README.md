@@ -172,7 +172,8 @@ summarization: transport/send errors (`error sending request for url (...)`),
 DNS/connect/TLS/handshake failures, timeouts, stream read/EOF/JSON errors, HTTP
 408/409/425/429/5xx, and provider `overloaded`/rate-limit/5xx responses. Retries use
 exponential backoff, honor `Retry-After` up to the max delay, are abortable via
-cancel/`abort_retry`, and emit retry notifications/events. Streaming SSE error
+cancel/`abort_retry` (aborting a retry persists/completes the already-reported error
+without emitting a duplicate assistant message), and emit retry notifications/events. Streaming SSE error
 events are returned as provider errors rather than treated as successful partial
 replies. Permanent errors such as
 missing API keys, invalid configuration, unsupported API types, and HTTP 4xx (except

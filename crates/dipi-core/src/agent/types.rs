@@ -285,6 +285,8 @@ pub struct AgentSessionConfig {
 pub(crate) struct AttemptOutcome {
     pub(crate) retried_attempt: Option<u32>,
     pub(crate) started: bool,
+    /// The failed assistant message was already emitted before an aborted retry.
+    pub(crate) finished: bool,
 }
 
 pub(crate) fn is_context_overflow(message: &str) -> bool {

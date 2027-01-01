@@ -1596,3 +1596,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-01 Audit follow-up: compaction order with queued prompts
 
 - A compaction-triggered abort now stops the run without draining queued steer/follow-up prompts; after compaction finishes `resume_pending_after_compaction` starts the preserved queue in order. Added a core unit guard test and an e2e serve test that verifies summary request precedes the queued prompt. Docs synced.
+
+## 2027-01-01 Audit follow-up: abort_retry event duplication
+
+- Added `AttemptOutcome.finished` so an aborted retry returns the already-emitted failure without re-emitting `MessageStart`/`MessageEnd`; final persistence still happens once. Added a CLI RPC integration regression counting assistant message events and persisted messages.

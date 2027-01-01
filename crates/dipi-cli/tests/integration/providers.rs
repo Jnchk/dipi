@@ -278,3 +278,56 @@ fn opencode_go_session_header_compaction_and_thinking_clamp() {
         assert_eq!(code, 0);
     });
 }
+
+#[test]
+fn abort_retry_does_not_emit_duplicate_error_assistant_events() {
+    run_async(async {
+        let env = TestEnv::new("abort_retry_events");
+        let mock = MockLlm::start(vec![Scenario::HttpError {
+            status: 500,
+            message: "retry me".into(),
+        }])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.write_settings(json!({
+            "defaultProvider": "mock",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "retry": {"enabled": true, "maxRetries": 2, "baseDelayMs": 1000, "maxAgentDelayMs": 2000}
+        }));
+        let mut rpc = RpcClient::start(&env, &["--no-session"]).await;
+        let (resp, mut pending) = rpc
+            .command("p1", json!({"type": "prompt", "message": "fail"}))
+            .await;
+        assert_eq!(resp["success"], true, "{resp}");
+        let _ = wait_for_event(&mut rpc, &mut pending, "auto_retry_start").await;
+        let (abort, mut events) = rpc
+            .command("a1", json!({"type": "abort_retry"}))
+            .await;
+        assert_eq!(abort["success"], true, "{abort}");
+        events.extend(rpc.wait_until_settled().await);
+        let assistant_starts = events
+            .iter()
+            .filter(|e| {
+                e["type"] == "message_start"
+                    && e.pointer("/message/role").and_then(Value::as_str) == Some("assistant")
+            })
+            .count();
+        assert_eq!(assistant_starts, 0, "{events:?}");
+        let (messages, _) = rpc
+            .command("m1", json!({"type": "get_messages"}))
+            .await;
+        assert_eq!(
+            messages["data"]["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["role"] == "assistant")
+                .count(),
+            1,
+            "{messages}"
+        );
+        let code = rpc.close().await;
+        assert_eq!(code, 0);
+    });
+}

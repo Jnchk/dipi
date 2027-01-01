@@ -1034,3 +1034,7 @@
 ## 2027-01-01 Audit follow-up: compaction order with queued prompts
 
 - `/compact` during streaming now compacts before running queued prompts; the queue is preserved and resumed after compaction instead of running an extra un-compacted turn first.
+
+## 2027-01-01 Audit follow-up: abort_retry event duplication
+
+- `abort_retry` now completes the reported error without emitting duplicate assistant message events or transcript entries.
