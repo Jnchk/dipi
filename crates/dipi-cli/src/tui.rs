@@ -2358,6 +2358,7 @@ struct TuiApp {
     out_tx: Option<mpsc::UnboundedSender<TuiMsg>>,
     bg_seq: u64,
     bg_context: HashMap<String, String>,
+    bg_session: HashMap<String, String>,
 }
 
 impl TuiApp {
@@ -2496,6 +2497,7 @@ impl TuiApp {
             out_tx: None,
             bg_seq: 0,
             bg_context: HashMap::new(),
+            bg_session: HashMap::new(),
         }
     }
 
@@ -4489,8 +4491,13 @@ impl TuiApp {
         context: Option<String>,
     ) -> bool {
         let tag = self.new_bg_tag(kind, context);
+        self.spawn_bg_for_tag(tag, command, args)
+    }
+
+    fn spawn_bg_for_tag(&mut self, tag: String, command: &str, args: Value) -> bool {
         let Some(tx) = self.out_tx.clone() else {
             self.bg_context.remove(&tag);
+            self.bg_session.remove(&tag);
             return false;
         };
         spawn_backend_rpc(&tx, &self.backend, tag, command, args);
@@ -4511,13 +4518,23 @@ impl TuiApp {
             Value::Object(map) => map,
             _ => return false,
         };
-        if !obj.contains_key("sessionId") {
+        let session_id = if let Some(existing) = obj
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+        {
+            existing
+        } else {
             if self.current_session_id.is_empty() {
                 return false;
             }
-            obj.insert("sessionId".into(), json!(self.current_session_id));
-        }
-        self.spawn_bg(kind, command, Value::Object(obj), context)
+            let sid = self.current_session_id.clone();
+            obj.insert("sessionId".into(), json!(sid));
+            sid
+        };
+        let tag = self.new_bg_tag(kind, context);
+        self.bg_session.insert(tag.clone(), session_id);
+        self.spawn_bg_for_tag(tag, command, Value::Object(obj))
     }
 
     fn start_new_session(&mut self, cwd: Option<String>) {
@@ -4642,6 +4659,38 @@ impl TuiApp {
     fn handle_rpc_result(&mut self, tag: &str, result: Result<Value, String>) {
         let kind = tag.split('#').next().unwrap_or(tag);
         let context = self.bg_context.remove(tag);
+        let session_id = self.bg_session.remove(tag);
+        let session_matches = session_id
+            .as_deref()
+            .is_none_or(|sid| sid == self.current_session_id);
+        let session_scoped = matches!(
+            kind,
+            "state"
+                | "stats"
+                | "compaction"
+                | "context"
+                | "slash_set_model"
+                | "slash_model_cycle"
+                | "slash_model_find"
+                | "slash_set_thinking"
+                | "slash_thinking_cycle"
+                | "slash_context"
+                | "slash_name_show"
+                | "slash_set_name"
+                | "slash_rename"
+                | "slash_workspace_show"
+                | "slash_set_workspace"
+                | "slash_session"
+                | "slash_skills"
+                | "slash_mcp"
+                | "slash_mcp_prompt"
+                | "slash_reload"
+                | "slash_models"
+                | "slash_set_cwd"
+        );
+        if session_scoped && !session_matches {
+            return;
+        }
         match kind {
             "state" => {
                 if let Ok(state) = result {
@@ -23230,5 +23279,53 @@ mod tests {
             assert_eq!(requests[2]["type"], "session_view_subscribe");
             assert_eq!(requests[2]["sessionId"], "canonical-fallback-sid");
         });
+    }
+}
+
+#[cfg(test)]
+mod stale_session_rpc_tests {
+    use super::*;
+
+    #[test]
+    fn stale_session_slash_responses_do_not_mutate_new_session_ui() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (client, _server) = tokio::io::duplex(64);
+        let remote = {
+            let _guard = rt.enter();
+            crate::backend::RemoteSession::from_stream(client)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        app.current_session_id = "session-new".into();
+        app.current_model_label = "mock/new-model".into();
+        app.current_thinking = "low".into();
+        app.bg_session
+            .insert("slash_set_model#1".into(), "session-old".into());
+        app.handle_rpc_result(
+            "slash_set_model#1",
+            Ok(json!({"provider": "mock", "id": "old-model", "name": "Old"})),
+        );
+        assert_eq!(app.current_model_label, "mock/new-model");
+        app.bg_session
+            .insert("slash_set_thinking#2".into(), "session-old".into());
+        app.bg_context
+            .insert("slash_set_thinking#2".into(), "high".into());
+        app.handle_rpc_result("slash_set_thinking#2", Ok(json!({"level": "high"})));
+        assert_eq!(app.current_thinking, "low");
+        // Matching-session responses still apply.
+        app.bg_session
+            .insert("slash_set_model#3".into(), "session-new".into());
+        app.handle_rpc_result(
+            "slash_set_model#3",
+            Ok(json!({"provider": "mock", "id": "new-model", "name": "New"})),
+        );
+        assert_eq!(app.current_model_label, "New");
     }
 }

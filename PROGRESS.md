@@ -1495,3 +1495,5 @@ Manual/PTY smoke tests performed:
 - Google provider now honors `settings.thinkingBudgets` via `StreamRequest.thinking_budgets` with documented defaults; added request-body test.
 
 - Make request/watch quota and idempotency checks atomic inside `ControlStore::mutate`; concurrent tests cover same-key requests and watch limit.
+
+- Track target session per TUI background RPC and ignore stale session-scoped slider/slash responses after switching; added stale model/thinking test.
