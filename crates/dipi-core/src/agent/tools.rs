@@ -37,14 +37,12 @@ impl AgentSession {
             .iter()
             .any(|m| matches!(m, AgentMessage::System(_)))
         {
-            self.system_message_written.store(true, Ordering::SeqCst);
             return Ok(());
         }
         drop(session);
         let system = self.build_current_system_message().await?;
         let mut session = self.session.lock().await;
         session.append_message(&AgentMessage::System(system))?;
-        self.system_message_written.store(true, Ordering::SeqCst);
         Ok(())
     }
 

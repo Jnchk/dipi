@@ -492,21 +492,13 @@ impl AgentSession {
                             tool_result_messages.push(tr);
                         }
                     } else {
-                        let outcomes = self
-                            .execute_tool_batch(&tool_calls, &cancel, &mut new_messages)
-                            .await;
+                        let outcomes = self.execute_tool_batch(&tool_calls, &cancel).await;
                         for outcome in outcomes {
                             let message = AgentMessage::ToolResult(outcome);
                             if let Err(err) = self.persist_and_emit_tool_result(&message).await {
                                 result.error = Some(err.clone());
                                 self.emit_persistence_error(&err).await;
                                 persistence_failed = true;
-                            }
-                            if let AgentMessage::ToolResult(r) = &message
-                                && !r.is_error
-                                && r.duration_ms.is_none()
-                            {
-                                // terminate flag is handled by execute_tool_batch
                             }
                             tool_result_messages.push(message);
                         }
@@ -764,7 +756,6 @@ impl AgentSession {
         &self,
         tool_calls: &[(String, String, Value)],
         cancel: &dipi_ai::CancelToken,
-        _new_messages: &mut Vec<AgentMessage>,
     ) -> Vec<dipi_ai::types::ToolResultMessage> {
         let session = self.session.lock().await;
         let model = self.model.read().await.clone();

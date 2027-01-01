@@ -349,7 +349,6 @@ impl AgentSession {
         self.discard_queue_and_abort().await;
         let mut session = self.session.lock().await;
         session.new_session(None, None)?;
-        self.system_message_written.store(false, Ordering::SeqCst);
         Ok(())
     }
 
@@ -383,7 +382,6 @@ impl AgentSession {
             let level = ThinkingLevel::parse(&context.thinking_level).unwrap_or(ThinkingLevel::Off);
             *self.thinking_level.write().await = model.clamp_thinking(level);
         }
-        self.system_message_written.store(false, Ordering::SeqCst);
         Ok(())
     }
 
@@ -402,7 +400,6 @@ impl AgentSession {
             })
             .unwrap_or_default();
         let path = session.create_branched_session(entry_id, None)?;
-        self.system_message_written.store(false, Ordering::SeqCst);
         Ok((text, path))
     }
 
@@ -414,7 +411,6 @@ impl AgentSession {
             .map(|s| s.to_string())
             .ok_or_else(|| "Cannot clone session: no current entry selected".to_string())?;
         let path = session.create_branched_session(&leaf, None)?;
-        self.system_message_written.store(false, Ordering::SeqCst);
         Ok(path)
     }
 

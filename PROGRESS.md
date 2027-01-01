@@ -1612,3 +1612,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-01 Audit follow-up: RemoteSession close callback race
 
 - Close notification and callback installation now synchronize under the callback write lock so a close racing with `set_close_callback` cannot miss or duplicate the notification. Added a concurrent unit regression.
+
+## 2027-01-01 Audit follow-up: dead agent state cleanup
+
+- Removed the never-read `system_message_written` flag and stores, the unused `_new_messages` parameter of `execute_tool_batch`, and an empty tool-result branch; no behavior change.

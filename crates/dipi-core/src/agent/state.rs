@@ -40,7 +40,6 @@ pub struct AgentSession {
     pub exclude_tools: Option<Vec<String>>,
     pub no_builtin_tools: bool,
     pub no_tools: bool,
-    pub system_message_written: AtomicBool,
 }
 
 impl AgentSession {
@@ -95,7 +94,6 @@ impl AgentSession {
             exclude_tools: config.exclude_tools,
             no_builtin_tools: config.no_builtin_tools,
             no_tools: config.no_tools,
-            system_message_written: AtomicBool::new(false),
         })
     }
 

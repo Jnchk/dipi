@@ -672,7 +672,7 @@ mod audit_regression_tests {
             ),
         ];
         let results = agent
-            .execute_tool_batch(&calls, &dipi_ai::CancelToken::new(), &mut Vec::new())
+            .execute_tool_batch(&calls, &dipi_ai::CancelToken::new())
             .await;
         assert_eq!(results.len(), 2);
         assert!(results.iter().all(|r| !r.is_error), "{results:?}");
@@ -684,6 +684,9 @@ mod audit_regression_tests {
     async fn resume_pending_after_compaction_waits_for_compacting_flag() {
         let root = tempfile::tempdir().unwrap();
         let (agent, _) = make_agent(root.path(), false).await;
+        let mut model = agent.model().await;
+        model.api = "unsupported-test".into();
+        *agent.model.write().await = model;
         agent
             .push_follow_up(QueuedPrompt::new("queued after compact".into(), Vec::new()))
             .await;
@@ -715,7 +718,7 @@ mod audit_regression_tests {
             ),
         ];
         let results = agent
-            .execute_tool_batch(&calls, &dipi_ai::CancelToken::new(), &mut Vec::new())
+            .execute_tool_batch(&calls, &dipi_ai::CancelToken::new())
             .await;
         assert_eq!(results.len(), 2);
         assert!(results.iter().all(|r| !r.is_error), "{results:?}");

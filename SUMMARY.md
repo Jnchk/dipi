@@ -1050,3 +1050,7 @@
 ## 2027-01-01 Audit follow-up: RemoteSession close callback race
 
 - RemoteSession now delivers `ConnectionClosed` exactly once even when the socket closes while the TUI installs its close callback.
+
+## 2027-01-01 Audit follow-up: dead agent state cleanup
+
+- Removed unused agent prompt-state flag and dead tool-batch parameters/branches.
