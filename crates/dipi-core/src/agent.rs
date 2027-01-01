@@ -857,10 +857,11 @@ impl AgentSession {
         server: &str,
         name: &str,
         args_text: &str,
+        cancel: Option<&dipi_ai::CancelToken>,
     ) -> Result<McpPromptResult, String> {
         let arguments = parse_prompt_arguments(args_text)?;
         self.mcp_handle()
-            .get_prompt(server, name, Some(arguments))
+            .get_prompt_with_cancel(server, name, Some(arguments), cancel)
             .await
     }
 
@@ -880,7 +881,7 @@ impl AgentSession {
                     "Usage: /mcp:<server>:<prompt> [key=value ... | JSON object]".to_string()
                 })?;
             let result = self
-                .fetch_mcp_prompt(server.trim(), name.trim(), args)
+                .fetch_mcp_prompt(server.trim(), name.trim(), args, None)
                 .await?;
             let (mut text, images) = prompt_result_parts(&result);
             if text.trim().is_empty() && images.is_empty() {
@@ -1421,7 +1422,11 @@ impl AgentSession {
         }
     }
 
-    async fn execute_mcp_get_prompt_tool(&self, args: Value) -> ToolResult {
+    async fn execute_mcp_get_prompt_tool(
+        &self,
+        args: Value,
+        cancel: dipi_ai::CancelToken,
+    ) -> ToolResult {
         let server = args
             .get("server")
             .and_then(|v| v.as_str())
@@ -1451,7 +1456,10 @@ impl AgentSession {
                 );
             }
         };
-        match self.fetch_mcp_prompt(server, name, &args_text).await {
+        match self
+            .fetch_mcp_prompt(server, name, &args_text, Some(&cancel))
+            .await
+        {
             Ok(result) => {
                 let (content, _path) = prompt_result_to_content(&result);
                 ToolResult {
@@ -2094,13 +2102,14 @@ impl AgentSession {
                         if cancel.is_cancelled() {
                             ToolResult::error("Operation aborted")
                         } else {
-                            this.execute_mcp_get_prompt_tool(args).await
+                            this.execute_mcp_get_prompt_tool(args, cancel.clone()).await
                         }
                     } else if mcp.tool(&name).is_some() {
                         if cancel.is_cancelled() {
                             ToolResult::error("Operation aborted")
                         } else {
-                            let (content, is_error) = mcp.call_tool_as_result(&name, args).await;
+                            let (content, is_error) =
+                                mcp.call_tool_as_result(&name, args, Some(&cancel)).await;
                             ToolResult {
                                 content,
                                 details: Some(json!({})),

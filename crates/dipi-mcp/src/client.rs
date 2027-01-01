@@ -94,6 +94,7 @@ pub enum RpcFailure {
     Transport(String),
     Timeout,
     Closed(String),
+    Cancelled,
 }
 
 impl std::fmt::Display for RpcFailure {
@@ -103,6 +104,7 @@ impl std::fmt::Display for RpcFailure {
             RpcFailure::Transport(m) => write!(f, "{m}"),
             RpcFailure::Timeout => write!(f, "MCP request timed out"),
             RpcFailure::Closed(m) => write!(f, "{m}"),
+            RpcFailure::Cancelled => write!(f, "Operation aborted"),
         }
     }
 }
@@ -150,6 +152,13 @@ async fn read_mcp_response_text(
         Ok(Ok(text)) => Ok(text),
         Ok(Err(e)) => Err(RpcFailure::Transport(format!("{context} failed: {e}"))),
         Err(_) => Err(RpcFailure::Timeout),
+    }
+}
+
+async fn wait_cancel(cancel: Option<&dipi_ai::CancelToken>) {
+    match cancel {
+        Some(cancel) => cancel.cancelled().await,
+        None => std::future::pending::<()>().await,
     }
 }
 
@@ -207,6 +216,7 @@ impl McpClient {
                     "clientInfo": {"name": "dipi", "version": env!("CARGO_PKG_VERSION")}
                 })),
                 timeout_ms,
+                None,
             )
             .await?;
         let protocol_version = result
@@ -286,7 +296,11 @@ impl McpClient {
         method: &str,
         params: Option<Value>,
         timeout_ms: u64,
+        cancel: Option<&dipi_ai::CancelToken>,
     ) -> Result<Value, RpcFailure> {
+        if cancel.is_some_and(|c| c.is_cancelled()) {
+            return Err(RpcFailure::Cancelled);
+        }
         match &self.transport {
             Transport::Stdio(s) => {
                 if let Some(reason) = s.closed.lock().unwrap().clone() {
@@ -311,17 +325,30 @@ impl McpClient {
                         return Err(RpcFailure::Closed(format!("MCP stdio flush failed: {e}")));
                     }
                 }
-                let wait = rx;
-                match tokio::time::timeout(Duration::from_millis(timeout_ms), wait).await {
-                    Ok(Ok(result)) => result,
-                    Ok(Err(_)) => Err(RpcFailure::Closed("MCP connection closed".into())),
-                    Err(_) => {
-                        s.pending.lock().unwrap().remove(&id);
-                        Err(RpcFailure::Timeout)
-                    }
+                let mut wait =
+                    Box::pin(tokio::time::timeout(Duration::from_millis(timeout_ms), rx));
+                let result = tokio::select! {
+                    _ = wait_cancel(cancel) => Err(RpcFailure::Cancelled),
+                    result = &mut wait => match result {
+                        Ok(Ok(result)) => result,
+                        Ok(Err(_)) => Err(RpcFailure::Closed("MCP connection closed".into())),
+                        Err(_) => Err(RpcFailure::Timeout),
+                    },
+                };
+                if matches!(
+                    result,
+                    Err(RpcFailure::Cancelled) | Err(RpcFailure::Timeout)
+                ) {
+                    s.pending.lock().unwrap().remove(&id);
+                }
+                result
+            }
+            Transport::Http(h) => {
+                tokio::select! {
+                    _ = wait_cancel(cancel) => Err(RpcFailure::Cancelled),
+                    result = self.http_request(h, method, params, timeout_ms) => result,
                 }
             }
-            Transport::Http(h) => self.http_request(h, method, params, timeout_ms).await,
         }
     }
 
@@ -634,7 +661,7 @@ impl McpClient {
         for _ in 0..1000 {
             let params = cursor.as_ref().map(|c| json!({"cursor": c}));
             let result = self
-                .request_value("tools/list", params, self.timeout_ms)
+                .request_value("tools/list", params, self.timeout_ms, None)
                 .await?;
             let items = result
                 .get("tools")
@@ -677,9 +704,18 @@ impl McpClient {
         name: &str,
         arguments: Value,
     ) -> Result<CallToolResult, RpcFailure> {
+        self.call_tool_with_cancel(name, arguments, None).await
+    }
+
+    pub async fn call_tool_with_cancel(
+        &self,
+        name: &str,
+        arguments: Value,
+        cancel: Option<&dipi_ai::CancelToken>,
+    ) -> Result<CallToolResult, RpcFailure> {
         let params = json!({"name": name, "arguments": if arguments.is_null() { json!({}) } else { arguments }});
         let result = self
-            .request_value("tools/call", Some(params), self.timeout_ms)
+            .request_value("tools/call", Some(params), self.timeout_ms, cancel)
             .await?;
         let content = result
             .get("content")
@@ -709,7 +745,7 @@ impl McpClient {
         for _ in 0..1000 {
             let params = cursor.as_ref().map(|c| json!({"cursor": c}));
             let result = self
-                .request_value("prompts/list", params, self.timeout_ms)
+                .request_value("prompts/list", params, self.timeout_ms, None)
                 .await?;
             let page = result
                 .get("prompts")
@@ -796,12 +832,21 @@ impl McpClient {
         name: &str,
         arguments: Option<Value>,
     ) -> Result<McpPromptResult, RpcFailure> {
+        self.get_prompt_with_cancel(name, arguments, None).await
+    }
+
+    pub async fn get_prompt_with_cancel(
+        &self,
+        name: &str,
+        arguments: Option<Value>,
+        cancel: Option<&dipi_ai::CancelToken>,
+    ) -> Result<McpPromptResult, RpcFailure> {
         let mut params = json!({"name": name});
         if let Some(args) = arguments {
             params["arguments"] = args;
         }
         let result = self
-            .request_value("prompts/get", Some(params), self.timeout_ms)
+            .request_value("prompts/get", Some(params), self.timeout_ms, cancel)
             .await?;
         let messages = result
             .get("messages")
@@ -1378,5 +1423,43 @@ mod timeout_tests {
             .await
             .unwrap_err();
         assert!(matches!(err, RpcFailure::Timeout), "{err}");
+    }
+    #[tokio::test]
+    async fn http_call_tool_aborts_promptly_on_cancel() {
+        dipi_ai::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+        let client = McpClient {
+            name: "test".into(),
+            transport: Transport::Http(HttpTransport {
+                client: reqwest::Client::new(),
+                url: format!("http://{addr}/mcp"),
+                headers: Vec::new(),
+                session_id: Arc::new(StdMutex::new(None)),
+                protocol_version: Arc::new(StdMutex::new(LATEST_PROTOCOL_VERSION.to_string())),
+            }),
+            next_id: AtomicU64::new(1),
+            timeout_ms: 10_000,
+            info: ServerInfo::default(),
+        };
+        let cancel = dipi_ai::CancelToken::new();
+        let cancel_clone = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            cancel_clone.cancel();
+        });
+        let started = std::time::Instant::now();
+        let err = client
+            .call_tool_with_cancel("slow", json!({}), Some(&cancel))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RpcFailure::Cancelled), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 }

@@ -1497,3 +1497,5 @@ Manual/PTY smoke tests performed:
 - Make request/watch quota and idempotency checks atomic inside `ControlStore::mutate`; concurrent tests cover same-key requests and watch limit.
 
 - Track target session per TUI background RPC and ignore stale session-scoped slider/slash responses after switching; added stale model/thinking test.
+
+- Thread session cancel tokens through MCP call_tool/get_prompt HTTP/stdio requests so abort interrupts in-flight MCP work; added stalled HTTP cancellation test.

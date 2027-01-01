@@ -235,6 +235,15 @@ impl McpManager {
         exposed_name: &str,
         args: Value,
     ) -> Result<CallToolResult, String> {
+        self.call_tool_with_cancel(exposed_name, args, None).await
+    }
+
+    pub async fn call_tool_with_cancel(
+        &self,
+        exposed_name: &str,
+        args: Value,
+        cancel: Option<&dipi_ai::CancelToken>,
+    ) -> Result<CallToolResult, String> {
         let binding = self
             .tool(exposed_name)
             .ok_or_else(|| format!("MCP tool not found: {exposed_name}"))?;
@@ -243,7 +252,7 @@ impl McpManager {
             .get(&binding.server)
             .ok_or_else(|| format!("MCP server not connected: {}", binding.server))?;
         client
-            .call_tool(&binding.tool_name, args)
+            .call_tool_with_cancel(&binding.tool_name, args, cancel)
             .await
             .map_err(|e| format!("MCP server \"{}\": {e}", binding.server))
     }
@@ -253,7 +262,17 @@ impl McpManager {
         exposed_name: &str,
         args: Value,
     ) -> (Vec<ContentBlock>, bool) {
-        match self.call_tool(exposed_name, args).await {
+        self.call_tool_as_result_with_cancel(exposed_name, args, None)
+            .await
+    }
+
+    pub async fn call_tool_as_result_with_cancel(
+        &self,
+        exposed_name: &str,
+        args: Value,
+        cancel: Option<&dipi_ai::CancelToken>,
+    ) -> (Vec<ContentBlock>, bool) {
+        match self.call_tool_with_cancel(exposed_name, args, cancel).await {
             Ok(result) => {
                 let server = self
                     .tool(exposed_name)
@@ -334,6 +353,17 @@ impl McpManager {
         name: &str,
         arguments: Option<BTreeMap<String, String>>,
     ) -> Result<McpPromptResult, String> {
+        self.get_prompt_with_cancel(server, name, arguments, None)
+            .await
+    }
+
+    pub async fn get_prompt_with_cancel(
+        &self,
+        server: &str,
+        name: &str,
+        arguments: Option<BTreeMap<String, String>>,
+        cancel: Option<&dipi_ai::CancelToken>,
+    ) -> Result<McpPromptResult, String> {
         let prompt = self
             .prompts
             .iter()
@@ -367,7 +397,7 @@ impl McpManager {
             ))
         };
         client
-            .get_prompt(name, value)
+            .get_prompt_with_cancel(name, value, cancel)
             .await
             .map_err(|e| format!("MCP server \"{server}\": {e}"))
     }
