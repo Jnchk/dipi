@@ -1491,3 +1491,5 @@ Manual/PTY smoke tests performed:
 - Validate `session_ask` (and hub outgoing messages) with shared prompt/image payload limits; added oversized-image test.
 
 - Fix OpenAI-compatible/Responses usage accounting: subtract cached prompt tokens from input before costing; added cached-cost tests.
+
+- Google provider now honors `settings.thinkingBudgets` via `StreamRequest.thinking_budgets` with documented defaults; added request-body test.

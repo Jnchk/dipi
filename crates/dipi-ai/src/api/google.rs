@@ -168,15 +168,19 @@ fn build_body(req: &StreamRequest) -> Value {
     let mut generation = Map::new();
     generation.insert("maxOutputTokens".into(), json!(req.effective_max_tokens()));
     if req.model.reasoning && req.thinking_level != crate::types::ThinkingLevel::Off {
-        let budget = match req.thinking_level {
-            crate::types::ThinkingLevel::Minimal => 1024,
-            crate::types::ThinkingLevel::Low => 2048,
-            crate::types::ThinkingLevel::Medium => 4096,
-            crate::types::ThinkingLevel::High => 8192,
-            crate::types::ThinkingLevel::Xhigh => 16_384,
-            crate::types::ThinkingLevel::Max => 24_576,
-            crate::types::ThinkingLevel::Off => 0,
-        };
+        let budget = req
+            .thinking_budgets
+            .get(req.thinking_level.as_str())
+            .copied()
+            .unwrap_or_else(|| match req.thinking_level {
+                crate::types::ThinkingLevel::Minimal => 1024,
+                crate::types::ThinkingLevel::Low => 2048,
+                crate::types::ThinkingLevel::Medium => 8192,
+                crate::types::ThinkingLevel::High => 16_384,
+                crate::types::ThinkingLevel::Xhigh => 16_384,
+                crate::types::ThinkingLevel::Max => 24_576,
+                crate::types::ThinkingLevel::Off => 0,
+            });
         generation.insert(
             "thinkingConfig".into(),
             json!({"includeThoughts": true, "thinkingBudget": budget}),
@@ -617,5 +621,33 @@ mod streaming_tests {
         let _ = finish_tx.send(());
         let message = task.await.unwrap().unwrap();
         assert_eq!(message.text(), "firstsecond");
+    }
+    #[test]
+    fn google_thinking_budget_uses_request_overrides() {
+        let model: Model = serde_json::from_value(json!({
+            "id": "gemini-test",
+            "name": "Gemini Test",
+            "api": "google-generative-ai",
+            "provider": "google",
+            "baseUrl": "http://127.0.0.1:1",
+            "reasoning": true
+        }))
+        .unwrap();
+        let mut req = StreamRequest::new(model, vec![]);
+        req.thinking_level = ThinkingLevel::High;
+        req.thinking_budgets.insert("high".into(), 12345);
+        let body = build_body(&req);
+        assert_eq!(
+            body.pointer("/generationConfig/thinkingConfig/thinkingBudget"),
+            Some(&json!(12345))
+        );
+        // Without request overrides the media defaults match settings defaults.
+        req.thinking_budgets.clear();
+        req.thinking_level = ThinkingLevel::Medium;
+        let body = build_body(&req);
+        assert_eq!(
+            body.pointer("/generationConfig/thinkingConfig/thinkingBudget"),
+            Some(&json!(8192))
+        );
     }
 }
