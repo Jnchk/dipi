@@ -1475,3 +1475,5 @@ Manual/PTY smoke tests performed:
 - 验证与交付：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets`（零警告）、`cargo test --workspace`（全部通过，含新增 20+ 回归单测与集成/PTY 测试）、`scripts/check_legacy_brand.sh`、Windows GNU `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu` 与 `cargo build --release --target x86_64-pc-windows-gnu`、musl `cargo build --release --target x86_64-unknown-linux-musl` 全部通过；已部署 `~/.me/bin/dipi`（0.1.0）并重启 `dipi-serve.service`（active）；临时目录 `serve status`/`serve stop` 自测确认正常退出并清理 socket。
 
 - Fix compaction start deadlock: `start_compaction` now signals/waits only for streaming to stop instead of `abort()` which waited on its own `is_compacting` flag; added regression test.
+
+- Fix session path security: shared `validate_session_file_path` (roots + `.jsonl` + session header) now guards delete/rename; `resolve_session_path` rejects arbitrary/empty paths; `session_delete` propagates removal errors; added core/hub regression tests.

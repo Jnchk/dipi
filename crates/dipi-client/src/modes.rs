@@ -507,11 +507,6 @@ async fn validate_session_file(session: &AgentSession, requested: &str) -> Resul
     } else {
         cwd.join(requested)
     };
-    let real = std::fs::canonicalize(&candidate)
-        .map_err(|e| format!("Cannot open session file {requested}: {e}"))?;
-    if real.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
-        return Err("Refusing to access a non-session file".into());
-    }
     let mut roots = Vec::new();
     if let Some(dir) = &session.paths.session_dir
         && let Ok(root) = std::fs::canonicalize(dir)
@@ -528,10 +523,7 @@ async fn validate_session_file(session: &AgentSession, requested: &str) -> Resul
     {
         roots.push(root);
     }
-    if !roots.iter().any(|root| real.starts_with(root)) {
-        return Err("Refusing to access a file outside session storage".into());
-    }
-    Ok(real)
+    dipi_core::session::validate_session_file_path(&candidate, &roots)
 }
 
 async fn delete_session_file(session: &AgentSession, requested: &str) -> Result<String, String> {

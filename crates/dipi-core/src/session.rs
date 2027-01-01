@@ -2001,6 +2001,33 @@ fn list_jsonl_files(dir: &Path, recursive: bool) -> Vec<PathBuf> {
     out
 }
 
+/// Validate that `path` is an existing session JSONL file located under one
+/// of the supplied session storage roots. Rejects arbitrary files, symlink
+/// escapes, and files whose header is not a dipi session header.
+pub fn validate_session_file_path(path: &Path, roots: &[PathBuf]) -> Result<PathBuf, String> {
+    let real = std::fs::canonicalize(path)
+        .map_err(|e| format!("Cannot open session file {}: {e}", path.display()))?;
+    if real.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
+        return Err("Refusing to access a non-session file".into());
+    }
+    let mut under_root = false;
+    for root in roots {
+        if let Ok(root) = std::fs::canonicalize(root)
+            && real.starts_with(&root)
+        {
+            under_root = true;
+            break;
+        }
+    }
+    if !under_root {
+        return Err("Refusing to access a file outside session storage".into());
+    }
+    if parse_session_header(&real).is_none() {
+        return Err("Refusing to access a non-session file".into());
+    }
+    Ok(real)
+}
+
 /// Find session by path or full/partial ID across agent session storage.
 pub fn resolve_session_path(
     query: &str,
@@ -2008,9 +2035,17 @@ pub fn resolve_session_path(
     custom_session_dir: Option<&Path>,
     cwd: &Path,
 ) -> Option<PathBuf> {
+    if query.trim().is_empty() {
+        return None;
+    }
     let direct = normalize_path(Path::new(query), cwd);
     if direct.is_file() {
-        return Some(direct);
+        if direct.extension().and_then(|ext| ext.to_str()) == Some("jsonl")
+            && parse_session_header(&direct).is_some()
+        {
+            return Some(direct);
+        }
+        return None;
     }
     let mut roots = Vec::new();
     if let Some(custom) = custom_session_dir {
@@ -2644,5 +2679,42 @@ mod private_permissions_tests {
             resolve_session_path("streaming", &agent_dir, None, &cwd),
             Some(path)
         );
+    }
+}
+
+#[cfg(test)]
+mod session_path_validation_tests {
+    use super::*;
+
+    #[test]
+    fn validate_session_file_rejects_arbitrary_and_escaped_files() {
+        let root = std::env::temp_dir().join(format!(
+            "dipi-session-validate-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let agent = root.join("agent");
+        let cwd = root.join("cwd");
+        let sessions = agent.join("sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let arbitrary = root.join("arbitrary.jsonl");
+        std::fs::write(&arbitrary, "not a session\n").unwrap();
+        let session = SessionManager::create(&cwd, &agent, None, true, None, None).unwrap();
+        let session_file = session.session_file.clone().unwrap();
+        let roots = vec![sessions.clone()];
+        assert!(
+            validate_session_file_path(&session_file, &roots).is_ok(),
+            "valid session should pass"
+        );
+        assert!(validate_session_file_path(&arbitrary, &roots).is_err());
+        let outside = root.join("outside.jsonl");
+        std::fs::write(&outside, std::fs::read_to_string(&session_file).unwrap()).unwrap();
+        assert!(validate_session_file_path(&outside, &roots).is_err());
+        let non_session_ext = root.join("notes.txt");
+        std::fs::write(&non_session_ext, "hello").unwrap();
+        assert!(validate_session_file_path(&non_session_ext, &roots).is_err());
+        assert!(resolve_session_path("", &agent, None, &cwd).is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

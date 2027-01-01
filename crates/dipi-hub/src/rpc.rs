@@ -422,7 +422,16 @@ pub async fn dispatch_rpc(
                 let _ = entry.session.abort().await;
                 let _ = entry.session.clear_queue().await;
                 if !file.is_empty() {
-                    let _ = std::fs::remove_file(&file);
+                    match std::fs::remove_file(&file) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => {
+                            return err(
+                                "storage_error",
+                                format!("Cannot delete session file {file}: {e}"),
+                            );
+                        }
+                    }
                 }
                 if !sid.is_empty() {
                     hub.delete_live_by_session(&sid).await;
@@ -445,9 +454,24 @@ pub async fn dispatch_rpc(
             ) else {
                 return err("session_not_found", format!("Session not found: {target}"));
             };
-            let file = path.to_string_lossy().to_string();
-            let session_id = dipi_core::session::parse_session_info(&path).map(|info| info.id);
-            let _ = std::fs::remove_file(&path);
+            let mut roots = vec![agent_dir.join("sessions")];
+            if let Some(custom) = &custom_session_dir {
+                roots.push(custom.clone());
+            }
+            let real = match dipi_core::session::validate_session_file_path(&path, &roots) {
+                Ok(real) => real,
+                Err(e) => return err("invalid_argument", e),
+            };
+            let file = real.to_string_lossy().to_string();
+            let session_id = dipi_core::session::parse_session_info(&real).map(|info| info.id);
+            if let Err(e) = std::fs::remove_file(&real) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    return err(
+                        "storage_error",
+                        format!("Cannot delete session file {file}: {e}"),
+                    );
+                }
+            }
             hub.remove_live_by_file(&file).await;
             crate::engine::cleanup_session_control(
                 hub.inner.as_ref(),
@@ -487,6 +511,15 @@ pub async fn dispatch_rpc(
                         custom_session_dir.as_deref(),
                         &cwd,
                     ) {
+                        let mut roots = vec![agent_dir.join("sessions")];
+                        if let Some(custom) = &custom_session_dir {
+                            roots.push(custom.clone());
+                        }
+                        let real =
+                            match dipi_core::session::validate_session_file_path(&real, &roots) {
+                                Ok(real) => real,
+                                Err(e) => return err("invalid_argument", e),
+                            };
                         match dipi_core::session::SessionManager::open(
                             &real,
                             &agent_dir,
@@ -1285,4 +1318,62 @@ pub fn subscribe_entry(hub: &Arc<Hub>, entry: &Arc<SessionEntry>, sink: Arc<dyn 
 /// Unused timestamp helper retained for future RPC audit fields.
 pub fn rpc_now_ms() -> i64 {
     now_ms()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dipi_client::cli::CliArgs;
+    use dipi_core::session::SessionManager;
+
+    #[tokio::test]
+    async fn session_delete_rejects_arbitrary_files_and_deletes_saved_sessions() {
+        let root = std::env::temp_dir().join(format!(
+            "dipi-hub-rpc-delete-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let agent_dir = root.join("agent");
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let hub = Hub::new(crate::HubConfig {
+            default_agent_dir: Some(agent_dir.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let launch = RpcLaunchContext {
+            options: Some(CliArgs {
+                agent_dir: Some(agent_dir.clone()),
+                ..Default::default()
+            }),
+            cwd: Some(cwd.clone()),
+        };
+        let victim = root.join("victim.txt");
+        std::fs::write(&victim, "keep me").unwrap();
+        let response = dispatch_rpc(
+            &hub,
+            &Requester::User,
+            &launch,
+            json!({"type": "session_delete", "sessionPath": victim.to_string_lossy(), "id": 1}),
+        )
+        .await;
+        assert_eq!(response["success"], false, "{response}");
+        assert!(victim.exists(), "arbitrary file must not be deleted");
+        let session = SessionManager::create(&cwd, &agent_dir, None, true, None, None).unwrap();
+        let path = session.session_file.clone().unwrap();
+        drop(session);
+        let response = dispatch_rpc(
+            &hub,
+            &Requester::User,
+            &launch,
+            json!({"type": "session_delete", "sessionPath": path.to_string_lossy(), "id": 2}),
+        )
+        .await;
+        assert_eq!(response["success"], true, "{response}");
+        assert!(!path.exists(), "saved session file should be deleted");
+        hub.shutdown();
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
