@@ -1226,6 +1226,7 @@ changes in this repository unless the user explicitly overrides them.
   RPCs are unrestricted by agent policy; User `session_reply` is always `forbidden`;
   Agent self-targeting mutating calls/requests/asks/waits/watches return
   `self_target`.
+- **Session persistence failures**: never silently discard session writes. User prompt persistence failure aborts the run with an error assistant before any model request; assistant/tool result persistence failures stop further turns and surface an error; `run_bash` reports `persistError` when persisting its `BashExecutionMessage` fails. Queued continuation prompts must not be dropped with `let _ =` when append fails.
 - **Source and loop prevention**: cross-session prompts carry a visible source
   header and optional persisted `UserMessage.source`/`PromptOrigin` JSON
   (`skip_serializing_if`); they stay user-level untrusted content.

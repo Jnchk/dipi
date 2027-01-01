@@ -1530,35 +1530,13 @@ impl AgentSession {
         self.emit(SessionEvent::TurnStart);
 
         if let Err(err) = self.ensure_system_message().await {
-            let model = self.model.read().await.clone();
-            let assistant = AssistantMessage::error(&model, err.clone());
-            result.error = Some(err.clone());
-            result.last_assistant = Some(assistant.clone());
-            self.emit(SessionEvent::MessageStart {
-                message: AgentMessage::Assistant(assistant.clone()),
-            });
-            self.emit(SessionEvent::MessageEnd {
-                message: AgentMessage::Assistant(assistant.clone()),
-            });
-            self.emit(SessionEvent::TurnEnd {
-                message: AgentMessage::Assistant(assistant),
-                tool_results: vec![],
-            });
-            self.finish_run_summary(&result, false, new_messages.len());
-            self.emit(SessionEvent::AgentEnd {
-                messages: new_messages,
-                will_retry: false,
-            });
-            self.is_streaming.store(false, Ordering::SeqCst);
-            self.emit(SessionEvent::AgentSettled { aborted: false });
-            self.notify_idle();
-            return result;
+            return self.settle_startup_failure(result, new_messages, err).await;
         }
 
         if let Some(prompt) = initial_prompt
             && let Err(err) = self.append_and_emit_user(&prompt, &mut new_messages).await
         {
-            result.error = Some(err);
+            return self.settle_startup_failure(result, new_messages, err).await;
         }
 
         let mut turn_count: u32 = 0;
@@ -1578,8 +1556,11 @@ impl AgentSession {
                     run_aborted.store(false, Ordering::SeqCst);
                     result.error = None;
                     self.emit(SessionEvent::TurnStart);
-                    for prompt in continuation {
-                        let _ = self.append_and_emit_user(&prompt, &mut new_messages).await;
+                    if !self
+                        .append_queued_prompts(continuation, &mut new_messages, &mut result)
+                        .await
+                    {
+                        break;
                     }
                     continue;
                 }
@@ -1592,10 +1573,18 @@ impl AgentSession {
                         &model,
                         format!("Maximum turns ({max_turns}) reached"),
                     );
-                    self.persist_and_emit_assistant_final(&assistant, false, &mut new_messages)
-                        .await;
+                    let max_error = format!("Maximum turns ({max_turns}) reached");
+                    let persist_error = self
+                        .persist_and_emit_assistant_final(&assistant, false, &mut new_messages)
+                        .await
+                        .err();
                     result.last_assistant = Some(assistant.clone());
-                    result.error = Some(format!("Maximum turns ({max_turns}) reached"));
+                    if let Some(err) = persist_error {
+                        result.error = Some(err.clone());
+                        self.emit_persistence_error(&err).await;
+                    } else {
+                        result.error = Some(max_error);
+                    }
                     self.emit(SessionEvent::TurnEnd {
                         message: AgentMessage::Assistant(assistant),
                         tool_results: vec![],
@@ -1619,8 +1608,11 @@ impl AgentSession {
                 // If this is not the first iteration, messages queued before the request are delivered here.
                 if turn_count > 1 {
                     let steering = self.drain_queue(true).await;
-                    for prompt in steering {
-                        let _ = self.append_and_emit_user(&prompt, &mut new_messages).await;
+                    if !self
+                        .append_queued_prompts(steering, &mut new_messages, &mut result)
+                        .await
+                    {
+                        break;
                     }
                 }
 
@@ -1632,12 +1624,23 @@ impl AgentSession {
                     None => break,
                 };
                 result.last_assistant = Some(assistant_message.clone());
-                self.persist_and_emit_assistant_final(
-                    &assistant_message,
-                    attempt_outcome.started,
-                    &mut new_messages,
-                )
-                .await;
+                let persist_error = self
+                    .persist_and_emit_assistant_final(
+                        &assistant_message,
+                        attempt_outcome.started,
+                        &mut new_messages,
+                    )
+                    .await
+                    .err();
+                if let Some(err) = persist_error {
+                    result.error = Some(err.clone());
+                    self.emit_persistence_error(&err).await;
+                    self.emit(SessionEvent::TurnEnd {
+                        message: AgentMessage::Assistant(assistant_message),
+                        tool_results: vec![],
+                    });
+                    break;
+                }
 
                 if matches!(
                     assistant_message.stop_reason,
@@ -1671,8 +1674,11 @@ impl AgentSession {
                             run_aborted.store(false, Ordering::SeqCst);
                             result.error = None;
                             self.emit(SessionEvent::TurnStart);
-                            for prompt in continuation {
-                                let _ = self.append_and_emit_user(&prompt, &mut new_messages).await;
+                            if !self
+                                .append_queued_prompts(continuation, &mut new_messages, &mut result)
+                                .await
+                            {
+                                break;
                             }
                             continue;
                         }
@@ -1696,6 +1702,7 @@ impl AgentSession {
                     .collect();
 
                 let mut tool_result_messages: Vec<AgentMessage> = Vec::new();
+                let mut persistence_failed = false;
                 if !tool_calls.is_empty() {
                     if assistant_message.stop_reason == StopReason::Length {
                         for (id, name, args) in &tool_calls {
@@ -1705,12 +1712,12 @@ impl AgentSession {
                                 args: args.clone(),
                             });
                             let message = "Tool call \"{name}\" was not executed: the response hit the output token limit, so its arguments may be truncated. Re-issue the tool call with complete arguments.".replace("{name}", name);
-                            let result = ToolResult::error(message);
-                            self.emit_tool_end(id, name, &result, 0);
+                            let tool_result = ToolResult::error(message);
+                            self.emit_tool_end(id, name, &tool_result, 0);
                             let tr = AgentMessage::ToolResult(dipi_ai::types::ToolResultMessage {
                                 tool_call_id: id.clone(),
                                 tool_name: name.clone(),
-                                content: result.content.clone(),
+                                content: tool_result.content.clone(),
                                 details: Some(json!({})),
                                 usage: None,
                                 nested_calls: None,
@@ -1718,7 +1725,11 @@ impl AgentSession {
                                 duration_ms: Some(0),
                                 timestamp: now_ms(),
                             });
-                            self.persist_and_emit_tool_result(&tr).await;
+                            if let Err(err) = self.persist_and_emit_tool_result(&tr).await {
+                                result.error = Some(err.clone());
+                                self.emit_persistence_error(&err).await;
+                                persistence_failed = true;
+                            }
                             tool_result_messages.push(tr);
                         }
                     } else {
@@ -1727,7 +1738,11 @@ impl AgentSession {
                             .await;
                         for outcome in outcomes {
                             let message = AgentMessage::ToolResult(outcome);
-                            self.persist_and_emit_tool_result(&message).await;
+                            if let Err(err) = self.persist_and_emit_tool_result(&message).await {
+                                result.error = Some(err.clone());
+                                self.emit_persistence_error(&err).await;
+                                persistence_failed = true;
+                            }
                             if let AgentMessage::ToolResult(r) = &message
                                 && !r.is_error
                                 && r.duration_ms.is_none()
@@ -1745,6 +1760,10 @@ impl AgentSession {
                     tool_results: tool_result_messages.clone(),
                 });
 
+                if persistence_failed {
+                    break;
+                }
+
                 if !tool_calls.is_empty() {
                     // Continue; steering messages are drained at the top of the next iteration.
                     continue;
@@ -1759,8 +1778,11 @@ impl AgentSession {
                 let follow_up_pending = !self.follow_up.lock().await.is_empty();
                 if follow_up_pending {
                     let prompts = self.drain_queue(false).await;
-                    for prompt in prompts {
-                        let _ = self.append_and_emit_user(&prompt, &mut new_messages).await;
+                    if !self
+                        .append_queued_prompts(prompts, &mut new_messages, &mut result)
+                        .await
+                    {
+                        break;
                     }
                     // Next loop iteration must not drain steering unnecessarily; continue to LLM.
                     // Mark by ensuring turn_count increment path works.
@@ -1772,25 +1794,27 @@ impl AgentSession {
             // Re-check pending queues while holding the dispatch lock. This closes
             // the window between the loop's queue checks and clearing is_streaming:
             // a concurrent send/steer cannot enqueue into an already-finished run.
-            let dispatch = self.dispatch_lock.lock().await;
-            let has_pending =
-                !self.steering.lock().await.is_empty() || !self.follow_up.lock().await.is_empty();
+            let mut dispatch = Some(self.dispatch_lock.lock().await);
+            let has_pending = result.error.is_none()
+                && (!self.steering.lock().await.is_empty()
+                    || !self.follow_up.lock().await.is_empty());
             if has_pending {
-                drop(dispatch);
+                drop(dispatch.take());
                 let mut continuation = self.drain_queue(true).await;
                 if continuation.is_empty() {
                     continuation = self.drain_queue(false).await;
                 }
-                if !continuation.is_empty() {
+                let appended = if continuation.is_empty() {
+                    true
+                } else {
                     self.emit(SessionEvent::TurnStart);
-                    for prompt in continuation {
-                        let _ = self.append_and_emit_user(&prompt, &mut new_messages).await;
-                    }
+                    self.append_queued_prompts(continuation, &mut new_messages, &mut result)
+                        .await
+                };
+                if appended {
                     keep_running = true;
                     continue 'run;
                 }
-                keep_running = true;
-                continue 'run;
             }
 
             let aborted = any_aborted || run_aborted.load(Ordering::SeqCst);
@@ -1808,7 +1832,7 @@ impl AgentSession {
             self.is_streaming.store(false, Ordering::SeqCst);
             self.emit(SessionEvent::AgentSettled { aborted });
             self.notify_idle();
-            drop(dispatch);
+            drop(dispatch.take());
             return result;
         }
     }
@@ -1841,17 +1865,77 @@ impl AgentSession {
         Ok(())
     }
 
+    async fn settle_startup_failure(
+        &self,
+        mut result: PromptRunResult,
+        new_messages: Vec<AgentMessage>,
+        err: String,
+    ) -> PromptRunResult {
+        let model = self.model.read().await.clone();
+        let assistant = AssistantMessage::error(&model, err.clone());
+        result.error = Some(err);
+        result.last_assistant = Some(assistant.clone());
+        self.emit(SessionEvent::MessageStart {
+            message: AgentMessage::Assistant(assistant.clone()),
+        });
+        self.emit(SessionEvent::MessageEnd {
+            message: AgentMessage::Assistant(assistant.clone()),
+        });
+        self.emit(SessionEvent::TurnEnd {
+            message: AgentMessage::Assistant(assistant),
+            tool_results: vec![],
+        });
+        self.finish_run_summary(&result, false, new_messages.len());
+        self.emit(SessionEvent::AgentEnd {
+            messages: new_messages,
+            will_retry: false,
+        });
+        *self.abort_slot.lock().unwrap() = None;
+        self.is_streaming.store(false, Ordering::SeqCst);
+        self.emit(SessionEvent::AgentSettled { aborted: false });
+        self.notify_idle();
+        result
+    }
+
+    async fn emit_persistence_error(&self, err: &str) {
+        let model = self.model.read().await.clone();
+        let assistant =
+            AssistantMessage::error(&model, format!("Session persistence failed: {err}"));
+        self.emit(SessionEvent::MessageStart {
+            message: AgentMessage::Assistant(assistant.clone()),
+        });
+        self.emit(SessionEvent::MessageEnd {
+            message: AgentMessage::Assistant(assistant),
+        });
+    }
+
+    async fn append_queued_prompts(
+        &self,
+        prompts: Vec<QueuedPrompt>,
+        new_messages: &mut Vec<AgentMessage>,
+        result: &mut PromptRunResult,
+    ) -> bool {
+        for prompt in prompts {
+            if let Err(err) = self.append_and_emit_user(&prompt, new_messages).await {
+                result.error = Some(err.clone());
+                self.emit_persistence_error(&err).await;
+                return false;
+            }
+        }
+        true
+    }
+
     async fn persist_and_emit_assistant_final(
         &self,
         assistant: &AssistantMessage,
         started: bool,
         new_messages: &mut Vec<AgentMessage>,
-    ) {
+    ) -> Result<(), String> {
         let message = AgentMessage::Assistant(assistant.clone());
-        {
+        let persisted = {
             let mut session = self.session.lock().await;
-            let _ = session.append_message(&message);
-        }
+            session.append_message(&message)
+        };
         if !started {
             self.emit(SessionEvent::MessageStart {
                 message: message.clone(),
@@ -1861,19 +1945,21 @@ impl AgentSession {
             message: message.clone(),
         });
         new_messages.push(message);
+        persisted.map(|_| ())
     }
 
-    async fn persist_and_emit_tool_result(&self, message: &AgentMessage) {
-        {
+    async fn persist_and_emit_tool_result(&self, message: &AgentMessage) -> Result<(), String> {
+        let persisted = {
             let mut session = self.session.lock().await;
-            let _ = session.append_message(message);
-        }
+            session.append_message(message)
+        };
         self.emit(SessionEvent::MessageStart {
             message: message.clone(),
         });
         self.emit(SessionEvent::MessageEnd {
             message: message.clone(),
         });
+        persisted.map(|_| ())
     }
 
     fn emit_tool_end(
@@ -3033,7 +3119,11 @@ impl AgentSession {
             },
             timestamp: now_ms(),
         });
-        let _ = session.append_message(&bash_msg);
+        let persist_error = session.append_message(&bash_msg).err();
+        drop(session);
+        if let Some(err) = &persist_error {
+            self.emit_persistence_error(err).await;
+        }
         let mut response = serde_json::Map::new();
         response.insert("output".into(), json!(output));
         response.insert(
@@ -3050,6 +3140,9 @@ impl AgentSession {
         }
         if let Some(e) = full_output_error {
             response.insert("fullOutputError".into(), json!(e));
+        }
+        if let Some(e) = persist_error {
+            response.insert("persistError".into(), json!(e));
         }
         Value::Object(response)
     }
@@ -3119,3 +3212,84 @@ fn is_context_overflow(message: &str) -> bool {
 // Silence unused import warnings for types retained for boundary documentation.
 #[allow(dead_code)]
 fn _unused(_: LlmMessage, _: SystemMessage, _: UserMessage) {}
+
+#[cfg(test)]
+mod persistence_tests {
+    use super::*;
+    use crate::config::RetrySettings;
+    use crate::context::ResourceLoaderOptions;
+    use crate::extensions::NoopExtensionHost;
+    use dipi_ai::types::SystemMessage;
+
+    #[tokio::test]
+    async fn prompt_persistence_failure_aborts_before_model_call() {
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        let cwd = root.path().join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let mut settings = Settings::default();
+        settings.retry = Some(RetrySettings {
+            enabled: Some(false),
+            ..Default::default()
+        });
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, Some("test-key".into())));
+        let model: Model = serde_json::from_value(json!({
+            "id": "mock-model",
+            "name": "Mock",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": "http://127.0.0.1:1/v1"
+        }))
+        .unwrap();
+        let mut session = SessionManager::create(&cwd, &agent_dir, None, true, None, None).unwrap();
+        session
+            .append_message(&AgentMessage::System(SystemMessage::with_text(
+                "SYSTEM RULES",
+            )))
+            .unwrap();
+        let session_file = session.session_file.clone().unwrap();
+        std::fs::remove_file(&session_file).unwrap();
+        std::fs::create_dir(&session_file).unwrap();
+        let resources = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: cwd.clone(),
+            agent_dir: agent_dir.clone(),
+            ..Default::default()
+        });
+        let agent = AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir: agent_dir.clone(),
+                cwd: cwd.clone(),
+                session_dir: None,
+                no_session: false,
+            },
+            settings,
+            registry,
+            resources,
+            session,
+            model,
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::default(),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+        })
+        .await;
+        let result = agent.prompt("hello".into(), Vec::new()).await;
+        let err = result.error.expect("persistence error should surface");
+        assert!(
+            err.contains("directory") || err.contains("Is a directory"),
+            "{err}"
+        );
+        assert!(
+            result
+                .last_assistant
+                .as_ref()
+                .is_some_and(|assistant| assistant.stop_reason == StopReason::Error)
+        );
+    }
+}

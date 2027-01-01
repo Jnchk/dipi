@@ -944,3 +944,4 @@
 - OpenAI 兼容 SSE 流中的 `error` 事件现在会作为 provider 错误返回（不再把部分文本当成功回复），并补充单测。
 - 自动压缩 checkpoint 现在保留当前 system prompt，避免同一轮压缩后的请求丢失系统指令；补充单测。
 - 修复空/未闭合 frontmatter 触发的切片 panic，frontmatter 解析改为按行安全处理并补充单测。
+- 会话持久化错误不再被静默吞掉：prompt/assistant/tool/bash 写入失败会中止或报错并暴露给客户端，补充单测。
