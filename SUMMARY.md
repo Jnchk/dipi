@@ -1002,3 +1002,7 @@
 - Fixed TUI/protocol behavior: interactive TUI sends additional positional prompts sequentially after settlement; remote view callback installation preserves queued frame order; `session_bash` connection cancellation is per-connection; `/ws` validates RFC 6455 handshake headers/version and masking/protocol bits; HTTP token persistence errors fail startup.
 - Removed unused direct deps (`dipi-cli` `uuid`/`futures-util`, `dipi-core` `chrono`); added focused regression tests and synced README/AGENTS/DECISIONS/PROGRESS/SUMMARY/TODO.
 - Verification: fmt, clippy zero warnings, full workspace tests (68 integration/e2e, 138 TUI, 18 serve, 15 hub, 14 session, plus tools/core/client/ai/mcp/skills/session-api suites), legacy-brand check, Windows GNU check/release, musl release build, isolated real-binary smoke, and atomic deployment to `~/.me/bin/dipi` (0.1.0) all passed.
+
+## 2027-01-01 Audit follow-up: empty-file read
+
+- `ReadTool` now reads empty files as empty content instead of returning an out-of-range offset error; offset past EOF still errors.

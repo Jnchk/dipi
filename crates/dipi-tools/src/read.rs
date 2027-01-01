@@ -209,7 +209,7 @@ impl crate::Tool for ReadTool {
                 break;
             }
         }
-        if (total_file_lines == 0 && start_line > 0) || start_line >= total_file_lines {
+        if start_line > 0 && start_line >= total_file_lines {
             return Err(format!(
                 "Offset {} is beyond end of file ({total_file_lines} lines total)",
                 offset.unwrap_or(0.0) as i64
@@ -339,6 +339,34 @@ mod tests {
         let text = result.content[0].as_text().unwrap();
         assert!(text.contains("line 9998\nline 9999"), "{text}");
         assert!(text.contains("1 more lines in file"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn read_empty_file_returns_empty_content_and_rejects_later_offsets() {
+        let dir = temp_dir("empty");
+        let path = dir.join("empty.txt");
+        std::fs::write(&path, "").unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let result = ReadTool
+            .execute(json!({"path": "empty.txt"}), &ctx, CancelToken::new(), None)
+            .await
+            .expect("empty file should read successfully");
+        assert_eq!(result.content[0].as_text().unwrap(), "");
+        assert!(result.details.is_none());
+        let err = ReadTool
+            .execute(
+                json!({"path": "empty.txt", "offset": 2}),
+                &ctx,
+                CancelToken::new(),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("beyond end of file"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

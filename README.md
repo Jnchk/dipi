@@ -356,7 +356,8 @@ full stdout/stderr to a private temp file and reports its path (even for output 
 than the bounded in-memory preview window); live output files are hard-capped at 64 MiB
 with an explicit truncation marker and `fullOutputLimitReached` detail. `read` reads text
 incrementally by line (bounded memory), counts real lines without a phantom trailing
-newline line, and reports offset-continuation hints, supports
+newline line (an empty file returns empty content; offsets past EOF still error), and
+reports offset-continuation hints, supports
 `~`, `offset`, `limit`, and image detection (png/jpeg/gif/webp/bmp, attached only if
 the model supports images; images over 10 MB are rejected before loading). `grep`
 scans files line-by-line with a 1 MB per-line buffer. `write` creates parent

@@ -1564,3 +1564,7 @@ Manual/PTY smoke tests performed:
 - Lean: removed unused direct deps (`dipi-cli` `uuid`/`futures-util`, `dipi-core` `chrono`) and dead local placeholders.
 - Tests added across ai/session/tools/core/mcp/client/hub/tui/serve for all above items; docs synced (`README`, `AGENTS`, `DECISIONS`, `PROGRESS`, `SUMMARY`, `TODO`).
 - Verification: `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings` (zero warnings); `cargo test --workspace` (all green: 68 integration/e2e including PTY smoke, 138 TUI unit tests, 18 serve tests, 15 hub tests, 14 session tests, 17 tools tests, 33 core tests, 42 client tests, 16 ai tests, 6+8 MCP tests, plus skills/session-api/golden/perf); `scripts/check_legacy_brand.sh`; Windows GNU `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu` and release build; musl `cargo build --release --target x86_64-unknown-linux-musl`; isolated temp-HOME real-binary smoke (`--version`, `-p`, `--mode json`, `serve status`/`serve stop`); static musl binary atomically deployed to `~/.me/bin/dipi` (`0.1.0`). No real `~/.dipi`, running services, or existing `dipi` processes were touched.
+
+## 2027-01-01 Audit follow-up: empty-file read
+
+- Fixed `ReadTool` rejecting a 0-byte file with "Offset 0 is beyond end of file"; empty files now return empty content and only positive offsets past EOF fail. Added a unit regression test; docs synced.

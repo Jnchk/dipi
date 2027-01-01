@@ -494,3 +494,32 @@ fn state_reports_only_injected_skills_and_mcp() {
         assert_eq!(code, 0);
     });
 }
+
+#[test]
+fn read_empty_file_returns_empty_tool_result() {
+    run_async(async {
+        let env = TestEnv::new("read_empty");
+        std::fs::write(env.cwd.join("empty.txt"), "").unwrap();
+        let mock = MockLlm::start(vec![
+            Scenario::tool_calls(vec![MockToolCall {
+                id: "call_read_empty".into(),
+                name: "read".into(),
+                args: json!({"path": "empty.txt"}),
+            }]),
+            Scenario::text("Read empty file"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let (code, stdout, stderr) = env.run_cli(&["-p", "Read empty.txt"], None).await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("Read empty file"));
+        let requests = mock.requests();
+        assert_eq!(requests.len(), 2);
+        let messages = requests[1].1["messages"].as_array().unwrap();
+        let tool_msg = messages.iter().find(|m| m["role"] == "tool").unwrap();
+        let content = tool_msg["content"].as_str().unwrap_or("");
+        assert!(!content.contains("beyond end of file"), "{content}");
+        assert_eq!(content, "");
+    });
+}
