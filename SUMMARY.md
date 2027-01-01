@@ -1018,3 +1018,7 @@
 ## 2027-01-01 Audit follow-up: structured bash results
 
 - Bash status (exit code, cancel, timeout, output) now comes from structured tool fields, so command output containing status-like marker text is not misclassified or truncated.
+
+## 2027-01-01 Audit follow-up: Google thought signatures
+
+- Google request conversion now echoes `thoughtSignature` on thinking, text, and function-call parts captured from previous responses.

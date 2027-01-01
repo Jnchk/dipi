@@ -49,18 +49,36 @@ fn convert_contents(req: &StreamRequest) -> Vec<Value> {
                 let mut parts = Vec::new();
                 for b in &m.content {
                     match b {
-                        ContentBlock::Text { text, .. } => {
+                        ContentBlock::Text {
+                            text,
+                            text_signature,
+                        } => {
                             if !text.is_empty() {
-                                parts.push(json!({"text": text}));
+                                let mut part = json!({"text": text});
+                                if let Some(sig) = text_signature {
+                                    part["thoughtSignature"] = json!(sig);
+                                }
+                                parts.push(part);
                             }
                         }
-                        ContentBlock::Thinking { thinking, .. } => {
+                        ContentBlock::Thinking {
+                            thinking,
+                            thinking_signature,
+                            ..
+                        } => {
                             if !thinking.is_empty() {
-                                parts.push(json!({"thought": true, "text": thinking}));
+                                let mut part = json!({"thought": true, "text": thinking});
+                                if let Some(sig) = thinking_signature {
+                                    part["thoughtSignature"] = json!(sig);
+                                }
+                                parts.push(part);
                             }
                         }
                         ContentBlock::ToolCall {
-                            name, arguments, ..
+                            name,
+                            arguments,
+                            thought_signature,
+                            ..
                         } => {
                             let args = match arguments {
                                 Value::String(s) => {
@@ -68,7 +86,11 @@ fn convert_contents(req: &StreamRequest) -> Vec<Value> {
                                 }
                                 other => other.clone(),
                             };
-                            parts.push(json!({"functionCall": {"name": name, "args": args}}));
+                            let mut part = json!({"functionCall": {"name": name, "args": args}});
+                            if let Some(sig) = thought_signature {
+                                part["thoughtSignature"] = json!(sig);
+                            }
+                            parts.push(part);
                         }
                         ContentBlock::Image { .. } => {}
                     }
@@ -531,8 +553,15 @@ impl GoogleState {
                 partial: self.message.clone(),
             });
         } else {
-            if let Some(ContentBlock::Text { text: t, .. }) = self.message.content.get_mut(idx) {
+            if let Some(ContentBlock::Text {
+                text: t,
+                text_signature,
+            }) = self.message.content.get_mut(idx)
+            {
                 t.push_str(text);
+                if signature.is_some() {
+                    *text_signature = signature;
+                }
             }
             sink.send(AssistantStreamEvent::TextDelta {
                 content_index: idx,
@@ -650,4 +679,102 @@ mod streaming_tests {
             Some(&json!(8192))
         );
     }
+
+#[cfg(test)]
+mod thought_signature_tests {
+    use super::*;
+    use crate::types::{AssistantMessage, LlmMessage, ThinkingLevel};
+
+    fn model() -> crate::types::Model {
+        serde_json::from_value(json!({
+            "id": "gemini-test",
+            "name": "Gemini Test",
+            "api": "google-generative-ai",
+            "provider": "google",
+            "baseUrl": "http://127.0.0.1:1",
+            "reasoning": true
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn google_round_trips_thought_signatures() {
+        let model = model();
+        let mut assistant = AssistantMessage::empty(&model);
+        assistant.content = vec![
+            ContentBlock::Thinking {
+                thinking: "think".into(),
+                thinking_signature: Some("sig-think".into()),
+                redacted: None,
+            },
+            ContentBlock::Text {
+                text: "answer".into(),
+                text_signature: Some("sig-text".into()),
+            },
+            ContentBlock::ToolCall {
+                id: "call-1".into(),
+                name: "read".into(),
+                arguments: json!({"path": "a.txt"}),
+                thought_signature: Some("sig-call".into()),
+                namespace: None,
+            },
+        ];
+        let req = StreamRequest::new(
+            model,
+            vec![LlmMessage::Assistant(assistant)],
+        );
+        let body = build_body(&req);
+        let parts = body["contents"][0]["parts"].as_array().unwrap();
+        assert_eq!(parts[0]["thoughtSignature"], "sig-think", "{parts:?}");
+        assert_eq!(parts[1]["thoughtSignature"], "sig-text", "{parts:?}");
+        assert_eq!(parts[2]["thoughtSignature"], "sig-call", "{parts:?}");
+    }
+
+    #[test]
+    fn google_captures_text_and_tool_call_signatures_from_stream_parts() {
+        let model = model();
+        let req = StreamRequest::new(model, vec![]);
+        let mut state = GoogleState {
+            message: AssistantMessage::empty(&req.model),
+            current_kind: None,
+            tool_counter: 0,
+            finish_reason: None,
+        };
+        let sink = EventSink::new(None);
+        let value = json!({
+            "candidates": [{
+                "content": {
+                    "parts": [
+                        {"text": "hello", "thoughtSignature": "sig-text"},
+                        {"functionCall": {"name": "read", "args": {"path": "a.txt"}}, "thoughtSignature": "sig-call"}
+                    ]
+                }
+            }]
+        });
+        process_google_value(&req, &mut state, &sink, &value).unwrap();
+        match &state.message.content[0] {
+            ContentBlock::Text {
+                text,
+                text_signature,
+            } => {
+                assert_eq!(text, "hello");
+                assert_eq!(text_signature.as_deref(), Some("sig-text"));
+            }
+            other => panic!("expected text block, got {other:?}"),
+        }
+        match &state.message.content[1] {
+            ContentBlock::ToolCall {
+                name,
+                thought_signature,
+                ..
+            } => {
+                assert_eq!(name, "read");
+                assert_eq!(thought_signature.as_deref(), Some("sig-call"));
+            }
+            other => panic!("expected tool call, got {other:?}"),
+        }
+        let _ = ThinkingLevel::Off;
+    }
+}
+
 }

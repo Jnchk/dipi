@@ -266,7 +266,9 @@ Dispatch is by `Model.api`:
 - `openai-completions` (any OpenAI-compatible endpoint, SSE streaming, tool-call
   delta assembly, reasoning fields, usage/cache, image parts)
 - `anthropic-messages` (SSE text/thinking/tool_use, cache usage, base64 images)
-- `google-generative-ai` (SSE text/thinking/functionCall, usage)
+- `google-generative-ai` (SSE text/thinking/functionCall, usage; `thoughtSignature`
+  values on text, thought, and function-call parts are preserved and sent back on the
+  next request)
 - `openai-responses` / `azure-openai-responses` (basic SSE text/function calls)
 
 Built-in catalog entries map common provider IDs (Anthropic, OpenAI, Google,

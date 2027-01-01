@@ -1580,3 +1580,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-01 Audit follow-up: structured bash results
 
 - `BashTool` now returns timeout/abort as structured error results carrying `exit_code`, `cancelled`, `timed_out`, `rendered_output`, and truncation details instead of losing them in plain error text. `run_bash`/`session_bash` read those fields; output that merely prints `Command aborted` or `Command exited with code N` stays a successful command. Added tools unit, core agent, and CLI RPC integration regressions; docs synced.
+
+## 2027-01-01 Audit follow-up: Google thought signatures
+
+- Preserved Google `thoughtSignature` on text parts (`textSignature`), thought parts, and function-call parts when building subsequent Google requests; streaming capture now also stores text-part signatures. Added AI unit regressions; docs synced.
