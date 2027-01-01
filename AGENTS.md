@@ -808,6 +808,7 @@ changes in this repository unless the user explicitly overrides them.
   CLI `@path` arguments inject `<file name="...">` text blocks and supported image
   content blocks.
 - **HTTP listener limits**: `dipi serve --http` accepts at most 128 concurrent connections (extra connections are dropped) and bounds HTTP header/login-body reads with a 10s timeout, closing stalled requests instead of accumulating tasks/sockets indefinitely.
+- **MCP config validation**: project `mcp.json` override entries validate/normalize `exposure` and `toolExposure` against the same allowed values as standalone server entries; invalid override values produce diagnostics and are not applied.
 - **MCP and transport limits**: MCP server timeout defaults to 60s. MCP tool names are
   `mcp__<server>__<tool>` sanitized to ASCII alphanumerics/underscore, max 64 chars,
   with an `_<8 hex>` SHA-256 suffix when too long or colliding; results over 20 KiB

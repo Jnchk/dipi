@@ -1470,3 +1470,4 @@ Manual/PTY smoke tests performed:
 - 修复 Google provider 先缓存整条 SSE 流再处理的问题：抽出 `process_google_value`，SSE 回调中即时解析、更新状态并发送 `TextDelta`/`ThinkingDelta`/tool 事件（非流式分支复用同一处理函数）；补充流式首 chunk 在流结束前产生事件单测。
 - 修复 `search_workspace_files`/`list_workspace_dir` 跟随 symlink 目录导致循环遍历和越界文件名暴露的问题：symlink 不再作为目录递归，且仅当 canonical target 位于 workspace root 内且为文件时列入；补充 symlink cycle/outside 单测。
 - 修复 CLI 参数处理：未知长参数不再静默忽略/吞掉下一个参数，而是产生 error diagnostic 并以非零退出；`--models` 通过 `ModelRegistry::filter_models` 实际限制模型范围（provider/id、id、name 子串或 `*` wildcard），在 runtime setup 和 `--list-models` 生效；补充 parse_args 与 model filter 单测。
+- 修复 MCP 项目 override 条目不校验 `exposure`/`toolExposure` 的问题：复用 `normalize_exposure` 校验并规范化，非法值产生 diagnostic 且不写入 override；补充单测。

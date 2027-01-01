@@ -92,6 +92,16 @@ pub struct LoadedMcpConfig {
 }
 
 pub const VALID_EXPOSURES: [&str; 4] = ["codemode", "deferred", "direct", "hidden"];
+fn normalize_exposure(value: &str) -> Option<String> {
+    let normalized = if value == "codemode-deferred" {
+        "codemode".to_string()
+    } else {
+        value.to_string()
+    };
+    VALID_EXPOSURES
+        .contains(&normalized.as_str())
+        .then_some(normalized)
+}
 
 fn valid_server_name(name: &str) -> bool {
     !name.is_empty()
@@ -198,29 +208,19 @@ pub fn validate_server(name: &str, raw: &Value) -> Result<McpServerConfig, Strin
     let mut config: McpServerConfig =
         serde_json::from_value(raw.clone()).map_err(|e| format!("server \"{name}\": {e}"))?;
     if let Some(exp) = config.exposure.clone() {
-        let exp = if exp == "codemode-deferred" {
-            "codemode".to_string()
-        } else {
-            exp
-        };
-        if !VALID_EXPOSURES.contains(&exp.as_str()) {
+        let Some(exp) = normalize_exposure(&exp) else {
             return Err(format!(
                 "server \"{name}\": exposure must be one of \"codemode\", \"deferred\", \"direct\", \"hidden\""
             ));
-        }
+        };
         config.exposure = Some(exp);
     }
     for (tool, exp) in config.tool_exposure.clone() {
-        let exp = if exp == "codemode-deferred" {
-            "codemode".to_string()
-        } else {
-            exp
-        };
-        if !VALID_EXPOSURES.contains(&exp.as_str()) {
+        let Some(exp) = normalize_exposure(&exp) else {
             return Err(format!(
                 "server \"{name}\": toolExposure \"{tool}\" must be one of \"codemode\", \"deferred\", \"direct\", \"hidden\""
             ));
-        }
+        };
         config.tool_exposure.insert(tool, exp);
     }
     Ok(config)
@@ -256,25 +256,42 @@ pub fn merge_mcp_file(loaded: &mut LoadedMcpConfig, path: &Path) -> Result<(), S
                 if let Some(enabled) = entry.get("enabled").and_then(|v| v.as_bool()) {
                     existing.enabled = enabled;
                 }
-                if let Some(exp) = entry.get("exposure").and_then(|v| v.as_str()) {
-                    existing.exposure = Some(if exp == "codemode-deferred" {
-                        "codemode".into()
-                    } else {
-                        exp.into()
-                    });
-                }
-                if let Some(te) = entry.get("toolExposure").and_then(|v| v.as_object()) {
-                    for (k, v) in te {
-                        if let Some(s) = v.as_str() {
-                            existing.tool_exposure.insert(
-                                k.clone(),
-                                if s == "codemode-deferred" {
-                                    "codemode".into()
-                                } else {
-                                    s.into()
-                                },
-                            );
+                if let Some(raw) = entry.get("exposure") {
+                    if let Some(exp) = raw.as_str() {
+                        match normalize_exposure(exp) {
+                            Some(exp) => existing.exposure = Some(exp),
+                            None => loaded.diagnostics.push(format!(
+                                "server \"{name}\": exposure \"{exp}\" must be one of \"codemode\", \"deferred\", \"direct\", \"hidden\""
+                            )),
                         }
+                    } else {
+                        loaded
+                            .diagnostics
+                            .push(format!("server \"{name}\": exposure must be a string"));
+                    }
+                }
+                if let Some(te) = entry.get("toolExposure") {
+                    if let Some(te) = te.as_object() {
+                        for (k, v) in te {
+                            if let Some(raw) = v.as_str() {
+                                match normalize_exposure(raw) {
+                                    Some(exp) => {
+                                        existing.tool_exposure.insert(k.clone(), exp);
+                                    }
+                                    None => loaded.diagnostics.push(format!(
+                                        "server \"{name}\": toolExposure \"{k}\" value \"{raw}\" must be one of \"codemode\", \"deferred\", \"direct\", \"hidden\""
+                                    )),
+                                }
+                            } else {
+                                loaded.diagnostics.push(format!(
+                                    "server \"{name}\": toolExposure \"{k}\" must be a string"
+                                ));
+                            }
+                        }
+                    } else {
+                        loaded
+                            .diagnostics
+                            .push(format!("server \"{name}\": toolExposure must be an object"));
                     }
                 }
             } else {
@@ -500,4 +517,58 @@ pub fn resolve_servers(
         });
     }
     (servers, diagnostics)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_override_rejects_invalid_exposure_values() {
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-mcp-config-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let agent_dir = dir.join("agent");
+        let project = dir.join("project");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(project.join(".dipi")).unwrap();
+        std::fs::write(
+            agent_dir.join("mcp.json"),
+            r#"{"mcpServers":{"srv":{"command":"echo","args":["ok"],"exposure":"direct"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            project.join(".dipi/mcp.json"),
+            r#"{"mcpServers":{"srv":{"exposure":"hidden2","toolExposure":{"tool":"bogus"}}}}"#,
+        )
+        .unwrap();
+        let loaded = load_mcp_config(&agent_dir, &project, true);
+        assert!(
+            loaded
+                .diagnostics
+                .iter()
+                .any(|d| d.contains("exposure") && d.contains("hidden2")),
+            "{:?}",
+            loaded.diagnostics
+        );
+        assert!(
+            loaded
+                .diagnostics
+                .iter()
+                .any(|d| d.contains("toolExposure") && d.contains("bogus")),
+            "{:?}",
+            loaded.diagnostics
+        );
+        assert_eq!(
+            loaded
+                .servers
+                .get("srv")
+                .and_then(|s| s.exposure.as_deref()),
+            Some("direct")
+        );
+        assert!(!loaded.servers["srv"].tool_exposure.contains_key("tool"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
