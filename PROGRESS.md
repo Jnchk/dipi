@@ -1479,3 +1479,5 @@ Manual/PTY smoke tests performed:
 - Fix session path security: shared `validate_session_file_path` (roots + `.jsonl` + session header) now guards delete/rename; `resolve_session_path` rejects arbitrary/empty paths; `session_delete` propagates removal errors; added core/hub regression tests.
 
 - Confine `read_attachment_payload` to the session working directory (canonical path check, symlink escape rejection); added traversal/symlink tests.
+
+- Clear pending prompt queues before aborting when replacing/switching/forking/cloning sessions; added two regression tests.

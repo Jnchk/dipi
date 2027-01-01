@@ -1177,6 +1177,14 @@ impl AgentSession {
         }
     }
 
+    /// Discard queued prompts before stopping the active turn so session
+    /// replacement does not first drain and execute queued continuations.
+    async fn discard_queue_and_abort(&self) {
+        let _ = self.clear_queue().await;
+        self.abort().await;
+        let _ = self.clear_queue().await;
+    }
+
     async fn build_current_system_message(&self) -> Result<SystemMessage, String> {
         let resources = self.resources.lock().await;
         let model = self.model.read().await.clone();
@@ -2938,8 +2946,7 @@ impl AgentSession {
         // Match session replacement semantics: stop the active response and
         // discard queued prompts before replacing the session, otherwise old
         // streaming events/messages can leak into the brand-new session.
-        self.abort().await;
-        let _ = self.clear_queue().await;
+        self.discard_queue_and_abort().await;
         let mut session = self.session.lock().await;
         session.new_session(None, None)?;
         self.system_message_written.store(false, Ordering::SeqCst);
@@ -2947,8 +2954,7 @@ impl AgentSession {
     }
 
     pub async fn switch_session(&self, path: &std::path::Path) -> Result<(), String> {
-        self.abort().await;
-        let _ = self.clear_queue().await;
+        self.discard_queue_and_abort().await;
         let opened = SessionManager::open(
             path,
             &self.paths.agent_dir,
@@ -2982,8 +2988,7 @@ impl AgentSession {
     }
 
     pub async fn fork(&self, entry_id: &str) -> Result<(String, PathBuf), String> {
-        self.abort().await;
-        let _ = self.clear_queue().await;
+        self.discard_queue_and_abort().await;
         let mut session = self.session.lock().await;
         let entries = session.get_entries();
         let text = entries
@@ -3002,8 +3007,7 @@ impl AgentSession {
     }
 
     pub async fn clone_session(&self) -> Result<PathBuf, String> {
-        self.abort().await;
-        let _ = self.clear_queue().await;
+        self.discard_queue_and_abort().await;
         let mut session = self.session.lock().await;
         let leaf = session
             .get_leaf_id()
@@ -3589,5 +3593,136 @@ mod compaction_start_tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         assert!(!agent.is_compacting.load(Ordering::SeqCst));
+    }
+}
+
+#[cfg(test)]
+mod session_queue_clear_tests {
+    use super::*;
+    use crate::config::RetrySettings;
+    use crate::context::ResourceLoaderOptions;
+    use crate::extensions::NoopExtensionHost;
+
+    async fn make_agent(root: &std::path::Path) -> Arc<AgentSession> {
+        let agent_dir = root.join("agent");
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let settings = Settings {
+            retry: Some(RetrySettings {
+                enabled: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, None));
+        let model: Model = serde_json::from_value(json!({
+            "id": "mock-model",
+            "name": "Mock",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": "http://127.0.0.1:1/v1"
+        }))
+        .unwrap();
+        let session = SessionManager::create(&cwd, &agent_dir, None, false, None, None).unwrap();
+        let resources = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: cwd.clone(),
+            agent_dir: agent_dir.clone(),
+            ..Default::default()
+        });
+        AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir,
+                cwd,
+                session_dir: None,
+                no_session: true,
+            },
+            settings,
+            registry,
+            resources,
+            session,
+            model,
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::default(),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn new_session_discards_queue_before_abort_continuation() {
+        let root = tempfile::tempdir().unwrap();
+        let agent = make_agent(root.path()).await;
+        agent.is_streaming.store(true, Ordering::SeqCst);
+        let token = dipi_ai::CancelToken::new();
+        *agent.abort_slot.lock().unwrap() = Some(token.clone());
+        agent
+            .push_steering(QueuedPrompt::new("queued prompt".into(), Vec::new()))
+            .await;
+        assert_eq!(agent.pending_count().await, 1);
+        let observer = agent.clone();
+        let seen_empty = Arc::new(AtomicBool::new(false));
+        let seen = seen_empty.clone();
+        let waiter = tokio::spawn(async move {
+            token.cancelled().await;
+            // Session replacement must have cleared the queue before aborting.
+            seen.store(observer.pending_count().await == 0, Ordering::SeqCst);
+            observer.is_streaming.store(false, Ordering::SeqCst);
+            observer.notify_idle();
+        });
+        agent.new_session().await.unwrap();
+        waiter.await.unwrap();
+        assert!(
+            seen_empty.load(Ordering::SeqCst),
+            "queued prompt was still present when abort fired"
+        );
+        assert_eq!(agent.pending_count().await, 0);
+    }
+
+    #[tokio::test]
+    async fn switch_session_discards_queue_before_abort_continuation() {
+        let root = tempfile::tempdir().unwrap();
+        let agent = make_agent(root.path()).await;
+        let target_dir = root.path().join("other");
+        std::fs::create_dir_all(&target_dir).unwrap();
+        let target = SessionManager::create(
+            &target_dir,
+            &root.path().join("agent"),
+            None,
+            true,
+            None,
+            None,
+        )
+        .unwrap();
+        let target_file = target.session_file.clone().unwrap();
+        drop(target);
+        agent.is_streaming.store(true, Ordering::SeqCst);
+        let token = dipi_ai::CancelToken::new();
+        *agent.abort_slot.lock().unwrap() = Some(token.clone());
+        agent
+            .push_follow_up(QueuedPrompt::new("queued follow-up".into(), Vec::new()))
+            .await;
+        let observer = agent.clone();
+        let seen_empty = Arc::new(AtomicBool::new(false));
+        let seen = seen_empty.clone();
+        let waiter = tokio::spawn(async move {
+            token.cancelled().await;
+            seen.store(observer.pending_count().await == 0, Ordering::SeqCst);
+            observer.is_streaming.store(false, Ordering::SeqCst);
+            observer.notify_idle();
+        });
+        agent.switch_session(&target_file).await.unwrap();
+        waiter.await.unwrap();
+        assert!(
+            seen_empty.load(Ordering::SeqCst),
+            "queued follow-up was still present when abort fired"
+        );
+        assert_eq!(agent.pending_count().await, 0);
     }
 }
