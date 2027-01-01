@@ -1503,3 +1503,5 @@ Manual/PTY smoke tests performed:
 - Session JSONL full rewrites/fork creation now use `write_private_file_atomic` (temp+fsync+rename); added util permission/atomic test.
 
 - Use `ensure_private_dir`/`write_private_file` for HTTP token creation; added Unix 0600/0700 ownership test (includes fetch_mcp_prompt caller update).
+
+- Cancel `RemoteSession` writer/reader tasks on close and make `request()` fail fast when closed; added reader-side-close regression test.

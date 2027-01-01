@@ -100,6 +100,7 @@ pub struct RemoteSession {
     pending_view: Arc<Mutex<PendingView>>,
     closed: Arc<AtomicBool>,
     close_callback: SharedCloseCallback,
+    cancel: dipi_ai::CancelToken,
 }
 
 impl RemoteSession {
@@ -112,6 +113,7 @@ impl RemoteSession {
             pending_view: Arc::new(Mutex::new(PendingView::default())),
             closed: Arc::new(AtomicBool::new(false)),
             close_callback: Arc::new(RwLock::new(None)),
+            cancel: dipi_ai::CancelToken::new(),
         })
     }
 
@@ -324,8 +326,16 @@ impl RemoteSession {
         let pending_writer = session.pending.clone();
         let closed_writer = session.closed.clone();
         let close_cb_writer = session.close_callback.clone();
+        let cancel_writer = session.cancel.clone();
         tokio::spawn(async move {
-            while let Some(frame) = rx.recv().await {
+            loop {
+                let frame = tokio::select! {
+                    _ = cancel_writer.cancelled() => break,
+                    frame = rx.recv() => match frame {
+                        Some(frame) => frame,
+                        None => break,
+                    },
+                };
                 let line = match serialize_bounded_frame(frame) {
                     Ok(line) => line,
                     Err(_) => continue,
@@ -337,6 +347,7 @@ impl RemoteSession {
                     break;
                 }
             }
+            cancel_writer.cancel();
             Self::fail_pending(&pending_writer, "dipi serve connection closed");
             Self::notify_closed(&closed_writer, &close_cb_writer);
         });
@@ -346,12 +357,17 @@ impl RemoteSession {
         let pending_view_reader = session.pending_view.clone();
         let closed_reader = session.closed.clone();
         let close_cb_reader = session.close_callback.clone();
+        let cancel_reader = session.cancel.clone();
         tokio::spawn(async move {
             let mut reader = BufReader::new(read_half);
             let mut line: Vec<u8> = Vec::new();
             let mut close_message = "dipi serve connection closed".to_string();
             loop {
-                match read_bounded_line(&mut reader, &mut line, MAX_WIRE_FRAME_BYTES).await {
+                let read_result = tokio::select! {
+                    _ = cancel_reader.cancelled() => break,
+                    res = read_bounded_line(&mut reader, &mut line, MAX_WIRE_FRAME_BYTES) => res,
+                };
+                match read_result {
                     Ok(0) => break,
                     Ok(_) => {}
                     Err(BoundedLineError::TooLarge { limit }) => {
@@ -376,6 +392,7 @@ impl RemoteSession {
                     &pending_view_reader,
                 );
             }
+            cancel_reader.cancel();
             Self::fail_pending(&pending_reader, &close_message);
             Self::notify_closed_message(&closed_reader, &close_cb_reader, close_message);
         });
@@ -417,6 +434,9 @@ impl RemoteSession {
     }
 
     pub async fn request(&self, command: &str, args: Value) -> Result<Value, String> {
+        if self.is_closed() {
+            return Err("dipi serve connection closed".to_string());
+        }
         let mut frame = match args {
             Value::Object(map) => map,
             Value::Null => Map::new(),
@@ -993,6 +1013,32 @@ mod tests {
             assert_eq!(requests[1]["type"], "session_view_subscribe");
             assert_eq!(requests[2]["type"], "session_delete");
             assert_eq!(requests[2]["sessionId"], "created-sid");
+        });
+    }
+    #[test]
+    fn request_after_reader_side_close_fails_immediately() {
+        block_on(async {
+            let (client, mut server) = tokio::io::duplex(1024);
+            let session = RemoteSession::from_stream(client);
+            // Close only the server->client direction; the client write side
+            // remains usable but no reader can ever dispatch a response.
+            server.shutdown().await.unwrap();
+            for _ in 0..50 {
+                if session.is_closed() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(session.is_closed(), "reader side should notice EOF");
+            let err = tokio::time::timeout(
+                Duration::from_millis(500),
+                session.request("after_close", json!({})),
+            )
+            .await
+            .expect("request after close must not hang")
+            .unwrap_err();
+            assert_eq!(err, "dipi serve connection closed");
+            drop(server);
         });
     }
 }
