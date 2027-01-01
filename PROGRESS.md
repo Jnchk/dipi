@@ -1507,3 +1507,5 @@ Manual/PTY smoke tests performed:
 - Cancel `RemoteSession` writer/reader tasks on close and make `request()` fail fast when closed; added reader-side-close regression test.
 
 - Add bounded timeout around remote WebSocket TCP/TLS/handshake startup; added stalled-listener test.
+
+- `--mode json` now returns nonzero on prompt error/abort like print mode; added exit-code unit test.
