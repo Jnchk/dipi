@@ -1192,10 +1192,7 @@ mod tests {
             });
             let t2 = std::thread::spawn(move || {
                 b2.wait();
-                RemoteSession::notify_closed(
-                    &r2.closed,
-                    &r2.close_callback,
-                );
+                RemoteSession::notify_closed(&r2.closed, &r2.close_callback);
             });
             t1.join().unwrap();
             t2.join().unwrap();
@@ -1203,5 +1200,4 @@ mod tests {
             assert!(remote.is_closed());
         }
     }
-
 }

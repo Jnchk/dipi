@@ -698,7 +698,10 @@ mod audit_regression_tests {
         agent.resume_pending_after_compaction().await;
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
         while agent.is_streaming() {
-            assert!(tokio::time::Instant::now() < deadline, "queued run did not settle");
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "queued run did not settle"
+            );
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         assert_eq!(agent.pending_count().await, 0);
@@ -824,8 +827,7 @@ mod system_prompt_refresh_tests {
             "baseUrl": "http://127.0.0.1:1/v1"
         }))
         .unwrap();
-        let mut session =
-            SessionManager::create(&cwd, &agent_dir, None, true, None, None).unwrap();
+        let mut session = SessionManager::create(&cwd, &agent_dir, None, true, None, None).unwrap();
         session
             .append_message(&AgentMessage::System(SystemMessage::with_text(
                 "OLD SYSTEM PROMPT",

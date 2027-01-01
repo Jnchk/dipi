@@ -547,7 +547,9 @@ fn cd_and_write_in_one_tool_batch_use_new_cwd() {
         .await;
         env.write_models(&mock.addr, "openai-completions");
         env.default_settings();
-        let (code, _stdout, stderr) = env.run_cli(&["-p", "Change directory and write"], None).await;
+        let (code, _stdout, stderr) = env
+            .run_cli(&["-p", "Change directory and write"], None)
+            .await;
         assert_eq!(code, 0, "stderr: {stderr}");
         assert_eq!(
             std::fs::read_to_string(env.cwd.join("sub/note.txt")).unwrap(),
@@ -561,11 +563,7 @@ fn cd_and_write_in_one_tool_batch_use_new_cwd() {
 fn reload_resources_refreshes_mid_session_system_prompt() {
     run_async(async {
         let env = TestEnv::new("reload_prompt");
-        let mock = MockLlm::start(vec![
-            Scenario::text("first"),
-            Scenario::text("second"),
-        ])
-        .await;
+        let mock = MockLlm::start(vec![Scenario::text("first"), Scenario::text("second")]).await;
         env.write_models(&mock.addr, "openai-completions");
         env.default_settings();
         let mut rpc = RpcClient::start(&env, &["--no-session"]).await;
@@ -586,15 +584,12 @@ fn reload_resources_refreshes_mid_session_system_prompt() {
         rpc.wait_until_settled().await;
         let reqs = mock.requests();
         assert_eq!(reqs.len(), 2);
-        let system = reqs[1].1["messages"][0]["content"]
-            .as_str()
-            .unwrap_or("");
+        let system = reqs[1].1["messages"][0]["content"].as_str().unwrap_or("");
         assert!(system.contains("MID-SESSION RELOAD RULES"), "{system}");
         let code = rpc.close().await;
         assert_eq!(code, 0);
     });
 }
-
 
 #[test]
 fn bash_rpc_does_not_misread_status_markers_in_output() {

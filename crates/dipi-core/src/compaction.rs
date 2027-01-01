@@ -355,14 +355,12 @@ pub fn prepare_compaction(
     let mut turn_prefix = Vec::new();
     if !starts_turn
         && !cut_entry.1.is_empty()
-        && let Some(turn_start) = (boundary_start..=cut_index)
-            .rev()
-            .find(|i| {
-                projected[*i]
-                    .1
-                    .iter()
-                    .any(|m| !is_excluded_from_context(m) && is_turn_start_message(m))
-            })
+        && let Some(turn_start) = (boundary_start..=cut_index).rev().find(|i| {
+            projected[*i]
+                .1
+                .iter()
+                .any(|m| !is_excluded_from_context(m) && is_turn_start_message(m))
+        })
     {
         history_end = turn_start;
         for (_, msgs) in &projected[turn_start..cut_index] {

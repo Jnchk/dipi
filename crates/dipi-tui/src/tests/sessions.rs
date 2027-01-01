@@ -1592,8 +1592,7 @@ fn failed_normal_prompt_clears_streaming_and_restores_draft() {
         text: "hello".into(),
         image_count: 0,
     });
-    app.optimistic_pending
-        .push(("op-1".into(), "hello".into()));
+    app.optimistic_pending.push(("op-1".into(), "hello".into()));
     app.bg_context.insert(
         "prompt#1".into(),
         json!({"op_id": "op-1", "text": "hello", "delivery": "normal"}).to_string(),

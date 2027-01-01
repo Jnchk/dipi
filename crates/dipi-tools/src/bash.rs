@@ -826,13 +826,13 @@ mod shell_tests {
         };
         let result = crate::Tool::execute(
             &BashTool,
-                json!({"command": "sleep 5", "timeout": 0.05}),
-                &ctx,
-                dipi_ai::CancelToken::new(),
-                None,
-            )
-            .await
-            .expect("timeout returns an error tool result");
+            json!({"command": "sleep 5", "timeout": 0.05}),
+            &ctx,
+            dipi_ai::CancelToken::new(),
+            None,
+        )
+        .await
+        .expect("timeout returns an error tool result");
         assert!(result.is_error);
         let text = result.content[0].as_text().unwrap_or("");
         assert!(text.contains("Command timed out"), "{text}");

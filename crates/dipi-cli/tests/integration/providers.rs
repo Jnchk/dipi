@@ -301,9 +301,7 @@ fn abort_retry_does_not_emit_duplicate_error_assistant_events() {
             .await;
         assert_eq!(resp["success"], true, "{resp}");
         let _ = wait_for_event(&mut rpc, &mut pending, "auto_retry_start").await;
-        let (abort, mut events) = rpc
-            .command("a1", json!({"type": "abort_retry"}))
-            .await;
+        let (abort, mut events) = rpc.command("a1", json!({"type": "abort_retry"})).await;
         assert_eq!(abort["success"], true, "{abort}");
         events.extend(rpc.wait_until_settled().await);
         let assistant_starts = events
@@ -314,9 +312,7 @@ fn abort_retry_does_not_emit_duplicate_error_assistant_events() {
             })
             .count();
         assert_eq!(assistant_starts, 0, "{events:?}");
-        let (messages, _) = rpc
-            .command("m1", json!({"type": "get_messages"}))
-            .await;
+        let (messages, _) = rpc.command("m1", json!({"type": "get_messages"})).await;
         assert_eq!(
             messages["data"]["messages"]
                 .as_array()

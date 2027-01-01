@@ -56,9 +56,7 @@ impl AgentSession {
         let mut session = self.session.lock().await;
         let mut changed = false;
         for entry in &mut session.entries {
-            if entry.kind == "message"
-                && matches!(entry.message(), Some(AgentMessage::System(_)))
-            {
+            if entry.kind == "message" && matches!(entry.message(), Some(AgentMessage::System(_))) {
                 entry.fields.insert("message".into(), value.clone());
                 changed = true;
             } else if entry.kind == "compaction" && entry.fields.contains_key("systemMessage") {
@@ -443,7 +441,7 @@ impl AgentSession {
             .and_then(|v| v.get("rendered_output"))
             .and_then(Value::as_str)
         {
-            Some(rendered) if rendered.is_empty() => {
+            Some("") => {
                 if result.is_error {
                     raw_text
                 } else {

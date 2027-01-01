@@ -612,10 +612,7 @@ impl ModelRegistry {
         if headers_have_auth(&self.provider_headers(&model.provider)) {
             return true;
         }
-        model
-            .headers
-            .as_ref()
-            .is_some_and(headers_have_auth)
+        model.headers.as_ref().is_some_and(headers_have_auth)
     }
 
     pub fn is_available(&self, model: &Model) -> bool {
@@ -1065,72 +1062,71 @@ mod tests {
         assert!(registry.find("test-provider", "beta-model").is_some());
     }
 
-#[cfg(test)]
-mod header_auth_tests {
-    use super::*;
+    #[cfg(test)]
+    mod header_auth_tests {
+        use super::*;
 
-    #[test]
-    fn x_goog_api_key_provider_header_satisfies_auth() {
-        let dir = tempfile::tempdir().unwrap();
-        let agent_dir = dir.path().join("agent");
-        std::fs::create_dir_all(&agent_dir).unwrap();
-        std::fs::write(
-            agent_dir.join("models.json"),
-            json!({
-                "providers": {
-                    "google-header": {
-                        "api": "google-generative-ai",
-                        "baseUrl": "http://127.0.0.1:1",
-                        "headers": {"x-goog-api-key": "header-key"},
-                        "models": [{"id": "gemini-header"}]
+        #[test]
+        fn x_goog_api_key_provider_header_satisfies_auth() {
+            let dir = tempfile::tempdir().unwrap();
+            let agent_dir = dir.path().join("agent");
+            std::fs::create_dir_all(&agent_dir).unwrap();
+            std::fs::write(
+                agent_dir.join("models.json"),
+                json!({
+                    "providers": {
+                        "google-header": {
+                            "api": "google-generative-ai",
+                            "baseUrl": "http://127.0.0.1:1",
+                            "headers": {"x-goog-api-key": "header-key"},
+                            "models": [{"id": "gemini-header"}]
+                        }
                     }
-                }
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let registry = ModelRegistry::load(&agent_dir, None);
-        assert!(registry.has_auth("google-header"));
-        let model = registry.find("google-header", "gemini-header").unwrap();
-        assert!(registry.is_available(&model));
-        let resolved = registry.resolve_for_stream(&model).unwrap();
-        assert_eq!(
-            resolved.headers.get("x-goog-api-key").map(String::as_str),
-            Some("header-key")
-        );
-    }
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let registry = ModelRegistry::load(&agent_dir, None);
+            assert!(registry.has_auth("google-header"));
+            let model = registry.find("google-header", "gemini-header").unwrap();
+            assert!(registry.is_available(&model));
+            let resolved = registry.resolve_for_stream(&model).unwrap();
+            assert_eq!(
+                resolved.headers.get("x-goog-api-key").map(String::as_str),
+                Some("header-key")
+            );
+        }
 
-    #[test]
-    fn model_level_auth_header_satisfies_auth() {
-        let dir = tempfile::tempdir().unwrap();
-        let agent_dir = dir.path().join("agent");
-        std::fs::create_dir_all(&agent_dir).unwrap();
-        std::fs::write(
-            agent_dir.join("models.json"),
-            json!({
-                "providers": {
-                    "model-header": {
-                        "api": "openai-completions",
-                        "baseUrl": "http://127.0.0.1:1",
-                        "models": [{
-                            "id": "model-auth",
-                            "headers": {"Authorization": "Bearer model-key"}
-                        }]
+        #[test]
+        fn model_level_auth_header_satisfies_auth() {
+            let dir = tempfile::tempdir().unwrap();
+            let agent_dir = dir.path().join("agent");
+            std::fs::create_dir_all(&agent_dir).unwrap();
+            std::fs::write(
+                agent_dir.join("models.json"),
+                json!({
+                    "providers": {
+                        "model-header": {
+                            "api": "openai-completions",
+                            "baseUrl": "http://127.0.0.1:1",
+                            "models": [{
+                                "id": "model-auth",
+                                "headers": {"Authorization": "Bearer model-key"}
+                            }]
+                        }
                     }
-                }
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let registry = ModelRegistry::load(&agent_dir, None);
-        let model = registry.find("model-header", "model-auth").unwrap();
-        assert!(registry.is_available(&model));
-        let resolved = registry.resolve_for_stream(&model).unwrap();
-        assert_eq!(
-            resolved.headers.get("Authorization").map(String::as_str),
-            Some("Bearer model-key")
-        );
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let registry = ModelRegistry::load(&agent_dir, None);
+            let model = registry.find("model-header", "model-auth").unwrap();
+            assert!(registry.is_available(&model));
+            let resolved = registry.resolve_for_stream(&model).unwrap();
+            assert_eq!(
+                resolved.headers.get("Authorization").map(String::as_str),
+                Some("Bearer model-key")
+            );
+        }
     }
-}
-
 }

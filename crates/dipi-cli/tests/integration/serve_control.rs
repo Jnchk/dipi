@@ -4896,7 +4896,9 @@ fn compaction_while_streaming_runs_queued_prompt_after_compaction() {
         )
         .await;
         assert!(
-            messages.to_string().contains("queued reply after compaction"),
+            messages
+                .to_string()
+                .contains("queued reply after compaction"),
             "{messages}"
         );
         let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;

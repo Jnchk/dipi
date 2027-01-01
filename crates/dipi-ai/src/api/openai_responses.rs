@@ -753,5 +753,4 @@ mod tests {
                 if arguments["path"] == "a.txt"
         ));
     }
-
 }
