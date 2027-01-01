@@ -960,3 +960,4 @@
 - 工作区文件自动补全不跟随 symlink 目录，越界 symlink 文件被过滤，补充单测。
 - 未知长参数会报错，`--models` 真正过滤可用模型范围，补充单测。
 - MCP project override 的 exposure/toolExposure 现在会校验有效值，非法值仅告警并忽略，补充单测。
+- Provider 复用共享 HTTP client 连接池；移除未实际使用的 `anyhow` 依赖。

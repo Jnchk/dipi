@@ -13,6 +13,19 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use tokio::sync::mpsc::UnboundedSender;
 
+static SHARED_HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+
+/// Shared HTTP client for provider requests so connection pools and TLS sessions
+/// are reused across turns.
+pub fn shared_http_client() -> reqwest::Client {
+    SHARED_HTTP_CLIENT
+        .get_or_init(|| {
+            crate::install_crypto_provider();
+            reqwest::Client::new()
+        })
+        .clone()
+}
+
 #[derive(Debug, Clone)]
 pub struct StreamRequest {
     pub model: Model,

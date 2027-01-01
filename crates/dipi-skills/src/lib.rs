@@ -1,6 +1,5 @@
 //! Skill discovery, frontmatter parsing, prompt formatting, and prompt templates.
 
-use anyhow::Result;
 use regex::Regex;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -135,7 +134,7 @@ fn parse_yaml_scalar(value: &str) -> Value {
     }
 }
 
-pub fn parse_frontmatter(content: &str) -> Result<(Map<String, Value>, String)> {
+pub fn parse_frontmatter(content: &str) -> Result<(Map<String, Value>, String), String> {
     let (yaml, body) = extract_frontmatter(content);
     let map = match yaml {
         Some(y) => parse_yaml_subset(&y),

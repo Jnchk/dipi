@@ -545,7 +545,7 @@ pub async fn stream(
         format!("{base}/v1/messages")
     };
     let body = build_body(&req);
-    let client = reqwest::Client::new();
+    let client = super::shared_http_client();
     let mut headers = request_headers(&req.model, req.session_id.as_deref(), &req.headers);
     if !has_header_ci(&headers, "anthropic-version") {
         headers.insert("anthropic-version".into(), "2023-06-01".into());

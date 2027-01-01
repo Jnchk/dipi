@@ -703,6 +703,7 @@ changes in this repository unless the user explicitly overrides them.
   SSE idle waits (zero/non-positive values effectively disable it). Compaction
   summarization uses a fixed 300s timeout. Request `max_tokens` is clamped to the
   model's `max_tokens` when supplied.
+- **Provider HTTP client reuse**: provider requests share one `OnceLock<reqwest::Client>` (`dipi_ai::api::shared_http_client`) so connection pooling/TLS sessions are reused instead of constructing a client per request.
 - **Provider streaming**: all providers must emit streaming events incrementally inside the SSE callback (Google must not buffer raw chunks until stream end). OpenAI-compatible SSE `error` events are errors, never partial success.
 - **Provider headers and auth defaults**: central `request_headers` emits identity
   `User-Agent: dipi/<version> (<os>; rust; <arch>)`; OpenRouter targets also get

@@ -546,7 +546,7 @@ pub async fn stream(
         req.model.base_url.trim_end_matches('/')
     );
     let body = build_body(&req);
-    let client = reqwest::Client::new();
+    let client = super::shared_http_client();
     let mut headers = request_headers(&req.model, req.session_id.as_deref(), &req.headers);
     if !has_header_ci(&headers, "authorization") {
         headers.insert("authorization".into(), format!("Bearer {api_key}"));

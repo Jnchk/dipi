@@ -8,4 +8,3 @@ license.workspace = true
 dipi-ai = { path = "../dipi-ai" }
 serde_json.workspace = true
 regex.workspace = true
-anyhow.workspace = true

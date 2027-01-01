@@ -231,7 +231,7 @@ pub async fn stream(
         req.model.id
     );
     let body = build_body(&req);
-    let client = reqwest::Client::new();
+    let client = super::shared_http_client();
     let mut headers = request_headers(&req.model, req.session_id.as_deref(), &req.headers);
     if !has_header_ci(&headers, "x-goog-api-key") {
         headers.insert("x-goog-api-key".into(), api_key);
