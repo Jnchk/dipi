@@ -1434,3 +1434,20 @@ changes in this repository unless the user explicitly overrides them.
 
 - Unit regressions cover lost-wakeup waiters, mutating-tool batch order, model/thinking/compaction persistence errors, per-call bash cancellation, atomic write permissions/cleanup, final-vs-live temp pruning, live output cap, SSE/MCP caps and early SSE stop, workspace/find bounded limits, session rollback, catalog line caps/symlink loops, unique destructive resolution, live/outside-root delete/rename guards, lock failure cleanup, remote request timeout and reentrant view ordering, WebSocket handshake/masking, token persistence failure, local connection cap, and TUI startup prompt queue/completion effect.
 - Verification required: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, full `cargo test --workspace` (including integration/PTY/golden/perf), `scripts/check_legacy_brand.sh`, Windows GNU check/release, musl release deploy to `~/.me/bin/dipi`, and isolated temp-HOME real-binary smoke.
+
+## 2027-01-01 Fourth whole-repository audit follow-up
+
+- `read` returns empty content for a 0-byte file at offset 0; offsets past EOF still error.
+- Sequential tool batches refresh each call's `ToolContext.cwd` from the live session so `cd` affects later calls in the same assistant message.
+- The stored system prompt is derived state: refresh it after cwd changes (including compaction checkpoint `systemMessage`), resource/MCP reload, and session open/fork setup instead of keeping the first prompt forever.
+- `BashTool` returns timeout/abort as structured error results carrying `exit_code`/`cancelled`/`timed_out`/`rendered_output`/truncation details; RPC/session bash status must read those fields, never parse command output text.
+- Google provider requests echo `thoughtSignature` on thinking, text (`textSignature`), and function-call parts captured from prior streams.
+- Credential-helper diagnostics strip control characters then use `dipi_ai::redact_sensitive`; do not use custom token-size heuristics.
+- Excluded `bashExecution` messages (`excludeFromContext: true`) contribute zero tokens to context estimates and are excluded from compaction cut-point/keep-recent/summarization selection.
+- Starting compaction while streaming stops the active turn without draining queued steer/follow-up prompts; compaction runs first and preserved queued prompts resume afterwards in order.
+- Aborting a retry completes the already-emitted failure without emitting duplicate `MessageStart`/`MessageEnd` events or transcript entries.
+- A failed normal idle TUI prompt clears optimistic streaming, requests a fresh snapshot, and restores the editor text if empty; steer/queue failures leave streaming state alone.
+- Auth checks accept merged provider/model headers (`Authorization`, `x-api-key`, `x-goog-api-key`, `api-key`) even without an `apiKey` field.
+- `RemoteSession` close notification and callback installation synchronize under the callback write lock so the close callback is delivered exactly once.
+- OpenAI Responses function-call streaming finalizes each tool index once (`output_item.done` and end-of-stream sweep do not duplicate `ToolcallEnd`).
+- Removed dead `system_message_written` state and unused `execute_tool_batch` parameter/empty branch.

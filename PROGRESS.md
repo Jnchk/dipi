@@ -1620,3 +1620,9 @@ Manual/PTY smoke tests performed:
 ## 2027-01-01 Audit follow-up: OpenAI Responses toolcall_end duplication
 
 - Responses streaming now remembers finalized tool indices so `output_item.done` and the end-of-stream sweep emit exactly one `ToolcallEnd` per function call. Added an SSE unit regression.
+
+## 2027-01-01 Audit follow-up verification
+
+- Added unit tests for empty read, cd batch cwd, system prompt refresh (backup checkpoint cwd + reload), structured bash timeout, Google thought signatures, credential diagnostic redaction, excluded bash context, compaction resume guard, header-only auth, RemoteSession close race, OpenAI Responses single end event, and TUI failed prompt state; added CLI integration/e2e tests for empty read, cd+write batch, reload system prompt refresh, bash RPC marker output, compaction-before-queued-prompt ordering, abort_retry duplicate events, Google header auth, excluded bash stats, and existing PTY smoke.
+- Verification: `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --offline -- -D warnings` zero warnings; `cargo test --workspace --offline` all green (19 AI, 76 CLI integration, 43 client, 41 core, 1 legacy brand, 15 hub, 6+8 MCP, 18 serve, 14 session, 3 session-api, 5 skills, 19 tools, 139 TUI, doc-tests); `scripts/check_legacy_brand.sh` clean; `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu --offline` passed; `cargo build --release --target x86_64-unknown-linux-musl --offline` passed.
+- Docs synced: README, AGENTS, DECISIONS, PROGRESS, SUMMARY. Static musl binary deployed to `~/.me/bin/dipi` (0.1.0 verified) and changes pushed to origin/master.

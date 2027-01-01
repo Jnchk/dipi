@@ -1176,3 +1176,14 @@
 ## 2027-01-01 Audit follow-up: system prompt refresh
 
 - System prompt text is treated as derived state: a shared refresh rewrites every active system slot (plain system messages and compaction checkpoint `systemMessage`) after cwd/resource/MCP/model-state changes, rather than appending duplicate system messages.
+
+## 2027-01-01 Fourth whole-repository audit follow-up decisions
+
+- Tool batches refresh cwd per sequential call rather than snapshotting it once before the loop.
+- System prompts are refreshed through one helper that rewrites both plain system message entries and compaction checkpoint `systemMessage` slots; callers persist once.
+- Bash timeout/abort returns `Ok(ToolResult { is_error: true, .. })` with structured fields so callers keep exit/cancel/timeout/truncation metadata; `rendered_output` preserves the raw output while structured flags drive status.
+- Compaction-triggered aborts skip queue draining in the run loop; a `resume_pending_after_compaction` helper claims streaming and runs preserved queued prompts after compaction.
+- Attempt outcomes track whether the failed assistant message was already emitted (`finished`) so `abort_retry` persists once without duplicate events.
+- Header-only auth is evaluated against the merged effective headers after provider/model header merge; `has_auth`/`is_available` also honor model-level auth headers.
+- `RemoteSession` takes/takes the callback under the write lock after setting `closed`, while callback installation checks `closed` under the same lock and invokes immediately if already closed.
+- OpenAI Responses tracks finalized tool indices in a set so repeated finalization is idempotent per event stream.
