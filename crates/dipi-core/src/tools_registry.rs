@@ -148,7 +148,7 @@ pub fn resolve_tool_selection(input: ToolSelectionInput<'_>) -> ToolSelection {
         if only_modifiers {
             apply_tool_modifiers(&entries, &all_builtin_names, &mut builtin_active);
             if has_mcp {
-                apply_mcp_entries(&entries, input.mcp_tools, &mut mcp_active, true);
+                apply_mcp_entries(&entries, input.mcp_tools, &mut mcp_active);
             }
         } else {
             let plain: Vec<String> = entries
@@ -167,12 +167,7 @@ pub fn resolve_tool_selection(input: ToolSelectionInput<'_>) -> ToolSelection {
             builtin_active = new_builtin;
             apply_tool_modifiers(&entries, &all_builtin_names, &mut builtin_active);
             if has_mcp {
-                let mcp_entries: Vec<String> = plain
-                    .iter()
-                    .filter(|e| e.starts_with("mcp__"))
-                    .cloned()
-                    .collect();
-                apply_mcp_entries(&mcp_entries, input.mcp_tools, &mut mcp_active, true);
+                apply_mcp_entries(&entries, input.mcp_tools, &mut mcp_active);
             }
         }
         if !mcp_filtered {
@@ -292,39 +287,42 @@ fn apply_tool_modifiers(entries: &[String], all_builtins: &[String], active: &mu
     }
 }
 
-fn apply_mcp_entries(
-    entries: &[String],
-    all_mcp: &[String],
-    active: &mut Vec<String>,
-    replace: bool,
-) {
-    if replace {
-        let selected: Vec<String> = all_mcp
+fn apply_mcp_entries(entries: &[String], all_mcp: &[String], active: &mut Vec<String>) {
+    let has_plain = entries
+        .iter()
+        .any(|entry| !entry.starts_with('+') && !entry.starts_with('-'));
+    let plain_mcp_patterns: Vec<&str> = entries
+        .iter()
+        .filter(|entry| !entry.starts_with('+') && !entry.starts_with('-'))
+        .map(String::as_str)
+        .filter(|entry| entry.starts_with("mcp__"))
+        .collect();
+    *active = if has_plain && !plain_mcp_patterns.is_empty() {
+        all_mcp
             .iter()
             .filter(|name| {
-                entries.iter().any(|entry| {
-                    let e = entry.trim_start_matches(['+', '-']);
-                    !e.starts_with("mcp__") || false || tool_pattern_match(e, name)
-                })
+                plain_mcp_patterns
+                    .iter()
+                    .any(|pattern| tool_pattern_match(pattern, name))
             })
             .cloned()
-            .collect();
-        *active = selected;
-    }
+            .collect()
+    } else {
+        all_mcp.to_vec()
+    };
     for entry in entries {
         if let Some(pattern) = entry.strip_prefix('+') {
-            for name in all_mcp {
-                if pattern.starts_with("mcp__")
-                    && tool_pattern_match(pattern, name)
-                    && !active.contains(name)
-                {
-                    active.push(name.clone());
+            if pattern.starts_with("mcp__") {
+                for name in all_mcp {
+                    if tool_pattern_match(pattern, name) && !active.contains(name) {
+                        active.push(name.clone());
+                    }
                 }
             }
-        } else if let Some(pattern) = entry.strip_prefix('-')
-            && pattern.starts_with("mcp__")
-        {
-            active.retain(|n| !tool_pattern_match(pattern, n));
+        } else if let Some(pattern) = entry.strip_prefix('-') {
+            if pattern.starts_with("mcp__") {
+                active.retain(|name| !tool_pattern_match(pattern, name));
+            }
         }
     }
 }
@@ -375,5 +373,44 @@ mod tests {
                 "explicitly enabled tool missing: {name}"
             );
         }
+    }
+    #[test]
+    fn mcp_tool_modifiers_select_and_remove_only_matching_tools() {
+        let mcp = vec![
+            "mcp__foo__a".to_string(),
+            "mcp__foo__b".to_string(),
+            "mcp__bar__c".to_string(),
+        ];
+        let selection = resolve_tool_selection(ToolSelectionInput {
+            settings: &Settings::default(),
+            cli_tools: Some(&["mcp__foo__a".to_string(), "+session_*".to_string()]),
+            exclude_tools: None,
+            no_builtin_tools: false,
+            no_tools: false,
+            mcp_tools: &mcp,
+        });
+        assert_eq!(selection.mcp_active, vec!["mcp__foo__a".to_string()]);
+        assert!(
+            selection
+                .builtin_active
+                .iter()
+                .any(|name| name == "session_send")
+        );
+        assert!(
+            !selection
+                .mcp_active
+                .iter()
+                .any(|name| name.starts_with("mcp__bar__"))
+        );
+
+        let selection = resolve_tool_selection(ToolSelectionInput {
+            settings: &Settings::default(),
+            cli_tools: Some(&["-mcp__foo__*".to_string()]),
+            exclude_tools: None,
+            no_builtin_tools: false,
+            no_tools: false,
+            mcp_tools: &mcp,
+        });
+        assert_eq!(selection.mcp_active, vec!["mcp__bar__c".to_string()]);
     }
 }
