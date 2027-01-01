@@ -1462,3 +1462,4 @@ Manual/PTY smoke tests performed:
 - 修复 HTTP 监听无超时/无连接上限的资源耗尽风险：`handle_http_connection` 对请求头/登录 body 读取使用超时，accept 循环使用 `MAX_HTTP_CONNECTIONS` semaphore 拒绝超限连接；补充慢请求超时关闭单测。
 - 修复 provider/MCP 响应体读取绕过 timeout/取消的问题：新增 `read_response_bytes`/`read_response_text`（timeout + `CancelToken` select），所有 provider 非 SSE 回退和 HTTP 错误体读取使用它；MCP HTTP 的 404/错误/成功 body 读取受 timeout 约束；补充慢响应体超时/取消单测。
 - 修复文件读取路径无界内存问题：`read` 改为流式按行读取（首行/行/字节截断语义保留、图片读取前检查 10MB 上限）；`grep` 按行流式扫描并保留 context 输出（单行最多 1MB）；CLI `@file` 复用 `load_attachment` 的 10MB 图片/512KiB 文本/二进制限制；补充大文件 offset/grep 与文件参数限制单测。
+- 优化 session 扫描：`parse_session_info` 改为逐行流式读取并删除未使用的 `all_messages`；`resolve_session_path` 先用只读首行的 `parse_session_header` 过滤 ID 匹配，仅对命中项解析完整信息，避免一次查找解析全部会话历史；补充前缀解析单测。

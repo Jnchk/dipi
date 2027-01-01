@@ -5,6 +5,7 @@ use dipi_ai::types::{
 };
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
@@ -1844,15 +1845,39 @@ fn replace_blocks(_existing: &[ContentBlock], replacement: &Value) -> Vec<Conten
     }
 }
 
+fn parse_session_header(path: &Path) -> Option<SessionHeader> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut reader = std::io::BufReader::new(file);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line).ok()?;
+        if n == 0 {
+            return None;
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let value: Value = serde_json::from_str(trimmed).ok()?;
+        return SessionHeader::from_value(&value);
+    }
+}
+
 pub fn parse_session_info(path: &Path) -> Option<SessionInfo> {
-    let raw = std::fs::read_to_string(path).ok()?;
+    let file = std::fs::File::open(path).ok()?;
+    let mut reader = std::io::BufReader::new(file);
+    let mut line = String::new();
     let mut header: Option<SessionHeader> = None;
     let mut message_count = 0usize;
     let mut first_message = String::new();
-    let mut all_messages = Vec::new();
     let mut name = None;
     let mut last_activity: Option<i64> = None;
-    for line in raw.lines() {
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).ok()? == 0 {
+            break;
+        }
         let line = line.trim();
         if line.is_empty() {
             continue;
@@ -1887,22 +1912,20 @@ pub fn parse_session_info(path: &Path) -> Option<SessionInfo> {
         if let Some(ts) = msg.get("timestamp").and_then(|v| v.as_i64()) {
             last_activity = Some(last_activity.unwrap_or(0).max(ts));
         }
-        let text = match msg.get("content") {
-            Some(Value::String(s)) => s.clone(),
-            Some(Value::Array(blocks)) => blocks
-                .iter()
-                .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("text"))
-                .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
-                .collect::<Vec<_>>()
-                .join(" "),
-            _ => String::new(),
-        };
-        if text.is_empty() {
-            continue;
-        }
-        all_messages.push(text.clone());
         if first_message.is_empty() && role == "user" {
-            first_message = text;
+            let text = match msg.get("content") {
+                Some(Value::String(s)) => s.clone(),
+                Some(Value::Array(blocks)) => blocks
+                    .iter()
+                    .filter(|b| b.get("type").and_then(|t| t.as_str()) == Some("text"))
+                    .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                _ => String::new(),
+            };
+            if !text.is_empty() {
+                first_message = text;
+            }
         }
     }
     let header = header?;
@@ -1998,10 +2021,21 @@ pub fn resolve_session_path(
     let mut candidates = Vec::new();
     for root in roots {
         for path in list_jsonl_files(&root, true) {
-            if let Some(info) = parse_session_info(&path)
-                && (info.id == query || info.id.starts_with(query))
-            {
-                candidates.push((info.modified_ms, path));
+            let Some(header) = parse_session_header(&path) else {
+                continue;
+            };
+            if header.id == query || header.id.starts_with(query) {
+                let modified_ms = parse_session_info(&path)
+                    .map(|info| info.modified_ms)
+                    .or_else(|| {
+                        std::fs::metadata(&path)
+                            .and_then(|m| m.modified())
+                            .ok()
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| d.as_millis() as i64)
+                    })
+                    .unwrap_or(0);
+                candidates.push((modified_ms, path));
             }
         }
     }
@@ -2583,6 +2617,32 @@ mod private_permissions_tests {
         assert_eq!(
             std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
             0o600
+        );
+    }
+    #[test]
+    fn parse_session_info_streams_and_finds_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent_dir = dir.path().join("agent");
+        let cwd = dir.path().join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let mut mgr =
+            SessionManager::create(&cwd, &agent_dir, None, true, Some("streaming-id"), None)
+                .unwrap();
+        mgr.append_session_info(Some("stream name")).unwrap();
+        mgr.append_message(&AgentMessage::User(dipi_ai::types::UserMessage::text(
+            "hello streaming",
+        )))
+        .unwrap();
+        let path = mgr.session_file.clone().unwrap();
+        let info = parse_session_info(&path).unwrap();
+        assert_eq!(info.id, "streaming-id");
+        assert_eq!(info.name.as_deref(), Some("stream name"));
+        assert_eq!(info.first_message, "hello streaming");
+        assert_eq!(info.message_count, 1);
+        assert_eq!(
+            resolve_session_path("streaming", &agent_dir, None, &cwd),
+            Some(path)
         );
     }
 }

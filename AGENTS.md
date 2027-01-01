@@ -1093,6 +1093,7 @@ changes in this repository unless the user explicitly overrides them.
   subscriptions detach and the dispatcher aborts. Debug-log events cover slow/error
   RPCs, frame too large, worker/queue rejection, slow-client disconnect, snapshot
   subscribe counts, and subscriber degraded/resync transitions.
+- **Session metadata parsing**: `parse_session_info` streams JSONL lines (no full-file read or unused message-array collection), and `resolve_session_path` reads only the first line/header to filter candidate IDs before parsing full info for matches.
 - Memory/backpressure invariants: local and remote protocol streams apply bounded
   buffering end-to-end. `dipi-client::ws::WsStream` bridges the socket to bounded
   duplex pipes (256 KiB each way) so a slow consumer stops reading the socket and a
