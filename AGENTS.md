@@ -781,8 +781,9 @@ changes in this repository unless the user explicitly overrides them.
   duplicate detection uses the same matching rule as the applied match. `bash` uses configured `shellPath` only when it exists, falls
   back to `/bin/bash` then `sh`, prepends `shellCommandPrefix` on its own line, injects
   `DIPI_SESSION_ID`/`DIPI_SESSION_FILE`/`DIPI_PROVIDER`/`DIPI_MODEL`/`DIPI_REASONING_LEVEL`,
-  supports a finite positive `timeout` up to 2147483.647 seconds with no default, kills
-  the process group on timeout/abort, and returns `is_error=true` for nonzero exit
+  supports a finite positive `timeout` up to 2147483.647 seconds with no default, tracks
+  each concurrent `session_bash` cancel token independently so abort cancels all active
+  bash commands, kills the process group on timeout/abort, and returns `is_error=true` for nonzero exit
   codes. stdout/stderr are captured to a private temp file and polled incrementally
   into the bounded preview/capture (no pipe EOF wait), so a background child holding
   output handles cannot hang the tool; clean up the temp file best-effort (Windows). `grep`/`find` honor the repo's gitignore approximation and `grep` supports

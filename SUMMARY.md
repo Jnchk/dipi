@@ -955,3 +955,4 @@
 - `dipi serve shutdown` 改为正常退出流程：先排空/取消活跃会话并等待落定，再释放 store lock 和 socket，补充单测。
 - TUI 忽略来自旧 session 的 `stats`/`files`/`commands` 异步响应，补充单测。
 - 嵌入式 `switch_session` 会同步新会话 cwd 并重载项目资源，补充单测。
+- 并发 bash 调用使用独立取消 token，`abort_bash` 可同时取消全部运行中命令，补充单测。

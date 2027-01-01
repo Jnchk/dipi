@@ -329,7 +329,7 @@ pub struct AgentSession {
     pub is_streaming: AtomicBool,
     pub is_compacting: AtomicBool,
     pub abort_slot: StdMutex<Option<dipi_ai::CancelToken>>,
-    pub bash_abort_slot: StdMutex<Option<dipi_ai::CancelToken>>,
+    pub bash_abort_tokens: StdMutex<std::collections::HashMap<String, dipi_ai::CancelToken>>,
     pub abort_retry_slot: StdMutex<Option<dipi_ai::CancelToken>>,
     pub idle_notify: Notify,
     pub dispatch_lock: Mutex<()>,
@@ -384,7 +384,7 @@ impl AgentSession {
             is_streaming: AtomicBool::new(false),
             is_compacting: AtomicBool::new(false),
             abort_slot: StdMutex::new(None),
-            bash_abort_slot: StdMutex::new(None),
+            bash_abort_tokens: StdMutex::new(std::collections::HashMap::new()),
             abort_retry_slot: StdMutex::new(None),
             idle_notify: Notify::new(),
             dispatch_lock: Mutex::new(()),
@@ -1113,7 +1113,7 @@ impl AgentSession {
         if let Some(token) = self.abort_slot.lock().unwrap().clone() {
             token.cancel();
         }
-        if let Some(token) = self.bash_abort_slot.lock().unwrap().clone() {
+        for token in self.bash_abort_tokens.lock().unwrap().values() {
             token.cancel();
         }
         if let Some(token) = self.abort_retry_slot.lock().unwrap().clone() {
@@ -1131,7 +1131,7 @@ impl AgentSession {
         if let Some(token) = self.abort_slot.lock().unwrap().clone() {
             token.cancel();
         }
-        if let Some(token) = self.bash_abort_slot.lock().unwrap().clone() {
+        for token in self.bash_abort_tokens.lock().unwrap().values() {
             token.cancel();
         }
         if let Some(token) = self.abort_retry_slot.lock().unwrap().clone() {
@@ -3010,7 +3010,15 @@ impl AgentSession {
         id: Option<String>,
     ) -> Value {
         let cancel = dipi_ai::CancelToken::new();
-        *self.bash_abort_slot.lock().unwrap() = Some(cancel.clone());
+        let bash_key = format!(
+            "{}:{}",
+            id.clone().unwrap_or_default(),
+            uuid::Uuid::new_v4()
+        );
+        self.bash_abort_tokens
+            .lock()
+            .unwrap()
+            .insert(bash_key.clone(), cancel.clone());
         let session = self.session.lock().await;
         let model = self.model.read().await.clone();
         let thinking = *self.thinking_level.read().await;
@@ -3070,7 +3078,7 @@ impl AgentSession {
             .await;
         let _ = started;
         let _ = &last_text;
-        *self.bash_abort_slot.lock().unwrap() = None;
+        self.bash_abort_tokens.lock().unwrap().remove(&bash_key);
         let raw_text = result
             .content
             .iter()
@@ -3155,7 +3163,7 @@ impl AgentSession {
     }
 
     pub fn abort_bash(&self) {
-        if let Some(token) = self.bash_abort_slot.lock().unwrap().clone() {
+        for token in self.bash_abort_tokens.lock().unwrap().values() {
             token.cancel();
         }
     }
@@ -3384,5 +3392,89 @@ mod switch_session_tests {
                 .iter()
                 .any(|file| file.content.contains("PROJECT A RULES"))
         );
+    }
+}
+
+#[cfg(all(test, unix))]
+mod concurrent_bash_tests {
+    use super::*;
+    use crate::config::RetrySettings;
+    use crate::context::ResourceLoaderOptions;
+    use crate::extensions::NoopExtensionHost;
+
+    #[tokio::test]
+    async fn abort_bash_cancels_all_running_commands() {
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        let cwd = root.path().join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let mut settings = Settings::default();
+        settings.retry = Some(RetrySettings {
+            enabled: Some(false),
+            ..Default::default()
+        });
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, Some("test-key".into())));
+        let model: Model = serde_json::from_value(json!({
+            "id": "mock-model",
+            "name": "Mock",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": "http://127.0.0.1:1/v1"
+        }))
+        .unwrap();
+        let session = SessionManager::create(&cwd, &agent_dir, None, false, None, None).unwrap();
+        let resources = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: cwd.clone(),
+            agent_dir: agent_dir.clone(),
+            ..Default::default()
+        });
+        let agent = AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir: agent_dir.clone(),
+                cwd: cwd.clone(),
+                session_dir: None,
+                no_session: true,
+            },
+            settings,
+            registry,
+            resources,
+            session,
+            model,
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::default(),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+        })
+        .await;
+        let first = agent.clone();
+        let second = agent.clone();
+        let t1 = tokio::spawn(async move {
+            first
+                .run_bash("sleep 5", false, Some("bash-1".into()))
+                .await
+        });
+        let t2 = tokio::spawn(async move {
+            second
+                .run_bash("sleep 5", false, Some("bash-2".into()))
+                .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        agent.abort_bash();
+        let r1 = tokio::time::timeout(std::time::Duration::from_secs(3), t1)
+            .await
+            .expect("first bash should abort")
+            .unwrap();
+        let r2 = tokio::time::timeout(std::time::Duration::from_secs(3), t2)
+            .await
+            .expect("second bash should abort")
+            .unwrap();
+        assert_eq!(r1["cancelled"], true, "{r1}");
+        assert_eq!(r2["cancelled"], true, "{r2}");
     }
 }
