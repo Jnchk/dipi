@@ -203,9 +203,6 @@ pub fn parse_args(args: &[String]) -> CliArgs {
             }
         } else if let Some(rest) = arg.strip_prefix('@') {
             out.file_args.push(rest.to_string());
-        } else if arg.starts_with("--") {
-            out.diagnostics
-                .push(("error".into(), format!("Unknown option: {arg}")));
         } else if arg.starts_with('-') && arg.len() > 1 {
             out.diagnostics
                 .push(("error".into(), format!("Unknown option: {arg}")));

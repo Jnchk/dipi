@@ -319,10 +319,10 @@ fn apply_mcp_entries(entries: &[String], all_mcp: &[String], active: &mut Vec<St
                     }
                 }
             }
-        } else if let Some(pattern) = entry.strip_prefix('-') {
-            if pattern.starts_with("mcp__") {
-                active.retain(|name| !tool_pattern_match(pattern, name));
-            }
+        } else if let Some(pattern) = entry.strip_prefix('-')
+            && pattern.starts_with("mcp__")
+        {
+            active.retain(|name| !tool_pattern_match(pattern, name));
         }
     }
 }

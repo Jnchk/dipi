@@ -202,7 +202,7 @@ impl crate::Tool for ReadTool {
                     let text = String::from_utf8_lossy(&bytes).into_owned();
                     selected_bytes = selected_bytes.saturating_add(text.len().saturating_add(1));
                     selected.push(text);
-                    if selected.len() >= DEFAULT_MAX_LINES + 1
+                    if selected.len() > DEFAULT_MAX_LINES
                         || selected_bytes > DEFAULT_MAX_BYTES.saturating_mul(2)
                     {
                         storing = false;

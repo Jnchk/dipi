@@ -3243,11 +3243,13 @@ mod persistence_tests {
         let cwd = root.path().join("cwd");
         std::fs::create_dir_all(&agent_dir).unwrap();
         std::fs::create_dir_all(&cwd).unwrap();
-        let mut settings = Settings::default();
-        settings.retry = Some(RetrySettings {
-            enabled: Some(false),
+        let settings = Settings {
+            retry: Some(RetrySettings {
+                enabled: Some(false),
+                ..Default::default()
+            }),
             ..Default::default()
-        });
+        };
         let registry = Arc::new(ModelRegistry::load(&agent_dir, Some("test-key".into())));
         let model: Model = serde_json::from_value(json!({
             "id": "mock-model",
@@ -3329,11 +3331,13 @@ mod switch_session_tests {
         let session_a = SessionManager::create(&cwd_a, &agent_dir, None, true, None, None).unwrap();
         let session_b = SessionManager::create(&cwd_b, &agent_dir, None, true, None, None).unwrap();
         let path_b = session_b.session_file.clone().unwrap();
-        let mut settings = Settings::default();
-        settings.retry = Some(RetrySettings {
-            enabled: Some(false),
+        let settings = Settings {
+            retry: Some(RetrySettings {
+                enabled: Some(false),
+                ..Default::default()
+            }),
             ..Default::default()
-        });
+        };
         let registry = Arc::new(ModelRegistry::load(&agent_dir, Some("test-key".into())));
         let model: Model = serde_json::from_value(json!({
             "id": "mock-model",
@@ -3409,11 +3413,13 @@ mod concurrent_bash_tests {
         let cwd = root.path().join("cwd");
         std::fs::create_dir_all(&agent_dir).unwrap();
         std::fs::create_dir_all(&cwd).unwrap();
-        let mut settings = Settings::default();
-        settings.retry = Some(RetrySettings {
-            enabled: Some(false),
+        let settings = Settings {
+            retry: Some(RetrySettings {
+                enabled: Some(false),
+                ..Default::default()
+            }),
             ..Default::default()
-        });
+        };
         let registry = Arc::new(ModelRegistry::load(&agent_dir, Some("test-key".into())));
         let model: Model = serde_json::from_value(json!({
             "id": "mock-model",
