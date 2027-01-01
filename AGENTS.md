@@ -1188,6 +1188,18 @@ changes in this repository unless the user explicitly overrides them.
 
 ## Engineering workflow
 
+- **One commit, one problem**: every commit must address exactly one coherent problem
+  (a single root cause, bug fix, feature, behavior change, refactor, or other
+  self-contained change) and be understandable and reviewable on its own. Never bundle
+  multiple distinct problems into one commit merely because they were discovered
+  together, investigated during the same session, or fixed in one pass—this applies
+  equally to audit findings, incidental cleanup, dependency changes, and documentation
+  updates. Split multi-problem work into one commit per problem, staging only the
+  hunks belonging to that problem when files or test modules are shared. Commit
+  prerequisites separately and earlier if a change depends on them. Each commit should
+  contain only that problem's implementation, focused regression tests, and minimal
+  directly related docs, and should leave the workspace buildable and tests passing
+  whenever possible.
 - Prefer the simplest working solution (stdlib/native/cached dependencies first); avoid
   speculative abstractions, extra config, or unnecessary dependencies.
 - After changes, run and pass:
