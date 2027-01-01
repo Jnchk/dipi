@@ -1572,3 +1572,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-01 Audit follow-up: cd in a tool batch
 
 - Refreshed each sequential tool call's `ToolContext.cwd` from the live session cwd so a `cd` call affects later calls in the same assistant batch. Added core unit and CLI integration regressions; docs synced.
+
+## 2027-01-01 Audit follow-up: system prompt refresh
+
+- Added a shared system-message refresh helper that rewrites both plain `System` entries and compaction checkpoint `systemMessage` values. It runs on `cd`/`set_cwd`, `/reload` resource+MCP refresh, and session setup/open/fork; core unit and CLI RPC integration regressions cover checkpoint cwd updates and mid-session reload. Docs synced.

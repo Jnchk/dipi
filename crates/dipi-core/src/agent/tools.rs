@@ -48,6 +48,36 @@ impl AgentSession {
         Ok(())
     }
 
+    /// Rebuild the current system prompt and write it into every stored system
+    /// message slot: plain `System` message entries and the active compaction
+    /// checkpoint's embedded `systemMessage`. Returns whether anything matched.
+    pub(crate) async fn apply_current_system_message(&self) -> Result<bool, String> {
+        let system = self.build_current_system_message().await?;
+        let value = serde_json::to_value(AgentMessage::System(system))
+            .map_err(|e| format!("serialize system prompt: {e}"))?;
+        let mut session = self.session.lock().await;
+        let mut changed = false;
+        for entry in &mut session.entries {
+            if entry.kind == "message"
+                && matches!(entry.message(), Some(AgentMessage::System(_)))
+            {
+                entry.fields.insert("message".into(), value.clone());
+                changed = true;
+            } else if entry.kind == "compaction" && entry.fields.contains_key("systemMessage") {
+                entry.fields.insert("systemMessage".into(), value.clone());
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+
+    pub async fn refresh_system_message(&self) -> Result<(), String> {
+        if self.apply_current_system_message().await? {
+            self.session.lock().await.persist_snapshot()?;
+        }
+        Ok(())
+    }
+
     pub async fn set_cwd(&self, path: &std::path::Path) -> Result<PathBuf, String> {
         let current = self.cwd.read().await.clone();
         let expanded = crate::config::expand_tilde(path);
@@ -73,30 +103,8 @@ impl AgentSession {
             resources.options.cwd = normalized.clone();
             resources.reload();
         }
-        let has_system = {
-            let session = self.session.lock().await;
-            session.entries.iter().any(|entry| {
-                entry.kind == "message" && matches!(entry.message(), Some(AgentMessage::System(_)))
-            })
-        };
-        if has_system {
-            let system = self.build_current_system_message().await?;
-            let value = serde_json::to_value(AgentMessage::System(system))
-                .map_err(|e| format!("serialize system prompt: {e}"))?;
-            let mut session = self.session.lock().await;
-            for entry in &mut session.entries {
-                if entry.kind == "message"
-                    && matches!(entry.message(), Some(AgentMessage::System(_)))
-                {
-                    entry.fields.insert("message".into(), value.clone());
-                }
-            }
-            session.persist_snapshot()?;
-            self.system_message_written.store(true, Ordering::SeqCst);
-        } else {
-            self.session.lock().await.persist_snapshot()?;
-            self.system_message_written.store(false, Ordering::SeqCst);
-        }
+        self.apply_current_system_message().await?;
+        self.session.lock().await.persist_snapshot()?;
         self.emit(SessionEvent::CwdChanged {
             cwd: normalized.to_string_lossy().to_string(),
         });
@@ -522,6 +530,9 @@ impl AgentSession {
             .collect();
         let selection = self.recompute_selection(&mcp_names);
         *self.selection.write().await = selection;
+        if let Err(err) = self.refresh_system_message().await {
+            self.emit_persistence_error(&err).await;
+        }
     }
 
     pub fn recompute_selection(&self, mcp_tools: &[String]) -> ToolSelection {

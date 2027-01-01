@@ -912,8 +912,10 @@ platforms. It provides:
   directory can be changed dynamically without restarting or creating a session via
   `/cd <dir>` (or `/new <dir>` to open a fresh session there) or by asking the agent to
   use the built-in `cd` tool. Cwd is a persisted session attribute in the JSONL header
-  (and refreshed system prompt), so resuming the session later keeps the modified
-  directory instead of the launch directory. `/context` prints detailed
+  (and refreshed system prompt, including the active compaction checkpoint), so resuming
+  the session later keeps the modified directory instead of the launch directory.
+  `/reload` and fork/open startup also rebuild any existing stored system prompt from
+  the current resources/MCP/model state. `/context` prints detailed
   usage/remaining tokens and `/session` includes both cwd and context usage
 - Process folding: consecutive thinking/tool/MCP activity since the last assistant text
   is collapsed by default into one summary block per phase, with fixed summary order

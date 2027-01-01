@@ -556,3 +556,41 @@ fn cd_and_write_in_one_tool_batch_use_new_cwd() {
         assert!(!env.cwd.join("note.txt").exists());
     });
 }
+
+#[test]
+fn reload_resources_refreshes_mid_session_system_prompt() {
+    run_async(async {
+        let env = TestEnv::new("reload_prompt");
+        let mock = MockLlm::start(vec![
+            Scenario::text("first"),
+            Scenario::text("second"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let mut rpc = RpcClient::start(&env, &["--no-session"]).await;
+        let (resp, _) = rpc
+            .command("p1", json!({"type": "prompt", "message": "one"}))
+            .await;
+        assert_eq!(resp["success"], true, "{resp}");
+        rpc.wait_until_settled().await;
+        std::fs::write(env.cwd.join("AGENTS.md"), "MID-SESSION RELOAD RULES").unwrap();
+        let (resp, _) = rpc
+            .command("reload", json!({"type": "reload_resources"}))
+            .await;
+        assert_eq!(resp["success"], true, "{resp}");
+        let (resp, _) = rpc
+            .command("p2", json!({"type": "prompt", "message": "two"}))
+            .await;
+        assert_eq!(resp["success"], true, "{resp}");
+        rpc.wait_until_settled().await;
+        let reqs = mock.requests();
+        assert_eq!(reqs.len(), 2);
+        let system = reqs[1].1["messages"][0]["content"]
+            .as_str()
+            .unwrap_or("");
+        assert!(system.contains("MID-SESSION RELOAD RULES"), "{system}");
+        let code = rpc.close().await;
+        assert_eq!(code, 0);
+    });
+}

@@ -736,3 +736,156 @@ mod audit_regression_tests {
         assert!(agent.persist_latest_compaction_status(&sid).await.is_err());
     }
 }
+
+#[cfg(test)]
+mod system_prompt_refresh_tests {
+    use super::*;
+    use crate::config::RetrySettings;
+    use crate::context::ResourceLoaderOptions;
+    use crate::extensions::NoopExtensionHost;
+    use dipi_ai::types::SystemMessage;
+
+    async fn make_agent_with_system(
+        root: &std::path::Path,
+        include_project: bool,
+    ) -> (Arc<AgentSession>, std::path::PathBuf) {
+        let agent_dir = root.join("agent");
+        let cwd = root.join("project");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let settings = Settings {
+            retry: Some(RetrySettings {
+                enabled: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, Some("test-key".into())));
+        let model: Model = serde_json::from_value(json!({
+            "id": "mock-model",
+            "name": "Mock",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": "http://127.0.0.1:1/v1"
+        }))
+        .unwrap();
+        let mut session =
+            SessionManager::create(&cwd, &agent_dir, None, true, None, None).unwrap();
+        session
+            .append_message(&AgentMessage::System(SystemMessage::with_text(
+                "OLD SYSTEM PROMPT",
+            )))
+            .unwrap();
+        let resources = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: cwd.clone(),
+            agent_dir: agent_dir.clone(),
+            include_context_files: true,
+            include_project,
+            ..Default::default()
+        });
+        let agent = AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir: agent_dir.clone(),
+                cwd: cwd.clone(),
+                session_dir: None,
+                no_session: false,
+            },
+            settings,
+            registry,
+            resources,
+            session,
+            model,
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::default(),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+        })
+        .await;
+        (agent, cwd)
+    }
+
+    async fn first_system_text(agent: &AgentSession) -> String {
+        let session = agent.session.lock().await;
+        let context = session.build_session_context(None);
+        context
+            .messages
+            .iter()
+            .find_map(|m| match m {
+                AgentMessage::System(s) => Some(crate::messages::system_message_text(s)),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn set_cwd_updates_compaction_checkpoint_system_prompt() {
+        let root = tempfile::tempdir().unwrap();
+        let (agent, old_cwd) = make_agent_with_system(root.path(), true).await;
+        let new_cwd = root.path().join("other");
+        std::fs::create_dir_all(&new_cwd).unwrap();
+        let old_system = agent.build_current_system_message().await.unwrap();
+        {
+            let mut session = agent.session.lock().await;
+            session
+                .append_compaction(
+                    "summary",
+                    "",
+                    0,
+                    None,
+                    None,
+                    Some(serde_json::to_value(AgentMessage::System(old_system)).unwrap()),
+                )
+                .unwrap();
+        }
+        agent.set_cwd(&new_cwd).await.unwrap();
+        let expected_cwd = new_cwd.to_string_lossy().replace('\\', "/");
+        {
+            let session = agent.session.lock().await;
+            let compaction = session
+                .entries
+                .iter()
+                .find(|e| e.kind == "compaction")
+                .expect("compaction entry");
+            let sm = compaction.get("systemMessage").unwrap();
+            let text = serde_json::to_string(sm).unwrap();
+            assert!(text.contains(&expected_cwd), "{text}");
+            let context = session.build_session_context(None);
+            let system = context
+                .messages
+                .iter()
+                .find_map(|m| match m {
+                    AgentMessage::System(s) => Some(crate::messages::system_message_text(s)),
+                    _ => None,
+                })
+                .unwrap();
+            assert!(system.contains(&expected_cwd), "{system}");
+            assert!(!system.contains("OLD SYSTEM PROMPT"), "{system}");
+        }
+        let persisted = std::fs::read_to_string(session_file_path(&agent).await).unwrap();
+        assert!(persisted.contains(&expected_cwd), "{persisted}");
+        let _ = old_cwd;
+        let _ = first_system_text(&agent).await;
+    }
+
+    #[tokio::test]
+    async fn reload_resources_refreshes_existing_system_prompt() {
+        let root = tempfile::tempdir().unwrap();
+        let (agent, cwd) = make_agent_with_system(root.path(), true).await;
+        let before = first_system_text(&agent).await;
+        assert!(!before.contains("NEW RELOAD RULES"), "{before}");
+        std::fs::write(cwd.join("AGENTS.md"), "NEW RELOAD RULES").unwrap();
+        agent.reload_resources().await;
+        let after = first_system_text(&agent).await;
+        assert!(after.contains("NEW RELOAD RULES"), "{after}");
+        assert!(after.contains("<cwd>"), "{after}");
+    }
+
+    async fn session_file_path(agent: &AgentSession) -> std::path::PathBuf {
+        std::path::PathBuf::from(agent.session_file().await.unwrap())
+    }
+}

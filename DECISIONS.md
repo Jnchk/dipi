@@ -1172,3 +1172,7 @@
 - `RemoteSession` defaults to a 300s request timeout with opt-out for intentionally long calls (`session_bash`, `session_wait`, `session_ask`, `session_send`); timeouts drop the pending entry.
 - View delivery keeps a single queued delivery state; callback installation and frame delivery share that boundary to preserve snapshot-before-patch ordering even for reentrant delivery.
 - WebSocket clients must mask frames and servers must not; upgrade requires `Upgrade: websocket`, `Connection: Upgrade`, and `Sec-WebSocket-Version: 13`, with 426 + advertised version for unsupported versions.
+
+## 2027-01-01 Audit follow-up: system prompt refresh
+
+- System prompt text is treated as derived state: a shared refresh rewrites every active system slot (plain system messages and compaction checkpoint `systemMessage`) after cwd/resource/MCP/model-state changes, rather than appending duplicate system messages.

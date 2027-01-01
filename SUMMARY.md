@@ -1010,3 +1010,7 @@
 ## 2027-01-01 Audit follow-up: cd in a tool batch
 
 - Sequential tool batches refresh cwd per call, so `cd` followed by `read`/`write`/`edit`/`bash` in one assistant message uses the new directory.
+
+## 2027-01-01 Audit follow-up: system prompt refresh
+
+- Stored system prompts now refresh on cwd changes (including compaction checkpoints), resource/MCP reloads, and session open/fork setup instead of staying frozen with the first prompt.
