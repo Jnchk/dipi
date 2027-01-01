@@ -1,10 +1,16 @@
-use crate::truncate::{DEFAULT_MAX_BYTES, format_size, truncate_head};
+use crate::truncate::{
+    DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, format_size, read_line_capped, truncate_head,
+};
 use crate::types::{ToolContext, ToolResult, UpdateCallback};
 use async_trait::async_trait;
 use base64::Engine;
 use dipi_ai::{CancelToken, ContentBlock};
 use serde_json::{Value, json};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::PathBuf;
+
+const MAX_IMAGE_READ_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_TEXT_LINE_BYTES: usize = DEFAULT_MAX_BYTES + 1;
 
 fn resolve_path(path: &str, cwd: &std::path::Path) -> PathBuf {
     crate::write::resolve_to_cwd(path, cwd)
@@ -106,8 +112,26 @@ impl crate::Tool for ReadTool {
                 abs.display()
             ));
         }
-        let bytes = std::fs::read(&abs).map_err(|e| format!("{e}"))?;
-        if let Some(mime) = detect_image_mime(&abs, &bytes) {
+        let mut file = std::fs::File::open(&abs).map_err(|e| format!("{e}"))?;
+        let mut prefix = Vec::with_capacity(16);
+        (&mut file)
+            .take(16)
+            .read_to_end(&mut prefix)
+            .map_err(|e| format!("{e}"))?;
+        if let Some(mime) = detect_image_mime(&abs, &prefix) {
+            if meta.len() > MAX_IMAGE_READ_BYTES {
+                return Err(format!(
+                    "Image file too large (max 10 MB): {} ({} bytes)",
+                    abs.display(),
+                    meta.len()
+                ));
+            }
+            file.seek(SeekFrom::Start(0)).map_err(|e| format!("{e}"))?;
+            let mut bytes = Vec::new();
+            (&mut file)
+                .take(MAX_IMAGE_READ_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| format!("{e}"))?;
             let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
             let mut content = Vec::new();
             let mut details = None;
@@ -133,35 +157,93 @@ impl crate::Tool for ReadTool {
                 is_error: false,
             });
         }
-        let raw = String::from_utf8_lossy(&bytes).into_owned();
-        let all_lines: Vec<&str> = raw.split('\n').collect();
-        let total_file_lines = all_lines.len();
+
         let offset = args.get("offset").and_then(|v| v.as_f64());
-        let limit = args.get("limit").and_then(|v| v.as_f64());
+        let limit_arg = args.get("limit").and_then(|v| v.as_f64());
         let start_line = match offset {
             Some(o) if o > 0.0 => (o.floor() as usize).saturating_sub(1),
             _ => 0,
         };
+        let limit = match limit_arg {
+            Some(l) if l >= 0.0 => Some(l.floor() as usize),
+            _ => None,
+        };
+        let selection_end = limit.map(|l| start_line.saturating_add(l));
+        file.seek(SeekFrom::Start(0)).map_err(|e| format!("{e}"))?;
+        let mut reader = BufReader::new(file);
+        let mut total_file_lines = 0usize;
+        let mut line_no = 0usize;
+        let mut last_terminated = true;
+        let mut selected: Vec<String> = Vec::new();
+        let mut selected_bytes = 0usize;
+        let mut first_line_bytes = 0usize;
+        let mut storing = true;
+        loop {
+            let next =
+                read_line_capped(&mut reader, MAX_TEXT_LINE_BYTES).map_err(|e| format!("{e}"))?;
+            let (bytes, actual_len, had_newline) = match next {
+                Some(value) => value,
+                None => {
+                    if total_file_lines == 0 || last_terminated {
+                        (Vec::new(), 0usize, false)
+                    } else {
+                        break;
+                    }
+                }
+            };
+            let in_write = line_no >= start_line
+                && selection_end.is_none_or(|end| line_no < end)
+                && line_no < start_line.saturating_add(limit.unwrap_or(usize::MAX));
+            if in_write {
+                if line_no == start_line {
+                    first_line_bytes = actual_len;
+                }
+                if storing && !(line_no == start_line && actual_len > DEFAULT_MAX_BYTES) {
+                    let text = String::from_utf8_lossy(&bytes).into_owned();
+                    selected_bytes = selected_bytes.saturating_add(text.len().saturating_add(1));
+                    selected.push(text);
+                    if selected.len() >= DEFAULT_MAX_LINES + 1
+                        || selected_bytes > DEFAULT_MAX_BYTES.saturating_mul(2)
+                    {
+                        storing = false;
+                    }
+                }
+            }
+            total_file_lines = total_file_lines.saturating_add(1);
+            line_no = line_no.saturating_add(1);
+            last_terminated = had_newline;
+            if !had_newline {
+                break;
+            }
+        }
         if start_line >= total_file_lines {
             return Err(format!(
                 "Offset {} is beyond end of file ({total_file_lines} lines total)",
                 offset.unwrap_or(0.0) as i64
             ));
         }
-        let end_line = match limit {
-            Some(l) if l >= 0.0 => (start_line + (l.floor() as usize)).min(total_file_lines),
-            _ => total_file_lines,
-        };
-        let selected = if start_line >= end_line {
-            String::new()
+        let selected_string = selected.join("\n");
+        let mut truncation = if first_line_bytes > DEFAULT_MAX_BYTES {
+            let mut trunc = truncate_head(&"x".repeat(DEFAULT_MAX_BYTES + 1), None, None);
+            let selected_range = total_file_lines
+                .saturating_sub(start_line)
+                .min(limit.unwrap_or(usize::MAX));
+            trunc.total_lines = selected_range;
+            trunc
         } else {
-            all_lines[start_line..end_line].join("\n")
+            let mut trunc = truncate_head(&selected_string, None, None);
+            if !storing {
+                trunc.truncated = true;
+            }
+            trunc
         };
-        let truncation = truncate_head(&selected, None, None);
+        if first_line_bytes <= DEFAULT_MAX_BYTES && !storing && !truncation.truncated {
+            truncation.truncated = true;
+            truncation.truncated_by = Some("lines".into());
+        }
         let start_display = start_line + 1;
         let mut details = None;
         let output_text = if truncation.first_line_exceeds_limit {
-            let first_line_bytes = all_lines[start_line].len();
             details = Some(json!({"truncation": truncation}));
             format!(
                 "[Line {} is {}, exceeds {} limit. Use bash: sed -n '{}p' {} | head -c {}]",
@@ -190,7 +272,7 @@ impl crate::Tool for ReadTool {
             text
         } else {
             let user_limited = limit.map(|l| {
-                (start_line + (l.max(0.0).floor() as usize))
+                (start_line + l)
                     .min(total_file_lines)
                     .saturating_sub(start_line)
             });
@@ -213,5 +295,66 @@ impl crate::Tool for ReadTool {
             structured_content: Some(Value::String(String::new())),
             is_error: false,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Tool;
+    use crate::types::ToolContext;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-read-test-{name}-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn read_streams_large_files_and_reports_offsets() {
+        let dir = temp_dir("big");
+        let path = dir.join("big.txt");
+        let content = (1..=10_000)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&path, content).unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let result = ReadTool
+            .execute(
+                json!({"path": "big.txt", "offset": 9998, "limit": 2}),
+                &ctx,
+                CancelToken::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        let text = result.content[0].as_text().unwrap();
+        assert!(text.contains("line 9998\nline 9999"), "{text}");
+        assert!(text.contains("1 more lines in file"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn read_rejects_oversized_image_before_loading_it() {
+        let dir = temp_dir("huge");
+        let path = dir.join("huge.png");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_IMAGE_READ_BYTES + 1).unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let err = ReadTool
+            .execute(json!({"path": "huge.png"}), &ctx, CancelToken::new(), None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("Image file too large"), "{err}");
     }
 }

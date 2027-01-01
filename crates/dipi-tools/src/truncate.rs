@@ -203,6 +203,49 @@ pub fn truncate_tail(
     }
 }
 
+/// Read one line from a buffered reader while keeping at most `cap` bytes in
+/// memory. Returns `(bytes, actual_line_len, had_newline)` or `None` at EOF.
+pub(crate) fn read_line_capped<R: std::io::BufRead>(
+    reader: &mut R,
+    cap: usize,
+) -> std::io::Result<Option<(Vec<u8>, usize, bool)>> {
+    let mut bytes = Vec::new();
+    let mut actual_len = 0usize;
+    let mut had_newline = false;
+    let mut any = false;
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            break;
+        }
+        any = true;
+        if let Some(pos) = buf.iter().position(|b| *b == b'\n') {
+            let chunk = &buf[..pos];
+            actual_len = actual_len.saturating_add(chunk.len());
+            if bytes.len() < cap {
+                let room = cap - bytes.len();
+                bytes.extend_from_slice(&chunk[..room.min(chunk.len())]);
+            }
+            reader.consume(pos + 1);
+            had_newline = true;
+            break;
+        } else {
+            actual_len = actual_len.saturating_add(buf.len());
+            if bytes.len() < cap {
+                let room = cap - bytes.len();
+                bytes.extend_from_slice(&buf[..room.min(buf.len())]);
+            }
+            let consumed = buf.len();
+            reader.consume(consumed);
+        }
+    }
+    if !any {
+        Ok(None)
+    } else {
+        Ok(Some((bytes, actual_len, had_newline)))
+    }
+}
+
 pub fn truncate_line(line: &str, max_chars: Option<usize>) -> (String, bool) {
     let max_chars = max_chars.unwrap_or(GREP_MAX_LINE_LENGTH);
     let count = line.chars().count();

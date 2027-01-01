@@ -1,10 +1,14 @@
 use crate::glob::path_glob_match;
-use crate::truncate::{DEFAULT_MAX_BYTES, format_size, truncate_head, truncate_line};
+use crate::truncate::{
+    DEFAULT_MAX_BYTES, format_size, read_line_capped, truncate_head, truncate_line,
+};
 use crate::types::{ToolContext, ToolResult, UpdateCallback};
 use async_trait::async_trait;
 use dipi_ai::{CancelToken, ContentBlock};
 use regex::RegexBuilder;
 use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
@@ -116,6 +120,20 @@ fn walk_files(root: &Path, cancel: &CancelToken) -> Vec<PathBuf> {
     }
     files.sort();
     files
+}
+
+fn push_grep_output(
+    line: String,
+    output_lines: &mut Vec<String>,
+    output_bytes: &mut usize,
+    output_line_count: &mut usize,
+) {
+    let line_len = line.len();
+    if *output_bytes <= DEFAULT_MAX_BYTES {
+        output_lines.push(line);
+    }
+    *output_bytes = output_bytes.saturating_add(line_len.saturating_add(1));
+    *output_line_count += 1;
 }
 
 pub struct GrepTool;
@@ -242,60 +260,97 @@ impl crate::Tool for GrepTool {
             {
                 continue;
             }
-            let Ok(bytes) = std::fs::read(&file) else {
+            let Ok(mut file_handle) = std::fs::File::open(&file) else {
                 continue;
             };
-            if bytes.iter().take(8192).any(|b| *b == 0) {
+            let mut prefix = [0u8; 8192];
+            let prefix_len = match file_handle.read(&mut prefix) {
+                Ok(n) => n,
+                Err(_) => continue,
+            };
+            if prefix[..prefix_len].contains(&0) {
                 continue;
             }
-            let text = String::from_utf8_lossy(&bytes);
-            let lines: Vec<&str> = text
-                .split('\n')
-                .map(|l| l.strip_suffix('\r').unwrap_or(l))
-                .collect();
-            let match_indices: Vec<usize> = lines
-                .iter()
-                .enumerate()
-                .filter(|(_, line)| re.is_match(line))
-                .map(|(i, _)| i)
-                .collect();
-            if match_indices.is_empty() {
+            if file_handle.seek(SeekFrom::Start(0)).is_err() {
                 continue;
             }
-            // Remember one extra matching file/line proves the limit cut results off.
-            let mut file_matches = match_indices.iter().peekable();
-            while let Some(&idx) = file_matches.next() {
-                if match_count >= limit {
-                    match_limit_reached = true;
-                    break 'files;
+            let mut reader = BufReader::new(file_handle);
+            let mut before: VecDeque<(usize, String)> = VecDeque::new();
+            let mut after_remaining = 0usize;
+            let mut line_no = 0usize;
+            let mut last_terminated = true;
+            const MAX_SCAN_LINE_BYTES: usize = 1024 * 1024;
+            loop {
+                if cancel.is_cancelled() {
+                    return Err("Operation aborted".into());
                 }
-                match_count += 1;
-                if match_count >= limit && file_matches.peek().is_some() {
-                    match_limit_reached = true;
-                }
-                let start = idx.saturating_sub(context);
-                let end = (idx + context + 1).min(lines.len());
-                for (offset, line_text) in lines[start..end].iter().enumerate() {
-                    let line_idx = start + offset;
-                    let (truncated_text, was_truncated) = truncate_line(line_text, None);
+                let next = match read_line_capped(&mut reader, MAX_SCAN_LINE_BYTES) {
+                    Ok(value) => value,
+                    Err(_) => break,
+                };
+                let (bytes, _actual_len, had_newline) = match next {
+                    Some(value) => value,
+                    None => {
+                        if line_no == 0 || last_terminated {
+                            (Vec::new(), 0usize, false)
+                        } else {
+                            break;
+                        }
+                    }
+                };
+                let line_text = String::from_utf8_lossy(&bytes).into_owned();
+                let is_match = re.is_match(&line_text);
+                if is_match {
+                    if match_count >= limit {
+                        match_limit_reached = true;
+                        break 'files;
+                    }
+                    match_count += 1;
+                    for (context_line_no, context_text) in before.drain(..) {
+                        let (truncated_text, was_truncated) = truncate_line(&context_text, None);
+                        if was_truncated {
+                            lines_truncated = true;
+                        }
+                        push_grep_output(
+                            format!("{relative}-{}- {truncated_text}", context_line_no + 1),
+                            &mut output_lines,
+                            &mut output_bytes,
+                            &mut output_line_count,
+                        );
+                    }
+                    let (truncated_text, was_truncated) = truncate_line(&line_text, None);
                     if was_truncated {
                         lines_truncated = true;
                     }
-                    let is_match = line_idx == idx;
-                    let line = if is_match {
-                        format!("{relative}:{}: {truncated_text}", line_idx + 1)
-                    } else {
-                        format!("{relative}-{}- {truncated_text}", line_idx + 1)
-                    };
-                    if output_bytes <= DEFAULT_MAX_BYTES {
-                        output_lines.push(line.clone());
+                    push_grep_output(
+                        format!("{relative}:{}: {truncated_text}", line_no + 1),
+                        &mut output_lines,
+                        &mut output_bytes,
+                        &mut output_line_count,
+                    );
+                    after_remaining = context;
+                } else if after_remaining > 0 {
+                    let (truncated_text, was_truncated) = truncate_line(&line_text, None);
+                    if was_truncated {
+                        lines_truncated = true;
                     }
-                    output_bytes += line.len() + 1;
-                    output_line_count += 1;
+                    push_grep_output(
+                        format!("{relative}-{}- {truncated_text}", line_no + 1),
+                        &mut output_lines,
+                        &mut output_bytes,
+                        &mut output_line_count,
+                    );
+                    after_remaining -= 1;
+                } else if context > 0 {
+                    before.push_back((line_no, line_text));
+                    if before.len() > context {
+                        before.pop_front();
+                    }
                 }
-                if match_limit_reached {
-                    // Continue scanning to see if there is truly a next match; current simplification stops here.
-                    break 'files;
+                line_no += 1;
+                last_terminated = had_newline;
+                if !had_newline {
+                    break;
                 }
             }
         }
@@ -604,5 +659,54 @@ impl crate::Tool for LsTool {
             },
             ..Default::default()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Tool;
+    use crate::types::ToolContext;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-grep-test-{name}-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn grep_streams_large_files_with_context() {
+        let dir = temp_dir("large");
+        let mut content = String::new();
+        for i in 0..200_000 {
+            if i == 199_998 {
+                content.push_str("needle here\n");
+            } else {
+                content.push_str("plain line\n");
+            }
+        }
+        let path = dir.join("large.txt");
+        std::fs::write(&path, content).unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let result = GrepTool
+            .execute(
+                json!({"pattern": "needle", "path": "large.txt", "context": 1}),
+                &ctx,
+                CancelToken::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        let text = result.content[0].as_text().unwrap();
+        assert!(text.contains("large.txt:199999: needle here"), "{text}");
+        assert!(text.contains("plain line"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

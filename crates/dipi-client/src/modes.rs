@@ -1,3 +1,4 @@
+use crate::presentation::attachments::LoadedAttachment;
 use dipi_ai::types::{AssistantMessage, ContentBlock, StopReason};
 use dipi_core::agent::{AgentSession, EventBus, StreamingBehavior};
 use dipi_core::events::SessionEvent;
@@ -54,24 +55,25 @@ pub fn process_file_args(
         if meta.len() == 0 {
             continue;
         }
-        let bytes = std::fs::read(&path)
-            .map_err(|e| format!("Could not read file {}: {e}", path.display()))?;
-        let mime = crate::presentation::attachments::image_mime_for_path(&path);
-        if let Some(mime) = mime {
-            let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
-            images.push(ContentBlock::Image {
-                data,
-                mime_type: mime.to_string(),
-            });
-            text.push_str(&format!("<file name=\"{}\"></file>\n", path.display()));
-        } else {
-            let content = String::from_utf8_lossy(&bytes);
-            let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
-            text.push_str(&format!(
-                "<file name=\"{}\">\n{}\n</file>\n",
-                path.display(),
-                content
-            ));
+        match crate::presentation::attachments::load_attachment(&path)
+            .map_err(|e| format!("Could not read file {}: {e}", path.display()))?
+        {
+            LoadedAttachment::Image(image) => {
+                images.push(ContentBlock::Image {
+                    data: image.data,
+                    mime_type: image.mime_type,
+                });
+                text.push_str(&format!("<file name=\"{}\"></file>\n", path.display()));
+            }
+            LoadedAttachment::Text(file) => {
+                let content = file.content;
+                let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
+                text.push_str(&format!(
+                    "<file name=\"{}\">\n{}\n</file>\n",
+                    path.display(),
+                    content
+                ));
+            }
         }
     }
     Ok((text, images))
@@ -1412,5 +1414,25 @@ mod tests {
             "{bin_err}"
         );
         assert!(read_attachment_payload(dir.path(), "  ").is_err());
+    }
+    #[test]
+    fn file_args_use_shared_attachment_limits() {
+        let dir = temp_dir("file-args");
+        let binary = dir.join("binary.txt");
+        std::fs::write(&binary, [0u8, 1, 2, 3]).unwrap();
+        let err = process_file_args(&[binary.to_string_lossy().into_owned()], &dir).unwrap_err();
+        assert!(err.contains("binary file not supported"), "{err}");
+        let huge_image = dir.join("huge.png");
+        let file = std::fs::File::create(&huge_image).unwrap();
+        file.set_len(10 * 1024 * 1024 + 1).unwrap();
+        let err =
+            process_file_args(&[huge_image.to_string_lossy().into_owned()], &dir).unwrap_err();
+        assert!(err.contains("image too large"), "{err}");
+        let big_text = dir.join("big.txt");
+        std::fs::write(&big_text, vec![b'a'; 600 * 1024]).unwrap();
+        let (text, _) =
+            process_file_args(&[big_text.to_string_lossy().into_owned()], &dir).unwrap();
+        assert!(text.len() < 600 * 1024, "text attachment must be capped");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
