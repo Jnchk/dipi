@@ -1513,3 +1513,5 @@ Manual/PTY smoke tests performed:
 - Add `McpManager::shutdown`/`McpClient::close(&self)` and process-group cleanup on drop; reload shuts down old MCP clients; added close/shutdown integration test.
 
 - Remove dead helpers (`cleanup_socket_file`, `rpc_now_ms`, unused `AgentSession::compact`, `_unused` placeholders), share session validation, and prune 6 unused direct dependencies; workspace check passes.
+
+- Add serve e2e integration test covering compaction during streaming, read_attachment workspace confinement, and session_delete arbitrary-file rejection.

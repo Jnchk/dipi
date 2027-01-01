@@ -10810,3 +10810,152 @@ fn queued_request_recovers_and_dispatches_after_restart() {
         let _ = child.start_kill();
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn e2e_compaction_while_streaming_and_session_path_guards() {
+    run_async(async {
+        let env = TestEnv::new("audit-e2e");
+        let mock = MockLlm::start(vec![
+            Scenario::SlowText {
+                first: "partial".into(),
+                delay_ms: 1500,
+                rest: "done".into(),
+            },
+            Scenario::text("## Goal\ncompacted summary"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.write_settings(json!({
+            "defaultProvider": "mock",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "retry": {"enabled": false}
+        }));
+        let socket = env.root.join("audit-e2e.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_cli::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let init = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({
+                "type": "init_client",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(init["success"], true, "{init}");
+        let create = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(create["success"], true, "{create}");
+        let sid = create["data"]["sessionId"].as_str().unwrap().to_string();
+
+        // read_attachment must not read files outside the session workspace.
+        let secret = env.root.join("outside-secret.txt");
+        std::fs::write(&secret, "TOP SECRET").unwrap();
+        let leak = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({
+                "type": "session_read_attachment",
+                "sessionId": sid,
+                "path": secret.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(leak["success"], false, "{leak}");
+        assert!(
+            leak["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("outside the working directory"),
+            "{leak}"
+        );
+
+        // session_delete must not delete arbitrary non-session files.
+        let arbitrary = env.root.join("arbitrary.jsonl");
+        std::fs::write(&arbitrary, "keep me").unwrap();
+        let delete = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({"type": "session_delete", "sessionPath": arbitrary.to_string_lossy()}),
+        )
+        .await;
+        assert_eq!(delete["success"], false, "{delete}");
+        assert!(arbitrary.exists(), "arbitrary file was deleted");
+
+        let send = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({"type": "session_send", "sessionId": sid, "message": "long answer", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(send["success"], true, "{send}");
+        for _ in 0..100 {
+            if !mock.requests().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(!mock.requests().is_empty(), "model request not started");
+        let compact = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            6,
+            json!({"type": "session_compact", "sessionId": sid}),
+        )
+        .await;
+        assert_eq!(compact["success"], true, "{compact}");
+        assert_eq!(compact["data"]["started"], true, "{compact}");
+        let mut compacted = false;
+        let mut last_state = Value::Null;
+        for _ in 0..200 {
+            let state = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                200,
+                json!({"type": "session_inspect", "sessionId": sid}),
+            )
+            .await;
+            last_state = state.clone();
+            if state["data"]["compaction"]["status"] == "done" {
+                compacted = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        assert!(
+            compacted,
+            "compaction stuck after streaming abort: {last_state}"
+        );
+        let messages = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            201,
+            json!({"type": "session_messages", "sessionId": sid, "limit": 50}),
+        )
+        .await;
+        assert!(
+            messages.to_string().contains("compacted summary"),
+            "{messages}"
+        );
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}
