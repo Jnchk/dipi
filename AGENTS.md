@@ -1008,7 +1008,8 @@ changes in this repository unless the user explicitly overrides them.
   update the TUI input footer (cwd) and `/session`, and subsequent tools/workspace
   RPCs use the new cwd.
   Reopening via `-c/--continue` or `--session` must restore the session's modified cwd,
-  not the launch directory. Header shows only app name and version; session name/title
+  not the launch directory. Embedded `AgentSession::switch_session` must also update the
+  agent cwd and reload project resources/MCP/selection for the opened session's cwd. Header shows only app name and version; session name/title
   lives in the sidebar. The input footer shows `cwd` (home shortened to `~`), status,
   model (name if distinct, else `provider/id`), thinking level, and context usage
   `ctx <percent>% <used>/<window>`, refreshed after state/session changes;

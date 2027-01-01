@@ -1465,3 +1465,4 @@ Manual/PTY smoke tests performed:
 - 优化 session 扫描：`parse_session_info` 改为逐行流式读取并删除未使用的 `all_messages`；`resolve_session_path` 先用只读首行的 `parse_session_header` 过滤 ID 匹配，仅对命中项解析完整信息，避免一次查找解析全部会话历史；补充前缀解析单测。
 - 修复 `shutdown` 强制 `std::process::exit(0)` 导致在途会话写入丢失的问题：`shutdown` 只取消 hub token，`run_serve` accept 循环响应 token 并先清理队列/abort 活跃 turn/compaction、最多等待 5s 落定，再释放 store lock、删除 socket 并正常返回；移除 `ConnHandler` 无用 socket 字段；补充 helper 单测。
 - 修复 TUI `stats`/`files`/`commands` 异步响应跨会话覆盖问题：请求 tag context 记录发起 sessionId，响应到达时仅当与当前 session 匹配才应用；补充 stale stats/files 单测。
+- 修复嵌入式 `AgentSession::switch_session` 未同步 cwd/资源的问题：切换后更新 `self.cwd`、`resources.options.cwd` 并 reload 项目上下文/skills/MCP/selection；补充跨 cwd 切换单测。

@@ -2945,9 +2945,16 @@ impl AgentSession {
             true,
         )?;
         let context = opened.build_session_context(None);
+        let new_cwd = opened.cwd.clone();
         let mut session = self.session.lock().await;
         *session = opened;
         drop(session);
+        *self.cwd.write().await = new_cwd.clone();
+        {
+            let mut resources = self.resources.lock().await;
+            resources.options.cwd = new_cwd;
+        }
+        self.reload_resources().await;
         if let Some((provider, model_id)) = context.model
             && let Some(model) = self.registry.find(&provider, &model_id)
         {
@@ -3290,6 +3297,92 @@ mod persistence_tests {
                 .last_assistant
                 .as_ref()
                 .is_some_and(|assistant| assistant.stop_reason == StopReason::Error)
+        );
+    }
+}
+
+#[cfg(test)]
+mod switch_session_tests {
+    use super::*;
+    use crate::config::RetrySettings;
+    use crate::extensions::NoopExtensionHost;
+
+    #[tokio::test]
+    async fn switch_session_updates_cwd_and_reloads_project_resources() {
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        let cwd_a = root.path().join("project-a");
+        let cwd_b = root.path().join("project-b");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd_a).unwrap();
+        std::fs::create_dir_all(&cwd_b).unwrap();
+        std::fs::write(cwd_a.join("AGENTS.md"), "PROJECT A RULES").unwrap();
+        std::fs::write(cwd_b.join("AGENTS.md"), "PROJECT B RULES").unwrap();
+        let session_a = SessionManager::create(&cwd_a, &agent_dir, None, true, None, None).unwrap();
+        let session_b = SessionManager::create(&cwd_b, &agent_dir, None, true, None, None).unwrap();
+        let path_b = session_b.session_file.clone().unwrap();
+        let mut settings = Settings::default();
+        settings.retry = Some(RetrySettings {
+            enabled: Some(false),
+            ..Default::default()
+        });
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, Some("test-key".into())));
+        let model: Model = serde_json::from_value(json!({
+            "id": "mock-model",
+            "name": "Mock",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": "http://127.0.0.1:1/v1"
+        }))
+        .unwrap();
+        let resources = ResourceLoader::new(crate::context::ResourceLoaderOptions {
+            cwd: cwd_a.clone(),
+            agent_dir: agent_dir.clone(),
+            include_context_files: true,
+            include_project: true,
+            ..Default::default()
+        });
+        let agent = AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir: agent_dir.clone(),
+                cwd: cwd_a.clone(),
+                session_dir: None,
+                no_session: false,
+            },
+            settings,
+            registry,
+            resources,
+            session: session_a,
+            model,
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::default(),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+        })
+        .await;
+        assert_eq!(agent.cwd().await, cwd_a);
+        agent.switch_session(&path_b).await.unwrap();
+        assert_eq!(agent.cwd().await, cwd_b);
+        let resources = agent.resources.lock().await;
+        assert_eq!(resources.options.cwd, cwd_b);
+        assert!(
+            resources
+                .resources
+                .context_files
+                .iter()
+                .any(|file| file.content.contains("PROJECT B RULES"))
+        );
+        assert!(
+            !resources
+                .resources
+                .context_files
+                .iter()
+                .any(|file| file.content.contains("PROJECT A RULES"))
         );
     }
 }
