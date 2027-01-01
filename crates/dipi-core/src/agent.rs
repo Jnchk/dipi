@@ -1157,6 +1157,20 @@ impl AgentSession {
         }
     }
 
+    /// Wait for an active streaming run to finish without waiting for a
+    /// concurrent compaction flag (used while compaction itself is starting).
+    async fn wait_for_streaming_stop(&self) {
+        while self.is_streaming() {
+            let notified = self.idle_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if !self.is_streaming() {
+                break;
+            }
+            notified.await;
+        }
+    }
+
     pub fn abort_retry(&self) {
         if let Some(token) = self.abort_retry_slot.lock().unwrap().clone() {
             token.cancel();
@@ -2372,7 +2386,8 @@ impl AgentSession {
         let this = self.clone();
         tokio::spawn(async move {
             if this.is_streaming() {
-                this.abort().await;
+                this.signal_abort();
+                this.wait_for_streaming_stop().await;
             }
             let _ = this
                 .run_compaction_internal_marked(
@@ -3482,5 +3497,97 @@ mod concurrent_bash_tests {
             .unwrap();
         assert_eq!(r1["cancelled"], true, "{r1}");
         assert_eq!(r2["cancelled"], true, "{r2}");
+    }
+}
+
+#[cfg(test)]
+mod compaction_start_tests {
+    use super::*;
+    use crate::config::RetrySettings;
+    use crate::context::ResourceLoaderOptions;
+    use crate::extensions::NoopExtensionHost;
+
+    #[tokio::test]
+    async fn start_compaction_while_streaming_does_not_deadlock_on_compacting_flag() {
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        let cwd = root.path().join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let events: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
+        let events_cb = events.clone();
+        let settings = Settings {
+            retry: Some(RetrySettings {
+                enabled: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, None));
+        let model: Model = serde_json::from_value(json!({
+            "id": "mock-model",
+            "name": "Mock",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": "http://127.0.0.1:1/v1"
+        }))
+        .unwrap();
+        let session = SessionManager::create(&cwd, &agent_dir, None, false, None, None).unwrap();
+        let resources = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: cwd.clone(),
+            agent_dir: agent_dir.clone(),
+            ..Default::default()
+        });
+        let agent = AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir: agent_dir.clone(),
+                cwd: cwd.clone(),
+                session_dir: None,
+                no_session: true,
+            },
+            settings,
+            registry,
+            resources,
+            session,
+            model,
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::callback(Arc::new(move |event| {
+                if let SessionEvent::CompactionStart { .. } = event {
+                    events_cb.lock().unwrap().push("start".into());
+                }
+                if let SessionEvent::CompactionEnd { .. } = event {
+                    events_cb.lock().unwrap().push("end".into());
+                }
+            })),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+        })
+        .await;
+        agent.is_streaming.store(true, Ordering::SeqCst);
+        let release = agent.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            release.is_streaming.store(false, Ordering::SeqCst);
+            release.notify_idle();
+        });
+        agent.start_compaction(None, true).unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            let seen = events.lock().unwrap().clone();
+            if seen.iter().any(|e| e == "start") && seen.iter().any(|e| e == "end") {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "compaction did not run while a turn was active: {seen:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(!agent.is_compacting.load(Ordering::SeqCst));
     }
 }

@@ -1473,3 +1473,5 @@ Manual/PTY smoke tests performed:
 - 修复 MCP 项目 override 条目不校验 `exposure`/`toolExposure` 的问题：复用 `normalize_exposure` 校验并规范化，非法值产生 diagnostic 且不写入 override；补充单测。
 - 性能：四个 provider 共享单一 `OnceLock<reqwest::Client>`（`shared_http_client`）复用连接池/TLS 会话；移除仅作为 `Result` 别名使用的 `anyhow` 依赖（`dipi-skills` 改用 `Result<T, String>`）；`cargo check --workspace` 通过。
 - 验证与交付：`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets`（零警告）、`cargo test --workspace`（全部通过，含新增 20+ 回归单测与集成/PTY 测试）、`scripts/check_legacy_brand.sh`、Windows GNU `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu` 与 `cargo build --release --target x86_64-pc-windows-gnu`、musl `cargo build --release --target x86_64-unknown-linux-musl` 全部通过；已部署 `~/.me/bin/dipi`（0.1.0）并重启 `dipi-serve.service`（active）；临时目录 `serve status`/`serve stop` 自测确认正常退出并清理 socket。
+
+- Fix compaction start deadlock: `start_compaction` now signals/waits only for streaming to stop instead of `abort()` which waited on its own `is_compacting` flag; added regression test.
