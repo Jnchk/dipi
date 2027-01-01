@@ -444,7 +444,7 @@ impl Hub {
             return Ok((entry, state, Vec::new()));
         }
         let (agent_dir, session_dir, _) = self.launch_dirs(Some(&options), Some(&launch_cwd));
-        let path = dipi_core::session::resolve_session_path(
+        let path = dipi_session::resolve_session_path(
             query,
             &agent_dir,
             custom_session_dir.as_deref().or(session_dir.as_deref()),
@@ -780,7 +780,7 @@ impl Hub {
                     .watches
                     .values()
                     .any(|w| w.targets.iter().any(|t| t.session_id == session_id))
-                || dipi_core::session::resolve_session_path(
+                || dipi_session::resolve_session_path(
                     session_id,
                     &self.inner.agent_dir,
                     None,

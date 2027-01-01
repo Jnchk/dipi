@@ -1,0 +1,12 @@
+mod common;
+mod editor;
+mod golden;
+mod markdown;
+mod notifications;
+mod perf;
+mod prelude;
+mod render;
+mod selection;
+mod sessions;
+mod state;
+mod transcript;

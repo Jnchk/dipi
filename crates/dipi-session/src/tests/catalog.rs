@@ -1,0 +1,147 @@
+use super::*;
+use crate::{parse_session_info, resolve_session_path, validate_session_file_path};
+use dipi_ai::types::{AgentMessage, UserMessage, now_ms};
+use std::path::{Path, PathBuf};
+
+#[test]
+fn load_compat_fixture_session() {
+    let fixture =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/compat-session.jsonl");
+    let manager =
+        SessionManager::open(&fixture, Path::new("/tmp"), None, false).expect("load fixture");
+    assert!(!manager.entries.is_empty());
+    let ctx = manager.build_session_context(None);
+    assert!(!ctx.messages.is_empty());
+    assert!(ctx.messages.iter().any(|m| m.role() == "user"));
+    assert!(ctx.messages.iter().any(|m| {
+        m.role() == "user"
+            && serde_json::to_string(m)
+                .unwrap_or_default()
+                .contains("after compaction")
+    }));
+}
+
+#[test]
+fn empty_sessions_persist_and_are_listed_and_resumed_across_cwds() {
+    let dir = std::env::temp_dir().join(format!(
+        "dipi-session-global-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    let agent_dir = dir.join("agent");
+    let cwd1 = dir.join("project-a");
+    let cwd2 = dir.join("project-b");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd1).unwrap();
+    std::fs::create_dir_all(&cwd2).unwrap();
+    let mut first = SessionManager::create(&cwd1, &agent_dir, None, true, None, None).unwrap();
+    let path1 = PathBuf::from(first.path_string().unwrap());
+    assert!(
+        path1.exists(),
+        "empty session header should be persisted at create"
+    );
+    assert_eq!(parse_session_info(&path1).unwrap().message_count, 0);
+    let sessions = list_sessions_in_dir(&agent_dir.join("sessions"));
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(
+        find_most_recent_session(&agent_dir, None, &cwd2),
+        Some(path1.clone())
+    );
+    assert_eq!(
+        resolve_session_path(&first.session_id, &agent_dir, None, &cwd2),
+        Some(path1.clone())
+    );
+    first.new_session(Some("second-session"), None).unwrap();
+    let path2 = PathBuf::from(first.path_string().unwrap());
+    assert!(
+        path2.exists(),
+        "empty /new session should be persisted immediately"
+    );
+    assert_ne!(path1, path2);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let mut other = SessionManager::create(&cwd2, &agent_dir, None, true, None, None).unwrap();
+    other
+        .append_message(&AgentMessage::User(UserMessage::text("from cwd2")))
+        .unwrap();
+    let path3 = PathBuf::from(other.path_string().unwrap());
+    assert_ne!(path1, path3);
+    let sessions = list_sessions_in_dir(&agent_dir.join("sessions"));
+    assert_eq!(sessions.len(), 3);
+    assert_eq!(
+        find_most_recent_session(&agent_dir, None, &cwd1),
+        Some(path3.clone())
+    );
+    assert_eq!(
+        resolve_session_path(&other.session_id, &agent_dir, None, &cwd1),
+        Some(path3)
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn default_session_title_is_readable_and_time_based() {
+    let a = default_session_title("2026-12-25T14:17:52.429Z");
+    let b = default_session_title("2026-12-25T14:17:53.429Z");
+    assert!(a.starts_with("Session "), "{a}");
+    assert!(b.starts_with("Session "), "{b}");
+    assert_ne!(a, b);
+    assert_eq!(default_session_title("bad"), "Session");
+}
+
+#[test]
+fn parse_session_info_streams_and_finds_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent_dir = dir.path().join("agent");
+    let cwd = dir.path().join("cwd");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut mgr =
+        SessionManager::create(&cwd, &agent_dir, None, true, Some("streaming-id"), None).unwrap();
+    mgr.append_session_info(Some("stream name")).unwrap();
+    mgr.append_message(&AgentMessage::User(dipi_ai::types::UserMessage::text(
+        "hello streaming",
+    )))
+    .unwrap();
+    let path = mgr.session_file.clone().unwrap();
+    let info = parse_session_info(&path).unwrap();
+    assert_eq!(info.id, "streaming-id");
+    assert_eq!(info.name.as_deref(), Some("stream name"));
+    assert_eq!(info.first_message, "hello streaming");
+    assert_eq!(info.message_count, 1);
+    assert_eq!(
+        resolve_session_path("streaming", &agent_dir, None, &cwd),
+        Some(path)
+    );
+}
+
+#[test]
+fn validate_session_file_rejects_arbitrary_and_escaped_files() {
+    let root = std::env::temp_dir().join(format!(
+        "dipi-session-validate-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    ));
+    let agent = root.join("agent");
+    let cwd = root.join("cwd");
+    let sessions = agent.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let arbitrary = root.join("arbitrary.jsonl");
+    std::fs::write(&arbitrary, "not a session\n").unwrap();
+    let session = SessionManager::create(&cwd, &agent, None, true, None, None).unwrap();
+    let session_file = session.session_file.clone().unwrap();
+    let roots = vec![sessions.clone()];
+    assert!(
+        validate_session_file_path(&session_file, &roots).is_ok(),
+        "valid session should pass"
+    );
+    assert!(validate_session_file_path(&arbitrary, &roots).is_err());
+    let outside = root.join("outside.jsonl");
+    std::fs::write(&outside, std::fs::read_to_string(&session_file).unwrap()).unwrap();
+    assert!(validate_session_file_path(&outside, &roots).is_err());
+    let non_session_ext = root.join("notes.txt");
+    std::fs::write(&non_session_ext, "hello").unwrap();
+    assert!(validate_session_file_path(&non_session_ext, &roots).is_err());
+    assert!(resolve_session_path("", &agent, None, &cwd).is_none());
+    let _ = std::fs::remove_dir_all(&root);
+}

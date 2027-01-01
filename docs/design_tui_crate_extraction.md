@@ -1,6 +1,6 @@
 # dipi TUI crate 化与模块拆解实施规格（一步到位 + 兼容层）
 
-> 状态：已执行完成（2027-01-01；验证与交付结果见 PROGRESS.md）  
+> 状态：已执行完成（2027-01-01；后续仓库结构重构已移除临时 `dipi-cli` 兼容 re-export，见 `docs/design_repo_structure_refactor.md`）  
 > 基线提交：`185c0d005a3996dd27dbaf0b84ab02b4f6588dc9df4e7101e33972a81b23bbb3`  
 > 目标：把 `crates/dipi-cli/src/tui.rs` 拆成独立的 `dipi-tui` crate 并按职责拆成清晰模块；保留 `dipi_cli::tui` 与 `dipi_cli::debug_log` 的兼容路径；**不改变任何 TUI 行为、协议、键位、布局、文案、序列化格式或测试断言**。
 

@@ -1,0 +1,272 @@
+use super::*;
+use crate::parse_session_info;
+use dipi_ai::types::{AgentMessage, AssistantMessage, ContentBlock, Usage, UserMessage, now_ms};
+use serde_json::{Value, json};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+#[test]
+fn workspace_name_persists_in_header_and_clears() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent_dir = dir.path().join("agent");
+    let cwd = dir.path().join("cwd");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut manager = SessionManager::create(&cwd, &agent_dir, None, true, None, None).unwrap();
+    let path = PathBuf::from(manager.path_string().unwrap());
+    assert_eq!(parse_session_info(&path).unwrap().workspace_name, None);
+    assert_eq!(manager.get_workspace_name(), None);
+
+    manager.set_workspace_name(Some("backend")).unwrap();
+    manager.persist_snapshot().unwrap();
+    assert_eq!(manager.get_workspace_name().as_deref(), Some("backend"));
+    assert_eq!(
+        parse_session_info(&path).unwrap().workspace_name.as_deref(),
+        Some("backend")
+    );
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert!(raw.contains("\"workspaceName\":\"backend\""), "{raw}");
+
+    let reopened = SessionManager::open(&path, &agent_dir, None, false).unwrap();
+    assert_eq!(reopened.get_workspace_name().as_deref(), Some("backend"));
+
+    let mut manager = SessionManager::open(&path, &agent_dir, None, true).unwrap();
+    manager.set_workspace_name(None).unwrap();
+    manager.persist_snapshot().unwrap();
+    assert_eq!(manager.get_workspace_name(), None);
+    assert_eq!(parse_session_info(&path).unwrap().workspace_name, None);
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert!(!raw.contains("workspaceName"), "{raw}");
+}
+
+#[test]
+fn cwd_attribute_persists_and_survives_reopen() {
+    let dir = std::env::temp_dir().join(format!(
+        "dipi-session-cwd-test-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    let agent_dir = dir.join("agent");
+    let cwd1 = dir.join("project-a");
+    let cwd2 = dir.join("project-b");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd1).unwrap();
+    std::fs::create_dir_all(&cwd2).unwrap();
+    let mut mgr =
+        SessionManager::create(&cwd1, &agent_dir, None, true, Some("cwd-session"), None).unwrap();
+    mgr.append_message(&AgentMessage::User(UserMessage::text("hello")))
+        .unwrap();
+    let path = mgr.path_string().unwrap();
+    mgr.set_cwd(&cwd2).unwrap();
+    mgr.persist_snapshot().unwrap();
+    let first_line = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap()
+        .to_string();
+    let header: Value = serde_json::from_str(&first_line).unwrap();
+    assert_eq!(
+        std::fs::canonicalize(header["cwd"].as_str().unwrap()).unwrap(),
+        std::fs::canonicalize(&cwd2).unwrap()
+    );
+    let reopened = SessionManager::open(Path::new(&path), &agent_dir, None, true).unwrap();
+    assert_eq!(
+        std::fs::canonicalize(&reopened.cwd).unwrap(),
+        std::fs::canonicalize(&cwd2).unwrap()
+    );
+    assert_eq!(
+        std::fs::canonicalize(reopened.header.cwd.as_str()).unwrap(),
+        std::fs::canonicalize(&cwd2).unwrap()
+    );
+    assert!(
+        reopened
+            .entries
+            .iter()
+            .any(|entry| matches!(entry.message(), Some(AgentMessage::User(_))))
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn compaction_prunes_in_memory_prefix_but_keeps_full_history_on_demand() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent_dir = dir.path().join("agent");
+    let cwd = dir.path().join("project");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut mgr =
+        SessionManager::create(&cwd, &agent_dir, None, true, Some("prune-test"), None).unwrap();
+    mgr.append_session_info(Some("old name")).unwrap();
+    mgr.append_message(&AgentMessage::User(UserMessage::text("old question")))
+        .unwrap();
+    let mut assistant = AssistantMessage::empty(&dipi_ai::models::builtin_models()[0]);
+    assistant.content.push(ContentBlock::text("old answer"));
+    assistant.stop_reason = dipi_ai::StopReason::Stop;
+    assistant.usage.total_tokens = 500;
+    mgr.append_message(&AgentMessage::Assistant(assistant))
+        .unwrap();
+    let old_user_id = mgr.entries[1].id.clone();
+    let old_path = mgr.path_string().unwrap();
+    let compaction = mgr
+        .append_compaction_retain_none(
+            "## Goal\ncompact summary",
+            500,
+            None,
+            Some(json!({"readFiles": [], "modifiedFiles": []})),
+            None,
+        )
+        .unwrap();
+    let first_kept = compaction
+        .get_str("firstKeptEntryId")
+        .unwrap_or(&compaction.id)
+        .to_string();
+    mgr.prune_history_before(&first_kept);
+    assert_eq!(
+        mgr.entries.len(),
+        1,
+        "old prefix must be dropped from memory"
+    );
+    assert!(mgr.pruned_entries);
+    let ctx = mgr.build_session_context(None);
+    assert!(ctx.messages.iter().any(|m| matches!(
+        m,
+        AgentMessage::CompactionSummary(c) if c.summary.contains("compact summary")
+    )));
+    assert!(!ctx.messages.iter().any(|m| matches!(
+        m,
+        AgentMessage::User(u) if u.content.text() == "old question"
+    )));
+    assert_eq!(mgr.get_session_name().as_deref(), Some("old name"));
+    assert_eq!(mgr.message_count(), 2);
+    let stats = mgr.compute_stats(None, None);
+    assert_eq!(stats["userMessages"], 1);
+    assert_eq!(stats["assistantMessages"], 1);
+    assert_eq!(stats["totalMessages"], 2);
+    assert_eq!(stats["tokens"]["total"], 500);
+    // Full history remains on disk and is available to branch/tree/fork APIs.
+    let full = mgr.get_entries();
+    assert!(full.iter().any(|e| e.id == old_user_id));
+    assert!(!mgr.get_tree_value().as_array().unwrap().is_empty());
+    assert!(
+        mgr.get_fork_messages()
+            .iter()
+            .any(|(_, text)| text == "old question")
+    );
+    let raw = std::fs::read_to_string(&old_path).unwrap();
+    assert!(raw.contains("old question"));
+    assert!(raw.contains("old answer"));
+    // Persisted rewrite (header metadata update) preserves the pruned disk prefix.
+    mgr.set_workspace_name(Some("ws")).unwrap();
+    mgr.persist_snapshot().unwrap();
+    let raw = std::fs::read_to_string(&old_path).unwrap();
+    assert!(raw.contains("old question"));
+    assert!(raw.contains("workspaceName"));
+    // New appends after pruning still advance the persisted leaf.
+    mgr.append_message(&AgentMessage::User(UserMessage::text("new question")))
+        .unwrap();
+    let loaded = SessionManager::open(Path::new(&old_path), &agent_dir, None, false).unwrap();
+    let loaded_ctx = loaded.build_session_context(None);
+    assert!(loaded_ctx.messages.iter().any(|m| matches!(
+        m,
+        AgentMessage::User(u) if u.content.text() == "new question"
+    )));
+}
+
+#[test]
+fn compaction_persistence_and_reopen() {
+    let dir = std::env::temp_dir().join(format!(
+        "dipi-session-compact-test-{}-{}",
+        std::process::id(),
+        now_ms()
+    ));
+    let agent_dir = dir.join("agent");
+    let cwd = dir.join("project");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut mgr = SessionManager::create(&cwd, &agent_dir, None, true, None, None).unwrap();
+    mgr.append_message(&AgentMessage::User(UserMessage::text("old question")))
+        .unwrap();
+    let mut assistant = AssistantMessage::empty(&dipi_ai::models::builtin_models()[0]);
+    assistant.content.push(ContentBlock::text("old answer"));
+    manager_assistant(&mut mgr, assistant);
+    let usage = Usage {
+        input: 100,
+        output: 20,
+        total_tokens: 120,
+        ..Default::default()
+    };
+    mgr.append_compaction_retain_none(
+        "## Goal
+compacted summary",
+        120,
+        Some(&usage),
+        Some(json!({"readFiles": [], "modifiedFiles": []})),
+        None,
+    )
+    .unwrap();
+    mgr.append_message(&AgentMessage::User(UserMessage::text("new question")))
+        .unwrap();
+    let path = mgr.path_string().unwrap();
+    assert!(Path::new(&path).exists());
+    let raw = std::fs::read_to_string(&path).unwrap();
+    assert!(raw.contains("\"type\":\"compaction\""));
+    assert!(raw.contains("compacted summary"));
+    let loaded = SessionManager::open(Path::new(&path), &agent_dir, None, false).unwrap();
+    let ctx = loaded.build_session_context(None);
+    assert!(ctx.messages.iter().any(|m| matches!(m, AgentMessage::CompactionSummary(c) if c.summary.contains("compacted summary"))));
+    assert!(
+        ctx.messages
+            .iter()
+            .any(|m| matches!(m, AgentMessage::User(u) if u.content.text() == "new question"))
+    );
+    assert!(
+        !ctx.messages
+            .iter()
+            .any(|m| matches!(m, AgentMessage::User(u) if u.content.text() == "old question"))
+    );
+    let stats = loaded.compute_stats(Some(50), Some(1000));
+    assert!(stats["tokens"]["input"].as_u64().unwrap() >= 100);
+    assert_eq!(stats["contextUsage"]["tokens"], 50);
+    assert_eq!(stats["contextUsage"]["contextWindow"], 1000);
+    let no_window = loaded.compute_stats(Some(50), None);
+    assert_eq!(no_window["contextUsage"]["tokens"], 50);
+    assert_eq!(no_window["contextUsage"]["contextWindow"], 0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn session_dir_and_files_are_owner_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent_dir = dir.path().join("agent");
+    let cwd = dir.path().join("project");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut session = SessionManager::create(&cwd, &agent_dir, None, true, None, None).unwrap();
+    let file = session.session_file.clone().unwrap();
+    assert_eq!(
+        std::fs::metadata(file.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    session
+        .append_message(&AgentMessage::User(dipi_ai::types::UserMessage::text("hi")))
+        .unwrap();
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+fn manager_assistant(mgr: &mut SessionManager, assistant: AssistantMessage) {
+    mgr.append_message(&AgentMessage::Assistant(assistant))
+        .unwrap();
+}

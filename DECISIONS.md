@@ -181,17 +181,16 @@
   `dipi-ai`; it never depends on `dipi-cli`/`dipi-hub`/`dipi-mcp`/tools/skills/
   session API. `debug_log` moved into `dipi-client` because both `dipi-cli`
   (serve/doctor) and `dipi-tui` need it and `dipi-client` is the shared lower
-  layer; `dipi-cli` re-exports `dipi_cli::debug_log`. The only public API of
-  `dipi-tui` is `run_tui` and `TuiReconnect` (unchanged signatures/fields);
-  internal modules and items are `pub(crate)`. Legacy Rust paths remain exact
-  re-exports (`pub mod tui { pub use dipi_tui::*; }`, `pub use dipi_client::debug_log`)
-  so existing `dipi_cli::tui::run_tui` / `TuiReconnect` / `dipi_cli::debug_log::*`
-  callers and tests keep working; no wrapper copies or duplicated logic were
-  introduced. Module splitting was mechanical (visibility/import paths only, no
-  behavior/layout/text/protocol changes); golden fixtures moved with the tests
-  unchanged (`R100`). The split is locked by the existing 136 TUI unit tests,
-  2 `debug_log` tests in `dipi-client`, compatibility test in `dipi-cli`, and
-  the 68-test real-binary integration suite (including PTY smoke).
+  layer. The only public API of `dipi-tui` is `run_tui` and `TuiReconnect`
+  (unchanged signatures/fields); internal modules and items are `pub(crate)`.
+  The later repository-structure refactor removed the temporary `dipi-cli`
+  compatibility re-exports and moved `debug_log` consumers to `dipi_client`
+  directly (see the 2027-01-01 structure refactor section below). Module
+  splitting was mechanical (visibility/import paths only, no behavior/layout/
+  text/protocol changes); golden fixtures moved with the tests unchanged
+  (`R100`). The split is locked by the 136 TUI unit tests, `debug_log` tests in
+  `dipi-client`, and the 68-test real-binary integration suite (including PTY
+  smoke).
 
 ## Known deviations / ceilings
 
@@ -1118,7 +1117,7 @@
 ## 2027-01-01 Second whole-repository audit decisions
 
 - Compaction start reserves `is_compacting` before waiting for the active turn to stop, so its wait loop checks only `is_streaming` (and `abort()` remains the general wait for both streaming and compaction).
-- Session-file validation is centralized in `dipi_core::session::validate_session_file_path`; the hub delete/rename RPC and embedded `modes` helpers share it, rejecting arbitrary files, symlink escapes, non-JSONL files, and files without a dipi session header.
+- Session-file validation is centralized in `dipi_session::validate_session_file_path`; the hub delete/rename RPC and embedded `modes` helpers share it, rejecting arbitrary files, symlink escapes, non-JSONL files, and files without a dipi session header.
 - Attachment RPC reads use the session workspace as a security boundary; missing-file/error strings remain the shared attachment error messages while existing outside paths are rejected after canonicalization.
 - Bash output uses a bounded rolling tail (true counts maintained incrementally) plus the live disk file for complete full output instead of a capped in-memory 16 MiB copy; `fullOutputPath` preserves the complete file.
 - OpenAI-compatible/Responses usage follows the provider subset semantics: cached tokens are removed from input and billed only at the cache-read rate; totals still use provider `total_tokens` when supplied.
@@ -1127,3 +1126,37 @@
 - Remote transport teardown is explicit: `RemoteSession` has a cancel token that wakes/ends both background tasks; `request()` rejects closed sessions; connect/handshake uses a 10s timeout.
 - MCP client identity is cancel-aware and closeable through shared references (`close(&self)` uses a mutex-guarded child and kills the process group); manager reload/shutdown closes old clients; process-group drop cleanup is a fallback.
 - Session full rewrites use `dipi_ai::util::write_private_file_atomic` (private temp file + fsync + rename, Windows replace fallback) matching ControlStore durability.
+
+
+## 2027-01-01 Repository structure refactor (no legacy compatibility)
+
+- Extracted session persistence/format/catalog/context/export out of `dipi-core`
+  into workspace crate `dipi-session` (`types/store/catalog/context/export/paths`),
+  keeping `SessionManager` as its facade; core/client/hub/cli/serve/tui import
+  `dipi_session` directly (no `dipi_core::session` shim).
+- Split `dipi-core/src/agent.rs` into `agent/{mod,types,state,queue,run,tools,
+  compaction,view}` and `dipi-hub/src/{control,engine,rpc}` into domain modules:
+  `SessionControl for Hub` now delegates to per-domain handlers, `engine` splits
+  recovery/requests/watches/inbox/aggregation/cleanup, and `dispatch_rpc` routes
+  command families to `rpc/{session,control,workspace}` handlers sharing
+  `params.rs`.
+- Moved the serve daemon into workspace crate `dipi-serve`
+  (`options/outbox/connection/http/ws/lifecycle/web_auth`, `run_serve` public),
+  and reduced `dipi-cli` to `main` + `doctor`; removed `dipi-cli` compatibility
+  re-exports (`dipi_cli::tui`, `dipi_cli::server`, `dipi_cli::debug_log`, ...)
+  and the `runtime.rs` wrapper per the no-compatibility direction.
+- Split `dipi-client` modes into `modes/{print,json,rpc,workspace,response}` +
+  `rpc_dispatch/{mod,prompt,session,state,tools,messages,workspace}` and
+  `view_model` into `{types,snapshot,patch,reducer,events}` with reducer event
+  families and RPC dispatch by command family. Split `dipi-tui` handlers into
+  `app/{events,input,rpc}/` modules, transcript renderer into
+  `phase/tool/thinking/prompt/entry`, and render pipeline into header/frame/
+  overlays/sidebar helpers. Split `dipi-mcp/src/client.rs` and
+  `dipi-skills/src/lib.rs` into internal domain modules (no new crates).
+- Split test monoliths: `dipi-cli/tests/integration.rs` -> `tests/integration/`
+  (`main/common/cli_modes/providers/sessions/tools/serve/serve_control/tui_pty`)
+  and `dipi-tui/src/tests.rs` -> `src/tests/{mod,prelude,common,*domain*}.rs`,
+  preserving all 68 integration and 136 TUI test names/assertions.
+- Dependency direction: `dipi-cli -> dipi-serve -> dipi-hub -> dipi-core ->
+  dipi-session -> dipi-ai`; `dipi-cli -> dipi-tui -> dipi-client/dipi-core`;
+  `dipi-client -> dipi-session/dipi-core/dipi-ai`; no cycles.

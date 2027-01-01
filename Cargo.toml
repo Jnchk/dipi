@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/dipi-ai",
+    "crates/dipi-session",
     "crates/dipi-core",
     "crates/dipi-mcp",
     "crates/dipi-skills",
@@ -10,6 +11,7 @@ members = [
     "crates/dipi-hub",
     "crates/dipi-client",
     "crates/dipi-tui",
+    "crates/dipi-serve",
     "crates/dipi-cli",
 ]
 

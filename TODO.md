@@ -1,8 +1,12 @@
 # TODO / Future Work
 
+## Repository structure refactor (completed 2027-01-01)
+
+- Completed per [`docs/design_repo_structure_refactor.md`](docs/design_repo_structure_refactor.md): added `dipi-session` and `dipi-serve`, slimmed `dipi-cli` to `main`/`doctor`, split core agent/hub control-engine-rpc/client modes-view-model/mcp client/skills/tui modules and test monoliths, removed legacy cli re-exports; all unit/mock/e2e/PTY tests pass and docs are synced.
+
 ## TUI crate extraction (completed 2027-01-01)
 
-- Completed per [`docs/design_tui_crate_extraction.md`](docs/design_tui_crate_extraction.md): extracted `crates/dipi-tui` with responsibility modules, moved `debug_log` to `dipi-client`, preserved `dipi_cli::tui::{run_tui, TuiReconnect}` and `dipi_cli::debug_log::*` compatibility re-exports, migrated 136 TUI tests + 4 golden fixtures (`R100`) + performance benchmark, added compatibility test; verified fmt/clippy/workspace tests/PTY/e2e/legacy brand/Windows GNU/musl release/temp real-binary smoke and deployed `~/.me/bin/dipi`.
+- Completed per [`docs/design_tui_crate_extraction.md`](docs/design_tui_crate_extraction.md): extracted `crates/dipi-tui` with responsibility modules, moved `debug_log` to `dipi-client`, migrated (temporary `dipi-cli` compatibility re-exports were later removed by the 2027-01-01 repository structure refactor), 136 TUI tests + 4 golden fixtures (`R100`) + performance benchmark, added compatibility test; verified fmt/clippy/workspace tests/PTY/e2e/legacy brand/Windows GNU/musl release/temp real-binary smoke and deployed `~/.me/bin/dipi`.
 
 ## Session communication/control v2 (completed 2026-12-31; audit hardening 2027-01-01)
 
@@ -33,7 +37,7 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 4. **Custom tool registration**: wrap host-provided JSON Schema tool descriptors
    into the same `Tool` trait used by built-ins/MCP.
 5. **Custom TUI components**: extension UI request/response records over JSONL
-   (see dipi's RPC extension UI protocol) rendered by `dipi-tui` (`dipi-cli::tui` remains a compatibility re-export).
+   (see dipi's RPC extension UI protocol) rendered by `dipi-tui` (`dipi-tui`, no legacy cli re-export).
 
 ## Serve / cross-platform follow-ups
 

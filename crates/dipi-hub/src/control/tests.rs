@@ -1,0 +1,130 @@
+use super::*;
+
+#[cfg(test)]
+mod concurrency_tests {
+    use super::*;
+    use dipi_session_api::{NotifyMode, RequestSpec, RequestTarget, SessionControlPolicy};
+    use std::sync::Arc;
+
+    async fn test_hub(policy: SessionControlPolicy) -> (Arc<Hub>, tempfile::TempDir) {
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        let hub = crate::HubBuilder::new()
+            .agent_dir(Some(agent_dir))
+            .policy(policy)
+            .build()
+            .await
+            .unwrap();
+        (hub, root)
+    }
+
+    async fn create_live(hub: &Arc<Hub>, cwd: &std::path::Path) -> String {
+        let (entry, state, _) = hub
+            .create_session(serde_json::json!({}), cwd.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        let _ = entry;
+        state["sessionId"].as_str().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn concurrent_request_idempotency_returns_same_group_without_duplicate_error() {
+        let (hub, root) = test_hub(SessionControlPolicy::default()).await;
+        let target = create_live(&hub, root.path()).await;
+        let requester = create_live(&hub, root.path()).await;
+        let barrier = Arc::new(tokio::sync::Barrier::new(8));
+        let mut tasks = Vec::new();
+        for _ in 0..8 {
+            let hub = hub.clone();
+            let requester = requester.clone();
+            let target = target.clone();
+            let barrier = barrier.clone();
+            tasks.push(tokio::spawn(async move {
+                barrier.wait().await;
+                hub.request(
+                    &Requester::agent(requester),
+                    RequestSpec {
+                        requests: vec![RequestTarget {
+                            session_id: target,
+                            message: "hello".into(),
+                        }],
+                        mode: dipi_session_api::AggregateMode::All,
+                        quorum: None,
+                        timeout_ms: Some(5_000),
+                        notify: NotifyMode::None,
+                        on_target_error: None,
+                        idempotency_key: Some("same-key".into()),
+                        owner_session_id: None,
+                    },
+                )
+                .await
+            }));
+        }
+        let mut group_ids = Vec::new();
+        for task in tasks {
+            let result = task
+                .await
+                .unwrap()
+                .expect("idempotent request should succeed");
+            group_ids.push(result.group_id);
+        }
+        assert!(group_ids.windows(2).all(|w| w[0] == w[1]), "{group_ids:?}");
+        assert_eq!(hub.control_store().snapshot().groups.len(), 1);
+        hub.shutdown();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
+    }
+
+    #[tokio::test]
+    async fn concurrent_watch_creation_enforces_global_limit() {
+        let policy = SessionControlPolicy {
+            max_watches_global: Some(1),
+            ..Default::default()
+        };
+        let (hub, root) = test_hub(policy).await;
+        let target = create_live(&hub, root.path()).await;
+        let barrier = Arc::new(tokio::sync::Barrier::new(8));
+        let mut tasks = Vec::new();
+        for _ in 0..8 {
+            let hub = hub.clone();
+            let target = target.clone();
+            let barrier = barrier.clone();
+            tasks.push(tokio::spawn(async move {
+                barrier.wait().await;
+                hub.watch(
+                    &Requester::User,
+                    WatchRequest {
+                        targets: vec![TargetSpec {
+                            session_id: target,
+                            since_revision: None,
+                            since_message_count: None,
+                        }],
+                        mode: dipi_session_api::AggregateMode::All,
+                        quorum: None,
+                        until: dipi_session_api::WaitUntil::RevisionChanged,
+                        timeout_ms: Some(5_000),
+                        notify: NotifyMode::None,
+                        on_target_error: None,
+                        owner_session_id: None,
+                    },
+                )
+                .await
+            }));
+        }
+        let mut ok = 0usize;
+        let mut limited = 0usize;
+        for task in tasks {
+            match task.await.unwrap() {
+                Ok(result) if result.watch_id.is_some() => ok += 1,
+                Err(e) if e.code == "watch_limit" => limited += 1,
+                other => panic!("unexpected watch result: {other:?}"),
+            }
+        }
+        assert_eq!(ok, 1, "only one active watch should be allowed");
+        assert_eq!(limited, 7);
+        hub.shutdown();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
+    }
+}

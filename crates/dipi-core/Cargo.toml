@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 dipi-ai = { path = "../dipi-ai" }
+dipi-session = { path = "../dipi-session" }
 dipi-skills = { path = "../dipi-skills" }
 dipi-mcp = { path = "../dipi-mcp" }
 dipi-tools = { path = "../dipi-tools" }

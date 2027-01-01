@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+dipi-session = { path = "../dipi-session" }
 dipi-ai = { path = "../dipi-ai" }
 dipi-core = { path = "../dipi-core" }
 dipi-mcp = { path = "../dipi-mcp" }

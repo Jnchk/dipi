@@ -1,10 +1,8 @@
-use dipi_cli::backend;
-use dipi_cli::cli::{CliArgs, VERSION, help_text, parse_args};
-use dipi_cli::modes;
-use dipi_cli::runtime;
-use dipi_cli::server;
-use dipi_cli::tui;
-use dipi_cli::tui_config::{load_or_create_tui_config, resolve_remote_token};
+use dipi_client::backend;
+use dipi_client::cli::{CliArgs, VERSION, help_text, parse_args};
+use dipi_client::modes;
+use dipi_client::tui_config::{load_or_create_tui_config, resolve_remote_token};
+use dipi_tui as tui;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -28,7 +26,7 @@ async fn async_main() -> i32 {
         return dipi_cli::doctor::run_doctor(&raw_args[1..]).await;
     }
     if raw_args.first().map(|s| s.as_str()) == Some("serve") {
-        return server::run_serve(&raw_args[1..]).await;
+        return dipi_serve::run_serve(&raw_args[1..]).await;
     }
     let args = parse_args(&raw_args);
     if !args.diagnostics.is_empty() {
@@ -61,7 +59,7 @@ async fn async_main() -> i32 {
         }
     };
     let early_agent_dir = resolve_agent_dir(&args, &cwd);
-    dipi_cli::debug_log::init_global(Some(&early_agent_dir), args.verbose);
+    dipi_client::debug_log::init_global(Some(&early_agent_dir), args.verbose);
     if args.mode.as_deref() == Some("rpc") && !args.file_args.is_empty() {
         eprintln!("Error: @file arguments are not supported in RPC mode");
         return 1;
@@ -92,19 +90,19 @@ async fn async_main() -> i32 {
         let input_path =
             dipi_core::config::normalize_path(std::path::Path::new(export_input), &cwd);
         let agent_dir = resolve_agent_dir(&args, &cwd);
-        let manager =
-            match dipi_core::session::SessionManager::open(&input_path, &agent_dir, None, false) {
-                Ok(m) => m,
-                Err(e) => {
-                    eprintln!("Error: {}", dipi_ai::redact::redact_sensitive(&e));
-                    return 1;
-                }
-            };
+        let manager = match dipi_session::SessionManager::open(&input_path, &agent_dir, None, false)
+        {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("Error: {}", dipi_ai::redact::redact_sensitive(&e));
+                return 1;
+            }
+        };
         let output = args
             .messages
             .first()
             .map(|m| dipi_core::config::normalize_path(std::path::Path::new(m), &cwd));
-        match dipi_core::session::export_session_html(&manager, output.as_deref()) {
+        match dipi_session::export_session_html(&manager, output.as_deref()) {
             Ok(path) => {
                 println!("Exported to: {}", path.display());
                 return 0;
@@ -180,7 +178,7 @@ async fn async_main() -> i32 {
             auto_start_serve: auto_local,
         };
         if let Some(host) = host.as_deref()
-            && let Err(e) = dipi_cli::ws::parse_host_url(host)
+            && let Err(e) = dipi_client::ws::parse_host_url(host)
         {
             eprintln!("Error: {}", dipi_ai::redact::redact_sensitive(&e));
             return 1;
@@ -273,7 +271,7 @@ async fn async_main() -> i32 {
         .await;
     }
 
-    let setup = match runtime::setup(&args, cwd.clone()).await {
+    let setup = match dipi_hub::runtime::setup(&args, cwd.clone()).await {
         Ok(s) => s,
         Err(e) => {
             eprintln!("Error: {}", dipi_ai::redact::redact_sensitive(&e));

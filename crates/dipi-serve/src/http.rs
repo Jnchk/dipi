@@ -1,0 +1,358 @@
+use super::*;
+use crate::web_auth;
+
+pub(crate) const MAX_HTTP_CONNECTIONS: usize = 128;
+#[cfg(test)]
+pub(crate) const HTTP_IO_TIMEOUT: Duration = Duration::from_millis(200);
+#[cfg(not(test))]
+pub(crate) const HTTP_IO_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub(crate) fn random_token() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+pub(crate) fn resolve_http_token(arg: Option<String>, socket: &Path) -> Result<String, String> {
+    if let Some(token) = arg
+        && !token.is_empty()
+    {
+        return Ok(token);
+    }
+    if let Ok(token) = std::env::var("DIPI_SERVE_TOKEN")
+        && !token.is_empty()
+    {
+        return Ok(token);
+    }
+    let token_path = local_ipc::token_path_for_socket(socket);
+    if let Ok(existing) = std::fs::read_to_string(&token_path) {
+        let trimmed = existing.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
+    let token = random_token();
+    if let Some(parent) = token_path.parent() {
+        let _ = dipi_ai::util::ensure_private_dir(parent);
+    }
+    let _ = dipi_ai::util::write_private_file(&token_path, token.as_bytes());
+    Ok(token)
+}
+
+pub(crate) fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            )
+        {
+            out.push((hi * 16 + lo) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+pub(crate) struct HttpRequest {
+    method: String,
+    path: String,
+    headers: HashMap<String, String>,
+    /// Bytes already read past the header terminator (start of the body).
+    body_prefix: Vec<u8>,
+}
+
+pub(crate) async fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequest, String> {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 1024];
+    let header_end = loop {
+        let n = stream
+            .read(&mut tmp)
+            .await
+            .map_err(|e| format!("read HTTP request: {e}"))?;
+        if n == 0 {
+            return Err("connection closed before HTTP headers".into());
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        if buf.len() > 64 * 1024 {
+            return Err("HTTP headers too large".into());
+        }
+    };
+    let text = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+    let body_prefix = buf[header_end + 4..].to_vec();
+    let mut lines = text.split("\r\n");
+    let first = lines.next().unwrap_or("");
+    let mut parts = first.split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let path = parts.next().unwrap_or("/").to_string();
+    let mut headers = HashMap::new();
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
+        }
+    }
+    Ok(HttpRequest {
+        method,
+        path,
+        headers,
+        body_prefix,
+    })
+}
+
+pub(crate) async fn read_http_body(
+    stream: &mut TcpStream,
+    req: &HttpRequest,
+    limit: usize,
+) -> Result<Vec<u8>, String> {
+    let len = req
+        .headers
+        .get("content-length")
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    if len > limit {
+        return Err("request body too large".into());
+    }
+    let mut body = req.body_prefix.clone();
+    if body.len() > len {
+        body.truncate(len);
+    }
+    while body.len() < len {
+        let mut tmp = vec![0u8; (len - body.len()).min(4096)];
+        let n = stream
+            .read(&mut tmp)
+            .await
+            .map_err(|e| format!("read HTTP body: {e}"))?;
+        if n == 0 {
+            return Err("connection closed before HTTP body".into());
+        }
+        body.extend_from_slice(&tmp[..n]);
+    }
+    Ok(body)
+}
+
+pub(crate) async fn write_http_response(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &str,
+) -> std::io::Result<()> {
+    write_http_response_with_headers(stream, status, content_type, &[], body).await
+}
+
+pub(crate) async fn write_http_response_with_headers(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    extra_headers: &[(&str, &str)],
+    body: &str,
+) -> std::io::Result<()> {
+    let mut response = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n",
+        body.len()
+    );
+    for (name, value) in extra_headers {
+        response.push_str(name);
+        response.push_str(": ");
+        response.push_str(value);
+        response.push_str("\r\n");
+    }
+    response.push_str("\r\n");
+    response.push_str(body);
+    stream.write_all(response.as_bytes()).await
+}
+
+pub(crate) fn query_token(path: &str) -> Option<String> {
+    let (_, query) = path.split_once('?')?;
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if key == "token" {
+            return Some(percent_decode(value));
+        }
+    }
+    None
+}
+
+pub(crate) async fn handle_http_connection(
+    mut stream: TcpStream,
+    hub: Arc<Hub>,
+    token: String,
+    auth: Arc<AuthState>,
+) {
+    let req = match tokio::time::timeout(HTTP_IO_TIMEOUT, read_http_request(&mut stream)).await {
+        Ok(Ok(req)) => req,
+        _ => return,
+    };
+    let route = req.path.split('?').next().unwrap_or("/");
+    match (req.method.as_str(), route) {
+        ("GET", "/health") => {
+            let _ = write_http_response(
+                &mut stream,
+                "200 OK",
+                "application/json",
+                r#"{"ok":true,"service":"dipi-serve"}"#,
+            )
+            .await;
+        }
+        ("POST", "/auth/login") => {
+            let content_type = req.headers.get("content-type").cloned();
+            let body = match tokio::time::timeout(
+                HTTP_IO_TIMEOUT,
+                read_http_body(&mut stream, &req, web_auth::MAX_LOGIN_BODY_BYTES),
+            )
+            .await
+            {
+                Ok(Ok(body)) => body,
+                _ => {
+                    let _ = write_http_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json",
+                        r#"{"error":"bad request"}"#,
+                    )
+                    .await;
+                    return;
+                }
+            };
+            let given =
+                web_auth::parse_login_token(&body, content_type.as_deref()).unwrap_or_default();
+            if given.is_empty() || !web_auth::constant_time_eq(given.as_bytes(), token.as_bytes()) {
+                let _ = write_http_response(
+                    &mut stream,
+                    "401 Unauthorized",
+                    "application/json",
+                    r#"{"error":"invalid token"}"#,
+                )
+                .await;
+                return;
+            }
+            let ticket = auth.issue();
+            let cookie = web_auth::set_cookie_header(&ticket, web_auth::SESSION_TTL.as_secs());
+            let _ = write_http_response_with_headers(
+                &mut stream,
+                "200 OK",
+                "application/json",
+                &[("Set-Cookie", cookie.as_str())],
+                r#"{"ok":true}"#,
+            )
+            .await;
+        }
+        ("GET", "/auth/session") => {
+            let Some(ticket) = web_auth::session_ticket(&req.headers) else {
+                let _ = write_http_response(
+                    &mut stream,
+                    "401 Unauthorized",
+                    "application/json",
+                    r#"{"error":"unauthorized"}"#,
+                )
+                .await;
+                return;
+            };
+            if !auth.validate(&ticket) {
+                let _ = write_http_response_with_headers(
+                    &mut stream,
+                    "401 Unauthorized",
+                    "application/json",
+                    &[("Set-Cookie", web_auth::clear_cookie_header().as_str())],
+                    r#"{"error":"unauthorized"}"#,
+                )
+                .await;
+                return;
+            }
+            let cookie = web_auth::set_cookie_header(&ticket, web_auth::SESSION_TTL.as_secs());
+            let _ = write_http_response_with_headers(
+                &mut stream,
+                "200 OK",
+                "application/json",
+                &[("Set-Cookie", cookie.as_str())],
+                r#"{"ok":true}"#,
+            )
+            .await;
+        }
+        ("POST", "/auth/logout") => {
+            if let Some(ticket) = web_auth::session_ticket(&req.headers) {
+                auth.revoke(&ticket);
+            }
+            let _ = write_http_response_with_headers(
+                &mut stream,
+                "200 OK",
+                "application/json",
+                &[("Set-Cookie", web_auth::clear_cookie_header().as_str())],
+                r#"{"ok":true}"#,
+            )
+            .await;
+        }
+        ("GET", "/ws") => {
+            let bearer_tok = req
+                .headers
+                .get("authorization")
+                .and_then(|v| v.strip_prefix("Bearer ").map(str::to_string));
+            let query_tok = query_token(&req.path);
+            let token_ok = [bearer_tok, query_tok]
+                .into_iter()
+                .flatten()
+                .any(|given| web_auth::constant_time_eq(given.as_bytes(), token.as_bytes()));
+            let cookie_ok = web_auth::session_ticket(&req.headers)
+                .map(|ticket| auth.validate(&ticket))
+                .unwrap_or(false);
+            if !token_ok && !cookie_ok {
+                let _ = write_http_response(
+                    &mut stream,
+                    "401 Unauthorized",
+                    "application/json",
+                    r#"{"error":"invalid token"}"#,
+                )
+                .await;
+                return;
+            }
+            let Some(key) = req.headers.get("sec-websocket-key").cloned() else {
+                let _ = write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json",
+                    r#"{"error":"missing Sec-WebSocket-Key"}"#,
+                )
+                .await;
+                return;
+            };
+            let accept = dipi_client::ws::ws_accept_key(&key);
+            let response = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+            );
+            if stream.write_all(response.as_bytes()).await.is_err() {
+                return;
+            }
+            let _ = stream.flush().await;
+            let (read_half, write_half) = stream.into_split();
+            run_ws_connection(read_half, write_half, hub).await;
+        }
+        ("GET" | "POST", "/health" | "/auth/login" | "/auth/session" | "/auth/logout" | "/ws") => {
+            let _ = write_http_response(
+                &mut stream,
+                "405 Method Not Allowed",
+                "application/json",
+                r#"{"error":"method not allowed"}"#,
+            )
+            .await;
+        }
+        _ => {
+            let _ = write_http_response(
+                &mut stream,
+                "404 Not Found",
+                "application/json",
+                r#"{"error":"not found"}"#,
+            )
+            .await;
+        }
+    }
+}

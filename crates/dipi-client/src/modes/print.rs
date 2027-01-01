@@ -1,0 +1,152 @@
+use super::*;
+
+pub struct PromptPlan {
+    pub initial_message: Option<String>,
+    pub initial_images: Vec<ContentBlock>,
+    pub additional_messages: Vec<String>,
+}
+
+pub fn write_json_line(value: &Value) -> std::io::Result<()> {
+    let stdout = std::io::stdout();
+    let mut lock = stdout.lock();
+    let text = serde_json::to_string(value).unwrap_or_else(|_| "{}".into());
+    lock.write_all(text.as_bytes())?;
+    lock.write_all(b"\n")?;
+    lock.flush()
+}
+
+pub fn stdout_is_tty() -> bool {
+    std::io::stdout().is_terminal()
+}
+
+pub fn stdin_is_tty() -> bool {
+    std::io::stdin().is_terminal()
+}
+
+pub fn read_piped_stdin() -> Option<String> {
+    if stdin_is_tty() {
+        return None;
+    }
+    let mut buf = String::new();
+    std::io::stdin().read_to_string(&mut buf).ok()?;
+    if buf.is_empty() { None } else { Some(buf) }
+}
+
+pub fn process_file_args(
+    file_args: &[String],
+    cwd: &Path,
+) -> Result<(String, Vec<ContentBlock>), String> {
+    let mut text = String::new();
+    let mut images = Vec::new();
+    for arg in file_args {
+        let path = dipi_core::config::normalize_path(Path::new(arg), cwd);
+        if !path.exists() {
+            return Err(format!("File not found: {}", path.display()));
+        }
+        let meta = std::fs::metadata(&path)
+            .map_err(|e| format!("Could not read file {}: {e}", path.display()))?;
+        if meta.len() == 0 {
+            continue;
+        }
+        match crate::presentation::attachments::load_attachment(&path)
+            .map_err(|e| format!("Could not read file {}: {e}", path.display()))?
+        {
+            LoadedAttachment::Image(image) => {
+                images.push(ContentBlock::Image {
+                    data: image.data,
+                    mime_type: image.mime_type,
+                });
+                text.push_str(&format!("<file name=\"{}\"></file>\n", path.display()));
+            }
+            LoadedAttachment::Text(file) => {
+                let content = file.content;
+                let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
+                text.push_str(&format!(
+                    "<file name=\"{}\">\n{}\n</file>\n",
+                    path.display(),
+                    content
+                ));
+            }
+        }
+    }
+    Ok((text, images))
+}
+
+pub fn build_prompt_plan(
+    messages: Vec<String>,
+    file_args: &[String],
+    stdin_content: Option<String>,
+    cwd: &Path,
+) -> Result<PromptPlan, String> {
+    let (file_text, file_images) = process_file_args(file_args, cwd)?;
+    let mut messages = messages;
+    let mut parts = Vec::new();
+    if let Some(stdin) = stdin_content {
+        parts.push(stdin);
+    }
+    if !file_text.is_empty() {
+        parts.push(file_text);
+    }
+    if !messages.is_empty() {
+        parts.push(messages.remove(0));
+    }
+    let joined = parts.join("");
+    let initial_message = if joined.is_empty() {
+        None
+    } else {
+        Some(joined)
+    };
+    Ok(PromptPlan {
+        initial_message,
+        initial_images: file_images,
+        additional_messages: messages,
+    })
+}
+pub async fn run_print_mode(session: Arc<AgentSession>, plan: PromptPlan) -> i32 {
+    let mut last_assistant: Option<AssistantMessage> = None;
+    if let Some(initial) = plan.initial_message {
+        let result = session.prompt(initial, plan.initial_images).await;
+        last_assistant = result.last_assistant;
+    }
+    for message in plan.additional_messages {
+        let result = session.prompt(message, Vec::new()).await;
+        last_assistant = result.last_assistant;
+    }
+    let Some(assistant) = last_assistant else {
+        return 0;
+    };
+    match assistant.stop_reason {
+        StopReason::Error | StopReason::Aborted => {
+            eprintln!(
+                "{}",
+                assistant.error_message.unwrap_or_else(|| format!(
+                    "Request {}",
+                    if assistant.stop_reason == StopReason::Aborted {
+                        "aborted"
+                    } else {
+                        "failed"
+                    }
+                ))
+            );
+            1
+        }
+        _ => {
+            let mut stdout = std::io::stdout();
+            for block in &assistant.content {
+                if let ContentBlock::Text { text, .. } = block {
+                    let _ = writeln!(stdout, "{text}");
+                }
+            }
+            let _ = stdout.flush();
+            if assistant.stop_reason == StopReason::Length {
+                eprintln!("Response was truncated: the model reached its output token limit.");
+                return 1;
+            }
+            0
+        }
+    }
+}
+
+// ============================================================================
+// RPC mode
+// ============================================================================

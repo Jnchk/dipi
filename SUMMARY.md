@@ -979,3 +979,18 @@
 - 新增 `crates/dipi-tui` workspace crate，把原 23k 行 `crates/dipi-cli/src/tui.rs` 一步拆成 `theme`/`terminal`/`input`/`events`/`state`/`model`/`sessions`/`notifications`/`editor`/`selection`/`clipboard`/`markdown`/`transcript`/`app`/`render`/`runtime` 等职责模块；136 个 TUI 单测、golden fixtures（`R100` 迁移）与性能测试一并迁入，依然全绿。
 - `debug_log` 上移到 `dipi-client` 作为共享模块（含 2 个单测），`dipi-cli` 重导出保持 `dipi_cli::debug_log::*`；`dipi-cli::tui::{run_tui, TuiReconnect}` 通过 `pub mod tui { pub use dipi_tui::*; }` 保持旧路径兼容并有兼容测试，`dipi-tui` 仅对外暴露这两个 API，依赖方向严格保持 `dipi-cli -> dipi-tui -> dipi-client/core/ai`。
 - 仅做机械迁移/可见性与导入调整，无行为、布局、文案、键位、协议、序列化或测试断言变化；同步更新 README/AGENTS/DECISIONS/PROGRESS/TODO 与设计文档。验证覆盖 fmt、clippy 零警告、全量 workspace 测试（含 PTY/e2e 68 项集成）、legacy brand、Windows GNU check/release、musl release、临时目录真实 CLI/serve 冒烟，并已原子部署 `~/.me/bin/dipi`。
+
+
+## 2027-01-01 Repository structure refactor
+
+- 新增 `dipi-session`（session JSONL 持久化/目录/上下文投影/导出）与 `dipi-serve`
+  （daemon 传输/鉴权/连接/背压/生命周期），`dipi-cli` 收敛为二进制入口 `main` +
+  `doctor`，删除旧兼容 re-export 与 `runtime.rs` wrapper。
+- `dipi-core/src/agent` 按 `types/state/queue/run/tools/compaction/view` 拆分；
+  `dipi-hub` 的 `control`/`engine`/`rpc` 按领域拆分并改为分派处理器；
+  `dipi-client` 的 `modes`/`view_model`、`dipi-mcp` client、`dipi-skills` 以及
+  `dipi-tui` 的 app/render/transcript 模块进一步拆分。
+- 测试拆分为 `dipi-cli/tests/integration/*`（68 项 e2e/模拟 provider/PTY 测试）与
+  `dipi-tui/src/tests/*`（136 项单测），保留全部断言与测试名称；新增 serve 参数解析
+  单测。验证：fmt、clippy 零警告、全量 workspace 测试、legacy brand、Windows GNU
+  check/release、musl release 部署、临时真实二进制冒烟均通过。

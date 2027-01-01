@@ -1,0 +1,212 @@
+use super::*;
+
+use crate::store::{GroupRecord, RequestRecord, StoreState};
+use dipi_session_api::{NotifyMode, SessionControlPolicy};
+
+fn request(id: &str, group: &str, status: &str) -> RequestRecord {
+    RequestRecord {
+        request_id: id.into(),
+        group_id: group.into(),
+        owner_session_id: Some("owner".into()),
+        target_session_id: format!("target-{id}"),
+        status: status.into(),
+        slot_active: status == "active",
+        seq: 1,
+        created_at: now_ms(),
+        deadline: now_ms() + 10_000,
+        ..Default::default()
+    }
+}
+
+fn group(id: &str, mode: &str, quorum: Option<usize>, ids: &[&str]) -> GroupRecord {
+    GroupRecord {
+        group_id: id.into(),
+        owner_session_id: Some("owner".into()),
+        mode: mode.into(),
+        quorum,
+        notify: NotifyMode::None,
+        request_ids: ids.iter().map(|s| s.to_string()).collect(),
+        status: "pending".into(),
+        created_at: now_ms(),
+        deadline: now_ms() + 10_000,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn group_aggregation_modes_and_cancellation() {
+    let policy = SessionControlPolicy::default();
+    // all: one completed + one error -> partialFailure with inbox.
+    let mut state = StoreState::default();
+    state
+        .groups
+        .insert("g-all".into(), group("g-all", "all", None, &["r1", "r2"]));
+    state
+        .requests
+        .insert("r1".into(), request("r1", "g-all", "completed"));
+    state
+        .requests
+        .insert("r2".into(), request("r2", "g-all", "error"));
+    aggregate_group_in_state(&mut state, &policy, "g-all");
+    assert_eq!(state.groups["g-all"].status, "partialFailure");
+    assert!(state.groups["g-all"].inbox_id.is_some());
+    assert_eq!(state.inbox.len(), 1);
+
+    // any: first completed -> completed and other queued cancelled.
+    let mut state = StoreState::default();
+    state
+        .groups
+        .insert("g-any".into(), group("g-any", "any", None, &["r1", "r2"]));
+    state
+        .requests
+        .insert("r1".into(), request("r1", "g-any", "completed"));
+    state
+        .requests
+        .insert("r2".into(), request("r2", "g-any", "queued"));
+    aggregate_group_in_state(&mut state, &policy, "g-any");
+    assert_eq!(state.groups["g-any"].status, "completed");
+    assert_eq!(state.requests["r2"].status, "cancelled");
+    assert!(!state.requests["r2"].slot_active);
+
+    // quorum: 2/3 reached with a failed target -> partialFailure.
+    let mut state = StoreState::default();
+    state.groups.insert(
+        "g-q".into(),
+        group("g-q", "quorum", Some(2), &["r1", "r2", "r3"]),
+    );
+    state
+        .requests
+        .insert("r1".into(), request("r1", "g-q", "completed"));
+    state
+        .requests
+        .insert("r2".into(), request("r2", "g-q", "completed"));
+    state
+        .requests
+        .insert("r3".into(), request("r3", "g-q", "aborted"));
+    aggregate_group_in_state(&mut state, &policy, "g-q");
+    assert_eq!(state.groups["g-q"].status, "partialFailure");
+
+    // quorum impossible: cancel remaining queued requests.
+    let mut state = StoreState::default();
+    state.groups.insert(
+        "g-qi".into(),
+        group("g-qi", "quorum", Some(3), &["r1", "r2", "r3"]),
+    );
+    state
+        .requests
+        .insert("r1".into(), request("r1", "g-qi", "completed"));
+    state
+        .requests
+        .insert("r2".into(), request("r2", "g-qi", "error"));
+    state
+        .requests
+        .insert("r3".into(), request("r3", "g-qi", "queued"));
+    aggregate_group_in_state(&mut state, &policy, "g-qi");
+    assert_eq!(state.groups["g-qi"].status, "failed");
+    assert_eq!(state.requests["r3"].status, "cancelled");
+
+    // fail_fast on failure cancels the remaining queued target.
+    let mut state = StoreState::default();
+    let mut g = group("g-ff", "all", None, &["r1", "r2"]);
+    g.on_target_error = Some("fail_fast".into());
+    state.groups.insert("g-ff".into(), g);
+    state
+        .requests
+        .insert("r1".into(), request("r1", "g-ff", "error"));
+    state
+        .requests
+        .insert("r2".into(), request("r2", "g-ff", "queued"));
+    aggregate_group_in_state(&mut state, &policy, "g-ff");
+    assert_eq!(state.groups["g-ff"].status, "failed");
+    assert_eq!(state.requests["r2"].status, "cancelled");
+}
+
+#[tokio::test]
+async fn recovery_cancels_ephemeral_requests_without_dispatch() {
+    let root = tempfile::tempdir().unwrap();
+    let agent_dir = root.path().join("agent");
+    {
+        let store = crate::store::ControlStore::open(&agent_dir).unwrap();
+        let now = now_ms();
+        store
+            .mutate(|state| {
+                state.requests.insert(
+                    "ask-ephemeral".into(),
+                    RequestRecord {
+                        request_id: "ask-ephemeral".into(),
+                        group_id: "ask-group".into(),
+                        target_session_id: "target".into(),
+                        status: "active".into(),
+                        slot_active: true,
+                        ephemeral: true,
+                        prompt_written: false,
+                        seq: 1,
+                        created_at: now,
+                        deadline: now + 10_000,
+                        ..Default::default()
+                    },
+                );
+                state.groups.insert(
+                    "ask-group".into(),
+                    GroupRecord {
+                        group_id: "ask-group".into(),
+                        request_ids: vec!["ask-ephemeral".into()],
+                        status: "pending".into(),
+                        mode: "all".into(),
+                        created_at: now,
+                        deadline: now + 10_000,
+                        ..Default::default()
+                    },
+                );
+                state.requests.insert(
+                    "durable-queued".into(),
+                    RequestRecord {
+                        request_id: "durable-queued".into(),
+                        group_id: "durable-group".into(),
+                        target_session_id: "target".into(),
+                        status: "active".into(),
+                        slot_active: true,
+                        prompt_written: false,
+                        seq: 2,
+                        created_at: now,
+                        deadline: now + 10_000,
+                        ..Default::default()
+                    },
+                );
+                state.groups.insert(
+                    "durable-group".into(),
+                    GroupRecord {
+                        group_id: "durable-group".into(),
+                        request_ids: vec!["durable-queued".into()],
+                        status: "pending".into(),
+                        mode: "all".into(),
+                        created_at: now,
+                        deadline: now + 10_000,
+                        ..Default::default()
+                    },
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+    let hub = crate::Hub::new(crate::HubConfig {
+        default_agent_dir: Some(agent_dir),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let snap = hub.control_store().snapshot();
+    let ephemeral = &snap.requests["ask-ephemeral"];
+    assert_eq!(ephemeral.status, "cancelled");
+    assert!(!ephemeral.slot_active);
+    assert_eq!(
+        ephemeral.failure_reason.as_deref(),
+        Some("server_restarted")
+    );
+    assert_eq!(snap.groups["ask-group"].status, "cancelled");
+    let durable = &snap.requests["durable-queued"];
+    assert_eq!(durable.status, "queued");
+    assert!(!durable.slot_active);
+    assert_eq!(snap.groups["durable-group"].status, "pending");
+    hub.shutdown();
+}

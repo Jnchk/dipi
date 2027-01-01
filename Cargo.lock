@@ -179,6 +179,8 @@ dependencies = [
  "dipi-core",
  "dipi-hub",
  "dipi-mcp",
+ "dipi-serve",
+ "dipi-session",
  "dipi-tui",
  "futures-util",
  "serde_json",
@@ -195,6 +197,7 @@ dependencies = [
  "dipi-ai",
  "dipi-core",
  "dipi-mcp",
+ "dipi-session",
  "libc",
  "rustls",
  "rustls-platform-verifier",
@@ -216,6 +219,7 @@ dependencies = [
  "chrono",
  "dipi-ai",
  "dipi-mcp",
+ "dipi-session",
  "dipi-session-api",
  "dipi-skills",
  "dipi-tools",
@@ -237,6 +241,7 @@ dependencies = [
  "dipi-client",
  "dipi-core",
  "dipi-mcp",
+ "dipi-session",
  "dipi-session-api",
  "dipi-skills",
  "libc",
@@ -263,6 +268,33 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+]
+
+[[package]]
+name = "dipi-serve"
+version = "0.1.0"
+dependencies = [
+ "dipi-ai",
+ "dipi-client",
+ "dipi-core",
+ "dipi-hub",
+ "dipi-session",
+ "futures-util",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "dipi-session"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "dipi-ai",
+ "serde_json",
+ "tempfile",
+ "uuid",
 ]
 
 [[package]]
@@ -310,6 +342,7 @@ dependencies = [
  "dipi-ai",
  "dipi-client",
  "dipi-core",
+ "dipi-session",
  "libc",
  "serde",
  "serde_json",

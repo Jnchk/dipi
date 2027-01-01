@@ -1,0 +1,280 @@
+use super::common::*;
+
+#[test]
+fn retry_and_timeout_and_error_handling() {
+    run_async(async {
+        // Retry on 500 then succeed.
+        let env = TestEnv::new("retry");
+        let mock = MockLlm::start(vec![
+            Scenario::HttpError {
+                status: 500,
+                message: "temporary failure".into(),
+            },
+            Scenario::text("recovered"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let (code, stdout, stderr) = env.run_cli(&["-p", "Retry me"], None).await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("recovered"));
+        assert_eq!(mock.requests().len(), 2);
+
+        // Transport/send failure (connection dropped before headers) must retry and recover.
+        let mock_drop = MockLlm::start(vec![
+            Scenario::DropConnection,
+            Scenario::text("recovered after send failure"),
+        ])
+        .await;
+        env.write_models(&mock_drop.addr, "openai-completions");
+        env.default_settings();
+        let (code, stdout, stderr) = env.run_cli(&["-p", "Retry send failure"], None).await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(
+            stdout.contains("recovered after send failure"),
+            "stdout: {stdout}"
+        );
+        assert_eq!(mock_drop.requests().len(), 2);
+
+        // Timeout before headers: set provider timeout low and disable retry for speed.
+        let mock_timeout = MockLlm::start(vec![Scenario::SlowHeaders {
+            ms: 1200,
+            text: "too late".into(),
+        }])
+        .await;
+        env.write_models(&mock_timeout.addr, "openai-completions");
+        env.write_settings(json!({
+            "defaultProvider": "mock",
+            "defaultModel": "mock-model",
+            "httpIdleTimeoutMs": 150,
+            "retry": {"enabled": false, "provider": {"timeoutMs": 150}}
+        }));
+        let start = std::time::Instant::now();
+        let (code, _stdout, stderr) = env.run_cli(&["-p", "Timeout"], None).await;
+        assert_eq!(code, 1);
+        assert!(
+            stderr.to_lowercase().contains("timed out"),
+            "stderr: {stderr}"
+        );
+        assert!(
+            start.elapsed().as_millis() < 1100,
+            "timeout took too long: {:?}",
+            start.elapsed()
+        );
+
+        // Non-retryable HTTP 400 error.
+        let mock_bad = MockLlm::start(vec![Scenario::HttpError {
+            status: 400,
+            message: "bad request body".into(),
+        }])
+        .await;
+        env.write_models(&mock_bad.addr, "openai-completions");
+        env.default_settings();
+        let (code, _stdout, stderr) = env.run_cli(&["-p", "Bad"], None).await;
+        assert_eq!(code, 1);
+        assert!(stderr.contains("bad request body"), "stderr: {stderr}");
+        assert_eq!(mock_bad.requests().len(), 1);
+    });
+}
+#[test]
+fn anthropic_and_google_provider_streaming_and_tools() {
+    run_async(async {
+        let env = TestEnv::new("providers");
+        // Anthropic text + tool call
+        let mock_a = MockLlm::start(vec![
+            Scenario::tool_calls(vec![MockToolCall {
+                id: "toolu_1".into(),
+                name: "bash".into(),
+                args: json!({"command": "echo hi"}),
+            }]),
+            Scenario::text("Anthropic final ✓"),
+        ])
+        .await;
+        env.write_models(&mock_a.addr, "anthropic-messages");
+        env.default_settings();
+        let (code, stdout, stderr) = env.run_cli(&["-p", "Run bash"], None).await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("Anthropic final ✓"));
+        let reqs = mock_a.requests();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0].0, "/v1/messages");
+        assert_eq!(reqs[0].1["model"], "mock-model");
+        let second_msgs = reqs[1].1["messages"].as_array().unwrap();
+        assert!(second_msgs.iter().any(|m| {
+            m["role"] == "user"
+                && m["content"]
+                    .as_array()
+                    .map(|a| a.iter().any(|b| b["type"] == "tool_result"))
+                    .unwrap_or(false)
+        }));
+
+        // Google text stream
+        let mock_g = MockLlm::start(vec![Scenario::text("Google reply 你好")]).await;
+        env.write_models(&mock_g.addr, "google-generative-ai");
+        env.default_settings();
+        let (code, stdout, stderr) = env.run_cli(&["-p", "Hi google"], None).await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("Google reply 你好"));
+        let reqs = mock_g.requests();
+        assert_eq!(reqs.len(), 1);
+        assert!(
+            reqs[0]
+                .0
+                .contains("/models/mock-model:streamGenerateContent")
+        );
+        assert!(reqs[0].1.get("tools").is_some());
+    });
+}
+#[test]
+fn settings_queue_modes_apply_globally() {
+    run_async(async {
+        let env = TestEnv::new("queue_modes_settings");
+        let mock = MockLlm::start(vec![]).await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.write_settings(json!({
+            "defaultProvider": "mock",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "steeringMode": "all",
+            "followUpMode": "all"
+        }));
+        let mut rpc = RpcClient::start(&env, &["--no-session"]).await;
+        let (state, _) = rpc.command("s", json!({"type": "get_state"})).await;
+        assert_eq!(state["data"]["steeringMode"], "all");
+        assert_eq!(state["data"]["followUpMode"], "all");
+        let code = rpc.close().await;
+        assert_eq!(code, 0);
+    });
+}
+#[test]
+fn openai_responses_provider_tool_loop() {
+    run_async(async {
+        let env = TestEnv::new("responses");
+        let mock = MockLlm::start(vec![
+            Scenario::tool_calls(vec![MockToolCall {
+                id: "call_resp".into(),
+                name: "write".into(),
+                args: json!({"path": "resp.txt", "content": "via responses"}),
+            }]),
+            Scenario::text("Responses final"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-responses");
+        env.default_settings();
+        let (code, stdout, stderr) = env
+            .run_cli(&["--thinking", "high", "-p", "Write resp.txt"], None)
+            .await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("Responses final"));
+        assert_eq!(
+            std::fs::read_to_string(env.cwd.join("resp.txt")).unwrap(),
+            "via responses"
+        );
+        let reqs = mock.requests();
+        assert_eq!(reqs.len(), 2);
+        assert_eq!(reqs[0].0, "/responses");
+        assert_eq!(reqs[0].1["reasoning"]["effort"], "high");
+        let input = reqs[1].1["input"].as_array().unwrap();
+        assert!(input.iter().any(|i| i["type"] == "function_call_output"));
+    });
+}
+#[test]
+fn opencode_go_session_header_compaction_and_thinking_clamp() {
+    run_async(async {
+        let env = TestEnv::new("opencode_go");
+        let mock = MockLlm::start(vec![
+            Scenario::text("opencode reply"),
+            Scenario::text("## Goal\ncompacted opencode"),
+        ])
+        .await;
+        let models = json!({
+            "providers": {
+                "opencode-go": {
+                    "baseUrl": mock.addr,
+                    "api": "openai-completions",
+                    "apiKey": "test-key",
+                    "models": [{
+                        "id": "deepseek-v4.1-flash",
+                        "name": "DeepSeek V4.1 Flash",
+                        "reasoning": true,
+                        "input": ["text", "image"],
+                        "contextWindow": 1000000,
+                        "maxTokens": 384000,
+                        "thinkingLevelMap": {
+                            "off": null, "minimal": null, "low": "low",
+                            "medium": null, "high": "high", "xhigh": null, "max": "max"
+                        },
+                        "compat": {
+                            "supportsStore": false,
+                            "supportsStrictMode": true,
+                            "maxTokensField": "max_tokens",
+                            "requiresReasoningContentOnAssistantMessages": true
+                        }
+                    }]
+                }
+            }
+        });
+        std::fs::write(env.agent_dir.join("models.json"), models.to_string()).unwrap();
+        env.write_settings(json!({
+            "defaultProvider": "opencode-go",
+            "defaultModel": "deepseek-v4.1-flash",
+            "compaction": {"enabled": false},
+            "retry": {"enabled": false}
+        }));
+        let mut rpc = RpcClient::start(
+            &env,
+            &[
+                "--no-session",
+                "--provider",
+                "opencode-go",
+                "--model",
+                "deepseek-v4.1-flash",
+            ],
+        )
+        .await;
+        // get_state confirms thinking level clamped to nearest supported level (high, not max)
+        let (state, _) = rpc.command("st", json!({"type": "get_state"})).await;
+        assert_eq!(state["data"]["thinkingLevel"], "high");
+        let (resp, pre) = rpc
+            .command("p1", json!({"type": "prompt", "message": "hi"}))
+            .await;
+        assert_eq!(resp["success"], true, "{resp}");
+        let mut events = pre;
+        events.extend(rpc.wait_until_settled().await);
+        let settled = events
+            .iter()
+            .find(|e| e["type"] == "agent_settled")
+            .unwrap();
+        assert_eq!(settled["aborted"], false);
+        let (compact, mut compact_events) = rpc.command("c1", json!({"type": "compact"})).await;
+        assert_eq!(compact["success"], true, "{compact}");
+        assert_eq!(compact["data"]["started"], true, "{compact}");
+        let compact_end = wait_for_event(&mut rpc, &mut compact_events, "compaction_end").await;
+        assert!(
+            compact_end["result"]["summary"]
+                .as_str()
+                .unwrap()
+                .contains("compacted opencode")
+        );
+        let headers = mock.headers();
+        assert!(
+            headers.len() >= 2,
+            "expected main + summary calls, got {}",
+            headers.len()
+        );
+        let session_id = state["data"]["sessionId"].as_str().unwrap();
+        for h in &headers {
+            assert_eq!(
+                h.get("x-opencode-session").map(String::as_str),
+                Some(session_id)
+            );
+            assert_eq!(h.get("x-opencode-client").map(String::as_str), Some("dipi"));
+            assert!(h.get("user-agent").is_some_and(|u| u.starts_with("dipi/")));
+        }
+        // Main request thinking effort maps through high, not max
+        let requests = mock.requests();
+        assert_eq!(requests[0].1["reasoning_effort"], "high");
+        let code = rpc.close().await;
+        assert_eq!(code, 0);
+    });
+}

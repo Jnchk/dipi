@@ -61,27 +61,7 @@ pub fn expand_tilde_with_home(path: &Path, home: &Path) -> PathBuf {
 }
 
 pub fn normalize_path(path: &Path, base: &Path) -> PathBuf {
-    let expanded = expand_tilde(path);
-    if expanded.is_absolute() {
-        normalize_components(&expanded)
-    } else {
-        normalize_components(&base.join(expanded))
-    }
-}
-
-fn normalize_components(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for comp in path.components() {
-        use std::path::Component;
-        match comp {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
+    dipi_session::paths::normalize_path(path, base)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

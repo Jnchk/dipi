@@ -183,7 +183,7 @@ pub fn session_display_title(name: Option<&str>, first_message: &str, created: &
     if !first.is_empty() && first != "(no messages)" {
         return first.chars().take(40).collect();
     }
-    dipi_core::session::default_session_title(created)
+    dipi_session::default_session_title(created)
 }
 
 pub fn session_choice_key(id: &str, path: &std::path::Path) -> String {

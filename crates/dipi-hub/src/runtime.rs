@@ -5,9 +5,9 @@ use dipi_core::config::{AppPaths, Settings, load_settings, normalize_path};
 use dipi_core::context::{ResourceLoader, ResourceLoaderOptions, resolve_prompt_arg};
 use dipi_core::extensions::NoopExtensionHost;
 use dipi_core::model_registry::ModelRegistry;
-use dipi_core::session::{SessionManager, find_most_recent_session, resolve_session_path};
 use dipi_core::tools_registry::resolve_tool_selection;
 use dipi_mcp::{McpManager, load_mcp_config, resolve_servers};
+use dipi_session::{SessionManager, find_most_recent_session, resolve_session_path};
 use dipi_skills::resolve_path as resolve_skill_path;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -53,12 +53,12 @@ fn find_session_by_id(
     // Exact ID lookup among session files in the current/default storage and all agent sessions.
     let candidates = resolve_session_path(id, agent_dir, custom_session_dir, cwd);
     if let Some(path) = candidates {
-        if let Some(info) = dipi_core::session::parse_session_info(&path)
+        if let Some(info) = dipi_session::parse_session_info(&path)
             && info.id == id
         {
             return Some(path);
         }
-        if let Some(info) = dipi_core::session::parse_session_info(&path)
+        if let Some(info) = dipi_session::parse_session_info(&path)
             && info.id.starts_with(id)
         {
             return Some(path);
@@ -71,7 +71,7 @@ fn find_session_by_id(
     };
     for dir in dirs {
         for path in list_files_recursive(&dir) {
-            if let Some(info) = dipi_core::session::parse_session_info(&path)
+            if let Some(info) = dipi_session::parse_session_info(&path)
                 && info.id == id
             {
                 return Some(path);

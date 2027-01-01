@@ -1,0 +1,376 @@
+use super::*;
+use dipi_core::agent::AgentSession;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+pub(crate) const MAX_FILE_ENTRIES: usize = 2000;
+pub(crate) const MAX_FILE_READ_BYTES: usize = 512 * 1024;
+
+pub(crate) fn is_skipped_dir_name(name: &str) -> bool {
+    matches!(
+        name,
+        ".git" | "node_modules" | "target" | ".dipi" | "dist" | "build" | ".next" | "__pycache__"
+    )
+}
+
+/// List direct entries of a directory under the session working directory.
+pub fn list_workspace_dir(cwd: &Path, requested: &str) -> Result<Value, String> {
+    let root = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let requested = requested.trim().trim_start_matches("./");
+    let dir = if requested.is_empty() || requested == "." {
+        root.clone()
+    } else {
+        root.join(requested)
+    };
+    let real = std::fs::canonicalize(&dir)
+        .map_err(|e| format!("Cannot open directory {requested}: {e}"))?;
+    if !real.starts_with(&root) {
+        return Err("Path is outside the working directory".into());
+    }
+    let metadata =
+        std::fs::metadata(&real).map_err(|e| format!("Cannot read directory {requested}: {e}"))?;
+    if !metadata.is_dir() {
+        return Err(format!("{requested} is not a directory"));
+    }
+    let current_rel = real
+        .strip_prefix(&root)
+        .unwrap_or(Path::new(""))
+        .to_string_lossy()
+        .replace('\\', "/");
+    let parent = if current_rel.is_empty() {
+        None
+    } else {
+        Some(
+            Path::new(&current_rel)
+                .parent()
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_default(),
+        )
+    };
+    let entries =
+        std::fs::read_dir(&real).map_err(|e| format!("Cannot read directory {requested}: {e}"))?;
+    let mut items: Vec<_> = entries.flatten().collect();
+    items.sort_by_key(|entry| entry.file_name());
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    let mut truncated = false;
+    for entry in items {
+        if dirs.len() + files.len() >= MAX_FILE_ENTRIES {
+            truncated = true;
+            break;
+        }
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let Ok(relative) = path.strip_prefix(&root) else {
+            continue;
+        };
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        if file_type.is_symlink() {
+            let Ok(real) = std::fs::canonicalize(&path) else {
+                continue;
+            };
+            if !real.starts_with(&root) {
+                continue;
+            }
+            if let Ok(meta) = std::fs::metadata(&path)
+                && meta.is_file()
+            {
+                files.push(relative);
+            }
+            continue;
+        }
+        if file_type.is_dir() {
+            if is_skipped_dir_name(&name) {
+                continue;
+            }
+            dirs.push(relative);
+        } else if file_type.is_file() {
+            files.push(relative);
+        }
+    }
+    dirs.sort();
+    files.sort();
+    Ok(json!({
+        "cwd": root.to_string_lossy(),
+        "path": current_rel,
+        "parent": parent,
+        "dirs": dirs,
+        "files": files,
+        "truncated": truncated,
+    }))
+}
+
+pub(crate) fn collect_workspace_tree(
+    dir: &Path,
+    root: &Path,
+    dirs: &mut Vec<String>,
+    files: &mut Vec<String>,
+    truncated: &mut bool,
+) {
+    if dirs.len() + files.len() >= MAX_FILE_ENTRIES {
+        *truncated = true;
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut items: Vec<_> = entries.flatten().collect();
+    items.sort_by_key(|entry| entry.file_name());
+    for entry in items {
+        if dirs.len() + files.len() >= MAX_FILE_ENTRIES {
+            *truncated = true;
+            return;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        let path = entry.path();
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            let Ok(real) = std::fs::canonicalize(&path) else {
+                continue;
+            };
+            if !real.starts_with(root) {
+                continue;
+            }
+            if let Ok(meta) = std::fs::metadata(&path)
+                && meta.is_file()
+            {
+                files.push(relative);
+            }
+            continue;
+        }
+        if file_type.is_dir() {
+            if is_skipped_dir_name(&name) {
+                continue;
+            }
+            dirs.push(relative);
+            collect_workspace_tree(&path, root, dirs, files, truncated);
+        } else if file_type.is_file() {
+            files.push(relative);
+        }
+    }
+}
+
+/// Return all workspace directories and files (capped) for @/path autocomplete.
+pub fn search_workspace_files(cwd: &Path) -> Value {
+    let root = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    let mut truncated = false;
+    collect_workspace_tree(&root, &root, &mut dirs, &mut files, &mut truncated);
+    dirs.sort();
+    files.sort();
+    json!({
+        "cwd": root.to_string_lossy(),
+        "dirs": dirs,
+        "files": files,
+        "truncated": truncated,
+    })
+}
+
+/// Read a text file from the session working directory, rejecting paths outside it.
+pub fn read_workspace_file(cwd: &Path, requested: &str) -> Result<Value, String> {
+    let requested = requested.trim();
+    if requested.is_empty() {
+        return Err("read_file requires path".into());
+    }
+    let root = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let candidate = if Path::new(requested).is_absolute() {
+        PathBuf::from(requested)
+    } else {
+        root.join(requested)
+    };
+    let real =
+        std::fs::canonicalize(&candidate).map_err(|e| format!("Cannot open {requested}: {e}"))?;
+    if !real.starts_with(&root) {
+        return Err("Path is outside the working directory".into());
+    }
+    let metadata = std::fs::metadata(&real).map_err(|e| format!("Cannot read {requested}: {e}"))?;
+    if metadata.is_dir() {
+        return Err(format!("{requested} is a directory"));
+    }
+    use std::io::Read;
+    let mut file =
+        std::fs::File::open(&real).map_err(|e| format!("Cannot open {requested}: {e}"))?;
+    let mut bytes = Vec::new();
+    let mut limited = (&mut file).take((MAX_FILE_READ_BYTES + 1) as u64);
+    limited
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Cannot read {requested}: {e}"))?;
+    let truncated = bytes.len() > MAX_FILE_READ_BYTES;
+    if truncated {
+        bytes.truncate(MAX_FILE_READ_BYTES);
+    }
+    if bytes.contains(&0) {
+        return Err(format!("{requested} is a binary file"));
+    }
+    let content = String::from_utf8_lossy(&bytes).to_string();
+    let path = real
+        .strip_prefix(&root)
+        .unwrap_or(&real)
+        .to_string_lossy()
+        .replace('\\', "/");
+    Ok(json!({
+        "path": path,
+        "content": content,
+        "size": metadata.len(),
+        "truncated": truncated,
+    }))
+}
+
+/// Load an attachment for the Web UI `/attach <path>` command using the shared
+/// `presentation::attachments` rules (images <= 10 MiB as base64, text files
+/// truncated to 512 KiB, binary/oversized/directory errors verbatim).
+pub fn read_attachment_payload(cwd: &Path, requested: &str) -> Result<Value, String> {
+    let requested = requested.trim();
+    if requested.is_empty() {
+        return Err("read_attachment requires path".into());
+    }
+    let base = if cwd.as_os_str().is_empty() {
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    } else {
+        cwd.to_path_buf()
+    };
+    let resolved = dipi_core::config::normalize_path(Path::new(requested), &base);
+    let root = std::fs::canonicalize(&base).unwrap_or_else(|_| base.clone());
+    let target = match std::fs::canonicalize(&resolved) {
+        Ok(real) => {
+            if !real.starts_with(&root) {
+                return Err("Path is outside the working directory".into());
+            }
+            real
+        }
+        Err(_) => resolved,
+    };
+    match crate::presentation::attachments::load_attachment(&target)? {
+        crate::presentation::attachments::LoadedAttachment::Image(image) => Ok(json!({
+            "kind": "image",
+            "name": image.name,
+            "mimeType": image.mime_type,
+            "data": image.data,
+            "size": image.size,
+        })),
+        crate::presentation::attachments::LoadedAttachment::Text(file) => Ok(json!({
+            "kind": "text",
+            "name": file.name,
+            "content": file.content,
+            "size": file.size,
+            "truncated": file.truncated,
+        })),
+    }
+}
+
+pub(crate) async fn validate_session_file(
+    session: &AgentSession,
+    requested: &str,
+) -> Result<PathBuf, String> {
+    let requested = requested.trim();
+    if requested.is_empty() {
+        return Err("sessionPath is required".into());
+    }
+    let cwd = session.cwd().await;
+    let candidate = if Path::new(requested).is_absolute() {
+        PathBuf::from(requested)
+    } else {
+        cwd.join(requested)
+    };
+    let mut roots = Vec::new();
+    if let Some(dir) = &session.paths.session_dir
+        && let Ok(root) = std::fs::canonicalize(dir)
+    {
+        roots.push(root);
+    }
+    let agent_sessions = session.paths.agent_dir.join("sessions");
+    if let Ok(root) = std::fs::canonicalize(&agent_sessions) {
+        roots.push(root);
+    }
+    if let Some(current) = session.session_file().await
+        && let Some(parent) = Path::new(&current).parent()
+        && let Ok(root) = std::fs::canonicalize(parent)
+    {
+        roots.push(root);
+    }
+    dipi_session::validate_session_file_path(&candidate, &roots)
+}
+
+pub(crate) async fn delete_session_file(
+    session: &AgentSession,
+    requested: &str,
+) -> Result<String, String> {
+    let real = validate_session_file(session, requested).await?;
+    if let Some(current) = session.session_file().await
+        && std::fs::canonicalize(&current)
+            .map(|p| p == real)
+            .unwrap_or(false)
+    {
+        return Err("Cannot delete the active session; switch or start a new session first".into());
+    }
+    std::fs::remove_file(&real)
+        .map_err(|e| format!("Cannot delete session file {}: {e}", real.display()))?;
+    Ok(real.to_string_lossy().to_string())
+}
+
+pub(crate) async fn rename_session_file(
+    session: &AgentSession,
+    requested_path: &str,
+    name: &str,
+) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Session name cannot be empty".into());
+    }
+    let real = validate_session_file(session, requested_path).await?;
+    let is_current = if let Some(current) = session.session_file().await {
+        std::fs::canonicalize(&current)
+            .map(|p| p == real)
+            .unwrap_or(false)
+    } else {
+        false
+    };
+    if is_current {
+        session.set_session_name(trimmed).await?;
+    } else {
+        let mut manager = dipi_session::SessionManager::open(
+            &real,
+            &session.paths.agent_dir,
+            session.paths.session_dir.as_deref(),
+            true,
+        )?;
+        manager.append_session_info(Some(trimmed))?;
+    }
+    Ok(real.to_string_lossy().to_string())
+}
+
+pub fn session_list_values(
+    dir: &Path,
+    current_id: &str,
+    current_file: Option<&Path>,
+    current_streaming: bool,
+) -> Vec<Value> {
+    dipi_session::list_sessions_in_dir(dir)
+        .into_iter()
+        .map(|info| {
+            let is_current =
+                info.id == current_id || current_file.is_some_and(|f| f == info.path.as_path());
+            json!({
+                "path": info.path.to_string_lossy(),
+                "id": info.id,
+                "cwd": info.cwd,
+                "name": info.name,
+                "workspaceName": info.workspace_name,
+                "created": info.created,
+                "messageCount": info.message_count,
+                "firstMessage": info.first_message,
+                "streaming": is_current && current_streaming,
+            })
+        })
+        .collect()
+}

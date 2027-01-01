@@ -1133,31 +1133,40 @@ changes in this repository unless the user explicitly overrides them.
 
 ## Shared client and presentation layer
 
-- `dipi-client` owns the shared client transport/config modules (`backend`,
-  `ws`, `local_ipc`, `modes`, `cli`, `tui_config`), the shared redacted
-  `debug_log` sink/event API, and the pure `presentation` module (`command_list`,
-  `markdown`, `tool_summary`, `session_text`, `attachments`). `dipi-cli` depends
-  on `dipi-client` and re-exports these modules so existing `dipi_cli::*` paths
-  (including `dipi_cli::debug_log::*`) stay stable; do not fork protocol,
+- **Client/session/serve crate boundaries**: `dipi-session` owns session JSONL
+  types/store/catalog/context projection/export (no dependency on core/hub/cli);
+  `dipi-client` owns shared transport/config (`backend`, `ws`, `local_ipc`,
+  split `modes/` + `rpc_dispatch/`, `cli`, `tui_config`, `backend`), `debug_log`,
+  `presentation`, and split `view_model/{types,snapshot,patch,reducer,events}`;
+  `dipi-serve` owns the daemon `options`/`outbox`/`connection`/`http`/`ws`/
+  `lifecycle`/`web_auth` modules over `dipi-hub`; `dipi-cli` is only the binary
+  `main` + `doctor` and keeps no TUI/server implementation. Do not fork protocol,
   config, debug-log, command-list, attachment, markdown, tool-summary, or
   session-text logic into a second frontend copy. Presentation code must stay
-  free of ANSI escapes, terminal state, and GUI toolkit types. GUI crates (if
-  added later) must depend on `dipi-client`, not on `dipi-cli` internals.
+  free of ANSI escapes, terminal state, and GUI toolkit types. Old compatibility
+  re-exports (`dipi_cli::tui`, `dipi_cli::debug_log`, `dipi_cli::server`, etc.)
+  are intentionally removed; update imports to the owning crate directly.
 - **TUI crate boundary**: terminal UI implementation and its unit tests live in
   workspace crate `dipi-tui` (`crates/dipi-tui/src`), split by responsibility
   (`theme`, `terminal`, `input`, `events`, `state`, `model`, `sessions`,
   `notifications`, `editor`, `selection`, `clipboard`, `markdown`,
-  `transcript/{mod,render,activity}`, `app/{mod,events,sessions,rpc,input,
-  notifications}`, `render/{mod,ansi,layout,footer,sidebar,modal}`, `runtime`).
-  `dipi-tui` depends only on `dipi-client`/`dipi-core`/`dipi-ai` and must never
-  depend on `dipi-cli`/`dipi-hub`/`dipi-mcp`/`dipi-tools`/`dipi-skills`/
-  `dipi-session-api`. Its only public API is `run_tui` and `TuiReconnect`;
-  internal items stay `pub(crate)`. `dipi-cli` remains the thin binary/serve/
-  doctor/web_auth adapter and keeps compatibility re-exports
-  `dipi_cli::tui::{run_tui, TuiReconnect}` (`pub mod tui { pub use dipi_tui::*; }`)
-  and `dipi_cli::debug_log::*`; compatibility paths are covered by a test in
-  `crates/dipi-cli/src/lib.rs` and must not be replaced by wrapper copies. On
+  `transcript/{mod,render/{mod,phase,tool,thinking,prompt,entry},activity}`,
+  `app/{mod,events/{mod,history,view,patch,compaction},sessions,rpc/{mod,
+  background,results,slash,attachments,prompt},input/{mod,key,click,modal,
+  autocomplete,selection,search,clipboard},notifications}`,
+  `render/{mod,ansi,layout,footer,sidebar,modal,frame,header,overlays}`, `runtime`,
+  tests under `tests/{mod,prelude,common,editor,selection,markdown,transcript,
+  notifications,render,state,sessions,perf,golden}`). `dipi-tui` depends only on
+  `dipi-client`/`dipi-core`/`dipi-ai` and must never depend on `dipi-cli`/
+  `dipi-hub`/`dipi-mcp`/`dipi-tools`/`dipi-skills`/`dipi-session-api`. Its only
+  public API is `run_tui` and `TuiReconnect`; internal items stay `pub(crate)`. On
   Windows `libc`/`windows-sys` dependencies stay target-gated in `dipi-tui`.
+- **Core/hub/cli internal boundaries**: `dipi-core/src/agent/` splits
+  `types/state/queue/run/tools/compaction/view`; `dipi-hub/src/{control,engine,
+  rpc}/` split by domain with trait impl delegating to control handlers and RPC
+  dispatch by command family; `dipi-cli/tests/integration/` is split into domain
+  modules sharing `common.rs`. Keep domain files focused; do not reintroduce
+  monolith files or legacy re-export wrappers.
 
 ## Engineering workflow
 
@@ -1167,7 +1176,7 @@ changes in this repository unless the user explicitly overrides them.
   - `cargo fmt --all -- --check`
   - `cargo clippy --workspace --all-targets` (keep warning-free when possible)
   - `cargo test --workspace` (all tests run; the session compatibility fixture is
-    self-contained under `crates/dipi-core/tests/fixtures/`)
+    self-contained under `crates/dipi-session/tests/fixtures/`)
   - `scripts/check_legacy_brand.sh` (zero-residue static check; also covered by the
     `dipi-core` `legacy_brand` integration test)
   - `cargo build --release`
@@ -1223,9 +1232,9 @@ changes in this repository unless the user explicitly overrides them.
   `HubBuilder`, `HubConfig`, `SessionEntry`/leases, `ControlStore`, request/watch/
   inbox managers and recovery, event broadcaster, transport-neutral v2 RPC dispatch,
   and default `AgentSession` runtime adapter) and must never depend on `dipi-cli`.
-  `dipi-tools` depends only on `dipi-session-api`; `dipi-cli/src/server.rs` is a
-  thin transport/auth/connection/TUI snapshot-patch adapter over `dipi-hub`;
-  `dipi-cli/src/runtime.rs` delegates setup to `dipi-hub::runtime::setup`.
+  `dipi-tools` depends only on `dipi-session-api`; `dipi-serve` is the
+  transport/auth/connection/TUI snapshot-patch adapter over `dipi-hub`;
+  setup delegates directly to `dipi-hub::runtime::setup` (no cli runtime wrapper).
 - **Serve v2** is pure explicit-target `session_*`; no legacy implicit-attach route
   or alias layer. Connection state has launch options/cwd plus only an optional
   `viewed_session_id` for snapshot/patch subscription; commands never fall back to
@@ -1358,7 +1367,7 @@ changes in this repository unless the user explicitly overrides them.
 ## 2027-01-01 Second whole-repository audit hardening
 
 - **Compaction start**: `AgentSession::start_compaction` signals abort and waits only for `is_streaming()` to become false; it must never call `abort()` while its own `is_compacting` flag is set. Starting compaction while streaming uses the turn-abort path and must emit `CompactionStart`/`CompactionEnd` without deadlock. Session replacement (`new_session`, `switch_session`, `fork`, `clone_session`) clears pending steering/follow-up queues before aborting so abort continuation cannot execute discarded prompts.
-- **Session file safety**: all RPC delete/rename paths validate canonical session files under session storage roots with `.jsonl` extension and a valid session header via `dipi_core::session::validate_session_file_path`; `resolve_session_path` rejects arbitrary files and empty queries. `session_delete` propagates file-removal errors.
+- **Session file safety**: all RPC delete/rename paths validate canonical session files under session storage roots with `.jsonl` extension and a valid session header via `dipi_session::validate_session_file_path`; `resolve_session_path` rejects arbitrary files and empty queries. `session_delete` propagates file-removal errors.
 - **Attachment safety**: `read_attachment_payload` canonicalizes the session workspace and target and rejects paths outside the workspace (including symlink escapes); RPC/API errors retain the shared attachment messages.
 - **Tool correctness**: `edit` rejects non-UTF-8 files instead of lossy rewriting. `read` must not synthesize a phantom trailing line for files ending with `\n` (accurate offsets/limits/line counts). `bash` maintains a bounded rolling tail with true total line/byte counts and preserves the complete live output file as `fullOutputPath` even for >16 MiB output.
 - **Usage and thinking budgets**: OpenAI-compatible and Responses usage subtract cached prompt tokens from `input` before pricing; Google honors `StreamRequest.thinking_budgets` with documented default budgets.

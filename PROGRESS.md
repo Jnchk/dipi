@@ -1527,3 +1527,31 @@ Manual/PTY smoke tests performed:
 - Updated `docs/design_tui_crate_extraction.md`, README, AGENTS, DECISIONS, SUMMARY, and TODO for the new crate boundaries, test locations, and legacy paths.
 - Verification: `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets` (zero warnings); `cargo test -p dipi-tui --lib` 136 passed (baseline 136 TUI tests, zero missing/extra); `cargo test -p dipi-client` 46 passed (including 2 `debug_log` tests); `cargo test -p dipi-cli --lib` 15 passed (including compatibility test); `cargo test -p dipi-cli --test integration` 68 passed (including PTY smoke); `cargo test --workspace` all green; golden fixtures 4 `R100`; golden test passed; performance benchmark passed (`PERF first_1k_ms=79.6 first_5k_ms=286.8 cached_5k_lines=17500 scroll_avg_ms=0.39 stream_avg_ms=46.00 fold_collapse_ms=0.8 fold_expand_ms=3.1 rss_delta_mib=11.5`); `scripts/check_legacy_brand.sh` clean; Windows GNU `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu` and `cargo build --release --target x86_64-pc-windows-gnu` passed; musl `cargo build --release --target x86_64-unknown-linux-musl` passed.
 - Real-binary smoke in isolated `/tmp/opencode/tui-smoke` temp HOME/agent dir with mock OpenAI-compatible SSE server: `--version` 0.1.0; `-p hello` exit 0 with mock text; `--mode json hello` exit 0; `--mode json FAIL_TRIGGER` exit 1 with provider error; `dipi serve` start + `serve status` exit 0 (running) + `serve stop` exit 0 and process exited. Deployed static musl release binary atomically to `~/.me/bin/dipi` (`--version` 0.1.0); no existing running `dipi` processes or services were restarted, and real `~/.dipi` was untouched.
+
+
+## 2027-01-01 Repository structure refactor
+
+- Added `crates/dipi-session` from `dipi-core/src/session.rs`
+  (`types/store/catalog/context/export/paths` with `tests/{store,context,catalog}`)
+  and migrated all callers to `dipi_session::*` (removed `dipi_core::session`).
+- Added `crates/dipi-serve` from `dipi-cli/src/server.rs` + `web_auth.rs`
+  (`options/outbox/connection/http/ws/lifecycle/web_auth`, tests) and reduced
+  `dipi-cli` to `main` + `doctor`; removed `dipi-cli` compatibility re-exports
+  and `runtime.rs`.
+- Split `dipi-core/src/agent.rs` into `agent/{mod,types,state,queue,run,tools,
+  compaction,view}`; split `dipi-hub/src/{control,engine,rpc}` into domain modules
+  with delegating trait/RPC dispatch; split `dipi-client` `modes/` + `view_model/`
+  and `dipi-mcp` client + `dipi-skills` modules; split `dipi-tui` `app/{events,
+  input,rpc}`, `transcript/render/`, and render helpers; split both test monoliths
+  into domain modules (`tests/integration/*`, `src/tests/*`).
+- Added serve option parsing test; all existing tests preserved (136 TUI unit
+  tests, 68 integration/e2e tests, 15 serve tests including web_auth).
+- Verification: `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets
+  -- -D warnings` (zero warnings); `cargo test --workspace` (all suites green:
+  68 integration/e2e including PTY smoke, 136 TUI unit tests, 15 serve tests,
+  14 hub engine, 11 session, plus core/client/mcp/skills/session-api suites);
+  `scripts/check_legacy_brand.sh` clean; Windows GNU `cargo check --workspace
+  --all-targets --target x86_64-pc-windows-gnu` and release build passed; musl
+  release build passed and deployed atomically to `~/.me/bin/dipi` (0.1.0
+  verified); isolated temp-HOME real-binary smoke passed for `-p`, `--mode json`,
+  `serve status`, and `serve stop`; committed and pushed to origin/master.

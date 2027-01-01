@@ -1,12 +1,12 @@
 use crate::config::Settings;
 use crate::messages::{convert_to_llm, serialize_conversation};
 use crate::model_registry::ResolvedModel;
-use crate::session::{SessionEntry, SessionManager};
 use dipi_ai::api::{EventSink, StreamRequest, stream_model};
 use dipi_ai::types::{
     AgentMessage, AssistantMessage, ContentBlock, LlmMessage, MessageContent, Model, StopReason,
     ThinkingLevel, Usage,
 };
+use dipi_session::{SessionEntry, SessionManager};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -818,5 +818,91 @@ mod finalize_tests {
                 .iter()
                 .any(|message| matches!(message, AgentMessage::CompactionSummary(_)))
         );
+    }
+}
+
+#[cfg(test)]
+mod session_projection_token_tests {
+    use super::*;
+    use dipi_ai::types::{AssistantMessage, ContentBlock, ToolResultMessage, UserMessage};
+    use dipi_session::SessionManager;
+    use serde_json::json;
+
+    #[test]
+    fn fast_context_token_estimate_matches_message_projection() {
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-session-fast-estimate-{}-{}",
+            std::process::id(),
+            dipi_ai::types::now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let agent_dir = dir.join("agent");
+        let cwd = dir.join("project");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let mut mgr = SessionManager::create(&cwd, &agent_dir, None, false, None, None).unwrap();
+        let model = &dipi_ai::models::builtin_models()[0];
+        mgr.append_message(&AgentMessage::User(UserMessage::text("hello world")))
+            .unwrap();
+        let mut assistant = AssistantMessage::empty(model);
+        assistant.stop_reason = dipi_ai::StopReason::ToolUse;
+        assistant.content = vec![
+            ContentBlock::thinking("think about it"),
+            ContentBlock::text("answer text"),
+            ContentBlock::tool_call("c1", "bash", json!({"command": "echo hi"})),
+        ];
+        assistant.usage.total_tokens = 120;
+        mgr.append_message(&AgentMessage::Assistant(assistant))
+            .unwrap();
+        mgr.append_message(&AgentMessage::ToolResult(ToolResultMessage {
+            tool_call_id: "c1".into(),
+            tool_name: "bash".into(),
+            content: vec![ContentBlock::text("output result")],
+            details: Some(json!({})),
+            usage: None,
+            nested_calls: None,
+            is_error: false,
+            duration_ms: Some(1),
+            timestamp: dipi_ai::types::now_ms(),
+        }))
+        .unwrap();
+        let regular = estimate_context_tokens(&mgr.build_session_context(None).messages);
+        let fast = mgr.estimate_context_tokens_fast();
+        assert_eq!(regular, fast);
+
+        let mut compacted =
+            SessionManager::create(&cwd, &agent_dir, None, false, None, None).unwrap();
+        compacted
+            .append_message(&AgentMessage::User(UserMessage::text("old question")))
+            .unwrap();
+        let mut old_assistant = AssistantMessage::empty(model);
+        old_assistant.stop_reason = dipi_ai::StopReason::Stop;
+        old_assistant.content = vec![ContentBlock::text("old answer")];
+        old_assistant.usage.total_tokens = 5000;
+        compacted
+            .append_message(&AgentMessage::Assistant(old_assistant))
+            .unwrap();
+        let usage = Usage {
+            input: 100,
+            output: 20,
+            total_tokens: 120,
+            ..Default::default()
+        };
+        compacted
+            .append_compaction_retain_none(
+                "compacted summary text",
+                120,
+                Some(&usage),
+                Some(json!({"readFiles": [], "modifiedFiles": []})),
+                None,
+            )
+            .unwrap();
+        compacted
+            .append_message(&AgentMessage::User(UserMessage::text("new question")))
+            .unwrap();
+        let regular2 = estimate_context_tokens(&compacted.build_session_context(None).messages);
+        let fast2 = compacted.estimate_context_tokens_fast();
+        assert_eq!(regular2, fast2);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

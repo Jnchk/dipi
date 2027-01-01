@@ -1,0 +1,200 @@
+use super::common::*;
+
+#[test]
+fn help_and_version_cli() {
+    run_async(async {
+        let env = TestEnv::new("help");
+        let (code, stdout, _) = env.run_cli(&["--help"], None).await;
+        assert_eq!(code, 0);
+        assert!(stdout.contains("Usage:"));
+        assert!(stdout.contains("--mode"));
+        let (code, stdout, _) = env.run_cli(&["--version"], None).await;
+        assert_eq!(code, 0);
+        assert!(stdout.trim().chars().next().is_some());
+        let (code, _, stderr) = env.run_cli(&["-Z"], None).await;
+        assert_eq!(code, 1);
+        assert!(stderr.contains("Unknown option"));
+    });
+}
+#[test]
+fn print_mode_streaming_text_and_json_events() {
+    run_async(async {
+        let env = TestEnv::new("print");
+        let mock = MockLlm::start(vec![Scenario::Text {
+            text: "Hello from mock π!".into(),
+            reasoning: Some("thinking about reply".into()),
+        }])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let (code, stdout, stderr) = env.run_cli(&["-p", "Say hello"], None).await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert_eq!(stdout.trim(), "Hello from mock π!");
+        let requests = mock.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].0, "/chat/completions");
+        assert_eq!(requests[0].1["model"], "mock-model");
+        assert!(requests[0].1.get("tools").is_some());
+        assert_eq!(requests[0].1["messages"][0]["role"], "system");
+
+        // JSON mode with another scenario/request
+        let mock2 = MockLlm::start(vec![Scenario::Text {
+            text: "JSON streamed text".into(),
+            reasoning: Some("hidden thought".into()),
+        }])
+        .await;
+        env.write_models(&mock2.addr, "openai-completions");
+        let (code, stdout, stderr) = env
+            .run_cli(&["--mode", "json", "Stream please"], None)
+            .await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        let lines: Vec<Value> = stdout
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("bad json line {l:?}: {e}")))
+            .collect();
+        assert_eq!(lines[0]["type"], "session");
+        assert_eq!(lines[0]["version"], 3);
+        assert_eq!(lines[0]["cwd"], env.cwd.to_string_lossy().to_string());
+        let types: Vec<&str> = lines
+            .iter()
+            .filter_map(|v| v.get("type").and_then(|t| t.as_str()))
+            .collect();
+        for expected in [
+            "agent_start",
+            "turn_start",
+            "message_start",
+            "message_end",
+            "message_update",
+            "turn_end",
+            "agent_end",
+            "agent_settled",
+        ] {
+            assert!(types.contains(&expected), "missing {expected} in {types:?}");
+        }
+        let mut text = String::new();
+        let mut thinking = String::new();
+        for line in &lines {
+            if line["type"] == "message_update" {
+                let ev = &line["assistantMessageEvent"];
+                if ev["type"] == "text_delta" {
+                    text.push_str(ev["delta"].as_str().unwrap_or(""));
+                }
+                if ev["type"] == "thinking_delta" {
+                    thinking.push_str(ev["delta"].as_str().unwrap_or(""));
+                }
+            }
+        }
+        assert_eq!(text, "JSON streamed text");
+        assert_eq!(thinking, "hidden thought");
+        let ended = lines.iter().find(|l| l["type"] == "agent_end").unwrap();
+        assert_eq!(ended["willRetry"], false);
+        assert_eq!(lines.last().unwrap()["type"], "agent_settled");
+        assert_eq!(lines.last().unwrap()["aborted"], false);
+        let assistant_end = lines
+            .iter()
+            .rev()
+            .find(|l| l["type"] == "message_end" && l["message"]["role"] == "assistant")
+            .unwrap();
+        assert_eq!(assistant_end["message"]["content"][0]["type"], "thinking");
+        assert_eq!(assistant_end["message"]["stopReason"], "stop");
+        assert_eq!(assistant_end["message"]["usage"]["totalTokens"], 17);
+    });
+}
+#[test]
+fn json_mode_stdin_and_image_attachment() {
+    run_async(async {
+        let env = TestEnv::new("stdin_image");
+        let mock = MockLlm::start(vec![Scenario::text("described")]).await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        // Tiny PNG header bytes
+        let png: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
+        std::fs::write(env.cwd.join("pic.png"), png).unwrap();
+        let (code, stdout, stderr) = env
+            .run_cli(&["-p", "@pic.png", "what is this?"], Some("stdin prefix "))
+            .await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("described"));
+        let req = &mock.requests()[0].1;
+        let messages = req["messages"].as_array().unwrap();
+        let user = messages.iter().find(|m| m["role"] == "user").unwrap();
+        let text_or_parts = &user["content"];
+        // stdin and @file reference should be part of prompt
+        let serialized = serde_json::to_string(user).unwrap();
+        assert!(serialized.contains("stdin prefix"));
+        assert!(serialized.contains("<file name="));
+        if let Some(parts) = text_or_parts.as_array() {
+            assert!(parts.iter().any(|p| p["type"] == "image_url"));
+        }
+    });
+}
+#[test]
+fn doctor_subcommand_checks_config_provider_mcp_terminal_and_debug_log() {
+    run_async(async {
+        let env = TestEnv::new("doctor");
+        env.write_models("http://127.0.0.1:1", "openai-completions");
+        env.default_settings();
+        let socket = env.root.join("missing.sock");
+        let debug_path = env.root.join("doctor-debug.jsonl");
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_dipi"));
+        cmd.arg("doctor")
+            .arg("--agent-dir")
+            .arg(&env.agent_dir)
+            .arg("--socket")
+            .arg(&socket)
+            .env("HOME", &env.home)
+            .env("DIPI_DEBUG_LOG", &debug_path)
+            .env_remove("DIPI_AGENT_DIR")
+            .env_remove("DIPI_SESSION_DIR")
+            .stdin(Stdio::null());
+        let output = cmd.output().await.unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "doctor failed:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+        assert!(stdout.contains("[ok] agent dir:"), "{stdout}");
+        assert!(stdout.contains("[ok] settings:"), "{stdout}");
+        assert!(
+            stdout.contains("[ok] default model: mock/mock-model"),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("[ok] provider credentials: mock resolved"),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("[ok] MCP: 0 configured server(s)"),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains("[warn] local serve: not running"),
+            "{stdout}"
+        );
+        assert!(stdout.contains("[ok] terminal: color="), "{stdout}");
+        assert!(
+            stdout.contains(&format!(
+                "[ok] debug log: enabled -> {}",
+                debug_path.display()
+            )),
+            "{stdout}"
+        );
+
+        // Broken models.json makes doctor fail with a redacted diagnostic.
+        std::fs::write(env.agent_dir.join("models.json"), "{ not json").unwrap();
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_dipi"));
+        cmd.arg("doctor")
+            .arg("--agent-dir")
+            .arg(&env.agent_dir)
+            .arg("--socket")
+            .arg(&socket)
+            .env("HOME", &env.home)
+            .env_remove("DIPI_AGENT_DIR")
+            .stdin(Stdio::null());
+        let output = cmd.output().await.unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(!output.status.success(), "{stdout}");
+        assert!(stdout.contains("[fail] models config:"), "{stdout}");
+    });
+}

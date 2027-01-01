@@ -1,0 +1,82 @@
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+pub fn normalize_path(path: &Path, base: &Path) -> PathBuf {
+    let expanded = dipi_ai::util::expand_tilde(path);
+    if expanded.is_absolute() {
+        normalize_components(&expanded)
+    } else {
+        normalize_components(&base.join(expanded))
+    }
+}
+
+fn normalize_components(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        use std::path::Component;
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+pub fn now_iso() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+pub(crate) fn generate_id(mut exists: impl FnMut(&str) -> bool) -> String {
+    for _ in 0..100 {
+        let id = Uuid::new_v4().to_string().replace('-', "");
+        let short = id[..8].to_string();
+        if !exists(&short) {
+            return short;
+        }
+    }
+    Uuid::new_v4().to_string()
+}
+
+pub(crate) fn new_session_uuid() -> String {
+    Uuid::now_v7().to_string()
+}
+
+pub(crate) fn encode_cwd(cwd: &str) -> String {
+    let stripped = cwd.trim_start_matches(['/', '\\']);
+    let replaced = stripped.replace(['/', '\\', ':'], "-");
+    format!("--{replaced}--")
+}
+
+pub fn default_session_dir(agent_dir: &Path, cwd: &Path) -> PathBuf {
+    agent_dir
+        .join("sessions")
+        .join(encode_cwd(&normalize_path(cwd, cwd).to_string_lossy()))
+}
+
+pub(crate) fn file_timestamp() -> String {
+    chrono::Utc::now()
+        .format("%Y-%m-%dT%H-%M-%S-%3fZ")
+        .to_string()
+}
+
+/// Validate that a session id contains only safe path/identifier characters.
+pub fn assert_valid_session_id(id: &str) -> Result<(), String> {
+    let bytes = id.as_bytes();
+    if bytes.is_empty() {
+        return Err("Session id must be non-empty, contain only alphanumeric characters, '-', '_', and '.', and start and end with an alphanumeric character".into());
+    }
+    let is_alnum = |b: u8| b.is_ascii_alphanumeric();
+    if !is_alnum(bytes[0]) || !is_alnum(bytes[bytes.len() - 1]) {
+        return Err("Session id must be non-empty, contain only alphanumeric characters, '-', '_', and '.', and start and end with an alphanumeric character".into());
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_' || *b == b'.')
+    {
+        return Err("Session id must be non-empty, contain only alphanumeric characters, '-', '_', and '.', and start and end with an alphanumeric character".into());
+    }
+    Ok(())
+}

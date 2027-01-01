@@ -591,12 +591,15 @@ settle, releases the store lock, and exits normally.
   command names (no legacy-name translation table); reconnect opens/resolves the session
   once and subscribes with the returned session id; failed `session_create` view
   subscriptions delete the newly created session.
-- Library crates: `dipi-session-api` owns dependency-light DTOs/`SessionControl` trait/
-  policy/error types; `dipi-hub` owns the reusable hub engine (`Hub`/`HubBuilder`,
+- Library crates: `dipi-session` owns session JSONL persistence/catalog/context
+  projection/export; `dipi-session-api` owns dependency-light DTOs/`SessionControl`
+  trait/policy/error types; `dipi-hub` owns the reusable hub engine (`Hub`/`HubBuilder`,
   `SessionHub` registry/leases, `ControlStore`, request/watch/inbox managers,
   transport-neutral RPC dispatch, default AgentSession runtime adapter, event
-  broadcaster, recovery) and does not depend on `dipi-cli`. `dipi-cli::server` is the
-  transport/auth/connection adapter over `dipi-hub`.
+  broadcaster, recovery); `dipi-serve` owns the daemon transport/auth/connection/
+  outbox lifecycle over `dipi-hub`; `dipi-cli` is only the binary entry + doctor.
+  No old Rust module re-exports are kept (`dipi_cli::tui`, `dipi_cli::server`,
+  `dipi_cli::debug_log`, etc. were removed).
 
 ### TUI
 
@@ -1178,40 +1181,46 @@ crates/
   dipi-ai/      shared message/model/usage/streaming types, provider dispatch and
                     streaming clients (OpenAI completions/responses, Anthropic, Google),
                     cancel token, built-in model catalog
-  dipi-core/    config/settings, model registry/auth, session manager/migration,
-                    messages conversion, context/resource loading, compaction, agent
-                    loop/session, event shapes, extension host boundary traits
+  dipi-session/ session domain crate: JSONL v3 types/store/catalog/catalog path
+                    safety, context projection/token estimation, HTML export, and
+                    owner-private persistence helpers
+  dipi-core/    config/settings, model registry/auth, messages conversion,
+                    context/resource loading, compaction, agent runtime
+                    (`agent/{mod,types,state,queue,run,tools,compaction,view}`),
+                    event shapes, extension host boundary traits
   dipi-session-api/ lightweight transport-neutral session-control DTOs/errors/
                     policy/SessionControl trait (no core/tools/hub/cli deps)
-  dipi-hub/    reusable hub engine: SessionHub registry/leases, durable
-                    ControlStore, request/reply/watch/inbox managers, recovery,
-                    event broadcaster, transport-neutral v2 RPC dispatch, and
-                    AgentSession runtime adapter (never depends on dipi-cli)
+  dipi-hub/     reusable hub engine: SessionHub registry/leases, durable
+                    ControlStore, split `control/`, `engine/`, and `rpc/` domains
+                    for request/reply/watch/inbox managers, recovery, event
+                    broadcaster, transport-neutral v2 RPC dispatch, and the
+                    AgentSession runtime adapter
+  dipi-serve/   serve daemon library crate: options, prioritized OutQueue,
+                    connection/backpressure, local IPC listener, HTTP auth/login
+                    routes, WebSocket transport, lifecycle prune/shutdown, and
+                    web_auth; depends on dipi-hub/dipi-client/dipi-ai only
   dipi-tools/   built-in tools: read, write, edit, bash, grep, find, ls
                     (+ powershell unavailable-on-Unix error), session_* control
                     tools (default-off), truncation utilities
-  dipi-mcp/     MCP config/naming, stdio + Streamable HTTP client, manager with
-                    concurrent initialization, model-facing content conversion
+  dipi-mcp/     MCP config/naming, split client (`client/{mod,types,jsonrpc,stdio,http,session}`),
+                    manager with concurrent initialization, model-facing content conversion
   dipi-skills/  skill discovery/frontmatter/formatting/commands and prompt templates
+                    (split `frontmatter`/`discovery`/`templates`/`format`)
   dipi-client/  shared client layer used by TUI (and future GUI frontends):
-                    CLI args, local IPC, WebSocket client, `RemoteSession`
-                    protocol handling, `tui.json` config, shared redacted
-                    debug logging (`debug_log`), and pure `presentation`
-                    helpers (command list, markdown tables, tool summaries,
-                    session text/width formatting, attachment rules)
+                    CLI args, local IPC, WebSocket client, `RemoteSession` protocol
+                    handling, `tui.json` config, shared redacted debug logging,
+                    pure `presentation` helpers, split `modes/` (`print`/`json`/`rpc`/
+                    `workspace`/`rpc_dispatch/`), and `view_model/` (`types`/`snapshot`/
+                    `patch`/`reducer`/`events`)
   dipi-tui/     terminal TUI crate: theme, terminal/input layer, state/model,
                     editor, selection/clipboard, markdown rendering, transcript
-                    phases/folds/activity, `TuiApp` event/session/RPC/input/
-                    notification handlers, render pipeline (layout/footer/
-                    sidebar/modal), and `run_tui`/`TuiReconnect` runtime.
+                    phases/folds/activity and split `render/` pipeline, `app/{events,
+                    input,rpc}/` domain modules, and `run_tui`/`TuiReconnect` runtime.
                     Depends only on dipi-client/dipi-core/dipi-ai; never on
                     `dipi-cli`/`dipi-hub`/`dipi-mcp`/tools/skills
-  dipi-cli/     thin transport/auth adapter, print/JSON/RPC modes, shared
-                    serve daemon (`serve`, UDS/named pipe/HTTP-WS/auth/outqueues
-                    over dipi-hub), binary `dipi`, and compatibility re-exports
-                    (`dipi_cli::tui`, `dipi_cli::debug_log`, `dipi_cli::backend`,
-                    `dipi_cli::cli`, `dipi_cli::modes`, `dipi_cli::local_ipc`,
-                    `dipi_cli::tui_config`, `dipi_cli::ws`)
+  dipi-cli/     thin binary entry: `main` argument/export/model dispatch and
+                    `doctor`; depends on dipi-serve/dipi-tui/dipi-client/dipi-hub.
+                    No TUI/server implementation and no legacy compatibility re-exports.
 ```
 
 The agent loop is provider-agnostic: providers emit normalized
@@ -1333,10 +1342,12 @@ original control bytes, preserving original content.
   cross-build); macOS shares the POSIX code path.
 - `dipi-tools`: truncation, read/write/edit roundtrip, bash, grep/find/ls, and
   session `cd` working-directory tool schema.
-- `dipi-core`: self-contained compatibility session fixture
-  (`tests/fixtures/compat-session.jsonl`), roundtrip/context edits, compaction
-  persistence, context files/system prompt/skills injection, and zero legacy-brand
-  residue check (`tests/legacy_brand.rs`).
+- `dipi-session`: self-contained compatibility session fixture
+  (`tests/fixtures/compat-session.jsonl`), store/catalog/context/export unit tests,
+  workspace-name/cwd persistence, compaction pruning, fast context token estimate.
+- `dipi-core`: compaction/provider/tool/agent unit tests including the projected
+  context token-estimate equivalence test; legacy-brand residue check
+  (`tests/legacy_brand.rs`).
 - `dipi-skills`: frontmatter validation, symlink discovery/collisions, prompt
   templates, read-only load of the machine's `~/.dipi/skills` setup.
 - `dipi-mcp`: mock stdio server + mock Streamable HTTP server covering
@@ -1353,22 +1364,25 @@ original control bytes, preserving original content.
 - `dipi-client`: protocol response matching/error propagation, connection-close
   pending-request failure, event callback forwarding, host URL parsing/masking,
   `tui.json` defaults/auto-start/token precedence, shared `debug_log` sink
-  behavior/redaction, and pure presentation helpers.
-- `dipi-tui`: 136 TUI unit tests covering editor/CJK cursor, CSI/mouse parsing,
-  row-diff rendering, markdown/tables, fold phases/timeline/indentation/wrapping/
-  sticky summaries, historical tool-call pairing, waiting/status markers, layout
-  drags/state migration, scroll follow, notifications, footer stability, golden
-  snapshots, and the long-session performance benchmark.
-- `dipi-cli`: mock LLM HTTP server for OpenAI-compatible, Anthropic, Google, and
-  Responses APIs; tests streaming text/thinking, incremental tool-call assembly,
-  multi-turn built-in tools, session persistence/continue, skills + MCP agent
-  flow, retry/timeout/error handling, JSONL framing, RPC commands/abort/queue/
-  fork/clone/compact/export, image/stdin input, legacy `dipi_cli::tui` /
-  `dipi_cli::debug_log` compatibility re-exports, plus 1 serve SHA1/RFC6455
-  accept-key test. PTY smoke tests cover streaming, waiting placeholders,
-  scrolling, clicks, and sticky-summary collapse. Integration also covers
-  `dipi serve` UDS protocol, shared-session broadcast, TUI smoke/layout flows.
-  In this environment
-  the compatibility session fixture is self-contained under
-  `crates/dipi-core/tests/fixtures/compat-session.jsonl`; run `cargo test --workspace`
+  behavior/redaction, pure presentation helpers, split modes/view-model tests.
+- `dipi-serve`: outbox byte budgets/drain/close, HTTP auth/login/session/logout and
+  cookie hooks, WebSocket cookie/Bearer/query token auth, SHA1/RFC6455 accept key,
+  stalled HTTP timeout, private token permissions, shutdown cancellation, and
+  serve option parsing.
+- `dipi-tui`: 136 TUI unit tests split into `tests/{editor,selection,markdown,
+  transcript,notifications,render,state,sessions,perf,golden}.rs` covering editor/CJK
+  cursor, CSI/mouse parsing, row-diff rendering, markdown/tables, fold phases/timeline/
+  indentation/wrapping/sticky summaries, historical tool-call pairing, waiting/status
+  markers, layout drags/state migration, scroll follow, notifications, footer stability,
+  golden snapshots, and the long-session performance benchmark.
+- `dipi-cli`: 68 mock-provider/serve/PTY integration tests split into
+  `tests/integration/{main,common,cli_modes,providers,sessions,tools,serve,
+  serve_control,tui_pty}.rs`: mock OpenAI-compatible, Anthropic, Google and Responses
+  APIs; streaming/tool-call assembly, multi-turn built-in tools, session persistence/
+  continue, skills + MCP agent flow, retry/timeout/error handling, JSONL framing, RPC
+  commands/abort/queue/fork/clone/compact/export, image/stdin input, PTY smoke,
+  `dipi serve` UDS/HTTP/WS/shared-session, v2 control store/recovery/watch/inbox/policy
+  coverage.
+  Run `cargo test --workspace` and `scripts/check_legacy_brand.sh` (also covered by
+  the `legacy_brand` test).run `cargo test --workspace`
   and `scripts/check_legacy_brand.sh` (also covered by the `legacy_brand` test).

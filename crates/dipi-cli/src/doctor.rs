@@ -1,8 +1,8 @@
 //! `dipi doctor`: environment, config, provider, MCP, serve, and terminal checks.
 
-use crate::backend;
-use crate::debug_log::DebugLogSink;
-use crate::local_ipc;
+use dipi_client::backend;
+use dipi_client::debug_log::DebugLogSink;
+use dipi_client::local_ipc;
 use dipi_client::terminal_caps::{ColorDepth, TerminalCapabilities};
 use std::path::PathBuf;
 use std::time::Duration;
