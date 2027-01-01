@@ -478,7 +478,17 @@ pub fn read_attachment_payload(cwd: &Path, requested: &str) -> Result<Value, Str
         cwd.to_path_buf()
     };
     let resolved = dipi_core::config::normalize_path(Path::new(requested), &base);
-    match crate::presentation::attachments::load_attachment(&resolved)? {
+    let root = std::fs::canonicalize(&base).unwrap_or_else(|_| base.clone());
+    let target = match std::fs::canonicalize(&resolved) {
+        Ok(real) => {
+            if !real.starts_with(&root) {
+                return Err("Path is outside the working directory".into());
+            }
+            real
+        }
+        Err(_) => resolved,
+    };
+    match crate::presentation::attachments::load_attachment(&target)? {
         crate::presentation::attachments::LoadedAttachment::Image(image) => Ok(json!({
             "kind": "image",
             "name": image.name,
@@ -1478,5 +1488,28 @@ mod tests {
         assert!(!files.iter().any(|f| f == "outside.txt"), "{files:?}");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&outside);
+    }
+    #[test]
+    fn read_attachment_payload_rejects_workspace_escapes() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside_dir = tempfile::tempdir().unwrap();
+        let outside = outside_dir.path().join("secret.txt");
+        std::fs::write(&outside, "secret").unwrap();
+        let work = dir.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        assert!(read_attachment_payload(&work, "../escape.txt").is_err());
+        let abs = outside.to_string_lossy().to_string();
+        let err = read_attachment_payload(&work, &abs).unwrap_err();
+        assert!(err.contains("outside the working directory"), "{err}");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, work.join("link.txt")).unwrap();
+            let err = read_attachment_payload(&work, "link.txt").unwrap_err();
+            assert!(err.contains("outside the working directory"), "{err}");
+            let inside = work.join("inside.txt");
+            std::fs::write(&inside, "inside").unwrap();
+            let ok = read_attachment_payload(&work, "inside.txt").unwrap();
+            assert_eq!(ok["content"], "inside");
+        }
     }
 }

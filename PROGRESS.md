@@ -1477,3 +1477,5 @@ Manual/PTY smoke tests performed:
 - Fix compaction start deadlock: `start_compaction` now signals/waits only for streaming to stop instead of `abort()` which waited on its own `is_compacting` flag; added regression test.
 
 - Fix session path security: shared `validate_session_file_path` (roots + `.jsonl` + session header) now guards delete/rename; `resolve_session_path` rejects arbitrary/empty paths; `session_delete` propagates removal errors; added core/hub regression tests.
+
+- Confine `read_attachment_payload` to the session working directory (canonical path check, symlink escape rejection); added traversal/symlink tests.
