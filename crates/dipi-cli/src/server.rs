@@ -163,6 +163,11 @@ fn serialize_server_frame(frame: Value) -> Option<String> {
     );
     serde_json::to_string(&error).ok()
 }
+const MAX_HTTP_CONNECTIONS: usize = 128;
+#[cfg(test)]
+const HTTP_IO_TIMEOUT: Duration = Duration::from_millis(200);
+#[cfg(not(test))]
+const HTTP_IO_TIMEOUT: Duration = Duration::from_secs(10);
 const OUT_HIGH_BUDGET_BYTES: usize = MAX_WIRE_FRAME_BYTES + 4 * 1024 * 1024;
 const OUT_BULK_BUDGET_BYTES: usize = MAX_WIRE_FRAME_BYTES + 4 * 1024 * 1024;
 const OUT_SEND_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1379,9 +1384,9 @@ async fn handle_http_connection(
     token: String,
     auth: Arc<AuthState>,
 ) {
-    let req = match read_http_request(&mut stream).await {
-        Ok(req) => req,
-        Err(_) => return,
+    let req = match tokio::time::timeout(HTTP_IO_TIMEOUT, read_http_request(&mut stream)).await {
+        Ok(Ok(req)) => req,
+        _ => return,
     };
     let route = req.path.split('?').next().unwrap_or("/");
     match (req.method.as_str(), route) {
@@ -1396,10 +1401,14 @@ async fn handle_http_connection(
         }
         ("POST", "/auth/login") => {
             let content_type = req.headers.get("content-type").cloned();
-            let body = match read_http_body(&mut stream, &req, web_auth::MAX_LOGIN_BODY_BYTES).await
+            let body = match tokio::time::timeout(
+                HTTP_IO_TIMEOUT,
+                read_http_body(&mut stream, &req, web_auth::MAX_LOGIN_BODY_BYTES),
+            )
+            .await
             {
-                Ok(body) => body,
-                Err(_) => {
+                Ok(Ok(body)) => body,
+                _ => {
                     let _ = write_http_response(
                         &mut stream,
                         "400 Bad Request",
@@ -1817,14 +1826,20 @@ pub async fn run_serve(args: &[String]) -> i32 {
         let hub_http = hub.clone();
         let token_http = token.clone();
         let auth_http: Arc<AuthState> = Arc::new(AuthState::new());
+        let http_limiter = Arc::new(Semaphore::new(MAX_HTTP_CONNECTIONS));
         tokio::spawn(async move {
             loop {
                 match listener.accept().await {
                     Ok((stream, _peer)) => {
+                        let Ok(permit) = http_limiter.clone().try_acquire_owned() else {
+                            drop(stream);
+                            continue;
+                        };
                         let hub = hub_http.clone();
                         let token = token_http.clone();
                         let auth = auth_http.clone();
                         tokio::spawn(async move {
+                            let _permit = permit;
                             handle_http_connection(stream, hub, token, auth).await;
                         });
                     }
@@ -1945,15 +1960,21 @@ mod tests {
         let auth = Arc::new(AuthState::new());
         let token = token.to_string();
         let auth_loop = auth.clone();
+        let limiter = Arc::new(Semaphore::new(MAX_HTTP_CONNECTIONS));
         tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
                     break;
                 };
+                let Ok(permit) = limiter.clone().try_acquire_owned() else {
+                    drop(stream);
+                    continue;
+                };
                 let hub = hub.clone();
                 let token = token.clone();
                 let auth = auth_loop.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     handle_http_connection(stream, hub, token, auth).await;
                 });
             }
@@ -2168,5 +2189,26 @@ mod tests {
             ws::ws_accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
             "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
         );
+    }
+    #[test]
+    fn stalled_http_request_is_closed_by_timeout() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (addr, _auth) = spawn_test_http("s3cret").await;
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            stream
+                .write_all(b"GET /health HTTP/1.1\r\nHost: x\r\n")
+                .await
+                .unwrap();
+            let mut buf = vec![0u8; 64];
+            let n = tokio::time::timeout(Duration::from_secs(1), stream.read(&mut buf))
+                .await
+                .expect("server should close stalled request")
+                .unwrap();
+            assert_eq!(n, 0, "stalled request must be closed, not answered");
+        });
     }
 }
