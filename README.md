@@ -102,7 +102,7 @@ loaded unless `--no-approve` is passed.
 | `auth.json` | Provider API keys / OAuth access tokens (simple static keys; browser login flows are out of scope) |
 | `mcp.json` | `mcpServers` stdio/Streamable HTTP server definitions |
 | `skills/` | Agent Skills directories containing `SKILL.md` (symlinks followed) |
-| `prompts/` | Markdown prompt templates with optional frontmatter |
+| `prompts/` | Markdown prompt templates with optional frontmatter (empty/unclosed frontmatter is handled safely) |
 | `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md` | Context instructions loaded for the agent dir, cwd, and ancestors |
 | `SYSTEM.md`, `APPEND_SYSTEM.md` | Default system prompt replacement/append (project `.dipi/` takes precedence) |
 

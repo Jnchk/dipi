@@ -44,17 +44,38 @@ pub fn strip_bom(s: &str) -> &str {
 /// Extract YAML frontmatter and body.
 pub fn extract_frontmatter(content: &str) -> (Option<String>, String) {
     let normalized = normalize_newlines(strip_bom(content));
-    if !normalized.starts_with("---") {
+    let Some(first_newline) = normalized.find('\n') else {
+        return (None, normalized);
+    };
+    if normalized[..first_newline].trim_end() != "---" {
         return (None, normalized);
     }
-    match normalized[3..].find("\n---") {
-        Some(rel) => {
-            let end = 3 + rel;
-            let yaml = normalized[4..end].to_string();
-            let body = normalized[end + 4..].trim().to_string();
-            (Some(yaml), body)
+    let yaml_start = first_newline + 1;
+    let mut cursor = yaml_start;
+    loop {
+        let Some(rel_end) = normalized[cursor..].find('\n') else {
+            // Closing marker as the final line without a trailing newline.
+            if normalized[cursor..].trim_end() == "---" {
+                return (
+                    Some(
+                        normalized[yaml_start..cursor]
+                            .trim_end_matches('\n')
+                            .to_string(),
+                    ),
+                    String::new(),
+                );
+            }
+            return (None, normalized);
+        };
+        let line_end = cursor + rel_end;
+        if normalized[cursor..line_end].trim_end() == "---" {
+            let yaml = normalized[yaml_start..cursor]
+                .trim_end_matches('\n')
+                .to_string();
+            let body = normalized[line_end + 1..].trim().to_string();
+            return (Some(yaml), body);
         }
-        None => (None, normalized),
+        cursor = line_end + 1;
     }
 }
 
@@ -817,6 +838,22 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn empty_and_unclosed_frontmatter_do_not_panic() {
+        let (yaml, body) = parse_frontmatter("---\n---\nbody\n").unwrap();
+        assert_eq!(yaml.len(), 0);
+        assert_eq!(body, "body");
+        let (yaml, body) = parse_frontmatter("---\n---").unwrap();
+        assert_eq!(yaml.len(), 0);
+        assert_eq!(body, "");
+        let (yaml, body) = parse_frontmatter("---\nname: x\nno closing").unwrap();
+        assert!(yaml.is_empty());
+        assert_eq!(body, "---\nname: x\nno closing");
+        let (yaml, body) = parse_frontmatter("---").unwrap();
+        assert!(yaml.is_empty());
+        assert_eq!(body, "---");
     }
 
     #[test]

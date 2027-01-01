@@ -1454,3 +1454,4 @@ Manual/PTY smoke tests performed:
 
 - 修复 OpenAI 兼容 provider 流式 SSE `error` 事件被当成成功部分回复的问题：`consume_sse` 返回错误时始终返回错误（优先保留显式 SSE error），不再落入正常收尾逻辑；补充本地 mock SSE 单测“先文本后 error 事件”。
 - 修复自动压缩后同一轮下一次请求丢失 system prompt：压缩 checkpoint 保留当前 `systemMessage`（`append_compaction`/`retain_none` 携带），使压缩后 context 仍包含系统提示；补充 `finalize_compaction` 单测。
+- 修复空/未闭合 frontmatter 导致 `extract_frontmatter` 切片越界 panic 的问题：改为按行查找首尾 `---`，空 frontmatter 返回空 YAML，未闭合回退为无 frontmatter；补充 skills 单测。
