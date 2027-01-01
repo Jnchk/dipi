@@ -775,7 +775,9 @@ changes in this repository unless the user explicitly overrides them.
   `write` creates parent directories. `edit` applies all `edits` against the original
   file, normalizes CRLF/CR to LF while preserving the file's original line-ending
   style/BOM, and rejects empty `oldText`, non-unique matches, overlapping edits, and
-  no-op replacements. `bash` uses configured `shellPath` only when it exists, falls
+  no-op replacements. Fuzzy matching must apply only to the matched span in the
+  original text (never rewrite unrelated whitespace/typographic characters), and
+  duplicate detection uses the same matching rule as the applied match. `bash` uses configured `shellPath` only when it exists, falls
   back to `/bin/bash` then `sh`, prepends `shellCommandPrefix` on its own line, injects
   `DIPI_SESSION_ID`/`DIPI_SESSION_FILE`/`DIPI_PROVIDER`/`DIPI_MODEL`/`DIPI_REASONING_LEVEL`,
   supports a finite positive `timeout` up to 2147483.647 seconds with no default, kills

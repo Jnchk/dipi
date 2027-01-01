@@ -8,26 +8,51 @@ pub fn normalize_to_lf(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
+fn fuzzy_char(c: char) -> char {
+    match c {
+        '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => '\'',
+        '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' => '"',
+        '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2015}'
+        | '\u{2212}' => '-',
+        '\u{00A0}' | '\u{2002}' | '\u{2003}' | '\u{2004}' | '\u{2005}' | '\u{2006}'
+        | '\u{2007}' | '\u{2008}' | '\u{2009}' | '\u{200A}' | '\u{202F}' | '\u{205F}'
+        | '\u{3000}' => ' ',
+        other => other,
+    }
+}
+
 pub fn normalize_for_fuzzy(text: &str) -> String {
-    text.split('\n')
-        .map(|l| l.trim_end())
-        .collect::<Vec<_>>()
-        .join("\n")
-        .replace(['\u{2018}', '\u{2019}', '\u{201A}', '\u{201B}'], "'")
-        .replace(['\u{201C}', '\u{201D}', '\u{201E}', '\u{201F}'], "\"")
-        .replace(
-            [
-                '\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}', '\u{2015}', '\u{2212}',
-            ],
-            "-",
-        )
-        .replace(
-            [
-                '\u{00A0}', '\u{2002}', '\u{2003}', '\u{2004}', '\u{2005}', '\u{2006}', '\u{2007}',
-                '\u{2008}', '\u{2009}', '\u{200A}', '\u{202F}', '\u{205F}', '\u{3000}',
-            ],
-            " ",
-        )
+    normalize_for_fuzzy_mapped(text).0
+}
+
+/// Return the normalized text together with, for every normalized char, its
+/// char offset in the original input so fuzzy matches can be applied in place.
+fn normalize_for_fuzzy_mapped(text: &str) -> (String, Vec<usize>) {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let total_chars = text.chars().count();
+    let mut out = String::with_capacity(text.len());
+    let mut map = Vec::with_capacity(total_chars);
+    let mut input_char_index = 0usize;
+    for (line_idx, line) in lines.iter().enumerate() {
+        let chars: Vec<char> = line.chars().collect();
+        let kept_len = chars
+            .iter()
+            .rposition(|c| !c.is_whitespace())
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        for (i, ch) in chars.iter().take(kept_len).enumerate() {
+            out.push(fuzzy_char(*ch));
+            map.push(input_char_index + i);
+        }
+        if line_idx + 1 < lines.len() {
+            out.push('\n');
+            map.push(input_char_index + chars.len());
+            input_char_index += chars.len() + 1;
+        } else {
+            input_char_index += chars.len();
+        }
+    }
+    (out, map)
 }
 
 fn split_bom(s: &str) -> (&str, &str) {
@@ -87,22 +112,51 @@ struct Edit {
     new_text: String,
 }
 
-fn fuzzy_find(content: &str, old: &str) -> Option<(usize, usize, bool)> {
-    if let Some(idx) = content.find(old) {
-        return Some((idx, old.len(), false));
-    }
-    let fc = normalize_for_fuzzy(content);
-    let fo = normalize_for_fuzzy(old);
-    fc.find(&fo).map(|idx| (idx, fo.len(), true))
+enum EditMatch {
+    Unique { start: usize, end: usize },
+    Duplicate(usize),
+    NotFound,
 }
 
-fn count_occurrences(content: &str, old: &str) -> usize {
-    let fuzzy_content = normalize_for_fuzzy(content);
+fn find_edit_match(chars: &[char], content: &str, old: &str) -> EditMatch {
+    let exact_count = content.matches(old).count();
+    if exact_count > 1 {
+        return EditMatch::Duplicate(exact_count);
+    }
+    if exact_count == 1 {
+        let byte = content.find(old).unwrap_or(0);
+        let start = content[..byte].chars().count();
+        return EditMatch::Unique {
+            start,
+            end: (start + old.chars().count()).min(chars.len()),
+        };
+    }
+    let (fuzzy_content, map) = normalize_for_fuzzy_mapped(content);
     let fuzzy_old = normalize_for_fuzzy(old);
     if fuzzy_old.is_empty() {
-        return 0;
+        return EditMatch::NotFound;
     }
-    fuzzy_content.matches(&fuzzy_old).count()
+    let count = fuzzy_content.matches(&fuzzy_old).count();
+    if count > 1 {
+        return EditMatch::Duplicate(count);
+    }
+    if count == 0 {
+        return EditMatch::NotFound;
+    }
+    let byte = fuzzy_content.find(&fuzzy_old).unwrap_or(0);
+    let out_start = fuzzy_content[..byte].chars().count();
+    let out_len = fuzzy_old.chars().count();
+    let Some(&input_start) = map.get(out_start) else {
+        return EditMatch::NotFound;
+    };
+    let input_end = map
+        .get(out_start + out_len - 1)
+        .map(|index| (*index + 1).min(chars.len()))
+        .unwrap_or(input_start);
+    EditMatch::Unique {
+        start: input_start.min(chars.len()),
+        end: input_end.max(input_start.min(chars.len())),
+    }
 }
 
 fn not_found(path: &str, idx: usize, total: usize) -> String {
@@ -131,8 +185,8 @@ fn duplicate(path: &str, idx: usize, total: usize, occurrences: usize) -> String
 
 struct MatchedEdit {
     edit_index: usize,
-    match_index: usize,
-    match_length: usize,
+    match_start: usize,
+    match_end: usize,
     new_text: String,
 }
 
@@ -153,48 +207,42 @@ fn apply_edits(normalized_content: &str, edits: &[Edit], path: &str) -> Result<S
             });
         }
     }
-    let initial_matches: Vec<Option<(usize, usize, bool)>> = normalized_edits
-        .iter()
-        .map(|e| fuzzy_find(normalized_content, &e.old_text))
-        .collect();
-    let used_fuzzy = initial_matches
-        .iter()
-        .any(|m| matches!(m, Some((_, _, true))));
-    let base = if used_fuzzy {
-        normalize_for_fuzzy(normalized_content)
-    } else {
-        normalized_content.to_string()
-    };
+    let chars: Vec<char> = normalized_content.chars().collect();
     let mut matched = Vec::new();
     for (i, edit) in normalized_edits.iter().enumerate() {
-        let Some((idx, len, _)) = fuzzy_find(&base, &edit.old_text) else {
-            return Err(not_found(path, i, normalized_edits.len()));
-        };
-        let occ = count_occurrences(&base, &edit.old_text);
-        if occ > 1 {
-            return Err(duplicate(path, i, normalized_edits.len(), occ));
+        match find_edit_match(&chars, normalized_content, &edit.old_text) {
+            EditMatch::NotFound => {
+                return Err(not_found(path, i, normalized_edits.len()));
+            }
+            EditMatch::Duplicate(occ) => {
+                return Err(duplicate(path, i, normalized_edits.len(), occ));
+            }
+            EditMatch::Unique { start, end } => {
+                matched.push(MatchedEdit {
+                    edit_index: i,
+                    match_start: start,
+                    match_end: end,
+                    new_text: edit.new_text.clone(),
+                });
+            }
         }
-        matched.push(MatchedEdit {
-            edit_index: i,
-            match_index: idx,
-            match_length: len,
-            new_text: edit.new_text.clone(),
-        });
     }
-    matched.sort_by_key(|m| m.match_index);
+    matched.sort_by_key(|m| m.match_start);
     for pair in matched.windows(2) {
-        if pair[0].match_index + pair[0].match_length > pair[1].match_index {
+        if pair[0].match_end > pair[1].match_start {
             return Err(format!(
                 "edits[{}] and edits[{}] overlap in {path}. Merge them into one edit or target disjoint regions.",
                 pair[0].edit_index, pair[1].edit_index
             ));
         }
     }
-    let mut result = base.clone();
+    let mut result_chars = chars;
     for m in matched.iter().rev() {
-        result.replace_range(m.match_index..m.match_index + m.match_length, &m.new_text);
+        let replacement: Vec<char> = m.new_text.chars().collect();
+        result_chars.splice(m.match_start..m.match_end, replacement);
     }
-    if result == base {
+    let result: String = result_chars.into_iter().collect();
+    if result == normalized_content {
         return Err(if normalized_edits.len() == 1 {
             format!(
                 "No changes made to {path}. The replacement produced identical content. This might indicate an issue with special characters or the text not existing as expected."
@@ -441,5 +489,41 @@ impl crate::Tool for EditTool {
             details: Some(Value::Object(details)),
             ..Default::default()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fuzzy_edit_preserves_unrelated_file_content() {
+        let content = "line1 “quote”\nline2 trailing   \nline3 keep\u{2014}dash\n";
+        let edits = vec![Edit {
+            old_text: "line1 \"quote\"".into(),
+            new_text: "line1 \"changed\"".into(),
+        }];
+        let result = apply_edits(content, &edits, "file.txt").unwrap();
+        assert_eq!(
+            result,
+            "line1 \"changed\"\nline2 trailing   \nline3 keep\u{2014}dash\n"
+        );
+    }
+
+    #[test]
+    fn fuzzy_edit_still_rejects_duplicate_matches() {
+        let content = "value “one”\nvalue “two”\n";
+        let edits = vec![Edit {
+            old_text: "value \"x\"".into(),
+            new_text: "bad".into(),
+        }];
+        // Not found remains an error and does not alter anything.
+        assert!(apply_edits(content, &edits, "file.txt").is_err());
+        let edits = vec![Edit {
+            old_text: "value \"one\"".into(),
+            new_text: "value one".into(),
+        }];
+        let result = apply_edits(content, &edits, "file.txt").unwrap();
+        assert_eq!(result, "value one\nvalue “two”\n");
     }
 }

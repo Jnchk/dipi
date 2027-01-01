@@ -1456,3 +1456,4 @@ Manual/PTY smoke tests performed:
 - 修复自动压缩后同一轮下一次请求丢失 system prompt：压缩 checkpoint 保留当前 `systemMessage`（`append_compaction`/`retain_none` 携带），使压缩后 context 仍包含系统提示；补充 `finalize_compaction` 单测。
 - 修复空/未闭合 frontmatter 导致 `extract_frontmatter` 切片越界 panic 的问题：改为按行查找首尾 `---`，空 frontmatter 返回空 YAML，未闭合回退为无 frontmatter；补充 skills 单测。
 - 修复会话持久化失败被 `let _ =` 忽略的问题：初始/排队 prompt 写入失败会中止本轮并以 error assistant 展示，不再继续请求模型；assistant/tool 结果写入失败设置 `result.error` 并停止后续回合，`run_bash` 返回 `persistError` 并发出错误事件；补充只读/目录冲突失败路径单测。
+- 修复 `edit` 模糊匹配整文件重写问题：仅在匹配到的原始 char 区间内替换（带归一化偏移映射），不再 trim/替换未编辑区域的空白和智能标点，精确匹配查重不再被模糊归一化误判；补充保持无关内容/模糊唯一匹配单测。
