@@ -171,6 +171,27 @@
   preserve its public paths and TUI behavior; future GUI frontends depend on
   `dipi-client` rather than duplicating protocol/config/presentation logic.
   Presentation modules contain no ANSI/terminal/GUI toolkit types.
+- TUI crate extraction (2027-01-01): the 23k-line `crates/dipi-cli/src/tui.rs`
+  was moved into a dedicated `dipi-tui` workspace crate split by responsibility
+  (`theme`, `terminal`, `input`, `events`, `state`, `model`, `sessions`,
+  `notifications`, `editor`, `selection`, `clipboard`, `markdown`,
+  `transcript`, `app`, `render`, `runtime`) to keep the terminal frontend
+  separable from the CLI/serve adapter and to avoid further growth of one
+  monolithic file. `dipi-tui` depends only on `dipi-client`/`dipi-core`/
+  `dipi-ai`; it never depends on `dipi-cli`/`dipi-hub`/`dipi-mcp`/tools/skills/
+  session API. `debug_log` moved into `dipi-client` because both `dipi-cli`
+  (serve/doctor) and `dipi-tui` need it and `dipi-client` is the shared lower
+  layer; `dipi-cli` re-exports `dipi_cli::debug_log`. The only public API of
+  `dipi-tui` is `run_tui` and `TuiReconnect` (unchanged signatures/fields);
+  internal modules and items are `pub(crate)`. Legacy Rust paths remain exact
+  re-exports (`pub mod tui { pub use dipi_tui::*; }`, `pub use dipi_client::debug_log`)
+  so existing `dipi_cli::tui::run_tui` / `TuiReconnect` / `dipi_cli::debug_log::*`
+  callers and tests keep working; no wrapper copies or duplicated logic were
+  introduced. Module splitting was mechanical (visibility/import paths only, no
+  behavior/layout/text/protocol changes); golden fixtures moved with the tests
+  unchanged (`R100`). The split is locked by the existing 136 TUI unit tests,
+  2 `debug_log` tests in `dipi-client`, compatibility test in `dipi-cli`, and
+  the 68-test real-binary integration suite (including PTY smoke).
 
 ## Known deviations / ceilings
 
@@ -200,10 +221,10 @@
   and printed `PERF` metrics (1k/5k entries first frame, 30 warm scroll frames,
   10 streaming rebuilds, 100-fold expansion, Linux `/proc/self/statm` RSS delta),
   avoiding extra benchmark dependencies.
-- Render golden tests live inside the `tui` unit-test module and compare plain-text
-  rendered lines (plus width invariants) against committed
-  `crates/dipi-cli/tests/golden/*.txt` fixtures; `UPDATE_GOLDEN=1` rewrites fixtures for
-  intentional rendering changes.
+- Render golden tests live in `dipi-tui` (`crates/dipi-tui/src/tests.rs`) and compare
+  plain-text rendered lines (plus width invariants) against committed
+  `crates/dipi-tui/tests/golden/*.txt` fixtures; `UPDATE_GOLDEN=1 cargo test -p dipi-tui
+  --lib render_golden_snapshots` rewrites fixtures for intentional rendering changes.
 - PTY smoke uses a standalone stdlib Python driver (`scripts/pty_smoke.py`) that
   starts real `dipi serve` + PTY-hosted `dipi` processes with a mock LLM, scripted
   keystrokes, winch resize, serve kill/restart, and output/OSC52 assertions; invoked

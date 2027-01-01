@@ -973,3 +973,9 @@
 - Concurrency/UI: atomic control request/watch quotas and idempotency; TUI ignores stale session-scoped RPC responses; `--mode json` exits nonzero on prompt failure/abort.
 - Reliability/security: owner-private HTTP token creation; closed `RemoteSession` fail-fast/task cleanup; bounded WebSocket connect/handshake timeout; abort-cancelled MCP calls; MCP client/process-group close on reload; dead helpers and 6 unused direct dependencies removed.
 - Verification: added unit/integration/e2e tests for all items; full validation, release deploy, docs sync, and push recorded in PROGRESS.md.
+
+## 2027-01-01 TUI crate extraction (`dipi-tui`) and module split
+
+- 新增 `crates/dipi-tui` workspace crate，把原 23k 行 `crates/dipi-cli/src/tui.rs` 一步拆成 `theme`/`terminal`/`input`/`events`/`state`/`model`/`sessions`/`notifications`/`editor`/`selection`/`clipboard`/`markdown`/`transcript`/`app`/`render`/`runtime` 等职责模块；136 个 TUI 单测、golden fixtures（`R100` 迁移）与性能测试一并迁入，依然全绿。
+- `debug_log` 上移到 `dipi-client` 作为共享模块（含 2 个单测），`dipi-cli` 重导出保持 `dipi_cli::debug_log::*`；`dipi-cli::tui::{run_tui, TuiReconnect}` 通过 `pub mod tui { pub use dipi_tui::*; }` 保持旧路径兼容并有兼容测试，`dipi-tui` 仅对外暴露这两个 API，依赖方向严格保持 `dipi-cli -> dipi-tui -> dipi-client/core/ai`。
+- 仅做机械迁移/可见性与导入调整，无行为、布局、文案、键位、协议、序列化或测试断言变化；同步更新 README/AGENTS/DECISIONS/PROGRESS/TODO 与设计文档。验证覆盖 fmt、clippy 零警告、全量 workspace 测试（含 PTY/e2e 68 项集成）、legacy brand、Windows GNU check/release、musl release、临时目录真实 CLI/serve 冒烟，并已原子部署 `~/.me/bin/dipi`。

@@ -174,21 +174,16 @@ dependencies = [
 name = "dipi-cli"
 version = "0.1.0"
 dependencies = [
- "base64",
- "chrono",
  "dipi-ai",
  "dipi-client",
  "dipi-core",
  "dipi-hub",
  "dipi-mcp",
+ "dipi-tui",
  "futures-util",
- "libc",
- "serde",
  "serde_json",
- "tempfile",
  "tokio",
  "uuid",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -196,6 +191,7 @@ name = "dipi-client"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "chrono",
  "dipi-ai",
  "dipi-core",
  "dipi-mcp",
@@ -304,6 +300,23 @@ dependencies = [
  "serde_json",
  "tokio",
  "walkdir",
+]
+
+[[package]]
+name = "dipi-tui"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "dipi-ai",
+ "dipi-client",
+ "dipi-core",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -5,6 +5,7 @@
 
 pub mod backend;
 pub mod cli;
+pub mod debug_log;
 pub mod framing;
 pub mod local_ipc;
 pub mod modes;

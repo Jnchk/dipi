@@ -1195,12 +1195,23 @@ crates/
   dipi-skills/  skill discovery/frontmatter/formatting/commands and prompt templates
   dipi-client/  shared client layer used by TUI (and future GUI frontends):
                     CLI args, local IPC, WebSocket client, `RemoteSession`
-                    protocol handling, `tui.json` config, and pure `presentation`
+                    protocol handling, `tui.json` config, shared redacted
+                    debug logging (`debug_log`), and pure `presentation`
                     helpers (command list, markdown tables, tool summaries,
                     session text/width formatting, attachment rules)
-  dipi-cli/     thin transport/auth/TUI adapter, print/JSON/RPC modes, shared
+  dipi-tui/     terminal TUI crate: theme, terminal/input layer, state/model,
+                    editor, selection/clipboard, markdown rendering, transcript
+                    phases/folds/activity, `TuiApp` event/session/RPC/input/
+                    notification handlers, render pipeline (layout/footer/
+                    sidebar/modal), and `run_tui`/`TuiReconnect` runtime.
+                    Depends only on dipi-client/dipi-core/dipi-ai; never on
+                    `dipi-cli`/`dipi-hub`/`dipi-mcp`/tools/skills
+  dipi-cli/     thin transport/auth adapter, print/JSON/RPC modes, shared
                     serve daemon (`serve`, UDS/named pipe/HTTP-WS/auth/outqueues
-                    over dipi-hub), TUI frontend, binary `dipi`
+                    over dipi-hub), binary `dipi`, and compatibility re-exports
+                    (`dipi_cli::tui`, `dipi_cli::debug_log`, `dipi_cli::backend`,
+                    `dipi_cli::cli`, `dipi_cli::modes`, `dipi_cli::local_ipc`,
+                    `dipi_cli::tui_config`, `dipi_cli::ws`)
 ```
 
 The agent loop is provider-agnostic: providers emit normalized
@@ -1243,11 +1254,11 @@ reconnect after restart), and clean Ctrl+Q exit. It runs as part of
 invoked manually with `--bin`, `--agent-dir`, `--home`, `--cwd`, and `--socket`.
 Performance benchmark test `performance_benchmarks_long_sessions_first_frame_scroll_stream_folds_and_memory`
 covers 1k/5k-entry first-frame render, warm-cache scrolling, streaming-style append,
-fold expand/collapse, and RSS growth; run `cargo test -p dipi-cli --lib performance_benchmarks -- --nocapture`
+fold expand/collapse, and RSS growth; run `cargo test -p dipi-tui --lib performance_benchmarks -- --nocapture`
 to print the `PERF ...` metrics.
-Rendered golden fixtures live in `crates/dipi-cli/tests/golden/` (markdown tables with
+Rendered golden fixtures live in `crates/dipi-tui/tests/golden/` (markdown tables with
 CJK, collapsed/expanded folds, and wide/narrow input-footer status lines);
-`UPDATE_GOLDEN=1 cargo test -p dipi-cli --lib render_golden_snapshots` regenerates them
+`UPDATE_GOLDEN=1 cargo test -p dipi-tui --lib render_golden_snapshots` regenerates them
 after an intentional rendering change.
 
 ## Terminal capability detection and degradation
@@ -1341,19 +1352,23 @@ original control bytes, preserving original content.
   and tool/policy integration coverage.
 - `dipi-client`: protocol response matching/error propagation, connection-close
   pending-request failure, event callback forwarding, host URL parsing/masking,
-  `tui.json` defaults/auto-start/token precedence, and pure presentation helpers.
+  `tui.json` defaults/auto-start/token precedence, shared `debug_log` sink
+  behavior/redaction, and pure presentation helpers.
+- `dipi-tui`: 136 TUI unit tests covering editor/CJK cursor, CSI/mouse parsing,
+  row-diff rendering, markdown/tables, fold phases/timeline/indentation/wrapping/
+  sticky summaries, historical tool-call pairing, waiting/status markers, layout
+  drags/state migration, scroll follow, notifications, footer stability, golden
+  snapshots, and the long-session performance benchmark.
 - `dipi-cli`: mock LLM HTTP server for OpenAI-compatible, Anthropic, Google, and
   Responses APIs; tests streaming text/thinking, incremental tool-call assembly,
   multi-turn built-in tools, session persistence/continue, skills + MCP agent
   flow, retry/timeout/error handling, JSONL framing, RPC commands/abort/queue/
-  fork/clone/compact/export, image/stdin input, TUI unit tests plus 1 serve
-  SHA1/RFC6455 accept-key test covering editor/CJK cursor, CSI/mouse parsing,
-  row-diff rendering, markdown/tables, fold phases/timeline/indentation/wrapping/
-  sticky summaries, historical tool-call pairing, waiting/status markers, layout
-  drags/state migration, scroll follow, notifications, and footer stability. PTY
-  smoke tests cover streaming, waiting placeholders, scrolling, clicks, and
-  sticky-summary collapse. Integration also covers `dipi serve` UDS protocol,
-  shared-session broadcast, TUI smoke/layout flows. In this environment
+  fork/clone/compact/export, image/stdin input, legacy `dipi_cli::tui` /
+  `dipi_cli::debug_log` compatibility re-exports, plus 1 serve SHA1/RFC6455
+  accept-key test. PTY smoke tests cover streaming, waiting placeholders,
+  scrolling, clicks, and sticky-summary collapse. Integration also covers
+  `dipi serve` UDS protocol, shared-session broadcast, TUI smoke/layout flows.
+  In this environment
   the compatibility session fixture is self-contained under
   `crates/dipi-core/tests/fixtures/compat-session.jsonl`; run `cargo test --workspace`
   and `scripts/check_legacy_brand.sh` (also covered by the `legacy_brand` test).

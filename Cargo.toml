@@ -9,6 +9,7 @@ members = [
     "crates/dipi-session-api",
     "crates/dipi-hub",
     "crates/dipi-client",
+    "crates/dipi-tui",
     "crates/dipi-cli",
 ]
 

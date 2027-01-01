@@ -1,5 +1,9 @@
 # TODO / Future Work
 
+## TUI crate extraction (completed 2027-01-01)
+
+- Completed per [`docs/design_tui_crate_extraction.md`](docs/design_tui_crate_extraction.md): extracted `crates/dipi-tui` with responsibility modules, moved `debug_log` to `dipi-client`, preserved `dipi_cli::tui::{run_tui, TuiReconnect}` and `dipi_cli::debug_log::*` compatibility re-exports, migrated 136 TUI tests + 4 golden fixtures (`R100`) + performance benchmark, added compatibility test; verified fmt/clippy/workspace tests/PTY/e2e/legacy brand/Windows GNU/musl release/temp real-binary smoke and deployed `~/.me/bin/dipi`.
+
 ## Session communication/control v2 (completed 2026-12-31; audit hardening 2027-01-01)
 
 - Implemented per `docs/design_session_communication.md`: explicit-target serve v2, durable ControlStore/request/group/reply/watch/inbox/outbox/recovery, `session_wait`/`session_ask`, default-off `session_*` tools and `sessionControl` policy. Follow-ups not in this scope: cross-hub/cross-machine communication, stream/SSE incremental event subscription, default Agent dangerous admin actions.
@@ -29,7 +33,7 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 4. **Custom tool registration**: wrap host-provided JSON Schema tool descriptors
    into the same `Tool` trait used by built-ins/MCP.
 5. **Custom TUI components**: extension UI request/response records over JSONL
-   (see dipi's RPC extension UI protocol) rendered by `dipi-cli::tui`.
+   (see dipi's RPC extension UI protocol) rendered by `dipi-tui` (`dipi-cli::tui` remains a compatibility re-export).
 
 ## Serve / cross-platform follow-ups
 

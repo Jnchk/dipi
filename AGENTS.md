@@ -1134,14 +1134,30 @@ changes in this repository unless the user explicitly overrides them.
 ## Shared client and presentation layer
 
 - `dipi-client` owns the shared client transport/config modules (`backend`,
-  `ws`, `local_ipc`, `modes`, `cli`, `tui_config`) and the pure `presentation`
-  module (`command_list`, `markdown`, `tool_summary`, `session_text`,
-  `attachments`). `dipi-cli` depends on `dipi-client` and re-exports these
-  modules so existing `dipi_cli::*` paths stay stable; do not fork protocol,
-  config, command-list, attachment, markdown, tool-summary, or session-text
-  logic into a second frontend copy. Presentation code must stay free of ANSI
-  escapes, terminal state, and GUI toolkit types. GUI crates (if added later)
-  must depend on `dipi-client`, not on `dipi-cli` internals.
+  `ws`, `local_ipc`, `modes`, `cli`, `tui_config`), the shared redacted
+  `debug_log` sink/event API, and the pure `presentation` module (`command_list`,
+  `markdown`, `tool_summary`, `session_text`, `attachments`). `dipi-cli` depends
+  on `dipi-client` and re-exports these modules so existing `dipi_cli::*` paths
+  (including `dipi_cli::debug_log::*`) stay stable; do not fork protocol,
+  config, debug-log, command-list, attachment, markdown, tool-summary, or
+  session-text logic into a second frontend copy. Presentation code must stay
+  free of ANSI escapes, terminal state, and GUI toolkit types. GUI crates (if
+  added later) must depend on `dipi-client`, not on `dipi-cli` internals.
+- **TUI crate boundary**: terminal UI implementation and its unit tests live in
+  workspace crate `dipi-tui` (`crates/dipi-tui/src`), split by responsibility
+  (`theme`, `terminal`, `input`, `events`, `state`, `model`, `sessions`,
+  `notifications`, `editor`, `selection`, `clipboard`, `markdown`,
+  `transcript/{mod,render,activity}`, `app/{mod,events,sessions,rpc,input,
+  notifications}`, `render/{mod,ansi,layout,footer,sidebar,modal}`, `runtime`).
+  `dipi-tui` depends only on `dipi-client`/`dipi-core`/`dipi-ai` and must never
+  depend on `dipi-cli`/`dipi-hub`/`dipi-mcp`/`dipi-tools`/`dipi-skills`/
+  `dipi-session-api`. Its only public API is `run_tui` and `TuiReconnect`;
+  internal items stay `pub(crate)`. `dipi-cli` remains the thin binary/serve/
+  doctor/web_auth adapter and keeps compatibility re-exports
+  `dipi_cli::tui::{run_tui, TuiReconnect}` (`pub mod tui { pub use dipi_tui::*; }`)
+  and `dipi_cli::debug_log::*`; compatibility paths are covered by a test in
+  `crates/dipi-cli/src/lib.rs` and must not be replaced by wrapper copies. On
+  Windows `libc`/`windows-sys` dependencies stay target-gated in `dipi-tui`.
 
 ## Engineering workflow
 
@@ -1160,16 +1176,20 @@ changes in this repository unless the user explicitly overrides them.
     `cargo build --release --target x86_64-pc-windows-gnu` when the toolchain linker
     is available); macOS shares the Unix path and is verified by CI/native builds
 - Performance benchmark test `performance_benchmarks_long_sessions_first_frame_scroll_stream_folds_and_memory`
-  asserts generous budgets for 1k/5k first-frame render, warm-cache scroll, streaming
-  append, fold expand, and RSS delta and prints `PERF ...` metrics.
-- Render golden fixtures are committed under `crates/dipi-cli/tests/golden/` and
-  asserted by the `render_golden_snapshots_*` unit test (markdown/table/CJK/folds/
-  status footer); regenerate intentionally with `UPDATE_GOLDEN=1` and review diffs.
-- For TUI behavior changes, add/extend unit tests and run the PTY smoke test
-  (`scripts/pty_smoke.py`, invoked by the Unix integration test
-  `pty_smoke_tui_startup_stream_scroll_fold_search_copy_resize_reconnect`) when the
-  change affects interactive rendering, input sequences, cursor placement, folding, or
-  mouse events.
+  in `dipi-tui` asserts generous budgets for 1k/5k first-frame render, warm-cache
+  scroll, streaming append, fold expand, and RSS delta and prints `PERF ...` metrics
+  (`cargo test -p dipi-tui --lib performance_benchmarks -- --nocapture`).
+- Render golden fixtures are committed under `crates/dipi-tui/tests/golden/` and
+  asserted by the `render_golden_snapshots_*` unit test in `dipi-tui`
+  (markdown/table/CJK/folds/status footer); regenerate intentionally with
+  `UPDATE_GOLDEN=1 cargo test -p dipi-tui --lib render_golden_snapshots` and review
+  diffs (`git diff --find-renames` should show R100 moves with unchanged content
+  unless an intentional rendering change is requested).
+- For TUI behavior changes, add/extend unit tests in `dipi-tui` and run the PTY smoke
+  test (`scripts/pty_smoke.py`, invoked by the Unix integration test in `dipi-cli`
+  `pty_smoke_tui_startup_stream_scroll_fold_search_copy_resize_reconnect`); the real
+  binary integration suite (`cargo test -p dipi-cli --test integration`) remains the
+  end-to-end mock-provider/PTY verification layer.
 - **Planned workspace checkpoints**: the future workspace-level change review
   feature must be implemented according to `docs/design_workspace_checkpoints.md`
   (phase 2 only: workspace baseline + scan + diff + Keep/Revert; no phase-1
