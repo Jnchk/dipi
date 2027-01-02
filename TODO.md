@@ -207,3 +207,4 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 eleventh audit follow-up fix completed: shutdown response drained before cancellation.
 - 2027-01-02 eleventh audit correction completed: CSI-u plain Enter no-modifier condition.
 - 2027-01-02 eleventh audit cleanup: Windows unused-variable warning in ensure_private_dir.
+- 2027-01-02 eleventh whole-repository audit remediation completed (20 planned + 9 addendum + follow-ups): focused commits with regressions, docs sync, full verification, static-musl deployment, and push.

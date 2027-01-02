@@ -2364,3 +2364,7 @@
 ## 2027-01-02 Preserve CSI-u compatibility for explicit modifiers
 
 - Only no-modifier Enter CSI-u sequences map to Enter; `13;1u` stays unrecognized per existing key matrix tests.
+
+## 2027-01-02 Eleventh whole-repository audit verification
+
+- Full verification matrix and static-musl deployment completed; all planned/addendum findings, follow-up shutdown response drain, CSI-u compatibility correction, and Windows warning cleanup are addressed with synchronized documentation.

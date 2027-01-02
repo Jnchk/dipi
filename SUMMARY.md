@@ -2136,3 +2136,7 @@
 ## 2027-01-02 Eleventh audit correction: CSI-u plain Enter
 
 - Plain `13u`/`57414u` map to Enter; modifier-bearing non-Ctrl sequences remain unrecognized as before.
+
+## 2027-01-02 Eleventh whole-repository audit verification
+
+- All 29 eleventh-audit findings (20 planned + 9 addendum) plus follow-up shutdown-drain, CSI-u correction, and Windows warning cleanup are fixed with regression coverage and synced docs. Verification passed (fmt, clippy `-D warnings`, full offline workspace tests, legacy brand check, Windows GNU all-targets check and release build, static musl release); the binary was atomically deployed to `~/.me/bin/dipi` (`0.1.0`, static-pie) and commits were pushed to origin/master.
