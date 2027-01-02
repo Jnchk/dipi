@@ -2421,6 +2421,28 @@ fn session_delete_rejects_viewed_session_prefix() {
         .await;
         assert_eq!(denied["success"], false, "{denied}");
         assert_eq!(denied["errorCode"], "invalid_argument", "{denied}");
+        let file = create["data"]["state"]["sessionFile"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let rel_to_root = std::path::Path::new(&file).strip_prefix(&env.root).unwrap();
+        let relative_from_cwd = std::path::Path::new("../").join(rel_to_root);
+        let denied_relative = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            6,
+            json!({
+                "type": "session_delete",
+                "sessionId": "",
+                "sessionPath": relative_from_cwd.to_string_lossy()
+            }),
+        )
+        .await;
+        assert_eq!(denied_relative["success"], false, "{denied_relative}");
+        assert_eq!(
+            denied_relative["errorCode"], "invalid_argument",
+            "{denied_relative}"
+        );
         let inspect = uds_rpc_raw(
             &mut reader,
             &mut writer,

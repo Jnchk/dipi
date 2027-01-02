@@ -490,3 +490,42 @@ fn serve_options_parse_known_flags_and_reject_unknown() {
     assert!(parse_serve_options(&["--bogus".into()]).is_err());
     assert!(parse_serve_options(&["--http".into()]).is_err());
 }
+
+#[test]
+fn failed_serve_startup_does_not_remove_existing_socket_before_acquiring_store() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let root = std::env::temp_dir().join(format!(
+            "dipi-serve-lock-socket-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let agent = root.join("agent");
+        let socket = root.join("serve.sock");
+        std::fs::create_dir_all(&agent).unwrap();
+        let holder = HubBuilder::new()
+            .agent_dir(Some(agent.clone()))
+            .build()
+            .await
+            .unwrap();
+        std::fs::write(&socket, b"sentinel").unwrap();
+        let code = run_serve(&[
+            "--socket".into(),
+            socket.to_string_lossy().into_owned(),
+            "--agent-dir".into(),
+            agent.to_string_lossy().into_owned(),
+        ])
+        .await;
+        assert_eq!(code, 1);
+        assert_eq!(std::fs::read(&socket).unwrap(), b"sentinel");
+        holder.shutdown();
+        holder.release_store_lock();
+        let _ = std::fs::remove_dir_all(&root);
+    });
+}

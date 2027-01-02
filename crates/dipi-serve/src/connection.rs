@@ -444,9 +444,23 @@ impl ConnHandler {
             "session_delete" => {
                 let target = value
                     .get("sessionId")
-                    .or_else(|| value.get("sessionPath"))
-                    .or_else(|| value.get("path"))
-                    .and_then(|v| v.as_str())
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        value
+                            .get("sessionPath")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    })
+                    .or_else(|| {
+                        value
+                            .get("path")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    })
                     .unwrap_or("")
                     .to_string();
                 let (viewed_sid, view_entry) = {
@@ -457,14 +471,34 @@ impl ConnHandler {
                     Some(entry) => entry.session.session_file().await.unwrap_or_default(),
                     None => String::new(),
                 };
-                // Match the same session-id prefix semantics as Hub::find_live so
-                // a unique prefix cannot bypass the viewed-session guard.
+                let launch = self.launch_context();
+                let (agent_dir, custom_session_dir, launch_cwd) = self
+                    .hub
+                    .launch_dirs(launch.options.as_ref(), launch.cwd.as_deref());
+                let resolved_target = dipi_session::resolve_session_path_unique(
+                    &target,
+                    &agent_dir,
+                    custom_session_dir.as_deref(),
+                    &launch_cwd,
+                )
+                .ok()
+                .flatten();
+                let target_canonical = resolved_target
+                    .as_deref()
+                    .and_then(|p| std::fs::canonicalize(p).ok())
+                    .or_else(|| std::fs::canonicalize(&target).ok());
+                let viewed_canonical = if viewed_file.is_empty() {
+                    None
+                } else {
+                    std::fs::canonicalize(&viewed_file).ok()
+                };
+                // Match the same session-id prefix semantics as Hub::find_live_unique
+                // so a unique prefix cannot bypass the viewed-session guard.
                 let is_viewed = viewed_sid.as_deref().is_some_and(|sid| {
                     !target.is_empty() && (sid == target || sid.starts_with(&target))
                 }) || (!viewed_file.is_empty()
                     && (viewed_file == target
-                        || std::fs::canonicalize(&viewed_file).ok()
-                            == std::fs::canonicalize(&target).ok()));
+                        || (viewed_canonical.is_some() && viewed_canonical == target_canonical)));
                 if is_viewed {
                     self.send_rpc(
                         &command,

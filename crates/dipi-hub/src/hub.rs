@@ -50,6 +50,16 @@ impl HubBuilder {
     }
 }
 
+fn evict_entries(entries: &mut Vec<Arc<SessionEntry>>, removed: &[Arc<SessionEntry>]) -> usize {
+    let before = entries.len();
+    entries.retain(|entry| {
+        !removed
+            .iter()
+            .any(|candidate| Arc::ptr_eq(candidate, entry))
+    });
+    before.saturating_sub(entries.len())
+}
+
 pub struct SessionEntry {
     pub session: Arc<AgentSession>,
     pub broadcaster: Arc<EventBroadcaster>,
@@ -755,20 +765,23 @@ impl Hub {
 
     pub fn prune_inactive(&self, ttl: Duration) -> usize {
         let snapshot = self.inner.entries.lock().unwrap().clone();
-        let mut keep = Vec::with_capacity(snapshot.len());
-        let mut removed = 0usize;
-        for entry in snapshot {
-            let busy = entry.session.is_streaming()
-                || entry.session.is_compacting.load(Ordering::SeqCst)
-                || entry.lease_count() > 0;
-            if busy || !entry.broadcaster.is_idle_for(ttl) {
-                keep.push(entry);
-            } else {
-                removed += 1;
-            }
+        let removed_entries: Vec<Arc<SessionEntry>> = snapshot
+            .into_iter()
+            .filter(|entry| {
+                let busy = entry.session.is_streaming()
+                    || entry.session.is_compacting.load(Ordering::SeqCst)
+                    || entry.lease_count() > 0;
+                !busy && entry.broadcaster.is_idle_for(ttl)
+            })
+            .collect();
+        if removed_entries.is_empty() {
+            return 0;
         }
+        let removed = {
+            let mut entries = self.inner.entries.lock().unwrap();
+            evict_entries(&mut entries, &removed_entries)
+        };
         if removed > 0 {
-            *self.inner.entries.lock().unwrap() = keep;
             crate::broadcaster::release_free_memory();
         }
         removed
@@ -1050,4 +1063,93 @@ pub(crate) fn parse_aggregate_targets(
         _ => None,
     };
     Ok((targets.len(), quorum_value))
+}
+
+#[cfg(test)]
+mod prune_inactive_tests {
+    use super::*;
+
+    async fn make_entry(hub: &Arc<Hub>, cwd: &Path) -> Arc<SessionEntry> {
+        let args = CliArgs {
+            no_session: true,
+            no_mcp: true,
+            no_skills: true,
+            no_prompt_templates: true,
+            no_context_files: true,
+            ..Default::default()
+        };
+        hub.build_entry(args, cwd.to_path_buf()).await.unwrap().0
+    }
+
+    #[tokio::test]
+    async fn eviction_keeps_entries_added_after_snapshot() {
+        let root = std::env::temp_dir().join(format!(
+            "dipi-hub-prune-race-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let agent = root.join("agent");
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&agent).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let hub = Hub::new(HubConfig {
+            default_agent_dir: Some(agent),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let entry = make_entry(&hub, &cwd).await;
+        let added_later = Arc::new(SessionEntry {
+            session: entry.session.clone(),
+            broadcaster: entry.broadcaster.clone(),
+            options: entry.options.clone(),
+            cwd: entry.cwd.clone(),
+            leases: AtomicUsize::new(0),
+        });
+        let mut entries = vec![entry.clone(), added_later.clone()];
+        let removed = evict_entries(&mut entries, &[entry]);
+        assert_eq!(removed, 1);
+        assert_eq!(entries.len(), 1);
+        assert!(Arc::ptr_eq(&entries[0], &added_later));
+        hub.shutdown();
+        hub.release_store_lock();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn prune_removes_idle_entry_and_keeps_streaming_entry() {
+        let root = std::env::temp_dir().join(format!(
+            "dipi-hub-prune-idle-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let agent = root.join("agent");
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&agent).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let hub = Hub::new(HubConfig {
+            default_agent_dir: Some(agent),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let idle = make_entry(&hub, &cwd).await;
+        let busy = make_entry(&hub, &cwd).await;
+        busy.session.is_streaming.store(true, Ordering::SeqCst);
+        let removed = hub.prune_inactive(Duration::ZERO);
+        assert_eq!(removed, 1);
+        let entries = hub.inner.entries.lock().unwrap();
+        assert!(!entries.iter().any(|e| Arc::ptr_eq(e, &idle)));
+        assert!(entries.iter().any(|e| Arc::ptr_eq(e, &busy)));
+        drop(entries);
+        hub.shutdown();
+        hub.release_store_lock();
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

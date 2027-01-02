@@ -246,11 +246,19 @@ pub(crate) async fn handle(
             }
         }
         "session_delete" => {
-            let target = as_str(&value, "sessionId")
-                .or_else(|| as_str(&value, "sessionPath"))
-                .or_else(|| as_str(&value, "path"))
-                .unwrap_or("")
-                .to_string();
+            let target = [
+                value.get("sessionId"),
+                value.get("sessionPath"),
+                value.get("path"),
+            ]
+            .into_iter()
+            .find_map(|slot| {
+                slot.and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or("")
+            .to_string();
             if target.trim().is_empty() {
                 return err(
                     "invalid_argument",

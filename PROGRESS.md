@@ -2113,3 +2113,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: permanent provider error metadata overrides retryable labels
 
 - `provider_error_from_value` now scans all explicit type/code/status metadata and gives any permanent classification precedence over retryable labels, so e.g. `type: api_error` + `status: 401` is non-retryable. Added a unit regression; docs synced.
+
+
+## 2027-01-02 Audit fix: viewed-session delete guard resolves relative targets
+
+- `session_delete` RPC target selection now ignores empty/null `sessionId` and falls back to `sessionPath`/`path`; the connection viewed-session guard resolves the target with launch cwd/session dirs and compares canonical paths, closing relative-path bypasses. Extended the served viewed-delete prefix regression with a relative `sessionPath` + empty `sessionId`; docs synced.

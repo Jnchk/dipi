@@ -236,18 +236,6 @@ pub async fn run_serve(args: &[String]) -> i32 {
         eprintln!("dipi serve is already running at {}", socket.display());
         return 0;
     }
-    #[cfg(unix)]
-    if socket.exists() {
-        let _ = std::fs::remove_file(&socket);
-    }
-    let mut local_listener = match backend::bind_local_listener(&socket) {
-        Ok(listener) => listener,
-        Err(e) => {
-            eprintln!("Error: cannot bind {}: {e}", socket.display());
-            return 1;
-        }
-    };
-    set_private_permissions(&socket, 0o600);
     dipi_hub::set_debug_logger(Arc::new(|event, fields| {
         dipi_client::debug_log::log_event("session_control", event, fields);
     }));
@@ -280,6 +268,20 @@ pub async fn run_serve(args: &[String]) -> i32 {
         }
     };
 
+    #[cfg(unix)]
+    if socket.exists() {
+        let _ = std::fs::remove_file(&socket);
+    }
+    let mut local_listener = match backend::bind_local_listener(&socket) {
+        Ok(listener) => listener,
+        Err(e) => {
+            eprintln!("Error: cannot bind {}: {e}", socket.display());
+            hub.shutdown();
+            hub.release_store_lock();
+            return 1;
+        }
+    };
+    set_private_permissions(&socket, 0o600);
     let http_token = if let Some(addr) = &opts.http {
         let token = match resolve_http_token(opts.token.clone(), &socket) {
             Ok(token) => token,

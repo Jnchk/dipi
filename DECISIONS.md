@@ -1657,3 +1657,8 @@
 ## 2027-01-02 Permanent metadata wins in provider errors
 
 - `provider_error_from_value` collects explicit classifications across type/code/status with permanent false dominating retryable labels.
+
+
+## 2027-01-02 Resolve delete targets for viewed guard
+
+- Skip empty/null id fields when selecting delete target; resolve target through `resolve_session_path_unique` using connection launch dirs and canonicalize both target and viewed file before comparison.

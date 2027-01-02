@@ -1534,3 +1534,8 @@
 ## 2027-01-02 Audit fix: permanent provider error metadata overrides retryable labels
 
 - Structured provider errors treat permanent status/code/type metadata as authoritative over retryable type labels.
+
+
+## 2027-01-02 Audit fix: viewed-session delete guard resolves relative targets
+
+- Relative session paths and empty sessionId fallbacks can no longer bypass the viewed-session delete guard.

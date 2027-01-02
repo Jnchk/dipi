@@ -1673,3 +1673,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Provider error classification precedence (2027-01-02 eighth audit)**: structured provider error classification must inspect all `type`/`code`/`status` fields and let any explicit permanent classification override a retryable label (e.g. `type: api_error` with `status: 401` is non-retryable).
+
+
+- **Viewed-session delete guard resolution (2027-01-02 eighth audit)**: `session_delete` target selection must skip empty/null `sessionId` before falling back to `sessionPath`/`path`, and the viewed-session guard must resolve relative targets with the connection launch dirs/cwd and canonicalize before comparing, matching actual deletion resolution.
