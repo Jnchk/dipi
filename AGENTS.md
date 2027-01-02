@@ -1896,3 +1896,5 @@ changes in this repository unless the user explicitly overrides them.
 - **WsStream teardown (2027-01-02 tenth audit)**: `WsStream` must cancel and release its reader/writer bridge tasks on drop via a cancel token so blocked socket reads/writes cannot leak tasks or keep the connection open.
 
 - **Workspace-name rollback (2027-01-02 tenth audit)**: `AgentSession::set_workspace_name` must restore the previous in-memory header `workspaceName` (including absence) if persistence fails.
+
+- **Serve startup cleanup (2027-01-02 tenth audit)**: failures resolving the HTTP token or binding the HTTP listener after the local listener is bound must drop the listener, remove the Unix socket, shut down the hub, and release the store lock.

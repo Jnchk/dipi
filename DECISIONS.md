@@ -2212,3 +2212,8 @@
 ## 2027-01-02 Roll back workspace label on write failure
 
 - Capture the prior header extra before mutating; on `persist_snapshot` error restore it (or remove the key) and return the persistence error.
+
+
+## 2027-01-02 Centralize serve failed-startup cleanup
+
+- `cleanup_failed_serve_startup` stops the hub, releases the ControlStore lock, and removes the Unix socket; invoked after dropping the local listener on HTTP token/listener startup failures.

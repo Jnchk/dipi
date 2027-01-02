@@ -2652,3 +2652,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: workspace-name header rolls back on persist failure
 
 - `AgentSession::set_workspace_name` now restores the previous in-memory `workspaceName` header value (including absent) when `persist_snapshot` fails, so failed persistence cannot leave memory diverging from disk. Added agent persistence-failure regression; docs synced.
+
+## 2027-01-02 Audit fix: failed HTTP startup cleans bound local socket
+
+- Serve startup failures while resolving the HTTP token or binding the HTTP listener now drop the local listener, remove the Unix socket path, shut down the hub, and release the store lock instead of returning while leaving a stale socket/lock. Added serve startup-cleanup regression; docs synced.

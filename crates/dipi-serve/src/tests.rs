@@ -601,3 +601,69 @@ fn existing_socket_parent_directory_permissions_are_not_changed() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[cfg(unix)]
+#[test]
+fn failed_http_startup_cleans_bound_socket_and_store_lock() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let root = std::env::temp_dir().join(format!(
+            "dipi-serve-http-cleanup-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let agent = root.join("agent");
+        let socket = root.join("serve.sock");
+        std::fs::create_dir_all(&agent).unwrap();
+        let code = run_serve(&[
+            "--socket".into(),
+            socket.to_string_lossy().into_owned(),
+            "--agent-dir".into(),
+            agent.to_string_lossy().into_owned(),
+            "--http".into(),
+            "999.999.999.999:99999".into(),
+            "--token".into(),
+            "test-token".into(),
+        ])
+        .await;
+        assert_eq!(code, 1);
+        assert!(
+            !socket.exists(),
+            "failed HTTP bind must remove the bound local socket"
+        );
+        let hub = HubBuilder::new()
+            .agent_dir(Some(agent.clone()))
+            .build()
+            .await
+            .expect("store lock must be released after failed startup");
+        hub.shutdown();
+        hub.release_store_lock();
+        drop(hub);
+
+        if std::env::var_os("DIPI_SERVE_TOKEN").is_none() {
+            let token_path = local_ipc::token_path_for_socket(&socket);
+            std::fs::create_dir_all(&token_path).unwrap();
+            let code = run_serve(&[
+                "--socket".into(),
+                socket.to_string_lossy().into_owned(),
+                "--agent-dir".into(),
+                agent.to_string_lossy().into_owned(),
+                "--http".into(),
+                "127.0.0.1:0".into(),
+            ])
+            .await;
+            assert_eq!(code, 1);
+            assert!(
+                !socket.exists(),
+                "token resolution failure must remove the bound local socket"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    });
+}

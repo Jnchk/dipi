@@ -165,3 +165,4 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 tenth audit fix completed: iterative session tree building.
 - 2027-01-02 tenth audit fix completed: WsStream drop cancels bridge tasks.
 - 2027-01-02 tenth audit fix completed: workspace-name persistence failure rolls back header.
+- 2027-01-02 tenth audit fix completed: failed HTTP startup cleans bound local socket and store lock.

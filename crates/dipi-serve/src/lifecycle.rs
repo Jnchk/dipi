@@ -183,6 +183,15 @@ pub(crate) async fn shutdown_hub_sessions(hub: &Arc<Hub>) {
     }
 }
 
+fn cleanup_failed_serve_startup(hub: &Arc<Hub>, socket: &Path) {
+    hub.shutdown();
+    hub.release_store_lock();
+    #[cfg(unix)]
+    if !local_ipc::is_pipe_endpoint(socket) {
+        let _ = std::fs::remove_file(socket);
+    }
+}
+
 pub async fn run_serve(args: &[String]) -> i32 {
     if args.first().map(String::as_str) == Some("status") {
         return serve_status(&args[1..]).await;
@@ -289,6 +298,8 @@ pub async fn run_serve(args: &[String]) -> i32 {
                     "Error: cannot resolve HTTP token: {}",
                     dipi_ai::redact::redact_sensitive(&e)
                 );
+                drop(local_listener);
+                cleanup_failed_serve_startup(&hub, &socket);
                 return 1;
             }
         };
@@ -296,6 +307,8 @@ pub async fn run_serve(args: &[String]) -> i32 {
             Ok(listener) => listener,
             Err(e) => {
                 eprintln!("Error: cannot bind HTTP listener {addr}: {e}");
+                drop(local_listener);
+                cleanup_failed_serve_startup(&hub, &socket);
                 return 1;
             }
         };
