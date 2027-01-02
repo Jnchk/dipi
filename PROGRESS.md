@@ -1997,3 +1997,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: `--no-mcp` persists across reloads and session switches
 
 - `AgentSessionConfig`/`AgentSession` now retain `no_mcp` from runtime setup; `reload_resources` (used by `/reload`, `switch_session`, fork/clone resource refresh) skips MCP config loading/connection and swaps in an empty `McpManager` when `no_mcp` is set, shutting down any previous manager. Added a core regression with an MCP config whose command would create a marker file, asserting `reload_resources` and `switch_session` never spawn it; docs synced.
+
+
+## 2027-01-02 Audit fix: empty compaction summaries rejected
+
+- `generate_summary` now rejects a successful provider response whose text is empty/whitespace with a non-retryable `SummarizationError("Compaction failed: empty summary")` before `finalize_compaction` can append/prune history; added a mock-HTTP regression verifying the empty summary error and that session entries remain unchanged; docs synced.

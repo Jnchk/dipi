@@ -562,8 +562,16 @@ pub async fn generate_summary(
             None,
         ));
     }
+    let summary = response.text();
+    if summary.trim().is_empty() {
+        return Err(SummarizationError::new(
+            "Compaction failed: empty summary",
+            false,
+            None,
+        ));
+    }
     Ok(SummarizationOutcome {
-        text: response.text(),
+        text: summary,
         usage: response.usage,
     })
 }
@@ -1114,5 +1122,101 @@ mod excluded_bash_tests {
                 prep.messages_to_summarize
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod empty_summary_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn empty_summary_is_rejected_without_pruning_history() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let body = json!({
+                "content": [{"type": "text", "text": "   "}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 10, "output_tokens": 0}
+            })
+            .to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let model: Model = serde_json::from_value(json!({
+            "id": "claude-test",
+            "name": "Claude Test",
+            "api": "anthropic-messages",
+            "provider": "mock",
+            "baseUrl": format!("http://{addr}"),
+            "maxTokens": 4096
+        }))
+        .unwrap();
+        let prep = CompactionPreparation {
+            first_kept_entry_id: Some("e1".into()),
+            messages_to_summarize: vec![AgentMessage::User(dipi_ai::types::UserMessage::text(
+                "hello",
+            ))],
+            tokens_before: 100,
+            previous_summary: None,
+            read_files: vec![],
+            modified_files: vec![],
+            retain_none: false,
+        };
+        let resolved = ResolvedModel {
+            model: model.clone(),
+            api_key: Some("test-key".into()),
+            headers: Default::default(),
+        };
+        let err = match generate_summary(
+            &prep,
+            &model,
+            &resolved,
+            ThinkingLevel::Off,
+            &BTreeMap::new(),
+            None,
+            dipi_ai::CancelToken::new(),
+            None,
+        )
+        .await
+        {
+            Ok(_) => panic!("empty summary must fail"),
+            Err(err) => err,
+        };
+        assert!(err.message.contains("empty summary"), "{}", err.message);
+        assert!(!err.retryable);
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut session =
+            SessionManager::create(dir.path(), dir.path(), None, false, None, None).unwrap();
+        session
+            .append_message(&AgentMessage::User(dipi_ai::types::UserMessage::text(
+                "keep me",
+            )))
+            .unwrap();
+        let before = session.entries.len();
+        assert!(
+            generate_summary(
+                &prep,
+                &model,
+                &resolved,
+                ThinkingLevel::Off,
+                &BTreeMap::new(),
+                None,
+                dipi_ai::CancelToken::new(),
+                None,
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(session.entries.len(), before);
     }
 }

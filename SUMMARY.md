@@ -1424,3 +1424,8 @@
 ## 2027-01-02 Audit fix: `--no-mcp` persists across reloads and session switches
 
 - `--no-mcp` is carried on the session and suppresses MCP reconnection on resource reloads and session switches/fork/clone.
+
+
+## 2027-01-02 Audit fix: empty compaction summaries rejected
+
+- Empty or whitespace-only summarization responses fail non-retryably instead of pruning conversation history with an empty summary.

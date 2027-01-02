@@ -1546,3 +1546,8 @@
 ## 2027-01-02 Persist no-mcp policy on sessions
 
 - Store `no_mcp` on `AgentSession` from `AgentSessionConfig`; `reload_resources` must not load/connect MCP servers when set and should replace any manager with an empty one.
+
+
+## 2027-01-02 Reject empty compaction summaries
+
+- Treat empty/whitespace summary text as a non-retryable compaction failure after stop-reason/tool-call validation; do not call `finalize_compaction` or prune history.

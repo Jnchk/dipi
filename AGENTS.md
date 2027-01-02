@@ -1619,3 +1619,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **No-MCP policy persistence (2027-01-02 audit)**: `AgentSession` must retain the launch `no_mcp` flag so `/reload`, `switch_session`, fork, and clone resource refreshes never connect MCP servers when `--no-mcp` was used.
+
+
+- **Empty compaction summary (2027-01-02 audit)**: `generate_summary` must reject empty/whitespace summaries as non-retryable `Compaction failed: empty summary` before finalizing or pruning session history.
