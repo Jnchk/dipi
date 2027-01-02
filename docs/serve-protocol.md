@@ -139,3 +139,5 @@ settle, releases the store lock, and exits normally.
 ## Message content and source headers
 
 - Local user prompts sent from the TUI are stored and displayed verbatim; only cross-session Agent messages carry the visible `[dipi session message from ...]` source header.
+
+WebSocket upgrades preserve any frame bytes that arrive in the same read as the HTTP request/response headers: the server chains buffered `body_prefix` bytes ahead of the socket read half and the client feeds handshake leftover bytes through a prefixed stream.

@@ -1940,3 +1940,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Inbox delivery vs ack race (2027-01-02 eleventh audit)**: inbox delivery must re-check pending/unacked immediately before enqueueing, and delivered/held/retry transitions must only update records that are still unacked and pending (never overwrite `acked`/`delivery_status:"acked"`).
 
 - **Serve graceful shutdown coverage (2027-01-02 eleventh audit)**: `dipi serve` must stop the HTTP accept loop on hub shutdown, cancel active local/WebSocket connections via a shutdown bridge, and treat SIGINT/Ctrl+C on Unix/Windows the same as SIGTERM for orderly session shutdown, socket cleanup, and store-lock release.
+
+- **WebSocket handshake leftover bytes (2027-01-02 eleventh audit)**: both serve's HTTP request reader and the remote client handshake must preserve bytes read after the header terminator and feed them into the WebSocket frame reader (server chains `body_prefix`; client wraps leftover in a prefixed stream).

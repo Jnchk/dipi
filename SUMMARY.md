@@ -2080,3 +2080,7 @@
 ## 2027-01-02 Eleventh audit fix: serve shutdown coverage
 
 - Serve stops accepting HTTP connections, cancels active connections, and handles Ctrl+C/SIGINT through the same graceful shutdown path.
+
+## 2027-01-02 Eleventh audit fix: WebSocket handshake leftover bytes
+
+- First frames sent or received alongside handshake headers are no longer lost.

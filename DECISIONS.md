@@ -2308,3 +2308,7 @@
 ## 2027-01-02 Cancel listeners and connections on hub shutdown
 
 - A shared shutdown token drives HTTP accept termination and local/WS connection cancellation bridges; signal registrations fan into one shutdown future.
+
+## 2027-01-02 Chain handshake leftovers into WebSocket readers
+
+- Reuse bounded buffered bytes instead of discarding them: server reads via chained Cursor+socket, client wraps streams with a prefix cursor.

@@ -521,11 +521,51 @@ impl AsyncWrite for WsStream {
     }
 }
 
+struct PrefixedStream<S> {
+    prefix: std::io::Cursor<Vec<u8>>,
+    inner: S,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for PrefixedStream<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let me = self.as_mut().get_mut();
+        let pos = me.prefix.position() as usize;
+        let data = me.prefix.get_ref();
+        if pos < data.len() {
+            let take = (data.len() - pos).min(buf.remaining());
+            buf.put_slice(&data[pos..pos + take]);
+            me.prefix.set_position((pos + take) as u64);
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut me.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for PrefixedStream<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.as_mut().get_mut().inner).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.as_mut().get_mut().inner).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.as_mut().get_mut().inner).poll_shutdown(cx)
+    }
+}
+
 async fn websocket_handshake<S>(
     stream: &mut S,
     target: &HostTarget,
     token: Option<&str>,
-) -> Result<(), String>
+) -> Result<Vec<u8>, String>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -568,7 +608,13 @@ where
             return Err("Remote serve sent oversized WebSocket handshake headers".into());
         }
     }
-    let text = String::from_utf8_lossy(&buf);
+    let header_end = buf
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|pos| pos + 4)
+        .unwrap_or(buf.len());
+    let leftover = buf[header_end..].to_vec();
+    let text = String::from_utf8_lossy(&buf[..header_end]);
     let mut lines = text.split("\r\n");
     let status_line = lines.next().unwrap_or("");
     let mut parts = status_line.split_whitespace();
@@ -599,7 +645,7 @@ where
     if accept.as_deref() != Some(expected.as_str()) {
         return Err("Remote serve returned an invalid WebSocket accept key".into());
     }
-    Ok(())
+    Ok(leftover)
 }
 
 const WS_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -625,12 +671,18 @@ async fn connect_ws_target(raw_host: &str, token: Option<&str>) -> Result<WsStre
             .connect(domain, stream)
             .await
             .map_err(|e| format!("TLS handshake with {} failed: {e}", target.host))?;
-        websocket_handshake(&mut tls, &target, token).await?;
-        Ok(WsStream::new(tls))
+        let leftover = websocket_handshake(&mut tls, &target, token).await?;
+        Ok(WsStream::new(PrefixedStream {
+            prefix: std::io::Cursor::new(leftover),
+            inner: tls,
+        }))
     } else {
         let mut stream = stream;
-        websocket_handshake(&mut stream, &target, token).await?;
-        Ok(WsStream::new(stream))
+        let leftover = websocket_handshake(&mut stream, &target, token).await?;
+        Ok(WsStream::new(PrefixedStream {
+            prefix: std::io::Cursor::new(leftover),
+            inner: stream,
+        }))
     }
 }
 
@@ -758,5 +810,36 @@ mod tests {
         };
         assert!(err.contains("Timed out connecting"), "{err}");
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+}
+
+#[cfg(test)]
+mod eleventh_handshake_prefix_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn handshake_returns_bytes_after_header_terminator() {
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        let server_task = tokio::spawn(async move {
+            let mut buf = [0u8; 4096];
+            let n = server.read(&mut buf).await.unwrap();
+            let key_line = String::from_utf8_lossy(&buf[..n])
+                .lines()
+                .find_map(|line| line.strip_prefix("Sec-WebSocket-Key: "))
+                .unwrap()
+                .trim()
+                .to_string();
+            let accept = ws_accept_key(&key_line);
+            let response = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\nFIRST-FRAME"
+            );
+            server.write_all(response.as_bytes()).await.unwrap();
+        });
+        let target = parse_host_url("127.0.0.1:1").unwrap();
+        let leftover = websocket_handshake(&mut client, &target, None)
+            .await
+            .unwrap();
+        assert_eq!(leftover, b"FIRST-FRAME");
+        server_task.await.unwrap();
     }
 }

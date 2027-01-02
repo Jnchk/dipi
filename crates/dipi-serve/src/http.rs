@@ -398,8 +398,10 @@ pub(crate) async fn handle_http_connection(
                 return;
             }
             let _ = stream.flush().await;
+            let prefix = req.body_prefix.clone();
             let (read_half, write_half) = stream.into_split();
-            run_ws_connection(read_half, write_half, hub).await;
+            let prefixed = tokio::io::AsyncReadExt::chain(std::io::Cursor::new(prefix), read_half);
+            run_ws_connection(prefixed, write_half, hub).await;
         }
         ("GET" | "POST", "/health" | "/auth/login" | "/auth/session" | "/auth/logout" | "/ws") => {
             let _ = write_http_response(
@@ -419,5 +421,69 @@ pub(crate) async fn handle_http_connection(
             )
             .await;
         }
+    }
+}
+
+#[cfg(test)]
+mod eleventh_ws_prefix_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn websocket_upgrade_preserves_frame_buffered_with_http_request() {
+        let root = tempfile::tempdir().unwrap();
+        let hub = Hub::new(dipi_hub::HubConfig {
+            default_agent_dir: Some(root.path().join("agent")),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_hub = hub.clone();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            handle_http_connection(stream, server_hub, "tok".into(), Arc::new(AuthState::new()))
+                .await;
+        });
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let frame = dipi_client::ws::ws_frame_masked(0x1, br#"{"type":"ping","id":7}"#);
+        let mut request = b"GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer tok\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n".to_vec();
+        request.extend_from_slice(&frame);
+        client.write_all(&request).await.unwrap();
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 1024];
+        let header_end = loop {
+            let n = tokio::time::timeout(std::time::Duration::from_secs(2), client.read(&mut tmp))
+                .await
+                .expect("handshake response")
+                .unwrap();
+            assert!(n > 0);
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        let mut stream = tokio::io::AsyncReadExt::chain(
+            std::io::Cursor::new(buf[header_end..].to_vec()),
+            client,
+        );
+        let (_, opcode, payload) = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            dipi_client::ws::read_ws_frame_with_mask(&mut stream, Some(false)),
+        )
+        .await
+        .expect("response frame")
+        .unwrap()
+        .expect("frame");
+        assert_eq!(opcode, 0x1);
+        let value: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(value["id"], 7, "{value}");
+        drop(stream);
+        server.abort();
+        let _ = server.await;
+        hub.shutdown();
+        hub.release_store_lock();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
     }
 }

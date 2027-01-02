@@ -2,11 +2,13 @@ use super::*;
 
 pub(crate) const MAX_WS_FRAGMENTED_BYTES: usize = 32 * 1024 * 1024;
 
-pub(crate) async fn run_ws_connection(
-    mut read_half: tokio::net::tcp::OwnedReadHalf,
+pub(crate) async fn run_ws_connection<R>(
+    mut read_half: R,
     write_half: tokio::net::tcp::OwnedWriteHalf,
     hub: Arc<Hub>,
-) {
+) where
+    R: tokio::io::AsyncRead + Unpin,
+{
     let write_half = Arc::new(tokio::sync::Mutex::new(write_half));
     let cancel = CancelToken::new();
     let shutdown_bridge = crate::link_shutdown(&hub.inner.shutdown, &cancel);

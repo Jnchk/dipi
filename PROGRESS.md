@@ -2788,3 +2788,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: complete serve shutdown coverage
 
 - HTTP accept loop now selects hub shutdown, active local/WebSocket connections are cancelled through a shutdown bridge, and SIGINT (Unix) / Ctrl+C (non-Unix) join SIGTERM in the orderly shutdown path; added accept-loop regression and synced docs.
+
+## 2027-01-02 Eleventh audit fix: preserve WebSocket bytes buffered with handshake
+
+- Server `/ws` upgrade now chains request body-prefix bytes into the frame reader and the remote client feeds handshake leftover bytes through a prefixed stream; added server/client regressions and synced docs.
