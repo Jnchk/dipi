@@ -1556,3 +1556,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Model change system prompt/view meta (2027-01-02 audit)**: `set_model`/`cycle_model` refresh and persist the derived system prompt and emit `SessionEvent::ModelChanged { model }`; view-model meta updates model and TUI model results update local `view.meta.model` immediately so `/new` inherits it.
+
+
+- **Remote token resolution (2027-01-02 audit)**: CLI `--token`, env `DIPI_SERVE_TOKEN`, and `tui.json` token all support `@path`, `$VAR`, and `!command` through the shared resolver in precedence order, with source-tagged diagnostics/fallback; `@path` uses shared tilde/home expansion.

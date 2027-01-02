@@ -1309,3 +1309,8 @@
 ## 2027-01-02 Audit fix: model change system prompt and shared view meta
 
 - Model changes refresh the stored system prompt and broadcast updated model metadata so shared TUI clients and new sessions use the new model.
+
+
+## 2027-01-02 Audit fix: remote token reference resolution
+
+- `--token`, `DIPI_SERVE_TOKEN`, and `tui.json` token values all resolve `@path`/`$VAR`/`!command` consistently with source diagnostics and fallback.

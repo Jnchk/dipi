@@ -119,15 +119,9 @@ fn read_token_file(raw: &str) -> Result<String, String> {
     if path.is_empty() {
         return Err("Empty token file path".into());
     }
-    let expanded = if path == "~" {
-        std::env::var("HOME").unwrap_or_else(|_| path.to_string())
-    } else if let Some(rest) = path.strip_prefix("~/") {
-        std::env::var("HOME")
-            .map(|home| format!("{home}/{rest}"))
-            .unwrap_or_else(|_| path.to_string())
-    } else {
-        path.to_string()
-    };
+    let expanded = dipi_ai::util::expand_tilde(std::path::Path::new(path))
+        .to_string_lossy()
+        .into_owned();
     let content = std::fs::read_to_string(&expanded)
         .map_err(|e| format!("Cannot read token file {expanded}: {e}"))?;
     let token = content.trim();
@@ -149,38 +143,32 @@ pub fn resolve_remote_token(
     config_token: Option<&str>,
 ) -> (Option<String>, Vec<String>) {
     let mut diagnostics = Vec::new();
-    for (source, candidate) in [("--token", cli_token), ("DIPI_SERVE_TOKEN", env_token)] {
+    for (source, candidate) in [
+        ("--token", cli_token),
+        ("DIPI_SERVE_TOKEN", env_token),
+        ("tui.json token", config_token),
+    ] {
         if let Some(raw) = candidate.map(str::trim).filter(|s| !s.is_empty()) {
-            if raw.starts_with('@') {
-                match read_token_file(raw) {
-                    Ok(token) => return (Some(token), diagnostics),
-                    Err(e) => {
-                        diagnostics.push(format!("{source}: {e}"));
-                        continue;
+            let resolved = if raw.starts_with('@') {
+                read_token_file(raw)
+            } else {
+                match dipi_mcp::resolve_config_value(raw, &BTreeMap::new()) {
+                    Some(resolved) => {
+                        let token = resolved.trim();
+                        if token.is_empty() {
+                            Err("token value resolved to empty".into())
+                        } else {
+                            Ok(token.to_string())
+                        }
                     }
+                    None => Err(
+                        "token value could not be resolved; set --token or DIPI_SERVE_TOKEN".into(),
+                    ),
                 }
-            }
-            return (Some(raw.to_string()), diagnostics);
-        }
-    }
-    if let Some(raw) = config_token.map(str::trim).filter(|s| !s.is_empty()) {
-        if raw.starts_with('@') {
-            match read_token_file(raw) {
+            };
+            match resolved {
                 Ok(token) => return (Some(token), diagnostics),
-                Err(e) => diagnostics.push(format!("tui.json token: {e}")),
-            }
-        } else {
-            match dipi_mcp::resolve_config_value(raw, &BTreeMap::new()) {
-                Some(resolved) => {
-                    let token = resolved.trim();
-                    if !token.is_empty() {
-                        return (Some(token.to_string()), diagnostics);
-                    }
-                }
-                None => diagnostics.push(
-                    "tui.json token value could not be resolved; set --token or DIPI_SERVE_TOKEN"
-                        .into(),
-                ),
+                Err(e) => diagnostics.push(format!("{source}: {e}")),
             }
         }
     }
@@ -272,6 +260,30 @@ mod tests {
         let (token, diags) = resolve_remote_token(None, None, Some("!false"));
         assert!(token.is_none());
         assert!(!diags.is_empty());
+        // CLI/env values support the same !command/$VAR resolution as tui.json.
+        let (token, diags) = resolve_remote_token(Some("!echo cli-resolved"), None, None);
+        assert_eq!(token.as_deref(), Some("cli-resolved"));
+        assert!(diags.is_empty(), "{diags:?}");
+        let (token, diags) = resolve_remote_token(None, Some("!echo env-resolved"), Some("cfg"));
+        assert_eq!(token.as_deref(), Some("env-resolved"));
+        assert!(diags.is_empty(), "{diags:?}");
+        let (token, diags) = resolve_remote_token(Some("!exit 3"), Some("env-fallback"), None);
+        assert_eq!(token.as_deref(), Some("env-fallback"));
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.contains("--token") && d.contains("could not be resolved")),
+            "{diags:?}"
+        );
+        let (token, diags) =
+            resolve_remote_token(None, Some("$DIPI_TEST_TOKEN_NOT_SET"), Some("cfg-fallback"));
+        assert_eq!(token.as_deref(), Some("cfg-fallback"));
+        assert!(
+            diags
+                .iter()
+                .any(|d| d.contains("DIPI_SERVE_TOKEN") && d.contains("could not be resolved")),
+            "{diags:?}"
+        );
 
         let dir = tempfile::tempdir().unwrap();
         let token_path = dir.path().join("serve.token");

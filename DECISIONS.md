@@ -1430,3 +1430,8 @@
 ## 2027-01-02 Model changes are derived-state updates
 
 - Treat model selection like cwd/resource changes: rebuild and persist the system prompt after updating the model, and emit `ModelChanged { model }` so view-model snapshots/patches and TUI local meta stay consistent.
+
+
+## 2027-01-02 Unified remote token resolution
+
+- Resolve all token sources through one loop using `read_token_file` or `dipi_mcp::resolve_config_value`; errors keep the source label and continue to lower-precedence sources. Token file paths use `dipi_ai::util::expand_tilde`.

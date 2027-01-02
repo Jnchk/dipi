@@ -1879,3 +1879,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: model change system prompt and shared view meta
 
 - `set_model`/`cycle_model` now refresh the derived system prompt (including persisted session snapshot) and emit `SessionEvent::ModelChanged`; the shared view-model reducer updates `ViewMeta.model` and broadcasts it, and the TUI applies model results to its local view meta so immediate `/new` inherits the new model. Added core prompt/event, view-model patch, and serve end-to-end regressions; docs synced.
+
+
+## 2027-01-02 Audit fix: remote token reference resolution
+
+- Remote auth token resolution now applies the same resolver (`@path`, `$VAR`, `!command`) to `--token`, `DIPI_SERVE_TOKEN`, and `tui.json` in precedence order, logging source-tagged diagnostics and falling through invalid values; `@path` tilde expansion uses the shared home resolver (including Windows profile vars). Added resolver unit regressions for CLI/env command resolution and fallback diagnostics; docs synced.
