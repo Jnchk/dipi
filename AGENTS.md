@@ -1922,3 +1922,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Edit resource bounds (2027-01-02 eleventh audit)**: `edit` must reject files larger than 16 MiB before reading, honor cancellation around read/normalize/apply/diff/write stages, bound `diff`/`patch` details to 50 KiB with an explicit truncation marker, and avoid overflowing diff DP size checks.
 
 - **Gitignore traversal boundary (2027-01-02 eleventh audit)**: `grep`/`find` load ancestor `.gitignore` files only up to the nearest `.git` repository root; without a repo root, only the search root's own `.gitignore` applies (never `/`, `$HOME`, or unrelated ancestors).
+
+- **Grep context memory bound (2027-01-02 eleventh audit)**: grep's before-context queue must store already-truncated 500-char previews (plus a truncation flag) rather than full up-to-1MB lines, keeping memory bounded.

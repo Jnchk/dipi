@@ -2272,3 +2272,7 @@
 ## 2027-01-02 Stop gitignore ancestors at repo root
 
 - Ancestor traversal climbs from the search root only to the nearest `.git` marker; non-repository searches apply only the root `.gitignore`, preserving nested ignore behavior without global leakage.
+
+## 2027-01-02 Truncate grep context at enqueue time
+
+- Since context output is always truncated to 500 chars, storing the preview immediately keeps the deque bounded without changing output.

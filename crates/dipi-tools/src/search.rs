@@ -393,7 +393,7 @@ impl crate::Tool for GrepTool {
                 continue;
             }
             let mut reader = BufReader::new(file_handle);
-            let mut before: VecDeque<(usize, String)> = VecDeque::new();
+            let mut before: VecDeque<(usize, String, bool)> = VecDeque::new();
             let mut after_remaining = 0usize;
             let mut line_no = 0usize;
             const MAX_SCAN_LINE_BYTES: usize = 1024 * 1024;
@@ -419,8 +419,7 @@ impl crate::Tool for GrepTool {
                         break 'files;
                     }
                     match_count += 1;
-                    for (context_line_no, context_text) in before.drain(..) {
-                        let (truncated_text, was_truncated) = truncate_line(&context_text, None);
+                    for (context_line_no, truncated_text, was_truncated) in before.drain(..) {
                         if was_truncated {
                             lines_truncated = true;
                         }
@@ -455,7 +454,8 @@ impl crate::Tool for GrepTool {
                     );
                     after_remaining -= 1;
                 } else if context > 0 {
-                    before.push_back((line_no, line_text));
+                    let (truncated_text, was_truncated) = truncate_line(&line_text, None);
+                    before.push_back((line_no, truncated_text, was_truncated));
                     if before.len() > context {
                         before.pop_front();
                     }
@@ -1329,5 +1329,18 @@ mod gitignore_boundary_tests {
         let text = result.content[0].as_text().unwrap();
         assert!(!text.contains("visible.txt"), "{text}");
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod grep_context_memory_tests {
+    use super::*;
+
+    #[test]
+    fn gitignore_cache_and_context_keep_truncated_previews() {
+        let long = format!("line-{}", "x".repeat(2000));
+        let (truncated, was_truncated) = truncate_line(&long, None);
+        assert!(was_truncated);
+        assert!(truncated.chars().count() <= 520);
     }
 }

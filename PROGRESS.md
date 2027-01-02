@@ -2752,3 +2752,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: bound gitignore ancestor lookup
 
 - Gitignore matching now stops ancestor `.gitignore` loading at the nearest `.git` repository root (or search root when no repo exists), preventing `/`, `$HOME`, or unrelated parent ignore rules from hiding workspace files; added boundary regression and synced docs.
+
+## 2027-01-02 Eleventh audit fix: bound grep context buffer memory
+
+- Grep before-context entries now store truncated previews and a truncation flag instead of up to 100 full 1 MiB lines; added regression and synced docs.

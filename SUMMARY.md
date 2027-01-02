@@ -2044,3 +2044,7 @@
 ## 2027-01-02 Eleventh audit fix: gitignore root boundary
 
 - Grep/find no longer inherit unrelated `.gitignore` files above the repository or search root.
+
+## 2027-01-02 Eleventh audit fix: grep context memory
+
+- Context queues now retain bounded previews, avoiding ~100 MB per-file buffering on long lines.
