@@ -33,3 +33,5 @@ remote TUI endpoint. Compatible with dipi session v3 entries:
 `label`, `session_info`, `usage`. v1/v2 sessions are migrated on load. Supported
 operations: create, append, reopen, continue/resume, fork, clone, tree/entries,
 context edits, compaction checkpoints, HTML export.
+
+Projected custom/branch/compaction messages keep their persisted entry timestamps; legacy assistant messages with empty provider/model do not override the session model; pruning retains a removed assistant's model/provider for projection.

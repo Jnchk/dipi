@@ -449,6 +449,9 @@ impl SessionManager {
                 if !text.trim().is_empty() {
                     self.pruned_last_assistant_text = Some(text);
                 }
+                if !assistant.provider.is_empty() && !assistant.model.is_empty() {
+                    self.pruned_model = Some((assistant.provider.clone(), assistant.model.clone()));
+                }
             }
         }
         self.pruned_entries = true;

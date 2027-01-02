@@ -2048,3 +2048,7 @@
 ## 2027-01-02 Eleventh audit fix: grep context memory
 
 - Context queues now retain bounded previews, avoiding ~100 MB per-file buffering on long lines.
+
+## 2027-01-02 Eleventh audit fix: session projection fidelity
+
+- Session projections retain stored checkpoint/custom timestamps and correct model identity across legacy messages and compaction pruning.

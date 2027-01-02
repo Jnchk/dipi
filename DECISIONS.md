@@ -2276,3 +2276,7 @@
 ## 2027-01-02 Truncate grep context at enqueue time
 
 - Since context output is always truncated to 500 chars, storing the preview immediately keeps the deque bounded without changing output.
+
+## 2027-01-02 Read entry timestamps and preserve model identity
+
+- Entry timestamps live on `SessionEntry.timestamp`; projection parses that RFC3339 value instead of looking inside fields, and only non-empty assistant model metadata overrides model history.

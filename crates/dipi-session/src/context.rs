@@ -508,6 +508,12 @@ impl SessionManager {
             .sum()
     }
 
+    fn entry_timestamp_ms(entry: &SessionEntry) -> i64 {
+        chrono::DateTime::parse_from_rfc3339(&entry.timestamp)
+            .map(|dt| dt.timestamp_millis())
+            .unwrap_or_else(|_| now_ms())
+    }
+
     pub fn entry_to_context_messages(entry: &SessionEntry) -> Vec<AgentMessage> {
         match entry.kind.as_str() {
             "message" => entry.message().into_iter().collect(),
@@ -524,10 +530,7 @@ impl SessionManager {
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false),
                     details: entry.get("details").cloned(),
-                    timestamp: entry
-                        .get("timestamp")
-                        .and_then(|v| v.as_i64())
-                        .unwrap_or(now_ms()),
+                    timestamp: Self::entry_timestamp_ms(entry),
                 })]
             }
             "branch_summary" => {
@@ -538,10 +541,7 @@ impl SessionManager {
                     vec![AgentMessage::BranchSummary(BranchSummaryMessage {
                         summary,
                         from_id: entry.get_str("fromId").map(|s| s.to_string()),
-                        timestamp: entry
-                            .get("timestamp")
-                            .and_then(|v| v.as_i64())
-                            .unwrap_or(now_ms()),
+                        timestamp: Self::entry_timestamp_ms(entry),
                     })]
                 }
             }
@@ -560,10 +560,7 @@ impl SessionManager {
                 out.push(AgentMessage::CompactionSummary(CompactionSummaryMessage {
                     summary,
                     tokens_before,
-                    timestamp: entry
-                        .get("timestamp")
-                        .and_then(|v| v.as_i64())
-                        .unwrap_or(now_ms()),
+                    timestamp: Self::entry_timestamp_ms(entry),
                 }));
                 out
             }
@@ -602,14 +599,14 @@ impl SessionManager {
                         let provider = message
                             .get("provider")
                             .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
+                            .filter(|s| !s.is_empty());
                         let model_id = message
                             .get("model")
                             .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        model = Some((provider, model_id));
+                            .filter(|s| !s.is_empty());
+                        if let (Some(provider), Some(model_id)) = (provider, model_id) {
+                            model = Some((provider.to_string(), model_id.to_string()));
+                        }
                     }
                 }
                 _ => {}
@@ -967,4 +964,78 @@ pub fn project_entry_messages(
         apply_context_edit(&mut messages, edit);
     }
     messages
+}
+
+#[cfg(test)]
+mod eleventh_projection_fidelity_tests {
+    use super::*;
+    use crate::store::SessionManager;
+    use dipi_ai::types::{AssistantMessage, ContentBlock, Model, StopReason, SystemMessage};
+
+    fn model() -> Model {
+        serde_json::from_value(json!({
+            "id": "mock-model", "name": "Mock", "api": "openai-completions",
+            "provider": "p", "baseUrl": "http://127.0.0.1:1"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn stored_entry_timestamps_survive_projection() {
+        let entry = SessionEntry {
+            kind: "compaction".into(),
+            id: "c1".into(),
+            parent_id: None,
+            timestamp: "2020-01-01T00:00:00.000Z".into(),
+            fields: Map::from_iter([("summary".into(), json!("old summary"))]),
+        };
+        let messages = SessionManager::entry_to_context_messages(&entry);
+        assert_eq!(messages[0].timestamp(), 1_577_836_800_000);
+    }
+
+    #[test]
+    fn legacy_assistant_with_empty_model_does_not_override_model_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut manager =
+            SessionManager::create(dir.path(), dir.path(), None, false, None, None).unwrap();
+        manager.append_model_change("p", "mock-model").unwrap();
+        let mut assistant = AssistantMessage::empty(&model());
+        assistant.provider.clear();
+        assistant.model.clear();
+        assistant.stop_reason = StopReason::Stop;
+        assistant.content = vec![ContentBlock::text("answer")];
+        manager
+            .append_message(&AgentMessage::Assistant(assistant))
+            .unwrap();
+        let context = manager.build_session_context(None);
+        assert_eq!(context.model, Some(("p".into(), "mock-model".into())));
+    }
+
+    #[test]
+    fn pruned_assistant_model_is_retained_in_projection() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = dir.path().join("agent");
+        let cwd = dir.path().join("cwd");
+        std::fs::create_dir_all(&agent).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let mut manager = SessionManager::create(&cwd, &agent, None, true, None, None).unwrap();
+        manager
+            .append_message(&AgentMessage::System(SystemMessage::with_text("s")))
+            .unwrap();
+        manager.append_model_change("p", "a").unwrap();
+        let mut assistant = AssistantMessage::empty(&model());
+        assistant.stop_reason = StopReason::Stop;
+        assistant.content = vec![ContentBlock::text("old")];
+        manager
+            .append_message(&AgentMessage::Assistant(assistant))
+            .unwrap();
+        let keep = manager
+            .append_message(&AgentMessage::User(dipi_ai::types::UserMessage::text(
+                "keep",
+            )))
+            .unwrap();
+        manager.prune_history_before(&keep.id);
+        let context = manager.build_session_context(None);
+        assert_eq!(context.model, Some(("p".into(), "mock-model".into())));
+    }
 }
