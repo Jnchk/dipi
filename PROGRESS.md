@@ -2885,3 +2885,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Twelfth audit fix: single OpenAI Responses refusal block
 
 - OpenAI Responses streaming refusal deltas now append into one dedicated text block instead of closing and opening a block per delta; added two-delta streaming regression and synced docs.
+
+## 2027-01-02 Twelfth audit fix: skill path tilde safety
+
+- `dipi-skills::format::resolve_path` now uses the shared `dipi_ai::util::expand_tilde`, keeping `~//...` and mixed-separator tilde paths under the home directory; added path regression and synced docs.

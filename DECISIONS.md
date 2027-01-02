@@ -2380,3 +2380,7 @@
 ## 2027-01-02 Keep refusal deltas in one block
 
 - Track an open refusal text block alongside text/thinking blocks and close it through the shared open-block path so streaming deltas accumulate into one visible/content block.
+
+## 2027-01-02 Share tilde expansion for skill paths
+
+- Skill path resolution delegates to the shared tilde helper so repeated separators and platform home rules match every other path consumer instead of using a local join.

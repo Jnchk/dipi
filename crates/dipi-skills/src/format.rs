@@ -42,22 +42,11 @@ pub fn format_skills_for_prompt(skills: &[Skill], file_read_tool: &str) -> Strin
 
 /// Expand `~` and resolve relative to cwd.
 pub fn resolve_path(path: impl AsRef<Path>, cwd: &Path) -> PathBuf {
-    let raw = path.as_ref();
-    let s = raw.to_string_lossy();
-    if s == "~"
-        && let Some(home) = dipi_ai::util::home_dir()
-    {
-        return home;
-    }
-    if let Some(rest) = s.strip_prefix("~/").or_else(|| s.strip_prefix("~\\"))
-        && let Some(home) = dipi_ai::util::home_dir()
-    {
-        return home.join(rest);
-    }
-    if raw.is_absolute() {
-        raw.to_path_buf()
+    let expanded = dipi_ai::util::expand_tilde(path.as_ref());
+    if expanded.is_absolute() {
+        expanded
     } else {
-        cwd.join(raw)
+        cwd.join(expanded)
     }
 }
 
@@ -83,4 +72,21 @@ pub fn expand_skill_command(skills: &[Skill], input: &str) -> Option<String> {
         block.push_str(args);
     }
     Some(block)
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn resolve_path_keeps_tilde_paths_inside_home() {
+        let cwd = Path::new("/workspace/project");
+        if let Some(home) = dipi_ai::util::home_dir() {
+            assert_eq!(resolve_path("~//etc/passwd", cwd), home.join("etc/passwd"));
+            assert_eq!(resolve_path("~", cwd), home);
+            assert_eq!(resolve_path("~/notes", cwd), home.join("notes"));
+        }
+        assert_eq!(resolve_path("skills/demo", cwd), cwd.join("skills/demo"));
+        assert_eq!(resolve_path("/abs/demo", cwd), PathBuf::from("/abs/demo"));
+    }
 }

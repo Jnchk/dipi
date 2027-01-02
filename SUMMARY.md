@@ -2146,3 +2146,5 @@
 - 2027-01-02 twelfth audit fix completed: Anthropic non-streaming redacted thinking creates one block.
 
 - 2027-01-02 twelfth audit fix completed: Responses streaming refusal deltas stay in one block.
+
+- 2027-01-02 twelfth audit fix completed: skill path tilde expansion keeps paths under home.

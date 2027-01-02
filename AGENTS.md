@@ -1966,3 +1966,5 @@ changes in this repository unless the user explicitly overrides them.
 - **CSI-u Enter parsing (2027-01-02 eleventh audit)**: plain CSI-u/kitty Enter (`13u`, `57414u`, with no modifier field) maps to Enter; Ctrl+Enter requires an explicit modifier field with Ctrl (`13;5u`); Shift+Enter remains `13;2u`.
 
 - **Shutdown response drain (2027-01-02 eleventh audit follow-up)**: the `shutdown` RPC must flush its response (`OutQueue::wait_drained` bounded) before `hub.shutdown()` cancels connection bridges.
+
+- **Skill path tilde safety**: `dipi-skills::format::resolve_path` must use shared `dipi_ai::util::expand_tilde` so `~//...`/mixed-separator paths stay under home like other path consumers.
