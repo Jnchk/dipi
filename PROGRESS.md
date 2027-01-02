@@ -2543,3 +2543,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: idempotent request replay survives target removal
 
 - Moved idempotency-ledger lookup before target/owner/chain resolution while retaining the transactional recheck. Added a hub test replaying a key after `delete_live_by_session`; docs synced.
+
+
+## 2027-01-02 Audit fix: non-persisted sessions reject branching
+
+- `create_branched_session` now errors clearly for `persist=false` sessions instead of claiming a phantom JSONL path. Added store regression asserting no state mutation; docs synced.

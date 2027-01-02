@@ -2082,3 +2082,8 @@
 ## 2027-01-02 Check request idempotency before target liveness
 
 - Perform the preflight idempotency-key lookup immediately after policy action check, before validation/owner/target resolution; keep the same lookup inside `ControlStore::mutate` for concurrent duplicates.
+
+
+## 2027-01-02 Reject branching non-persisted sessions
+
+- Return an explicit error from `create_branched_session` when `!self.persist`, leaving in-memory state unchanged and avoiding a non-existent `session_file`.

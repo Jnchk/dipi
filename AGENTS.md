@@ -1848,3 +1848,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Live delete relative paths (2027-01-02 ninth audit)**: `session_delete` must resolve path queries against the connection launch cwd before `find_live_unique` so a relative `sessionPath` reaches the live abort/queue-clear branch; `remove_live_by_file` defensively clears queues, aborts matched sessions, and removes them.
 
 - **Idempotent request replay ordering (2027-01-02 ninth audit)**: `control_request` must compute and check the idempotency ledger before target resolution/chain checks so replaying a stored key returns the existing receipt even when the target is no longer live; retain the transactional recheck inside `mutate`.
+
+- **Non-persisted branch safety (2027-01-02 ninth audit)**: `SessionManager::create_branched_session` must reject non-persisted sessions (`persist == false`) instead of returning/storing a phantom `session_file` path that was never written.

@@ -1869,3 +1869,8 @@
 ## 2027-01-02 Audit fix: idempotent requests replay after target removal
 
 - Retrying a durable request with the same idempotency key now returns the original receipt even if the target is no longer live.
+
+
+## 2027-01-02 Audit fix: in-memory sessions do not claim fork files
+
+- Fork/clone of `--no-session` sessions returns an explicit error instead of a non-existent path.

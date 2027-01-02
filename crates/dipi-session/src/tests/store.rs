@@ -479,3 +479,26 @@ fn migration_flag_retries_rewrite_after_transient_failure() {
     .unwrap();
     assert_eq!(first_line["version"], 3);
 }
+
+#[test]
+fn printed_branch_rejected_for_non_persisted_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent_dir = dir.path().join("agent");
+    let cwd = dir.path().join("project");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut mgr =
+        SessionManager::create(&cwd, &agent_dir, None, false, Some("mem-only"), None).unwrap();
+    mgr.append_message(&AgentMessage::User(UserMessage::text("hello")))
+        .unwrap();
+    let leaf = mgr.get_leaf_id().unwrap().to_string();
+    let old_id = mgr.session_id.clone();
+    let old_entries = mgr.entries.clone();
+    let err = mgr
+        .create_branched_session(&leaf, Some("branch-id"))
+        .unwrap_err();
+    assert!(err.contains("non-persisted"), "{err}");
+    assert_eq!(mgr.session_id, old_id);
+    assert_eq!(mgr.session_file, None);
+    assert_eq!(mgr.entries.len(), old_entries.len());
+}

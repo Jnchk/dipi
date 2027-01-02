@@ -679,6 +679,9 @@ impl SessionManager {
         leaf_id: &str,
         new_id: Option<&str>,
     ) -> Result<PathBuf, String> {
+        if !self.persist {
+            return Err("Cannot fork or clone a non-persisted session".into());
+        }
         if let Some(id) = new_id {
             assert_valid_session_id(id)?;
         }
