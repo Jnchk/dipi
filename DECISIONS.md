@@ -2092,3 +2092,8 @@
 ## 2027-01-02 Send init_client for attached remote sessions
 
 - Factor `init_remote_client` and call it at the start of `create_remote_session` before `session_create`; unattached init reuses the same helper.
+
+
+## 2027-01-02 Ninth audit verification
+
+- Full verification matrix and static-musl deployment completed; all 42 distinct findings are addressed with regression coverage and synchronized documentation.

@@ -2553,3 +2553,10 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: attached remote connections initialize launch context
 
 - `create_remote_session` now sends `init_client` with options/cwd before `session_create`, matching unattached connect and reconnect behavior. Updated backend mock tests and added cwd/options assertions; docs synced.
+
+
+## 2027-01-02 Ninth whole-repository audit verification
+
+- All 42 distinct findings (20 planned + 22 addendum; the addendum repeated the two already-fixed retry findings) are fixed in focused commits with unit/functional regressions and synced docs: retry abort token/event ordering, early run abort token, standalone bash session identity, compaction error sequence, provider fallback/order/null-error/Retry-After handling, nested JSON secret redaction, empty env dirs, startup name persistence, UNC normalization, XML prompt escaping, file tool non-regular/cancellation safety, session target trimming, YAML comments, MCP prompt metadata/HTTP id/reinit/resource_link/config-env, debug log privacy/home, TUI attachment reconciliation/restore, state atomic saves, markdown fences, delete-modal/zero-index/autocomplete/undo/pane-safe interactions, control policy checks, catalog pre-header validation, relative live delete/remove matching, idempotent replay, non-persisted branching, and attached remote `init_client`.
+- Verification passed: `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --offline -- -D warnings`; `cargo test --workspace --offline`; `bash scripts/check_legacy_brand.sh`; `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu --offline`; `cargo build --release --target x86_64-pc-windows-gnu --offline`; `cargo build --release --target x86_64-unknown-linux-musl --offline`.
+- Deployed the static musl binary atomically to `~/.me/bin/dipi` and verified `dipi --version` reports `0.1.0` (static-pie ELF).

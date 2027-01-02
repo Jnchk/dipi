@@ -1879,3 +1879,8 @@
 ## 2027-01-02 Audit fix: attached remote sessions send init_client
 
 - Remote clients now set their launch cwd/options on the server before creating/opening a session, fixing later relative-path/session listing resolution.
+
+
+## 2027-01-02 Ninth whole-repository audit verification
+
+- All 42 ninth-audit findings were fixed in focused commits with unit/functional regressions and synced docs; README updated for user-facing behavior. Verification passed (fmt, clippy `-D warnings`, full offline workspace tests, legacy brand check, Windows GNU all-targets check and release build, static musl release); the binary was atomically deployed to `~/.me/bin/dipi` (`0.1.0`, static-pie musl) and all commits were pushed to origin/master.

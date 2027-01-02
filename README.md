@@ -90,7 +90,8 @@ Piped stdin is prepended to the first prompt. RPC mode rejects `@file` arguments
 ## Configuration
 
 The agent directory defaults to `~/.dipi` (`DIPI_AGENT_DIR` or
-`--agent-dir` overrides). Project configuration lives in `<cwd>/.dipi/` and is
+`--agent-dir` overrides; an empty `DIPI_AGENT_DIR`/`DIPI_SESSION_DIR` value is
+ignored as unset). Project configuration lives in `<cwd>/.dipi/` and is
 loaded unless `--no-approve` is passed.
 
 | File | Purpose |
@@ -171,9 +172,11 @@ provider/network failures for both normal assistant requests and compaction
 summarization (using the same structured retryability flag and `Retry-After` handling): transport/send errors (`error sending request for url (...)`),
 DNS/connect/TLS/handshake failures, timeouts, stream read/EOF/JSON errors, HTTP
 408/409/425/429/5xx, and provider `overloaded`/rate-limit/5xx responses. Retries use
-exponential backoff, honor `Retry-After` up to the max delay, are abortable via
-cancel/`abort_retry` (aborting a retry persists/completes the already-reported error
-without emitting a duplicate assistant message), and emit retry notifications/events. Streaming SSE error
+exponential backoff, honor `Retry-After` up to the max delay (with saturating overflow-safe
+conversion), are abortable via cancel/`abort_retry` (the abort token is published before
+retry events so an immediate reaction cancels the backoff; aborting a retry persists/completes
+the already-reported error without duplicates and emits exactly one `AutoRetryEnd`), and emit
+retry notifications/events. Streaming SSE error
 events are returned as provider errors rather than treated as successful partial
 replies. Permanent errors such as
 missing API keys, invalid configuration, unsupported API types, and HTTP 4xx (except
@@ -337,8 +340,11 @@ files). HTTP response bodies are read with an 8 MiB hard cap (oversized response
 return an MCP `response too large` transport error), and SSE responses stop once the
 matching JSON-RPC id arrives while ignoring unrelated notifications instead of
 accumulating them. HTTP requests receiving `404` (lost session) clear the session id and
-reinitialize at most once before retrying the request once. Server `instructions`
-are injected bounded/redacted/sanitized into the MCP system prompt. Truncated
+reinitialize at most once before retrying the request once (concurrent 404 reinitializations
+are serialized and shared); single-object responses must carry the matching JSON-RPC id.
+Server `instructions`, prompt catalog labels/argument names, and prompt message roles are
+injected bounded/redacted/sanitized into the MCP system prompt; `resource_link` descriptions
+are preserved. Truncated
 finalized tool/MCP full outputs in the temp directory are pruned to the newest 64 files
 (active bash live files use a distinct prefix and are never pruned);
 MCP stdio line caps and serve WebSocket fragment caps are enforced while reading,
@@ -405,7 +411,10 @@ strings. With no path it lists pending attachments; `/detach [n]`
 clears all or removes the 1-based image-then-text item. Attachments travel with the
 next prompt (text files as `<file name="...">` blocks before the message, images in
 `prompt.images`), are isolated per session, and clear after send, new/switch session,
-and `/clear`. CLI `@path` arguments inject the same `<file name="...">` text
+and `/clear`. Text-file names in the `<file name="...">` attributes are XML-escaped. If
+the prompt RPC fails, drained pending images/text files are restored to the draft
+(newer attachments kept after them) and the raw editor text is restored when the editor
+is empty. CLI `@path` arguments inject the same `<file name="...">` text
 blocks and supported image content blocks using the shared attachment limits (10 MB
 image / 512 KiB text / binary rejection).
 
@@ -812,8 +821,8 @@ platforms. It provides:
   near the sidebar's right edge with 2 columns of trailing padding (reduced only on
   very narrow sidebars), never appended directly to the session title. Unread is
   tracked client-locally in `<agent_dir>/tui-state.json` (never in server state or
-  session JSONL; this TUI state object also stores the draggable layout as
-  `layout: { sidebarWidth, rightWidth, inputRows }`): each session entry stores
+  session JSONL; saved via unique atomic owner-private `0600` temp files, with the
+  draggable layout stored as `layout: { sidebarWidth, rightWidth, inputRows }`): each session entry stores
   `seenMessages` and `unread` keyed by
   the session id/path. A non-current session is marked unread only after streaming ends/turn
   completion or idle message growth, never from message-count growth during
@@ -1131,9 +1140,10 @@ platforms. It provides:
 - **Structured debug logging** is off by default. Enable with `--verbose` / server
   `--verbose` (writes `<agent_dir>/logs/debug.jsonl`) or `DIPI_DEBUG_LOG`:
   `1`/`true`/`on` (default file), `stderr`, `0`/`false`/`off` (disabled), or an explicit
-  file path (`~` expands). Each JSONL line has `ts`, `level`, `component`, `event`, and
-  fields, is passed through secret redaction before writing, and the location is
-  reported by `dipi doctor`.
+  file path (`~` expands using HOME/USERPROFILE/HOMEDRIVE+HOMEPATH). Each JSONL line has
+  `ts`, `level`, `component`, `event`, and fields, is passed through secret redaction
+  before writing, is owner-private (`0600`; newly created parent dirs `0700`), and the
+  location is reported by `dipi doctor`.
 
 ## Shared serve
 
@@ -1381,10 +1391,10 @@ sequences are normalized in the parser (see the key compatibility matrix).
 Logs, diagnostics, and error messages are redacted via `dipi_ai::redact`:
 `Authorization`/`X-API-Key`/`X-Goog-Api-Key` headers, `Bearer` tokens,
 `token=`/`api_key=`/`client_secret=` query values, sensitive JSON fields (`apiKey`,
-`api_key`, `token`, `access_token`, `password`, `secret`, `client_secret`, `data`),
-`data:...;base64,` payloads, and varied long (≥32-char) opaque token/base64 runs
-become `<redacted>` while normal text remains readable and JSON string escapes are
-preserved so JSONL logs stay valid. Provider and compaction error text is redacted
+`api_key`, `token`, `access_token`, `password`, `secret`, `client_secret`, `data`,
+including whole nested object/array values replaced as `"<redacted>"`), `data:...;base64,`
+payloads, and varied long (≥32-char) opaque token/base64 runs become `<redacted>` while
+normal text remains readable and JSON string escapes are preserved so JSONL logs stay valid. Provider and compaction error text is redacted
 before persistence/emission; provider HTTP requests do not follow redirects and
 non-SSE/error response bodies are size-capped. MCP log lines, setup diagnostics, remote error frames, CLI/`dipi serve`
 stderr diagnostics, and TUI transcript info/notification/status text are sanitized;
