@@ -6,21 +6,27 @@
 
 const REDACTED: &str = "<redacted>";
 
+fn normalized_field_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| !matches!(c, '_' | '-'))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 fn is_sensitive_field(name: &str) -> bool {
     matches!(
-        name.to_ascii_lowercase().as_str(),
+        normalized_field_name(name).as_str(),
         "authorization"
-            | "x-api-key"
-            | "x-goog-api-key"
-            | "api-key"
-            | "api_key"
+            | "xapikey"
+            | "xgoogapikey"
             | "apikey"
             | "token"
-            | "access_token"
             | "accesstoken"
+            | "refreshtoken"
             | "password"
             | "secret"
-            | "client_secret"
+            | "clientsecret"
+            | "secretkey"
             | "data"
     )
 }
@@ -338,7 +344,13 @@ fn redact_line_secrets(line: &str) -> String {
             "api_key",
             "apikey",
             "access_token",
+            "accessToken",
+            "refresh_token",
+            "refreshToken",
             "client_secret",
+            "clientSecret",
+            "secret_key",
+            "secretKey",
             "token",
             "password",
             "secret",
@@ -347,7 +359,20 @@ fn redact_line_secrets(line: &str) -> String {
                 let boundary_before = i == 0
                     || matches!(
                         chars[i - 1],
-                        ' ' | '\t' | '"' | '\'' | '{' | ',' | '&' | '?' | ';'
+                        ' ' | '\t'
+                            | '\n'
+                            | '\r'
+                            | '"'
+                            | '\''
+                            | '{'
+                            | ','
+                            | '&'
+                            | '?'
+                            | ';'
+                            | '['
+                            | '('
+                            | '<'
+                            | '|'
                     );
                 let after = i + key.chars().count();
                 let mut j = after;
@@ -362,27 +387,40 @@ fn redact_line_secrets(line: &str) -> String {
         }
         if let Some((after_key, sep, key)) = matched {
             let mut value_start = sep + 1;
-            while value_start < chars.len() && chars[value_start] == ' ' {
+            while value_start < chars.len() && matches!(chars[value_start], ' ' | '\t') {
                 value_start += 1;
             }
             let mut end = value_start;
             let quoted = matches!(chars.get(end), Some('"' | '\''));
             let quote = chars.get(end).copied();
-            let header_like = matches!(
-                key,
-                "authorization"
-                    | "x-api-key"
-                    | "x-goog-api-key"
-                    | "api-key"
-                    | "api_key"
-                    | "apikey"
-                    | "client_secret"
-                    | "password"
-                    | "secret"
-            );
+            let colon_separator = chars.get(sep) == Some(&':');
+            let header_like = colon_separator
+                && matches!(
+                    normalized_field_name(key).as_str(),
+                    "authorization"
+                        | "xapikey"
+                        | "xgoogapikey"
+                        | "apikey"
+                        | "token"
+                        | "accesstoken"
+                        | "refreshtoken"
+                        | "clientsecret"
+                        | "secretkey"
+                        | "password"
+                        | "secret"
+                );
+            let mut has_closing_quote = false;
             if quoted {
                 end += 1;
-                while end < chars.len() && Some(chars[end]) != quote {
+                while end < chars.len() {
+                    if chars[end] == '\\' {
+                        end = (end + 2).min(chars.len());
+                        continue;
+                    }
+                    if Some(chars[end]) == quote {
+                        has_closing_quote = true;
+                        break;
+                    }
                     end += 1;
                 }
             } else if header_like {
@@ -406,7 +444,11 @@ fn redact_line_secrets(line: &str) -> String {
                     out.push('"');
                     out.push_str(REDACTED);
                     out.push('"');
-                    i = (end + 1).min(chars.len());
+                    i = if has_closing_quote {
+                        (end + 1).min(chars.len())
+                    } else {
+                        end.min(chars.len())
+                    };
                 } else {
                     out.push_str(REDACTED);
                     i = end;
@@ -607,6 +649,49 @@ mod tests {
             );
             assert!(!out.contains("secret"), "{out}");
             assert!(!out.contains(":1") && !out.contains(":2"), "{out}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod eleventh_audit_redaction_tests {
+    use super::*;
+
+    #[test]
+    fn redacts_camelcase_and_separator_variants() {
+        for input in [
+            r#"{"clientSecret":"supersecret","ok":true}"#,
+            r#"{"refreshToken":"refresh-me","secretKey":"key-me","ok":true}"#,
+            "refreshToken=abc123&ok=1",
+        ] {
+            let out = redact_sensitive(input);
+            assert!(!out.contains("supersecret"), "{out}");
+            assert!(!out.contains("refresh-me"), "{out}");
+            assert!(!out.contains("key-me"), "{out}");
+            assert!(!out.contains("abc123"), "{out}");
+            assert!(out.contains("ok"), "{out}");
+        }
+        let out = redact_sensitive("clientSecret: shortsecret\nnext");
+        assert!(!out.contains("shortsecret"), "{out}");
+        assert!(out.contains("next"), "{out}");
+    }
+
+    #[test]
+    fn json_string_newline_boundaries_and_line_scanners_are_redacted() {
+        let out = redact_sensitive(r#"{"error":"boom\ntoken: abc123","ok":true}"#);
+        assert!(!out.contains("abc123"), "{out}");
+        let parsed: serde_json::Value = serde_json::from_str(&out).expect("valid json");
+        assert_eq!(parsed["ok"], true);
+        assert!(parsed["error"].as_str().unwrap().contains("<redacted>"));
+
+        for (input, secret) in [
+            ("token: Bearer abc123\nnext", "abc123"),
+            ("access_token:\tsecret123", "secret123"),
+            ("token=\"abc\\\"def\" suffix", "def"),
+            ("token='secret value'", "secret value"),
+        ] {
+            let out = redact_sensitive(input);
+            assert!(!out.contains(secret), "{input} -> {out}");
         }
     }
 }

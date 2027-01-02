@@ -2728,3 +2728,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: preserve refusal, safety, reasoning, and redacted-thinking content
 
 - OpenAI-compatible refusal finish reasons/fields, Google safety/malformed-tool finish reasons, Responses non-streaming reasoning summaries/refusals, and Anthropic redacted_thinking blocks now map to visible content/errors and round-trip; added provider regressions and synced docs.
+
+## 2027-01-02 Eleventh audit fix: close secret-redaction field and line-scan gaps
+
+- Extended redaction to normalize field-name case/separators, treat newline/bracket boundaries inside JSON strings, skip tabs around separators, redact header-like token/access-token/secret values on `:`, and honor escaped quotes; added redaction regressions and synced docs.

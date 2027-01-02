@@ -2020,3 +2020,7 @@
 ## 2027-01-02 Eleventh audit fix: provider refusal/safety/reasoning preservation
 
 - Refusal/safety finish reasons and refusal/reasoning content now surface across OpenAI-compatible, Google, Responses, and Anthropic (including redacted thinking).
+
+## 2027-01-02 Eleventh audit fix: redaction gap coverage
+
+- Secret redaction now covers camelCase/separator field names, JSON-string newline boundaries, tab separators, token Bearer values, and escaped quoted secrets.

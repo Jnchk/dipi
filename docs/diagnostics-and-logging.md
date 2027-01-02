@@ -37,3 +37,5 @@ non-SSE/error response bodies are size-capped. MCP log lines, setup diagnostics,
 stderr diagnostics, and TUI transcript info/notification/status text are sanitized;
 `dipi serve` no longer prints raw HTTP tokens to stdout (use `--token` or the
 `<socket>.token` file).
+
+Redaction matches field-name case/separator variants (`clientSecret`, `refreshToken`, `secretKey`, etc.), scans line boundaries inside JSON string values, skips spaces/tabs around `:`/`=`, treats `token:`/`access_token:`/`client_secret:` as header-like values redacted to line end, and honors backslash-escaped quotes inside quoted values.

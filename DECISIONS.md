@@ -2248,3 +2248,7 @@
 ## 2027-01-02 Surface provider refusal/reasoning content
 
 - Provider safety/refusal content is surfaced through normal text blocks where possible and explicitly forced to `StopReason::Error` with a non-empty message; Anthropic redacted thinking data is kept in `thinking_signature` with `redacted: Some(true)` for request round-tripping.
+
+## 2027-01-02 Normalize sensitive field names and harden line scanning
+
+- Field sensitivity uses a lowercased separator-stripped name; line scanning recognizes newline/bracket boundaries and colon-header keys so secret values do not leak through JSON encoded strings or tab-separated forms.
