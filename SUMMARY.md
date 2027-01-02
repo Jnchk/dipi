@@ -1988,3 +1988,7 @@
 ## 2027-01-02 Audit fix: session_ask enforces pending request quota
 
 - Agent `session_ask` calls now count against the per-session pending request limit and fail with `request_limit` when exhausted.
+
+## 2027-01-02 Audit cleanup: clippy warning-free audit changes
+
+- Cleaned collapsible-if and split-whitespace lint warnings from the tenth-audit edits.

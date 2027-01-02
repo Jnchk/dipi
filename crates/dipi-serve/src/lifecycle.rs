@@ -228,14 +228,13 @@ pub async fn run_serve(args: &[String]) -> i32 {
     let socket = opts.socket.clone();
     if !local_ipc::is_pipe_endpoint(&socket)
         && let Some(parent) = socket.parent()
+        && let Err(e) = ensure_private_parent_dir(parent)
     {
-        if let Err(e) = ensure_private_parent_dir(parent) {
-            eprintln!(
-                "Error: cannot create socket directory {}: {e}",
-                parent.display()
-            );
-            return 1;
-        }
+        eprintln!(
+            "Error: cannot create socket directory {}: {e}",
+            parent.display()
+        );
+        return 1;
     }
     if local_ipc::try_connect_local(&socket, Duration::from_millis(500))
         .await

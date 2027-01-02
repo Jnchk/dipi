@@ -188,7 +188,7 @@ pub(crate) async fn write_http_response_with_headers(
 }
 
 fn bearer_token(value: &str) -> Option<&str> {
-    let mut parts = value.trim().split_whitespace();
+    let mut parts = value.split_whitespace();
     let scheme = parts.next()?;
     if !scheme.eq_ignore_ascii_case("bearer") {
         return None;

@@ -828,10 +828,9 @@ mod prompt_source_header_tests {
                 if let Some(text) = messages.iter().rev().find_map(|m| match m {
                     AgentMessage::User(u) => Some(u.content.text()),
                     _ => None,
-                }) {
-                    if text.contains("agent hello") {
-                        break text;
-                    }
+                }) && text.contains("agent hello")
+                {
+                    break text;
                 }
             }
             if tokio::time::Instant::now() >= deadline {

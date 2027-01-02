@@ -2664,3 +2664,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: session_ask enforces pending request quota
 
 - `Hub::control_ask` now applies the Agent `maxPendingRequestsPerSession` quota inside its durable-store mutation before inserting the ephemeral active request (matching `session_request`), so synchronous asks cannot bypass the pending-request limit. Added hub quota regression; docs synced.
+
+## 2027-01-02 Audit cleanup: clippy warning-free audit changes
+
+- Collapsed nested conditionals and removed redundant `trim` before `split_whitespace` introduced/left by the tenth-audit fixes so `clippy --workspace --all-targets --offline -- -D warnings` passes cleanly.
