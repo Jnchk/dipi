@@ -2668,3 +2668,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit cleanup: clippy warning-free audit changes
 
 - Collapsed nested conditionals and removed redundant `trim` before `split_whitespace` introduced/left by the tenth-audit fixes so `clippy --workspace --all-targets --offline -- -D warnings` passes cleanly.
+
+## 2027-01-02 Audit fix: deterministic question-option hit test
+
+- The TUI modal click regression now selects the known first question option (`idx == 0`) instead of an arbitrary `HashMap` row; previously random iteration could pick the free-text custom option row, causing flaky failures. Docs synced.

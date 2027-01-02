@@ -1992,3 +1992,7 @@
 ## 2027-01-02 Audit cleanup: clippy warning-free audit changes
 
 - Cleaned collapsible-if and split-whitespace lint warnings from the tenth-audit edits.
+
+## 2027-01-02 Audit fix: deterministic question-option hit test
+
+- Fixed a flaky TUI click test that depended on `HashMap` iteration order for question hit rows.

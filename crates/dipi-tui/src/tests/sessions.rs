@@ -2102,7 +2102,7 @@ fn modal_and_fold_hits_ignore_clicks_outside_main_pane() {
     let (row, idx) = app
         .question_hit_rows
         .iter()
-        .next()
+        .find(|(_, idx)| **idx == 0)
         .map(|(row, idx)| (*row, *idx))
         .expect("question option hit");
     app.handle_click(1, row);

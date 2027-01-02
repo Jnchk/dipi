@@ -169,3 +169,4 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 tenth audit fix completed: MCP stdio EOF marks closed before draining pending.
 - 2027-01-02 tenth audit fix completed: session_ask enforces pending request quota.
 - 2027-01-02 tenth audit cleanup: clippy warnings resolved for audit edits.
+- 2027-01-02 tenth audit fix completed: deterministic question-option hit test.
