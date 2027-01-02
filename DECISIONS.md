@@ -2187,3 +2187,8 @@
 ## 2027-01-02 Aggregate print/JSON prompt failure status
 
 - Print and JSON modes collect every prompt result in the plan; any aborted/error result marks the process exit status 1, and print mode reports each failed prompt's error to stderr while still showing the final successful output if any.
+
+
+## 2027-01-02 Track omitted grep lines explicitly
+
+- `push_grep_output` returns whether the line was omitted; grep ORs that into truncation so `truncate_head` seeing exactly max bytes cannot suppress the omission notice at the boundary.

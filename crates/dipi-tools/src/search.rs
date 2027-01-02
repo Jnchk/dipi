@@ -186,13 +186,15 @@ fn push_grep_output(
     output_lines: &mut Vec<String>,
     output_bytes: &mut usize,
     output_line_count: &mut usize,
-) {
+) -> bool {
     let line_len = line.len();
-    if *output_bytes <= DEFAULT_MAX_BYTES {
+    let included = *output_bytes <= DEFAULT_MAX_BYTES;
+    if included {
         output_lines.push(line);
     }
     *output_bytes = output_bytes.saturating_add(line_len.saturating_add(1));
     *output_line_count += 1;
+    !included
 }
 
 pub struct GrepTool;
@@ -338,6 +340,7 @@ impl crate::Tool for GrepTool {
         let mut lines_truncated = false;
         let mut output_bytes = 0usize;
         let mut output_line_count = 0usize;
+        let mut output_omitted = false;
 
         'files: for file in files {
             if cancel.is_cancelled() {
@@ -407,7 +410,7 @@ impl crate::Tool for GrepTool {
                         if was_truncated {
                             lines_truncated = true;
                         }
-                        push_grep_output(
+                        output_omitted |= push_grep_output(
                             format!("{relative}-{}- {truncated_text}", context_line_no + 1),
                             &mut output_lines,
                             &mut output_bytes,
@@ -418,7 +421,7 @@ impl crate::Tool for GrepTool {
                     if was_truncated {
                         lines_truncated = true;
                     }
-                    push_grep_output(
+                    output_omitted |= push_grep_output(
                         format!("{relative}:{}: {truncated_text}", line_no + 1),
                         &mut output_lines,
                         &mut output_bytes,
@@ -430,7 +433,7 @@ impl crate::Tool for GrepTool {
                     if was_truncated {
                         lines_truncated = true;
                     }
-                    push_grep_output(
+                    output_omitted |= push_grep_output(
                         format!("{relative}-{}- {truncated_text}", line_no + 1),
                         &mut output_lines,
                         &mut output_bytes,
@@ -457,6 +460,12 @@ impl crate::Tool for GrepTool {
         }
         let raw_output = output_lines.join("\n");
         let mut truncation = truncate_head(&raw_output, Some(usize::MAX), Some(DEFAULT_MAX_BYTES));
+        if output_omitted && !truncation.truncated {
+            // Omitted lines can leave the retained output exactly at the byte
+            // limit, where truncate_head alone sees no overflow to report.
+            truncation.truncated = true;
+            truncation.truncated_by = Some("bytes".into());
+        }
         truncation.total_lines = output_line_count;
         truncation.total_bytes = output_bytes.saturating_sub(1);
         let mut output = truncation.content.clone();
@@ -1209,5 +1218,63 @@ mod fifo_path_tests {
             Err(e) => e,
         };
         assert!(err.contains("Operation aborted"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod grep_byte_boundary_tests {
+    use super::*;
+    use crate::Tool;
+    use crate::types::ToolContext;
+
+    #[tokio::test]
+    async fn omitted_match_at_exact_byte_boundary_reports_truncation() {
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-grep-boundary-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let count = 124usize;
+        let mut base_total = 0usize;
+        for i in 1..=count {
+            base_total += format!("g.txt:{i}: needle").len();
+        }
+        base_total += count - 1; // newlines between output lines
+        let extra = DEFAULT_MAX_BYTES - base_total;
+        let pad_each = extra / count;
+        let rem = extra % count;
+        assert!(pad_each + usize::from(rem > 0) <= 500 - "needle".len());
+        let mut file = String::new();
+        let mut produced = Vec::new();
+        for i in 1..=count {
+            let pad = pad_each + usize::from(i <= rem);
+            let content = format!("needle{}", "a".repeat(pad));
+            file.push_str(&content);
+            file.push('\n');
+            produced.push(format!("g.txt:{i}: {content}"));
+        }
+        assert_eq!(produced.join("\n").len(), DEFAULT_MAX_BYTES);
+        file.push_str("needle tail\n");
+        std::fs::write(dir.join("g.txt"), file).unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let result = GrepTool
+            .execute(
+                json!({"pattern": "needle", "path": "g.txt", "limit": 1000}),
+                &ctx,
+                CancelToken::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        let text = result.content[0].as_text().unwrap();
+        assert!(text.contains("50.0KB limit reached"), "{text}");
+        assert!(!text.contains("needle tail"), "{text}");
+        let details = result.details.unwrap();
+        assert_eq!(details["truncation"]["truncated"], true, "{details}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

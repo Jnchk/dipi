@@ -1956,3 +1956,7 @@
 ## 2027-01-02 Audit fix: print/JSON exit nonzero on any failed multi-prompt
 
 - Multi-message print/JSON runs exit nonzero when any earlier prompt fails or aborts, not only when the last prompt does.
+
+## 2027-01-02 Audit fix: grep reports omission at exact byte boundary
+
+- Grep search output now reports the 50KB truncation notice when omitted matches land exactly on the byte limit.

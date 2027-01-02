@@ -160,3 +160,4 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 tenth audit fix completed: reject conflicting MCP command+url transports.
 - 2027-01-02 tenth audit fix completed: embedded RPC steer/follow_up reject idle targets.
 - 2027-01-02 tenth audit fix completed: print/JSON multi-message exit status reflects any failed prompt.
+- 2027-01-02 tenth audit fix completed: grep reports omission at exact byte boundary.
