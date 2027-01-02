@@ -1410,3 +1410,8 @@
 ## 2027-01-02 Inbox offline deferral flag
 
 - Persist `deferred_offline` on `InboxRecord` (set on first delivery attempt while owner is absent); on owner resume with `wake_on_resume()==false`, transition pending offline messages to `delivery_status="held"` without delivering. Unread/ack/read state remains queryable.
+
+
+## 2027-01-02 Inbox retry classification
+
+- Classify only transient contention strings (`queue_full`, `busy_compacting`, `busy_streaming`, `already_streaming`) as retryable; any other delivery error goes to `delivery_failed`.

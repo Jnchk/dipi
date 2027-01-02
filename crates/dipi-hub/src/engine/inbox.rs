@@ -200,11 +200,11 @@ pub(crate) async fn process_inbox_delivery(inner: &Arc<HubInner>) -> Result<(), 
                 })?;
             }
             Err(err) => {
-                let queue_full = err == "queue_full" || err == "busy_compacting";
+                let retryable = inbox_delivery_retryable(&err);
                 inner.store.mutate(|state| {
                     if let Some(m) = state.inbox.iter_mut().find(|m| m.inbox_id == msg.inbox_id) {
                         m.delivery_attempts = m.delivery_attempts.saturating_add(1);
-                        m.delivery_status = if !queue_full || m.delivery_attempts >= 5000 {
+                        m.delivery_status = if !retryable || m.delivery_attempts >= 5000 {
                             "delivery_failed".into()
                         } else {
                             "pending_delivery".into()
@@ -216,6 +216,15 @@ pub(crate) async fn process_inbox_delivery(inner: &Arc<HubInner>) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// Busy/queue-full failures are transient delivery contention and should be
+/// retried instead of marking the inbox record permanently failed.
+pub(crate) fn inbox_delivery_retryable(err: &str) -> bool {
+    matches!(
+        err,
+        "queue_full" | "busy_compacting" | "busy_streaming" | "already_streaming"
+    )
 }
 
 pub(crate) fn inbox_prompt(msg: &InboxRecord) -> QueuedPrompt {

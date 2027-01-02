@@ -531,3 +531,89 @@ async fn wake_on_resume_false_holds_offline_inbox_as_unread_only() {
     );
     hub.shutdown();
 }
+
+#[test]
+fn inbox_delivery_busy_errors_are_retryable() {
+    assert!(super::inbox::inbox_delivery_retryable("queue_full"));
+    assert!(super::inbox::inbox_delivery_retryable("busy_compacting"));
+    assert!(super::inbox::inbox_delivery_retryable("busy_streaming"));
+    assert!(super::inbox::inbox_delivery_retryable("already_streaming"));
+    assert!(!super::inbox::inbox_delivery_retryable("storage_error"));
+}
+
+#[tokio::test]
+async fn busy_compacting_inbox_delivery_retries_instead_of_failing() {
+    use crate::store::InboxRecord;
+    let root = tempfile::tempdir().unwrap();
+    let agent_dir = root.path().join("agent");
+    let cwd = root.path().join("project");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let hub = crate::HubBuilder::new()
+        .agent_dir(Some(agent_dir))
+        .build()
+        .await
+        .unwrap();
+    let (entry, state, _) = hub
+        .create_session(serde_json::json!({}), cwd.to_string_lossy().into_owned())
+        .await
+        .unwrap();
+    let owner = state["sessionId"].as_str().unwrap().to_string();
+    entry
+        .session
+        .is_compacting
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let now = now_ms();
+    hub.control_store()
+        .mutate(|store| {
+            store.inbox.push(InboxRecord {
+                inbox_id: "inbox-busy".into(),
+                message_id: "msg-busy".into(),
+                owner_session_id: Some(owner.clone()),
+                kind: "watch_notice".into(),
+                status: "satisfied".into(),
+                preview: "busy notice".into(),
+                result_text: "busy notice".into(),
+                unread: true,
+                delivered: false,
+                delivery_status: "pending".into(),
+                notify: NotifyMode::Steer,
+                created_at: now,
+                expires_at: now + 60_000,
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
+    let mut retried = false;
+    for _ in 0..100 {
+        let snap = hub.control_store().snapshot();
+        if let Some(msg) = snap.inbox.iter().find(|m| m.inbox_id == "inbox-busy") {
+            if msg.delivery_status == "pending_delivery" {
+                retried = true;
+                assert!(!msg.delivered, "{msg:?}");
+                assert!(msg.delivery_attempts >= 1, "{msg:?}");
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(retried, "busy compacting should leave delivery retryable");
+    entry
+        .session
+        .is_compacting
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let mut delivered = false;
+    for _ in 0..100 {
+        let snap = hub.control_store().snapshot();
+        if let Some(msg) = snap.inbox.iter().find(|m| m.inbox_id == "inbox-busy") {
+            if msg.delivered && msg.delivery_status == "delivered" {
+                delivered = true;
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(delivered, "retried inbox message was not delivered later");
+    hub.shutdown();
+}

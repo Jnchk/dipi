@@ -1544,3 +1544,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **wakeOnResume policy (2027-01-02 audit)**: inbox records first attempted while their owner is offline are marked `deferredOffline`; if `sessionControl.wakeOnResume` is false they become `deliveryStatus: "held"` (unread, undelivered, no model wake) when the owner resumes, while live notifications still follow their notify mode.
+
+
+- **Inbox retry classification (2027-01-02 audit)**: inbox delivery retries (bounded, status `pending_delivery`) for `queue_full`/`busy_compacting`/`busy_streaming`/`already_streaming`; other errors become `delivery_failed`.

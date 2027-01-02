@@ -1859,3 +1859,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: wakeOnResume policy enforcement
 
 - Inbox delivery now records `deferredOffline` on records first seen while their owner session is offline; when the owner resumes, messages queued offline are marked `deliveryStatus: "held"` (unread, undelivered, no model wake) if `sessionControl.wakeOnResume` is false, while normal live deliveries still follow notify policy. Added hub control-loop/agent regression covering offline deferral, resume hold, unread state, and no injected turn; docs synced.
+
+
+## 2027-01-02 Audit fix: retryable inbox delivery contention
+
+- Inbox delivery now treats `queue_full`, `busy_compacting`, `busy_streaming`, and `already_streaming` as transient delivery contention (`pending_delivery` with retry attempts) instead of permanently marking the record `delivery_failed`; non-transient errors still fail. Added a retry-classification unit test and a hub regression that holds an owner compacting (steer notice retries), then clears compaction and observes delivery; docs synced.

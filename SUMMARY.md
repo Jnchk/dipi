@@ -1289,3 +1289,8 @@
 ## 2027-01-02 Audit fix: wakeOnResume policy enforcement
 
 - `wakeOnResume:false` now keeps offline inbox notifications held as unread instead of waking the resumed owner session.
+
+
+## 2027-01-02 Audit fix: retryable inbox delivery contention
+
+- Busy/queue-full inbox delivery failures retry as `pending_delivery` instead of failing permanently.
