@@ -2088,3 +2088,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: skill command expansion escapes XML attributes
 
 - `expand_skill_command` now escapes the skill name and file path with `escape_xml` before embedding them in `<skill ...>` attributes, preventing path/name quote or markup injection. Added a regression with `"`, `<`, `&` in the path; docs synced.
+
+
+## 2027-01-02 Audit fix: prompt-template `$0` no longer aliases first argument
+
+- `substitute_args` now treats `$0`/`${0:-default}` as a missing argument (empty or default) instead of clamping index 0 to argument 1. Extended substitution regression; docs synced.

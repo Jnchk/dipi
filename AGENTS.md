@@ -1658,3 +1658,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Skill command XML escaping (2027-01-02 eighth audit)**: `/skill` expansion must XML-escape the skill name and file path attributes with `escape_xml` so special path/name characters cannot break or inject prompt markup.
+
+
+- **Prompt-template zero argument handling (2027-01-02 eighth audit)**: `$0` and `${0:-default}` resolve as missing arguments (empty/default), never as the first positional argument.

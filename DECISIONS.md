@@ -1632,3 +1632,8 @@
 ## 2027-01-02 Escape skill command XML attributes
 
 - Reuse `escape_xml` for `<skill name=... location=...>` attributes in `expand_skill_command`.
+
+
+## 2027-01-02 Prompt-template `$0` is missing
+
+- Template substitution treats argument index 0 as absent in both simple and defaulted placeholders.

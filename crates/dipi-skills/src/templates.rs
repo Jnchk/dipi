@@ -148,7 +148,7 @@ pub fn substitute_args(content: &str, args: &[String]) -> String {
                 target
                     .parse::<usize>()
                     .ok()
-                    .and_then(|n| args_owned.get(n.saturating_sub(1)).cloned())
+                    .and_then(|n| (n > 0).then(|| args_owned.get(n - 1).cloned()).flatten())
                     .unwrap_or_default()
             };
             return if value.is_empty() {
@@ -185,7 +185,7 @@ pub fn substitute_args(content: &str, args: &[String]) -> String {
         simple
             .parse::<usize>()
             .ok()
-            .and_then(|n| args_owned.get(n.saturating_sub(1)).cloned())
+            .and_then(|n| (n > 0).then(|| args_owned.get(n - 1).cloned()).flatten())
             .unwrap_or_default()
     })
     .into_owned()

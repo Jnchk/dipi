@@ -1509,3 +1509,8 @@
 ## 2027-01-02 Audit fix: skill command expansion escapes XML attributes
 
 - Slash skill expansion XML-escapes skill name/location attributes.
+
+
+## 2027-01-02 Audit fix: prompt-template `$0` no longer aliases first argument
+
+- Zero-index template placeholders resolve empty/default rather than the first argument.

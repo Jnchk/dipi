@@ -108,6 +108,7 @@ fn prompt_template_arg_substitution() {
         "one two words three"
     );
     assert_eq!(substitute_args("${9:-fallback}", &args), "fallback");
+    assert_eq!(substitute_args("$0 ${0:-fallback}", &args), " fallback");
 }
 
 #[test]
