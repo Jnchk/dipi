@@ -275,6 +275,7 @@ impl Hub {
         req: &Requester,
         query: RequestStatusQuery,
     ) -> Result<Value, ControlError> {
+        self.policy_action_allowed(req, "request_status")?;
         let snapshot = self.inner.store.snapshot();
         if let Some(id) = query.request_id.as_deref().filter(|s| !s.is_empty()) {
             let Some(request) = snapshot.requests.get(id) else {
@@ -315,6 +316,7 @@ impl Hub {
         req: &Requester,
         query: RequestStatusQuery,
     ) -> Result<RequestCancelReceipt, ControlError> {
+        self.policy_action_allowed(req, "request_cancel")?;
         let snapshot = self.inner.store.snapshot();
         if let Some(request_id) = query.request_id.as_deref().filter(|s| !s.is_empty()) {
             let Some(request) = snapshot.requests.get(request_id) else {

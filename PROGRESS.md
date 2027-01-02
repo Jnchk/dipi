@@ -2513,3 +2513,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: session switch clears stale autocomplete
 
 - View snapshot identity changes now clear autocomplete state before restoring the target draft. Added a two-session snapshot regression; docs synced.
+
+
+## 2027-01-02 Audit fix: request status/cancel enforce sessionControl policy
+
+- Added action-policy checks to `control_request_status` and `control_request_cancel`. Added hub unit regressions for disabled and allowlisted policies; docs synced.

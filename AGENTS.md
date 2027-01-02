@@ -1836,3 +1836,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Pane-safe modal/fold hit testing (2027-01-02 ninth audit)**: question modal option clicks must be inside the modal box columns; sidebar/right-panel clicks must return after pane handling and never fall through to transcript fold hit maps (which also require main-content x).
 
 - **Stale autocomplete on session switch (2027-01-02 ninth audit)**: when a view snapshot changes session identity, clear autocomplete items/selection/start so old-session completion state cannot be accepted into the new session draft.
+
+- **Request status/cancel policy (2027-01-02 ninth audit)**: `control_request_status` and `control_request_cancel` must call `policy_action_allowed` with `request_status`/`request_cancel` before accessing request records for Agent requesters.

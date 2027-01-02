@@ -2052,3 +2052,8 @@
 ## 2027-01-02 Clear autocomplete on session identity change
 
 - Call `clear_autocomplete()` in the `identity_changed` reset block of `apply_view_snapshot` before restoring the new session draft.
+
+
+## 2027-01-02 Enforce policy on request status and cancel
+
+- Add `policy_action_allowed` checks at the start of both control methods; `enabled:false` and action allowlists now forbid them like other control actions.

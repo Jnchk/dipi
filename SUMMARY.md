@@ -1839,3 +1839,8 @@
 ## 2027-01-02 Audit fix: autocomplete resets on session switch
 
 - Old session file completion popups no longer leak into a newly opened session.
+
+
+## 2027-01-02 Audit fix: request status/cancel respect policy
+
+- Agent callers can no longer inspect or cancel durable requests when session control is disabled or the action is not in `allowedActions`.

@@ -504,3 +504,85 @@ mod concurrency_tests {
         let _ = std::fs::remove_dir_all(root.path());
     }
 }
+
+#[cfg(test)]
+mod request_policy_tests {
+    use super::*;
+    use dipi_session_api::{RequestStatusQuery, SessionControlPolicy};
+    use std::sync::Arc;
+
+    async fn test_hub(policy: SessionControlPolicy) -> (Arc<Hub>, tempfile::TempDir) {
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        let hub = crate::HubBuilder::new()
+            .agent_dir(Some(agent_dir))
+            .policy(policy)
+            .build()
+            .await
+            .unwrap();
+        (hub, root)
+    }
+
+    #[tokio::test]
+    async fn request_status_and_cancel_enforce_action_policy() {
+        let (hub, root) = test_hub(SessionControlPolicy {
+            enabled: Some(false),
+            ..Default::default()
+        })
+        .await;
+        let requester = Requester::agent("caller");
+        let query = RequestStatusQuery {
+            request_id: Some("missing".into()),
+            group_id: None,
+        };
+        let err = hub
+            .request_status(&requester, query.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "forbidden", "{err:?}");
+        let err = hub
+            .request_cancel(&requester, query.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "forbidden", "{err:?}");
+        hub.shutdown();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
+
+        let (hub, root) = test_hub(SessionControlPolicy {
+            allowed_actions: vec!["watch".into()],
+            ..Default::default()
+        })
+        .await;
+        let err = hub
+            .request_status(&requester, query.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "forbidden", "{err:?}");
+        let err = hub
+            .request_cancel(&requester, query.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "forbidden", "{err:?}");
+        hub.shutdown();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
+
+        let (hub, root) = test_hub(SessionControlPolicy {
+            allowed_actions: vec!["request_status".into(), "request_cancel".into()],
+            ..Default::default()
+        })
+        .await;
+        let err = hub
+            .request_status(&requester, query.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "request_not_found", "{err:?}");
+        let err = hub.request_cancel(&requester, query).await.unwrap_err();
+        assert_eq!(err.code, "request_not_found", "{err:?}");
+        hub.shutdown();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
+    }
+}
