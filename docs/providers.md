@@ -49,3 +49,5 @@ tools, streaming, token limits, thinking/reasoning/system controls) cannot be
 overridden by sampling parameters on any provider.
 
 Non-streaming JSON fallbacks reject HTTP-200 error payloads (`{"error":...}`) and OpenAI Responses `status:"failed"` as provider errors with structured retryability and redacted messages instead of returning empty successful responses.
+
+Refusal/safety finish reasons (`refusal`, `safety`, `blocklist`, `prohibited_content`, `spii`, `recitation`, Google `IMAGE_SAFETY`/`IMAGE_PROHIBITED_CONTENT`/`IMAGE_RECITATION`/`MALFORMED_FUNCTION_CALL`/`UNEXPECTED_TOOL_CALL`) map to `StopReason::Error` with a non-empty error message. OpenAI refusal fields and Responses non-streaming reasoning summaries/refusals are preserved, and Anthropic `redacted_thinking` blocks round-trip in requests and non-streaming responses.

@@ -228,9 +228,18 @@ fn build_body(req: &StreamRequest) -> Value {
 fn map_finish_reason(reason: Option<&str>, has_tools: bool) -> StopReason {
     match reason {
         Some("MAX_TOKENS" | "max_tokens") => StopReason::Length,
-        Some("SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII") => {
-            StopReason::Error
-        }
+        Some(
+            "SAFETY"
+            | "RECITATION"
+            | "BLOCKLIST"
+            | "PROHIBITED_CONTENT"
+            | "SPII"
+            | "IMAGE_SAFETY"
+            | "IMAGE_PROHIBITED_CONTENT"
+            | "IMAGE_RECITATION"
+            | "MALFORMED_FUNCTION_CALL"
+            | "UNEXPECTED_TOOL_CALL",
+        ) => StopReason::Error,
         _ => {
             if has_tools {
                 StopReason::ToolUse
@@ -983,5 +992,28 @@ mod null_error_tests {
         req.thinking_level = ThinkingLevel::Off;
         let message = stream(req, EventSink::new(None)).await.unwrap();
         assert_eq!(message.text(), "ok");
+    }
+}
+
+#[cfg(test)]
+mod safety_finish_reason_tests {
+    use super::*;
+
+    #[test]
+    fn safety_and_malformed_tool_finish_reasons_map_to_error() {
+        for reason in [
+            "IMAGE_SAFETY",
+            "IMAGE_PROHIBITED_CONTENT",
+            "IMAGE_RECITATION",
+            "MALFORMED_FUNCTION_CALL",
+            "UNEXPECTED_TOOL_CALL",
+            "SAFETY",
+        ] {
+            assert_eq!(
+                map_finish_reason(Some(reason), false),
+                StopReason::Error,
+                "{reason}"
+            );
+        }
     }
 }

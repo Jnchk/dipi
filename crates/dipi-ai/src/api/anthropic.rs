@@ -103,9 +103,16 @@ fn build_messages(req: &StreamRequest) -> (Option<String>, Vec<Value>) {
                         ContentBlock::Thinking {
                             thinking,
                             thinking_signature,
-                            ..
+                            redacted,
                         } => {
-                            if let Some(sig) = thinking_signature {
+                            if redacted == &Some(true) {
+                                if let Some(data) = thinking_signature {
+                                    blocks.push(json!({
+                                        "type": "redacted_thinking",
+                                        "data": data
+                                    }));
+                                }
+                            } else if let Some(sig) = thinking_signature {
                                 blocks.push(json!({
                                     "type": "thinking",
                                     "thinking": thinking,
@@ -306,6 +313,22 @@ impl AnthropicState {
                     thinking: String::new(),
                     thinking_signature: None,
                     redacted: None,
+                });
+                sink.send(AssistantStreamEvent::ThinkingStart {
+                    content_index: our_idx,
+                    partial: self.message.clone(),
+                });
+            }
+            "redacted_thinking" => {
+                let data = block
+                    .get("data")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                self.message.content.push(ContentBlock::Thinking {
+                    thinking: String::new(),
+                    thinking_signature: Some(data),
+                    redacted: Some(true),
                 });
                 sink.send(AssistantStreamEvent::ThinkingStart {
                     content_index: our_idx,
@@ -644,6 +667,8 @@ pub async fn stream(
                             &sink,
                         );
                     }
+                } else if b.get("type").and_then(|v| v.as_str()) == Some("redacted_thinking") {
+                    state.on_start(i as u64, b, &sink);
                 } else if b.get("type").and_then(|v| v.as_str()) == Some("tool_use") {
                     let input = b.get("input").cloned().unwrap_or_else(|| json!({}));
                     let text = serde_json::to_string(&input).unwrap_or_default();
@@ -1206,5 +1231,54 @@ mod non_streaming_error_payload_tests {
         let err = stream(req, EventSink::new(None)).await.unwrap_err();
         assert!(err.retryable, "{err:?}");
         assert!(err.message.contains("Overloaded"), "{err:?}");
+    }
+}
+
+#[cfg(test)]
+mod redacted_thinking_tests {
+    use super::*;
+    use crate::types::{AssistantMessage, ContentBlock, LlmMessage, MessageContent, Model};
+
+    #[test]
+    fn redacted_thinking_blocks_round_trip_in_requests() {
+        let model: Model = serde_json::from_value(json!({
+            "id": "claude-test", "name": "Claude Test", "api": "anthropic-messages",
+            "provider": "mock", "baseUrl": "http://127.0.0.1:1", "reasoning": true
+        }))
+        .unwrap();
+        let assistant = AssistantMessage {
+            content: vec![ContentBlock::Thinking {
+                thinking: String::new(),
+                thinking_signature: Some("opaque-data".into()),
+                redacted: Some(true),
+            }],
+            ..AssistantMessage::empty(&model)
+        };
+        let req = StreamRequest::new(model, vec![LlmMessage::Assistant(assistant)]);
+        let (_, messages) = build_messages(&req);
+        assert_eq!(messages[0]["content"][0]["type"], "redacted_thinking");
+        assert_eq!(messages[0]["content"][0]["data"], "opaque-data");
+    }
+
+    #[test]
+    fn non_streaming_redacted_thinking_is_preserved() {
+        let req = StreamRequest::new(
+            serde_json::from_value(json!({
+                "id": "m", "name": "m", "api": "anthropic-messages",
+                "provider": "mock", "baseUrl": "http://127.0.0.1:1"
+            }))
+            .unwrap(),
+            vec![],
+        );
+        let mut state = AnthropicState::new(&req);
+        let block = json!({"type":"redacted_thinking","data":"opaque"});
+        state.on_start(0, &block, &EventSink::new(None));
+        state.on_stop(0, &EventSink::new(None));
+        assert!(matches!(
+            state.message.content.first(),
+            Some(ContentBlock::Thinking { thinking_signature, redacted, .. })
+                if thinking_signature.as_deref() == Some("opaque") && *redacted == Some(true)
+        ));
+        let _ = MessageContent::Text(String::new());
     }
 }

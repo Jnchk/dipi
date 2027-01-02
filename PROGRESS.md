@@ -2724,3 +2724,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: reject non-streaming JSON error payloads
 
 - OpenAI-compatible, Anthropic, and Responses non-streaming fallbacks now return structured ProviderErrors for top-level error payloads and Responses `status:"failed"` (previously silently empty success and unredacted/retryability-losing failures); added provider regressions and synced docs.
+
+## 2027-01-02 Eleventh audit fix: preserve refusal, safety, reasoning, and redacted-thinking content
+
+- OpenAI-compatible refusal finish reasons/fields, Google safety/malformed-tool finish reasons, Responses non-streaming reasoning summaries/refusals, and Anthropic redacted_thinking blocks now map to visible content/errors and round-trip; added provider regressions and synced docs.

@@ -264,6 +264,7 @@ pub async fn stream(
         tool_map: HashMap::new(),
         tool_buffers: HashMap::new(),
         finalized_tools: std::collections::HashSet::new(),
+        refusal_text: String::new(),
     };
     state.message.thinking_level = Some(req.thinking_level);
     sink.send(AssistantStreamEvent::Start {
@@ -387,9 +388,14 @@ pub async fn stream(
                     });
                 }
             }
-            "response.output_text.delta" | "response.refusal.delta" => {
+            "response.output_text.delta" => {
                 if let Some(delta) = value.get("delta").and_then(|v| v.as_str()) {
                     state.append_text(delta, &sink);
+                }
+            }
+            "response.refusal.delta" => {
+                if let Some(delta) = value.get("delta").and_then(|v| v.as_str()) {
+                    state.append_refusal(delta, &sink);
                 }
             }
             "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
@@ -538,6 +544,10 @@ pub async fn stream(
         incomplete_reason.as_deref(),
         None,
     );
+    if !state.refusal_text.trim().is_empty() {
+        state.message.stop_reason = StopReason::Error;
+        state.message.error_message = Some(state.refusal_text.trim().to_string());
+    }
     state.message.timestamp = crate::types::now_ms();
     sink.send(AssistantStreamEvent::Done {
         reason: state.message.stop_reason,
@@ -566,11 +576,26 @@ fn handle_response_object(
         if let Some(output) = resp.get("output").and_then(|v| v.as_array()) {
             for (oi, item) in output.iter().enumerate() {
                 match item.get("type").and_then(|v| v.as_str()) {
+                    Some("reasoning") => {
+                        for key in ["summary", "content"] {
+                            if let Some(parts) = item.get(key).and_then(|v| v.as_array()) {
+                                for part in parts {
+                                    if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
+                                        state.append_thinking(text, sink);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Some("message") => {
                         if let Some(content) = item.get("content").and_then(|v| v.as_array()) {
                             for part in content {
                                 if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
                                     state.append_text(text, sink);
+                                } else if let Some(refusal) =
+                                    part.get("refusal").and_then(|v| v.as_str())
+                                {
+                                    state.append_refusal(refusal, sink);
                                 }
                             }
                         }
@@ -621,6 +646,7 @@ struct ResponsesState {
     tool_map: HashMap<u64, usize>,
     tool_buffers: HashMap<usize, String>,
     finalized_tools: std::collections::HashSet<usize>,
+    refusal_text: String,
 }
 
 impl ResponsesState {
@@ -656,6 +682,15 @@ impl ResponsesState {
             delta: delta.to_string(),
             partial: self.message.clone(),
         });
+    }
+
+    fn append_refusal(&mut self, delta: &str, sink: &EventSink) {
+        if delta.is_empty() {
+            return;
+        }
+        self.refusal_text.push_str(delta);
+        self.close_open(sink);
+        self.append_text(delta, sink);
     }
 
     fn append_thinking(&mut self, delta: &str, sink: &EventSink) {
@@ -733,6 +768,10 @@ impl ResponsesState {
             incomplete,
             provider_error,
         );
+        if !self.refusal_text.trim().is_empty() {
+            self.message.stop_reason = StopReason::Error;
+            self.message.error_message = Some(self.refusal_text.trim().to_string());
+        }
         self.message.timestamp = crate::types::now_ms();
         sink.send(AssistantStreamEvent::Done {
             reason: self.message.stop_reason,
@@ -1266,5 +1305,113 @@ mod non_streaming_error_payload_tests {
         );
         assert!(error.contains("<redacted>"), "{error}");
         assert!(!message.retryable, "{message:?}");
+    }
+}
+
+#[cfg(test)]
+mod content_preservation_tests {
+    use super::*;
+    use crate::types::{
+        ContentBlock, LlmMessage, MessageContent, Model, StopReason, ThinkingLevel,
+    };
+
+    #[test]
+    fn non_streaming_object_preserves_reasoning_and_refusal() {
+        let req = StreamRequest::new(
+            serde_json::from_value(json!({
+                "id": "m", "name": "m", "api": "openai-responses",
+                "provider": "mock", "baseUrl": "http://127.0.0.1:1"
+            }))
+            .unwrap(),
+            vec![],
+        );
+        let mut state = ResponsesState {
+            message: AssistantMessage::empty(&req.model),
+            open_text: None,
+            open_thinking: None,
+            tool_map: HashMap::new(),
+            tool_buffers: HashMap::new(),
+            finalized_tools: std::collections::HashSet::new(),
+            refusal_text: String::new(),
+        };
+        let value = json!({
+            "status": "completed",
+            "output": [
+                {"type":"reasoning","summary":[{"type":"summary_text","text":"because"}]},
+                {"type":"message","content":[{"type":"output_text","text":"answer"},{"type":"refusal","refusal":"no"}]}
+            ]
+        });
+        handle_response_object(&req, &mut state, &value, &EventSink::new(None));
+        state.finalize(
+            &EventSink::new(None),
+            Some("completed"),
+            Some("reasoning"),
+            None,
+        );
+        assert!(
+            matches!(
+                state.message.content.first(),
+                Some(ContentBlock::Thinking { thinking, .. }) if thinking == "because"
+            ),
+            "{:?}",
+            state.message.content
+        );
+        assert!(state.message.text().contains("answer"));
+        assert!(state.message.text().contains("no"));
+        assert_eq!(state.message.stop_reason, StopReason::Error);
+    }
+
+    #[tokio::test]
+    async fn non_streaming_reasoning_and_refusal_are_projected() {
+        let _ = ThinkingLevel::Off;
+        let base = {
+            crate::install_crypto_provider();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
+                let body = json!({
+                    "status": "completed",
+                    "output": [
+                        {"type":"reasoning","summary":[{"type":"summary_text","text":"why"}]},
+                        {"type":"message","content":[{"type":"output_text","text":"ok"}]}
+                    ]
+                })
+                .to_string();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, response.as_bytes()).await;
+            });
+            format!("http://{addr}")
+        };
+        let model: Model = serde_json::from_value(json!({
+            "id": "m", "name": "m", "api": "openai-responses",
+            "provider": "mock", "baseUrl": base
+        }))
+        .unwrap();
+        let mut req = StreamRequest::new(
+            model,
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.api_key = Some("k".into());
+        req.thinking_level = ThinkingLevel::Off;
+        let message = stream(req, EventSink::new(None)).await.unwrap();
+        assert!(
+            matches!(
+                message.content.first(),
+                Some(ContentBlock::Thinking { thinking, .. }) if thinking == "why"
+            ),
+            "{:?}",
+            message.content
+        );
+        assert_eq!(message.text(), "ok");
     }
 }

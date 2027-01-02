@@ -2016,3 +2016,7 @@
 ## 2027-01-02 Eleventh audit fix: reject non-streaming JSON error payloads
 
 - Non-streaming JSON error responses are now surfaced as redacted, retry-aware provider errors across OpenAI-compatible, Anthropic, and Responses providers.
+
+## 2027-01-02 Eleventh audit fix: provider refusal/safety/reasoning preservation
+
+- Refusal/safety finish reasons and refusal/reasoning content now surface across OpenAI-compatible, Google, Responses, and Anthropic (including redacted thinking).

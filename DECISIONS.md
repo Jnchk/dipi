@@ -2244,3 +2244,7 @@
 ## 2027-01-02 Reject non-streaming error payloads
 
 - Non-streaming JSON fallbacks share the streaming error contract: HTTP-200 error payloads and Responses failed status return `ProviderError` so `stream_model` applies redaction and retryability propagation.
+
+## 2027-01-02 Surface provider refusal/reasoning content
+
+- Provider safety/refusal content is surfaced through normal text blocks where possible and explicitly forced to `StopReason::Error` with a non-empty message; Anthropic redacted thinking data is kept in `thinking_signature` with `redacted: Some(true)` for request round-tripping.

@@ -500,7 +500,10 @@ fn map_finish_reason(reason: Option<&str>, has_tools: bool) -> StopReason {
     match reason {
         Some("tool_calls" | "function_call") => StopReason::ToolUse,
         Some("length" | "max_tokens") => StopReason::Length,
-        Some("content_filter") => StopReason::Error,
+        Some(
+            "content_filter" | "refusal" | "safety" | "blocklist" | "prohibited_content" | "spii"
+            | "recitation",
+        ) => StopReason::Error,
         Some("stop" | "end_turn") | None => {
             if has_tools {
                 StopReason::ToolUse
@@ -528,6 +531,13 @@ fn apply_finish_reason(message: &mut AssistantMessage, reason: Option<&str>, has
     {
         message.error_message = Some(match reason {
             Some("content_filter") => "Response blocked by content filter".into(),
+            Some("refusal") => "Model refused the request".into(),
+            Some("safety" | "blocklist" | "prohibited_content" | "spii" | "recitation") => {
+                format!(
+                    "Response blocked by provider safety filter ({})",
+                    reason.unwrap_or("")
+                )
+            }
             Some(other) => format!("Response stopped with finish reason {other}"),
             None => "Provider returned an error response".into(),
         });
@@ -598,6 +608,7 @@ pub async fn stream(
                 "OpenAI response error",
             ));
         }
+        let mut refusal_text: Option<String> = None;
         if let Some(message) = value.pointer("/choices/0/message") {
             if let Some(reasoning) = message
                 .get("reasoning_content")
@@ -608,6 +619,14 @@ pub async fn stream(
             }
             if let Some(content) = message.get("content").and_then(|v| v.as_str()) {
                 state.append_text(content, &sink);
+            }
+            if let Some(refusal) = message
+                .get("refusal")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+            {
+                state.append_text(refusal, &sink);
+                refusal_text = Some(refusal.to_string());
             }
             if let Some(calls) = message.get("tool_calls").and_then(|v| v.as_array()) {
                 for (i, call) in calls.iter().enumerate() {
@@ -629,6 +648,10 @@ pub async fn stream(
             .and_then(|v| v.as_str());
         let has_tools = !state.tool_buffers.is_empty();
         apply_finish_reason(&mut state.message, finish, has_tools);
+        if let Some(refusal) = refusal_text {
+            state.message.stop_reason = StopReason::Error;
+            state.message.error_message = Some(refusal);
+        }
         state.message.timestamp = crate::types::now_ms();
         sink.send(AssistantStreamEvent::Done {
             reason: state.message.stop_reason,
@@ -638,6 +661,7 @@ pub async fn stream(
     }
 
     let mut finish_reason: Option<String> = None;
+    let mut refusal_text = String::new();
     let mut stream_error: Option<ProviderError> = None;
     let signal = req.signal.clone();
     let idle = req.timeout_ms;
@@ -673,6 +697,14 @@ pub async fn stream(
                 if let Some(content) = delta.get("content").and_then(|v| v.as_str()) {
                     state.append_text(content, &sink);
                 }
+                if let Some(refusal) = delta
+                    .get("refusal")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    refusal_text.push_str(refusal);
+                    state.append_text(refusal, &sink);
+                }
                 if let Some(calls) = delta.get("tool_calls").and_then(|v| v.as_array()) {
                     for (array_idx, call) in calls.iter().enumerate() {
                         let stream_idx = call
@@ -706,6 +738,10 @@ pub async fn stream(
     state.finish_tool_events(&sink);
     let has_tools = !state.tool_buffers.is_empty();
     apply_finish_reason(&mut state.message, finish_reason.as_deref(), has_tools);
+    if !refusal_text.trim().is_empty() {
+        state.message.stop_reason = StopReason::Error;
+        state.message.error_message = Some(refusal_text.trim().to_string());
+    }
     state.message.timestamp = crate::types::now_ms();
     if state.message.usage.total_tokens == 0 {
         state.message.usage.total_tokens =
@@ -1131,5 +1167,64 @@ mod non_streaming_error_payload_tests {
         let err = stream(req, EventSink::new(None)).await.unwrap_err();
         assert!(err.retryable, "{err:?}");
         assert!(err.message.contains("rate limited"), "{err:?}");
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+    use crate::types::{Model, ThinkingLevel};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn refusal_field_maps_to_error_with_message() {
+        crate::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let body = r#"{"choices":[{"message":{"content":null,"refusal":"I can't assist"},"finish_reason":"stop"}]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let model: Model = serde_json::from_value(json!({
+            "id": "test-model", "name": "Test", "api": "openai-completions",
+            "provider": "mock", "baseUrl": format!("http://{addr}")
+        }))
+        .unwrap();
+        let mut req = StreamRequest::new(model, vec![]);
+        req.api_key = Some("test-key".into());
+        req.thinking_level = ThinkingLevel::Off;
+        let message = stream(req, EventSink::new(None)).await.unwrap();
+        assert_eq!(message.stop_reason, StopReason::Error);
+        assert_eq!(message.text(), "I can't assist");
+        assert!(
+            message
+                .error_message
+                .as_deref()
+                .is_some_and(|m| m.contains("can't assist"))
+        );
+    }
+
+    #[test]
+    fn safety_finish_reasons_map_to_error() {
+        for reason in ["refusal", "safety", "content_filter"] {
+            let mut msg = AssistantMessage::empty(
+                &serde_json::from_value(json!({
+                    "id": "x", "name": "x", "api": "openai-completions",
+                    "provider": "mock", "baseUrl": "http://127.0.0.1:1"
+                }))
+                .unwrap(),
+            );
+            apply_finish_reason(&mut msg, Some(reason), false);
+            assert_eq!(msg.stop_reason, StopReason::Error, "{reason}");
+            assert!(msg.error_message.as_deref().is_some_and(|m| !m.is_empty()));
+        }
     }
 }

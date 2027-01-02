@@ -176,3 +176,4 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 
 - 2027-01-02 eleventh whole-repository audit planned (20 planned + 9 addendum findings): non-streaming provider errors/refusal/safety/redaction/auth/URL/path helpers; edit line endings/bounds/cancel; gitignore boundary; grep context memory; session projection/export/branch integrity; hub watch cleanup/idempotency/broadcaster/inbox races; serve shutdown/WebSocket leftovers/HTTP request validation/directory resolution; core persistence/live-state/cwd/queue races; client request timeout/view-model bounds/attachments; TUI session targeting/render metadata/input Enter parsing; to be fixed one per commit with regression tests, docs sync, full verification, deployment, and push.
 - 2027-01-02 eleventh audit fix completed: non-streaming JSON error payloads rejected across providers.
+- 2027-01-02 eleventh audit fix completed: refusal/safety/reasoning/redacted-thinking preservation.
