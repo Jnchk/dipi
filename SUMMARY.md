@@ -1659,3 +1659,8 @@
 ## 2027-01-02 Eighth whole-repository audit verification
 
 - Fixed and documented all 56 eighth-audit findings, removed the orphaned modes test file, passed fmt/clippy/full workspace tests/brand check/Windows GNU check+release/musl release, and deployed the static binary to `~/.me/bin/dipi` (`0.1.0`).
+
+
+## 2027-01-02 Ninth whole-repository audit planned
+
+- Planned 20 findings across retry state, startup persistence, env dir handling, UNC path normalization, XML prompt attributes, file tool safety/cancellation, session tool trimming, YAML frontmatter parsing, MCP prompt metadata/HTTP id/reinit/resource_link/config-env, secret redaction JSON fidelity, debug log privacy/home expansion, and TUI attachment recovery/state saves/markdown fences; to be fixed one per commit with regression tests, docs sync, full verification, deployment, and push.
