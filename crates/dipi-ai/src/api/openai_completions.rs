@@ -564,7 +564,7 @@ pub async fn stream(
         )));
     }
     if let Some(key) = api_key
-        && !has_header_ci(&headers, "authorization")
+        && !super::has_auth_header(&headers)
     {
         headers.insert("authorization".into(), format!("Bearer {key}"));
     }

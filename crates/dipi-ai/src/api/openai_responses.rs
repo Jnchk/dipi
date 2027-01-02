@@ -225,17 +225,30 @@ fn apply_usage(req: &StreamRequest, message: &mut AssistantMessage, usage: &Valu
     message.usage = u;
 }
 
+fn responses_url(base_url: &str) -> String {
+    let base = base_url.trim_end_matches('/');
+    let (path, query) = match base.split_once('?') {
+        Some((path, query)) => (path.trim_end_matches('/'), Some(query)),
+        None => (base, None),
+    };
+    let mut url = if path.ends_with("/responses") {
+        path.to_string()
+    } else {
+        format!("{path}/responses")
+    };
+    if let Some(query) = query {
+        url.push('?');
+        url.push_str(query);
+    }
+    url
+}
+
 pub async fn stream(
     req: StreamRequest,
     sink: EventSink,
 ) -> Result<AssistantMessage, ProviderError> {
     let api_key = req.api_key.clone().filter(|k| !k.is_empty());
-    let base = req.model.base_url.trim_end_matches('/');
-    let url = if base.ends_with("/responses") {
-        base.to_string()
-    } else {
-        format!("{base}/responses")
-    };
+    let url = responses_url(&req.model.base_url);
     let body = build_body(&req);
     let client = super::shared_http_client();
     let mut headers = request_headers(&req.model, req.session_id.as_deref(), &req.headers);
@@ -246,9 +259,13 @@ pub async fn stream(
         )));
     }
     if let Some(key) = api_key
-        && !has_header_ci(&headers, "authorization")
+        && !super::has_auth_header(&headers)
     {
-        headers.insert("authorization".into(), format!("Bearer {key}"));
+        if req.model.api == "azure-openai-responses" {
+            headers.insert("api-key".into(), key);
+        } else {
+            headers.insert("authorization".into(), format!("Bearer {key}"));
+        }
     }
     if !has_header_ci(&headers, "accept") {
         headers.insert("accept".into(), "text/event-stream".into());
@@ -1413,5 +1430,74 @@ mod content_preservation_tests {
             message.content
         );
         assert_eq!(message.text(), "ok");
+    }
+}
+
+#[cfg(test)]
+mod azure_responses_tests {
+    use super::*;
+    use crate::types::{LlmMessage, MessageContent, Model, ThinkingLevel};
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn responses_url_appends_path_before_query_and_keeps_existing_suffix() {
+        assert_eq!(
+            responses_url("https://example.test/openai?api-version=2024-10-21"),
+            "https://example.test/openai/responses?api-version=2024-10-21"
+        );
+        assert_eq!(
+            responses_url("https://example.test/openai/responses?api-version=1"),
+            "https://example.test/openai/responses?api-version=1"
+        );
+        assert_eq!(
+            responses_url("https://example.test/v1/"),
+            "https://example.test/v1/responses"
+        );
+    }
+
+    #[tokio::test]
+    async fn azure_uses_api_key_header() {
+        crate::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(Mutex::new(String::new()));
+        let cap = captured.clone();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap();
+            *cap.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let model: Model = serde_json::from_value(json!({
+            "id": "deployment", "name": "Azure", "api": "azure-openai-responses",
+            "provider": "azure", "baseUrl": format!("http://{addr}/openai?api-version=2024-10-21")
+        }))
+        .unwrap();
+        let mut req = StreamRequest::new(
+            model,
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.api_key = Some("azure-key".into());
+        req.thinking_level = ThinkingLevel::Off;
+        stream(req, EventSink::new(None)).await.unwrap();
+        let text = captured.lock().unwrap().clone();
+        let lower = text.to_lowercase();
+        assert!(
+            lower.contains("/openai/responses?api-version=2024-10-21"),
+            "{text}"
+        );
+        assert!(lower.contains("api-key: azure-key"), "{text}");
+        assert!(!lower.contains("authorization:"), "{text}");
     }
 }

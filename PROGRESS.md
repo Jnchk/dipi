@@ -2732,3 +2732,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: close secret-redaction field and line-scan gaps
 
 - Extended redaction to normalize field-name case/separators, treat newline/bracket boundaries inside JSON strings, skip tabs around separators, redact header-like token/access-token/secret values on `:`, and honor escaped quotes; added redaction regressions and synced docs.
+
+## 2027-01-02 Eleventh audit fix: provider auth and request-route construction
+
+- Configured auth headers now suppress generated Bearer/Google keys across completions, Responses, and Google; Azure Responses uses `api-key` and appends `/responses` before query strings; Anthropic OpenRouter affinity defaults to `x-session-id`; added regressions and synced docs.

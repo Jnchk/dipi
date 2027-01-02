@@ -508,10 +508,17 @@ pub fn request_headers(
                 let send = model
                     .compat_bool("sendSessionAffinityHeaders")
                     .unwrap_or(openrouter);
+                let format = model
+                    .compat_str("sessionAffinityFormat")
+                    .unwrap_or_else(|| {
+                        if openrouter {
+                            "openrouter".into()
+                        } else {
+                            "openai".into()
+                        }
+                    });
                 if send {
-                    let header = if model.compat_str("sessionAffinityFormat").as_deref()
-                        == Some("openrouter")
-                    {
+                    let header = if format == "openrouter" {
                         "x-session-id"
                     } else {
                         "x-session-affinity"
@@ -1028,5 +1035,132 @@ mod reserved_sampling_key_tests {
         assert_eq!(target["reasoning_effort"], "medium");
         assert_eq!(target["enable_thinking"], true);
         assert_eq!(target["temperature"], 0.9);
+    }
+}
+
+#[cfg(test)]
+mod eleventh_auth_route_tests {
+    use super::*;
+    use crate::types::{LlmMessage, MessageContent, Model, ModelCost, ThinkingLevel};
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn custom_model(api: &str, base_url: &str) -> Model {
+        Model {
+            id: "test-model".into(),
+            name: "Test".into(),
+            api: api.into(),
+            provider: "mock".into(),
+            base_url: base_url.into(),
+            reasoning: false,
+            input: vec!["text".into()],
+            context_window: 100_000,
+            max_tokens: 4096,
+            cost: ModelCost::default(),
+            headers: None,
+            compat: None,
+            input_limits: None,
+            thinking_level_map: None,
+            sampling_params: None,
+            sampling_params_by_thinking_level: None,
+            prompt_cache: None,
+            extra: Default::default(),
+        }
+    }
+
+    #[test]
+    fn anthropic_openrouter_affinity_defaults_to_x_session_id() {
+        let mut model = custom_model("anthropic-messages", "https://openrouter.ai/api/v1");
+        model.reasoning = true;
+        let headers = request_headers(&model, Some("s1"), &BTreeMap::new());
+        assert_eq!(headers.get("x-session-id").map(String::as_str), Some("s1"));
+        assert!(
+            !headers
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case("x-session-affinity"))
+        );
+
+        model.compat = Some(serde_json::json!({"sessionAffinityFormat": "openai"}));
+        let headers = request_headers(&model, Some("s1"), &BTreeMap::new());
+        assert_eq!(
+            headers.get("x-session-affinity").map(String::as_str),
+            Some("s1")
+        );
+    }
+
+    #[tokio::test]
+    async fn configured_auth_header_suppresses_generated_openai_auth() {
+        crate::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(Mutex::new(String::new()));
+        let cap = captured.clone();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap();
+            *cap.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let mut req = StreamRequest::new(
+            custom_model("openai-completions", &format!("http://{addr}")),
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.api_key = Some("env-key".into());
+        req.headers
+            .insert("x-api-key".into(), "configured-key".into());
+        req.thinking_level = ThinkingLevel::Off;
+        openai_completions::stream(req, EventSink::new(None))
+            .await
+            .unwrap();
+        let text = captured.lock().unwrap().to_lowercase();
+        assert!(text.contains("x-api-key: configured-key"), "{text}");
+        assert!(!text.contains("authorization:"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn configured_google_auth_header_suppresses_generated_key() {
+        crate::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(Mutex::new(String::new()));
+        let cap = captured.clone();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap();
+            *cap.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let mut req = StreamRequest::new(
+            custom_model("google-generative-ai", &format!("http://{addr}")),
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.api_key = Some("env-key".into());
+        req.headers
+            .insert("authorization".into(), "Bearer oauth".into());
+        req.thinking_level = ThinkingLevel::Off;
+        google::stream(req, EventSink::new(None)).await.unwrap();
+        let text = captured.lock().unwrap().to_lowercase();
+        assert!(text.contains("authorization: bearer oauth"), "{text}");
+        assert!(!text.contains("x-goog-api-key:"), "{text}");
     }
 }

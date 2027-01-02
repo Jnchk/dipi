@@ -2024,3 +2024,7 @@
 ## 2027-01-02 Eleventh audit fix: redaction gap coverage
 
 - Secret redaction now covers camelCase/separator field names, JSON-string newline boundaries, tab separators, token Bearer values, and escaped quoted secrets.
+
+## 2027-01-02 Eleventh audit fix: provider auth/routing construction
+
+- Auth header generation no longer conflicts with configured auth, Azure Responses uses `api-key` with query-safe URLs, and Anthropic OpenRouter affinity matches the OpenRouter default.

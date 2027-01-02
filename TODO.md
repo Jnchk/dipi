@@ -178,3 +178,4 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 eleventh audit fix completed: non-streaming JSON error payloads rejected across providers.
 - 2027-01-02 eleventh audit fix completed: refusal/safety/reasoning/redacted-thinking preservation.
 - 2027-01-02 eleventh audit fix completed: secret redaction field/line-scan gaps.
+- 2027-01-02 eleventh audit fix completed: provider auth/Azure route/Anthropic affinity construction.

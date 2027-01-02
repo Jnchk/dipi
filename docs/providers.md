@@ -53,3 +53,5 @@ Non-streaming JSON fallbacks reject HTTP-200 error payloads (`{"error":...}`) an
 Refusal/safety finish reasons (`refusal`, `safety`, `blocklist`, `prohibited_content`, `spii`, `recitation`, Google `IMAGE_SAFETY`/`IMAGE_PROHIBITED_CONTENT`/`IMAGE_RECITATION`/`MALFORMED_FUNCTION_CALL`/`UNEXPECTED_TOOL_CALL`) map to `StopReason::Error` with a non-empty error message. OpenAI refusal fields and Responses non-streaming reasoning summaries/refusals are preserved, and Anthropic `redacted_thinking` blocks round-trip in requests and non-streaming responses.
 
 Provider error/log redaction covers camelCase and separator field variants plus JSON string line boundaries, tab-separated values, Bearer prefixes, and escaped quoted secrets.
+
+Configured auth headers always suppress generated auth headers (OpenAI-compatible, Responses, Google). `azure-openai-responses` with an API key sends `api-key` instead of `Authorization` and inserts `/responses` before any query string (for example `?api-version=...`). Anthropic requests to OpenRouter targets default to the OpenRouter session-affinity header (`x-session-id`) just like OpenAI-compatible/Responses requests.

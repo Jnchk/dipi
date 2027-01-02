@@ -2252,3 +2252,7 @@
 ## 2027-01-02 Normalize sensitive field names and harden line scanning
 
 - Field sensitivity uses a lowercased separator-stripped name; line scanning recognizes newline/bracket boundaries and colon-header keys so secret values do not leak through JSON encoded strings or tab-separated forms.
+
+## 2027-01-02 Uniform provider auth and URL route rules
+
+- One auth-presence check suppresses generated credentials across providers; Azure selects `api-key`; URL building appends endpoint paths before query strings; Anthropic affinity derives its default format from the target just like other APIs.
