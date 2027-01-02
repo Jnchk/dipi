@@ -553,3 +553,45 @@ fn oversized_bulk_view_frame_is_not_counted_as_delivered() {
         assert_eq!(out.pending.load(Ordering::SeqCst), 0);
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn existing_socket_parent_directory_permissions_are_not_changed() {
+    use std::os::unix::fs::PermissionsExt;
+    if std::env::var_os("DIPI_SERVE_TOKEN").is_some() {
+        return;
+    }
+    let root = std::env::temp_dir().join(format!(
+        "dipi-parent-perm-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let socket = root.join("serve.sock");
+    let token = resolve_http_token(None, &socket).unwrap();
+    assert!(!token.is_empty());
+    assert_eq!(
+        std::fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+        0o755,
+        "existing shared parent must keep its permissions"
+    );
+    assert_eq!(
+        std::fs::metadata(root.join("serve.token"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    let missing = root.join("new-run");
+    ensure_private_parent_dir(&missing).unwrap();
+    assert_eq!(
+        std::fs::metadata(&missing).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -40,7 +40,7 @@ pub(crate) fn resolve_http_token(arg: Option<String>, socket: &Path) -> Result<S
     }
     let token = random_token();
     if let Some(parent) = token_path.parent() {
-        dipi_ai::util::ensure_private_dir(parent).map_err(|e| {
+        ensure_private_parent_dir(parent).map_err(|e| {
             format!(
                 "Cannot create HTTP token directory {}: {e}",
                 parent.display()

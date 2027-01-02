@@ -51,6 +51,26 @@ fn set_private_permissions(path: &Path, mode: u32) {
     let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
 }
 
+/// Create a missing parent directory owner-private (0700 on Unix). Existing
+/// shared directories (for example `/tmp` or a user's home) are never chmod-ed;
+/// socket and token files themselves are still created 0600.
+pub(crate) fn ensure_private_parent_dir(path: &Path) -> std::io::Result<()> {
+    if path.as_os_str().is_empty() {
+        return Ok(());
+    }
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::NotADirectory,
+            format!("not a directory: {}", path.display()),
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            dipi_ai::util::ensure_private_dir(path)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 #[cfg(not(unix))]
 fn set_private_permissions(_path: &Path, _mode: u32) {}
 

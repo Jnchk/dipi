@@ -2117,3 +2117,8 @@
 ## 2027-01-02 Hide cleared view items until snapshot
 
 - Track cleared view item ids per TUI session; `/clear` adds all current view ids and patch sync skips them while retaining the view model revision, resetting on the next snapshot.
+
+
+## 2027-01-02 Only chmod newly created socket/token directories
+
+- `ensure_private_parent_dir` creates missing parents with 0700 and accepts existing directories unchanged; endpoint/token files stay owner-private 0600.

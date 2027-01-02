@@ -220,14 +220,13 @@ pub async fn run_serve(args: &[String]) -> i32 {
     if !local_ipc::is_pipe_endpoint(&socket)
         && let Some(parent) = socket.parent()
     {
-        if let Err(e) = std::fs::create_dir_all(parent) {
+        if let Err(e) = ensure_private_parent_dir(parent) {
             eprintln!(
                 "Error: cannot create socket directory {}: {e}",
                 parent.display()
             );
             return 1;
         }
-        set_private_permissions(parent, 0o700);
     }
     if local_ipc::try_connect_local(&socket, Duration::from_millis(500))
         .await

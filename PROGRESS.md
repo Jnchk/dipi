@@ -2576,3 +2576,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: /clear hides old view items until snapshot
 
 - TUI `/clear` records current view item ids as cleared; subsequent streaming patches updating those items no longer resurrect transcript rows, while new items and the next snapshot display normally. Added streaming-clear/snapshot regression; docs synced.
+
+## 2027-01-02 Audit fix: serve never chmods existing parent directories
+
+- `dipi serve` socket setup and HTTP token generation now create missing parent directories owner-private (0700) but leave existing shared directories (e.g. `/tmp` or home) untouched; socket/token files remain 0600. Added permission regression; docs synced.

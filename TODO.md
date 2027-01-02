@@ -146,3 +146,4 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 tenth audit fix completed: user send prompts stay verbatim (source header only for Agent sends).
 - 2027-01-02 tenth audit fix completed: clientOpId optimistic prompt reconciliation.
 - 2027-01-02 tenth audit fix completed: `/clear` hides old view items until snapshot.
+- 2027-01-02 tenth audit fix completed: serve leaves existing parent directory permissions untouched.

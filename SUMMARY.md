@@ -1900,3 +1900,7 @@
 ## 2027-01-02 Audit fix: /clear hides old view items until snapshot
 
 - Clearing during streaming no longer lets later patches resurrect cleared transcript entries.
+
+## 2027-01-02 Audit fix: serve never chmods existing parent directories
+
+- Starting `dipi serve` or generating an HTTP token no longer changes permissions of existing parent directories.
