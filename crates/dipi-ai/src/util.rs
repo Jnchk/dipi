@@ -251,6 +251,32 @@ pub fn write_private_file_atomic(path: &Path, contents: &[u8]) -> std::io::Resul
     result
 }
 
+/// Resolve a path through symlinks for writing without replacing the link
+/// itself. Dangling links resolve to their (possibly non-existent) target.
+pub fn resolve_symlink_write_target(path: &Path) -> std::io::Result<PathBuf> {
+    let mut current = path.to_path_buf();
+    for _ in 0..40 {
+        let meta = match std::fs::symlink_metadata(&current) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(current),
+            Err(e) => return Err(e),
+        };
+        if !meta.file_type().is_symlink() {
+            return Ok(current);
+        }
+        let target = std::fs::read_link(&current)?;
+        current = if target.is_absolute() {
+            target
+        } else {
+            current
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(target)
+        };
+    }
+    Err(std::io::Error::other("Too many levels of symbolic links"))
+}
+
 /// Atomically replace a regular file using a same-directory temp file, fsync,
 /// and rename. Preserves the existing target permissions when possible.
 pub fn write_file_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
@@ -434,6 +460,30 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
             .collect();
         assert!(leftovers.is_empty(), "temp files left: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_write_target_follows_links_and_handles_dangling_targets() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-util-symlink-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("target.txt");
+        std::fs::write(&target, "old").unwrap();
+        let link = dir.join("link.txt");
+        symlink("target.txt", &link).unwrap();
+        assert_eq!(resolve_symlink_write_target(&link).unwrap(), target);
+        let dangling = dir.join("dangling.txt");
+        symlink("missing.txt", &dangling).unwrap();
+        assert_eq!(
+            resolve_symlink_write_target(&dangling).unwrap(),
+            dir.join("missing.txt")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

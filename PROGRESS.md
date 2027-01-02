@@ -1947,3 +1947,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: bash environment handles non-UTF-8 variables
 
 - `bash` now builds its child environment from `std::env::vars_os()` via `build_command_env`, removing managed `DIPI_*` keys by `OsStr` and inserting session metadata as `OsString`, so non-UTF-8 process variables no longer panic or get lossily rewritten. Added a unit regression with a non-UTF-8 value and a functional bash command test for injected metadata; docs synced.
+
+
+## 2027-01-02 Audit fix: write/edit preserve symlink targets
+
+- Added `dipi_ai::util::resolve_symlink_write_target` to follow symlink chains (including dangling links) without replacing the link, and wired `write`/`edit` through it so atomic writes update the link target while the symlink remains intact. Added a util symlink test plus Unix functional regressions for `WriteTool` and `EditTool`; docs synced.

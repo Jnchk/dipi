@@ -500,7 +500,9 @@ impl crate::Tool for EditTool {
         if cancel.is_cancelled() {
             return Err("Operation aborted".into());
         }
-        dipi_ai::util::write_file_atomic(&abs, final_content.as_bytes())
+        let write_target = dipi_ai::util::resolve_symlink_write_target(&abs)
+            .map_err(|e| format!("Could not resolve file target: {e}"))?;
+        dipi_ai::util::write_file_atomic(&write_target, final_content.as_bytes())
             .map_err(|e| format!("Could not write file: {e}"))?;
         let mut details = serde_json::Map::new();
         details.insert("diff".into(), json!(diff));
@@ -627,6 +629,50 @@ mod utf8_tests {
             .unwrap_err();
         assert!(err.contains("2 occurrences"), "{err}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "aaa\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod symlink_tests {
+    use super::*;
+    use crate::Tool;
+    use crate::types::ToolContext;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn edit_updates_symlink_target_without_replacing_link() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-edit-symlink-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("shared.txt");
+        std::fs::write(&target, "old value\n").unwrap();
+        let link = dir.join("link.txt");
+        symlink("shared.txt", &link).unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        EditTool
+            .execute(
+                json!({"path": "link.txt", "edits": [{"oldText": "old", "newText": "new"}]}),
+                &ctx,
+                CancelToken::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new value\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

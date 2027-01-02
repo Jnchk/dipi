@@ -1496,3 +1496,8 @@
 ## 2027-01-02 OS-string bash environment
 
 - Build bash child env maps from `vars_os()` and pass `OsString` keys/values to `Command::envs`; managed `DIPI_*` keys are removed via `OsStr` and session override values are inserted as OS strings.
+
+
+## 2027-01-02 Symlink-preserving file writes
+
+- Before atomic replacement (`write`/`edit`), resolve the full symlink chain relative to each link's parent; dangling links resolve to their target path. The link itself is never renamed over.

@@ -1374,3 +1374,8 @@
 ## 2027-01-02 Audit fix: bash environment handles non-UTF-8 variables
 
 - Bash tool child environments use OS strings throughout, preventing panics and preserving non-UTF-8 process variables while still injecting session metadata.
+
+
+## 2027-01-02 Audit fix: write/edit preserve symlink targets
+
+- `write` and `edit` resolve symlink chains before atomic replacement so editing a symlink updates its target and preserves the link.

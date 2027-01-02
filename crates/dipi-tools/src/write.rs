@@ -65,7 +65,8 @@ impl crate::Tool for WriteTool {
         } else {
             ctx.cwd.clone()
         };
-        let abs = resolve_to_cwd(path, &cwd);
+        let abs = dipi_ai::util::resolve_symlink_write_target(&resolve_to_cwd(path, &cwd))
+            .map_err(|e| format!("Failed to resolve {}: {e}", path))?;
         if let Some(parent) = abs.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
@@ -79,5 +80,50 @@ impl crate::Tool for WriteTool {
             content: vec![ContentBlock::text(format!("Successfully wrote to {path}"))],
             ..Default::default()
         })
+    }
+}
+
+#[cfg(test)]
+mod symlink_tests {
+    use super::*;
+    use crate::Tool;
+    use crate::types::ToolContext;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn write_updates_symlink_target_without_replacing_link() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-write-symlink-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("shared.txt");
+        std::fs::write(&target, "old").unwrap();
+        let link = dir.join("link.txt");
+        symlink("shared.txt", &link).unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        WriteTool
+            .execute(
+                json!({"path": "link.txt", "content": "new"}),
+                &ctx,
+                CancelToken::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "new");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1589,3 +1589,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Bash environment safety (2027-01-02 audit)**: build bash child environments from `std::env::vars_os()` using `OsString` keys/values; never call `std::env::vars()` in tool execution paths where non-UTF-8 environment values could panic.
+
+
+- **Symlink-safe file writes (2027-01-02 audit)**: `write`/`edit` must resolve symlink chains via `dipi_ai::util::resolve_symlink_write_target` and replace the target file atomically, preserving the symlink (including relative/dangling links).
