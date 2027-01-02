@@ -1195,3 +1195,7 @@
 ## 2027-01-02 Refusal/safety error messages
 
 - Map provider refusal/safety finish reasons to `StopReason::Error` with a concrete message at the provider boundary, and defensively synthesize a generic error in the agent loop when an error stop carries no message.
+
+## 2027-01-02 Overlapping edit uniqueness
+
+- Exact edit uniqueness counts occurrences allowing overlaps (advancing one character after each match), matching the intent that `oldText` must identify exactly one region.

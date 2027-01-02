@@ -118,13 +118,39 @@ enum EditMatch {
     NotFound,
 }
 
+fn find_overlapping_matches(content: &str, old: &str) -> (usize, Option<usize>) {
+    if old.is_empty() {
+        return (0, None);
+    }
+    let mut count = 0usize;
+    let mut first = None;
+    let mut search_from = 0usize;
+    while search_from <= content.len() {
+        let Some(relative) = content[search_from..].find(old) else {
+            break;
+        };
+        let byte = search_from + relative;
+        if first.is_none() {
+            first = Some(byte);
+        }
+        count += 1;
+        let step = content[byte..]
+            .chars()
+            .next()
+            .map(|c| c.len_utf8())
+            .unwrap_or(1);
+        search_from = byte + step;
+    }
+    (count, first)
+}
+
 fn find_edit_match(chars: &[char], content: &str, old: &str) -> EditMatch {
-    let exact_count = content.matches(old).count();
+    let (exact_count, exact_first) = find_overlapping_matches(content, old);
     if exact_count > 1 {
         return EditMatch::Duplicate(exact_count);
     }
     if exact_count == 1 {
-        let byte = content.find(old).unwrap_or(0);
+        let byte = exact_first.unwrap_or(0);
         let start = content[..byte].chars().count();
         return EditMatch::Unique {
             start,
@@ -561,6 +587,34 @@ mod utf8_tests {
             .unwrap_err();
         assert!(err.contains("not valid UTF-8"), "{err}");
         assert_eq!(std::fs::read(&path).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn edit_rejects_overlapping_duplicate_matches_without_writing() {
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-edit-overlap-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("overlap.txt");
+        std::fs::write(&path, "aaa\n").unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let err = EditTool
+            .execute(
+                json!({"path": "overlap.txt", "edits": [{"oldText": "aa", "newText": "X"}]}),
+                &ctx,
+                dipi_ai::CancelToken::new(),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("2 occurrences"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "aaa\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

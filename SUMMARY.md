@@ -1070,3 +1070,7 @@
 ## 2027-01-02 Audit fix: provider refusal/safety errors
 
 - Blocked, refused, or safety-filtered model responses now surface an explicit error message instead of silent empty success.
+
+## 2027-01-02 Audit fix: overlapping duplicate edit matches
+
+- `edit` rejects overlapping ambiguous matches instead of editing the first occurrence.

@@ -1455,3 +1455,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Provider stream finalization**: every provider must emit exactly one `ToolcallEnd` per tool call; Anthropic tracks finalized tool indices so the end-of-stream sweep does not duplicate `content_block_stop`.
 
 - Provider refusal, content-filter, and safety finish reasons must map to `StopReason::Error` with a non-empty `error_message`; provider streaming tests must assert the message.
+
+- `edit` uniqueness checks must count overlapping occurrences; `oldText` must identify exactly one region even when matches overlap.

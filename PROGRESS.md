@@ -1634,3 +1634,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: provider refusal/safety errors
 
 - Provider finish reasons mapped to `StopReason::Error` (`content_filter`, Anthropic `refusal`, Google `SAFETY`/blocked reasons) now set a non-empty `error_message`; the agent loop also fills a generic error message if a provider returns `Error` without text. Added SSE functional regressions.
+
+## 2027-01-02 Audit fix: overlapping duplicate edit matches
+
+- `edit` now detects overlapping occurrences of `oldText` (e.g. `aa` in `aaa`) as ambiguous and rejects the edit without touching the file. Added a tool regression.
