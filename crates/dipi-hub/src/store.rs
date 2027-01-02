@@ -289,6 +289,12 @@ impl ControlStore {
         self.state.lock().unwrap().clone()
     }
 
+    /// Read the current state without cloning the entire store.
+    pub fn with_state<R>(&self, f: impl FnOnce(&StoreState) -> R) -> R {
+        let guard = self.state.lock().unwrap();
+        f(&guard)
+    }
+
     /// Atomically mutate the persisted state. The on-disk candidate is written
     /// and fsynced before the in-memory state is replaced; any failure leaves
     /// both disk and memory unchanged.

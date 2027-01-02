@@ -97,27 +97,30 @@ pub(crate) fn create_inbox_record(
 }
 
 pub(crate) async fn process_inbox_delivery(inner: &Arc<HubInner>) -> Result<(), ControlError> {
-    let pending: Vec<InboxRecord> = inner
-        .store
-        .snapshot()
-        .inbox
-        .into_iter()
-        .filter(|m| {
-            !m.delivered
-                && matches!(m.delivery_status.as_str(), "pending" | "pending_delivery")
-                && m.delivery_attempts < 5_000
-        })
-        .collect();
+    let pending: Vec<InboxRecord> = inner.store.with_state(|state| {
+        state
+            .inbox
+            .iter()
+            .filter(|m| {
+                !m.delivered
+                    && matches!(m.delivery_status.as_str(), "pending" | "pending_delivery")
+                    && m.delivery_attempts < 5_000
+            })
+            .cloned()
+            .collect()
+    });
     for msg in pending {
         // Re-check the current store record before delivering: a concurrent ack
         // must suppress injection even if this record was in the pending snapshot.
-        let still_pending = inner.store.snapshot().inbox.iter().any(|current| {
-            current.inbox_id == msg.inbox_id
-                && !current.acked
-                && matches!(
-                    current.delivery_status.as_str(),
-                    "pending" | "pending_delivery"
-                )
+        let still_pending = inner.store.with_state(|state| {
+            state.inbox.iter().any(|current| {
+                current.inbox_id == msg.inbox_id
+                    && !current.acked
+                    && matches!(
+                        current.delivery_status.as_str(),
+                        "pending" | "pending_delivery"
+                    )
+            })
         });
         if !still_pending {
             continue;

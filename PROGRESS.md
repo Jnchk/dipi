@@ -1686,3 +1686,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: skip no-op control store writes
 
 - `ControlStore::mutate` compares the new state with memory and skips `write_state_atomic` when unchanged, so idle watch evaluation no longer rewrites/fsyncs `state.json` and its backup every 100 ms. Added store and hub watch regressions.
+
+## 2027-01-02 Audit fix: cheap idle control loop summaries
+
+- Control loop watch polling now runs on `watchPollIntervalMs` (or on control notifications), `process_requests`/`process_inbox_delivery`/`process_watches`/`sync_leases` read only the records they need through `ControlStore::with_state` instead of cloning the whole store, and `Hub::live_summary` uses cached state/queue counts/last preview instead of rebuilding full message projections. Watch/wait evaluations no longer scan all messages every 100 ms.

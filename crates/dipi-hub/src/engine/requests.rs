@@ -3,14 +3,14 @@ use super::*;
 pub(crate) async fn process_requests(inner: &Arc<HubInner>) -> Result<(), ControlError> {
     let now = now_ms();
     // 1. Timeout queued/active requests.
-    let expired: Vec<String> = inner
-        .store
-        .snapshot()
-        .requests
-        .values()
-        .filter(|r| !r.is_terminal() && r.deadline <= now)
-        .map(|r| r.request_id.clone())
-        .collect();
+    let expired: Vec<String> = inner.store.with_state(|state| {
+        state
+            .requests
+            .values()
+            .filter(|r| !r.is_terminal() && r.deadline <= now)
+            .map(|r| r.request_id.clone())
+            .collect()
+    });
     if !expired.is_empty() {
         inner.store.mutate(|state| {
             for id in &expired {
@@ -41,13 +41,14 @@ pub(crate) async fn process_requests(inner: &Arc<HubInner>) -> Result<(), Contro
 
     // 2. Resolve active slots: capture settled turn results or clear finished
     //    terminal slots.
-    let snapshot = inner.store.snapshot();
-    let mut slot_requests: Vec<RequestRecord> = snapshot
-        .requests
-        .values()
-        .filter(|r| r.slot_active)
-        .cloned()
-        .collect();
+    let mut slot_requests: Vec<RequestRecord> = inner.store.with_state(|state| {
+        state
+            .requests
+            .values()
+            .filter(|r| r.slot_active)
+            .cloned()
+            .collect()
+    });
     slot_requests.sort_by_key(|r| r.seq);
     for req in slot_requests {
         let entry =
@@ -101,10 +102,7 @@ pub(crate) async fn process_requests(inner: &Arc<HubInner>) -> Result<(), Contro
         }
         let current = inner
             .store
-            .snapshot()
-            .requests
-            .get(&req.request_id)
-            .cloned();
+            .with_state(|state| state.requests.get(&req.request_id).cloned());
         let Some(current) = current else {
             continue;
         };
@@ -175,24 +173,29 @@ pub(crate) async fn process_requests(inner: &Arc<HubInner>) -> Result<(), Contro
     }
 
     // 3. Dispatch queued requests, one active per target, FIFO by seq.
-    let snapshot = inner.store.snapshot();
-    let busy_targets: HashMap<String, bool> = snapshot
-        .requests
-        .values()
-        .filter(|r| r.slot_active)
-        .map(|r| (r.target_session_id.clone(), true))
-        .collect();
-    let mut queued_by_target: BTreeMap<String, Vec<RequestRecord>> = BTreeMap::new();
-    for req in snapshot
-        .requests
-        .values()
-        .filter(|r| r.status == "queued" && !r.slot_active)
-    {
-        queued_by_target
-            .entry(req.target_session_id.clone())
-            .or_default()
-            .push(req.clone());
-    }
+    let (busy_targets, queued_by_target): (
+        HashMap<String, bool>,
+        BTreeMap<String, Vec<RequestRecord>>,
+    ) = inner.store.with_state(|state| {
+        let busy_targets: HashMap<String, bool> = state
+            .requests
+            .values()
+            .filter(|r| r.slot_active)
+            .map(|r| (r.target_session_id.clone(), true))
+            .collect();
+        let mut queued_by_target: BTreeMap<String, Vec<RequestRecord>> = BTreeMap::new();
+        for req in state
+            .requests
+            .values()
+            .filter(|r| r.status == "queued" && !r.slot_active)
+        {
+            queued_by_target
+                .entry(req.target_session_id.clone())
+                .or_default()
+                .push(req.clone());
+        }
+        (busy_targets, queued_by_target)
+    });
     for (target_id, mut queued) in queued_by_target {
         if busy_targets.contains_key(&target_id) {
             continue;
@@ -271,11 +274,8 @@ pub(crate) async fn process_requests(inner: &Arc<HubInner>) -> Result<(), Contro
         }
         let req = inner
             .store
-            .snapshot()
-            .requests
-            .get(&req.request_id)
-            .cloned()
-            .unwrap_or(req);
+            .with_state(|state| state.requests.get(&req.request_id).cloned())
+            .unwrap_or_else(|| req.clone());
         let prompt = request_prompt(&req);
         match entry.session.try_start_if_idle(prompt).await {
             Ok(()) => {

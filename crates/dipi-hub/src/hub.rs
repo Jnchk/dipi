@@ -685,22 +685,24 @@ impl Hub {
     }
 
     pub async fn sync_leases(&self) {
-        let snapshot = self.inner.store.snapshot();
-        let mut wanted: HashSet<String> = HashSet::new();
-        for request in snapshot.requests.values() {
-            if request.slot_active || !request.is_terminal() {
-                wanted.insert(request.target_session_id.clone());
+        let wanted: HashSet<String> = self.inner.store.with_state(|state| {
+            let mut wanted: HashSet<String> = HashSet::new();
+            for request in state.requests.values() {
+                if request.slot_active || !request.is_terminal() {
+                    wanted.insert(request.target_session_id.clone());
+                }
             }
-        }
-        for watch in snapshot.watches.values() {
-            if watch.is_pending() {
-                for target in &watch.targets {
-                    if matches!(target.status.as_str(), "" | "active") {
-                        wanted.insert(target.session_id.clone());
+            for watch in state.watches.values() {
+                if watch.is_pending() {
+                    for target in &watch.targets {
+                        if matches!(target.status.as_str(), "" | "active") {
+                            wanted.insert(target.session_id.clone());
+                        }
                     }
                 }
             }
-        }
+            wanted
+        });
         let mut live_entries = Vec::new();
         for sid in wanted {
             if let Some((entry, _)) = self.resolve_live(&sid).await {
@@ -738,13 +740,13 @@ impl Hub {
 
     pub async fn live_summary(&self, entry: &SessionEntry) -> Value {
         let state = entry.session.get_state().await;
-        let (messages, live) = entry.session.get_messages_and_live_state().await;
-        let last_assistant_preview = messages.iter().rev().find_map(|m| match m {
-            dipi_ai::types::AgentMessage::Assistant(a) => {
-                Some(crate::hub::truncate_text(&a.text(), 2048))
-            }
-            _ => None,
-        });
+        let last_assistant_preview = entry
+            .session
+            .get_last_assistant_text()
+            .await
+            .filter(|text| !text.trim().is_empty())
+            .map(|text| crate::hub::truncate_text(&text, 2048));
+        let (steering_count, follow_up_count) = entry.session.queue_counts().await;
         json!({
             "sessionId": state.get("sessionId"),
             "sessionName": state.get("sessionName"),
@@ -753,12 +755,12 @@ impl Hub {
             "cwd": state.get("cwd"),
             "isStreaming": entry.session.is_streaming(),
             "isCompacting": entry.session.is_compacting.load(Ordering::SeqCst),
-            "messageCount": messages.len(),
-            "pendingMessageCount": entry.session.pending_count().await,
-            "steeringCount": live.steering_items.len(),
-            "followUpCount": live.follow_up_items.len(),
-            "questionPending": live.question.is_some(),
-            "compaction": live.compaction,
+            "messageCount": state.get("messageCount"),
+            "pendingMessageCount": steering_count + follow_up_count,
+            "steeringCount": steering_count,
+            "followUpCount": follow_up_count,
+            "questionPending": entry.session.has_pending_question(),
+            "compaction": state.get("compaction"),
             "revision": entry.session.revision(),
             "lastAssistantTextPreview": last_assistant_preview,
             "model": state.get("model"),

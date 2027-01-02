@@ -133,6 +133,12 @@ impl AgentSession {
         self.steering.lock().await.len() + self.follow_up.lock().await.len()
     }
 
+    pub async fn queue_counts(&self) -> (usize, usize) {
+        let steering = self.steering.lock().await.len();
+        let follow_up = self.follow_up.lock().await.len();
+        (steering, follow_up)
+    }
+
     /// Remove the first queued prompt matching `text` from the steering or
     /// follow-up queue, emitting a fresh QueueUpdate when something changed.
     pub async fn cancel_queued(&self, steering: bool, text: &str) -> Option<String> {

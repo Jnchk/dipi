@@ -376,6 +376,13 @@ impl AgentSession {
         self.is_streaming.load(Ordering::SeqCst)
     }
 
+    pub fn has_pending_question(&self) -> bool {
+        self.pending_question
+            .lock()
+            .map(|pending| pending.is_some())
+            .unwrap_or(false)
+    }
+
     pub async fn wait_until_idle(&self) {
         loop {
             let notified = self.idle_notify.notified();

@@ -1122,3 +1122,7 @@
 ## 2027-01-02 Audit fix: skip no-op control store writes
 
 - Unchanged control store mutations no longer touch disk.
+
+## 2027-01-02 Audit fix: cheap idle control loop summaries
+
+- Idle control-loop ticks avoid full store clones and full conversation projections; watch polling follows the configured interval unless woken by events.

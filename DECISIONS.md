@@ -1247,3 +1247,7 @@
 ## 2027-01-02 No-op mutation elision
 
 - `ControlStore::mutate` still clones/validates the candidate but only persists when the candidate differs from current state (`StoreState` and records derive `PartialEq`).
+
+## 2027-01-02 Control loop read paths
+
+- Add `ControlStore::with_state` for targeted reads; request/inbox/watch loops clone only active/pending records. `live_summary` uses `get_state` + cached last assistant text + queue counts/question flag instead of `get_messages_and_live_state`. Watch background polls run at `watch_poll_interval_ms` while event notifications still trigger immediate evaluation.

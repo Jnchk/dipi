@@ -1,14 +1,14 @@
 use super::*;
 
 pub(crate) async fn process_watches(inner: &Arc<HubInner>) -> Result<(), ControlError> {
-    let pending: Vec<WatchRecord> = inner
-        .store
-        .snapshot()
-        .watches
-        .values()
-        .filter(|w| w.is_pending())
-        .cloned()
-        .collect();
+    let pending: Vec<WatchRecord> = inner.store.with_state(|state| {
+        state
+            .watches
+            .values()
+            .filter(|w| w.is_pending())
+            .cloned()
+            .collect()
+    });
     for watch in pending {
         evaluate_watch(inner, &watch.watch_id).await?;
     }
@@ -19,7 +19,10 @@ pub(crate) async fn evaluate_watch(
     inner: &Arc<HubInner>,
     watch_id: &str,
 ) -> Result<(), ControlError> {
-    let Some(watch) = inner.store.snapshot().watches.get(watch_id).cloned() else {
+    let Some(watch) = inner
+        .store
+        .with_state(|state| state.watches.get(watch_id).cloned())
+    else {
         return Ok(());
     };
     if !watch.is_pending() {

@@ -7,14 +7,30 @@ pub(crate) fn spawn_control_loop(inner: &Arc<HubInner>) -> Result<(), ControlErr
     let control_notify = inner.control_notify.clone();
     let poll_ms = inner.policy.watch_poll_interval_ms().clamp(10, 60_000);
     handle.spawn(async move {
+        let poll_interval = Duration::from_millis(poll_ms);
         let mut tick = tokio::time::interval(Duration::from_millis(poll_ms.min(100)));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut next_watch_poll = Instant::now() + poll_interval;
         let mut next_gc = Instant::now() + Duration::from_secs(60);
         loop {
-            tokio::select! {
-                _ = control_notify.notified() => {},
-                _ = tick.tick() => {},
-            }
+            let (watch_woken, poll_due) = tokio::select! {
+                _ = control_notify.notified() => {
+                    let now = Instant::now();
+                    let due = now >= next_watch_poll;
+                    if due {
+                        next_watch_poll = now + poll_interval;
+                    }
+                    (true, due)
+                }
+                _ = tick.tick() => {
+                    let now = Instant::now();
+                    let due = now >= next_watch_poll;
+                    if due {
+                        next_watch_poll = now + poll_interval;
+                    }
+                    (false, due)
+                }
+            };
             let Some(inner) = weak.upgrade() else {
                 break;
             };
@@ -22,7 +38,7 @@ pub(crate) fn spawn_control_loop(inner: &Arc<HubInner>) -> Result<(), ControlErr
                 break;
             }
             let _guard = inner.control_lock.lock().await;
-            if let Err(e) = process_all(&inner, true, true).await {
+            if let Err(e) = process_all(&inner, watch_woken, poll_due).await {
                 crate::debug_log_event(
                     "control_loop_error",
                     json!({"code": e.code, "error": dipi_ai::redact::redact_sensitive(&e.message)}),

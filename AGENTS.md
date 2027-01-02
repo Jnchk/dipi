@@ -1481,3 +1481,5 @@ changes in this repository unless the user explicitly overrides them.
 - Post-compaction hot paths such as `session_list`/`get_last_assistant_text` must not call `load_all_entries()`; `SessionManager` caches pruned preview metadata in memory.
 
 - `ControlStore::mutate` must skip disk writes when the candidate state is unchanged; idle watch/wait evaluations must not fsync the control store.
+
+- Avoid full `ControlStore::snapshot()` clones on hot control-loop paths; use `with_state` to read needed records. `live_summary` must use cheap cached state/queue helpers, not full message projection. Watch background polling uses `watchPollIntervalMs`; event notifications still wake immediately.

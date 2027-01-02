@@ -130,7 +130,11 @@ mod concurrency_tests {
 
     #[tokio::test]
     async fn idle_pending_watch_does_not_rewrite_control_store() {
-        let (hub, root) = test_hub(SessionControlPolicy::default()).await;
+        let policy = SessionControlPolicy {
+            watch_poll_interval_ms: Some(50),
+            ..Default::default()
+        };
+        let (hub, root) = test_hub(policy).await;
         let target = create_live(&hub, root.path()).await;
         let result = hub
             .watch(
