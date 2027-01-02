@@ -1249,3 +1249,8 @@
 ## 2027-01-02 Audit fix: live session deletion discards queued prompts before abort
 
 - Deleting a live session clears queued prompts before aborting so discarded session work never starts.
+
+
+## 2027-01-02 Audit fix: provider header-only auth
+
+- Provider streaming now proceeds when merged request headers already carry authentication, matching registry availability checks without adding a bearer header over configured auth.

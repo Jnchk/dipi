@@ -1819,3 +1819,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: live session deletion discards queued prompts before abort
 
 - Deleting a live session now clears its pending steering/follow-up queues before aborting (and again after), so abort continuation cannot run prompts from the session being deleted. Added a real-serve integration regression that queues a follow-up while a slow turn streams, deletes the session, and verifies the provider receives no second request; docs synced.
+
+
+## 2027-01-02 Audit fix: provider header-only auth
+
+- OpenAI-compatible, OpenAI Responses, and Google provider clients now accept header-only auth using the same header names as `ModelRegistry` (`Authorization`, `x-api-key`, `x-goog-api-key`, `api-key`) instead of requiring an explicit API key field or only one provider-specific header. Added mock HTTP unit regressions for all three providers and an end-to-end CLI `-p` header-only auth regression; docs synced.

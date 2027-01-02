@@ -221,15 +221,7 @@ pub async fn stream(
     req: StreamRequest,
     sink: EventSink,
 ) -> Result<AssistantMessage, ProviderError> {
-    let api_key = req.api_key.clone().filter(|k| !k.is_empty()).or_else(|| {
-        req.headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
-            .map(|(_, v)| v.clone())
-    });
-    let api_key = api_key.ok_or_else(|| {
-        ProviderError::new(format!("No API key for provider: {}", req.model.provider))
-    })?;
+    let api_key = req.api_key.clone().filter(|k| !k.is_empty());
     let base = req.model.base_url.trim_end_matches('/');
     let url = if base.ends_with("/responses") {
         base.to_string()
@@ -239,8 +231,16 @@ pub async fn stream(
     let body = build_body(&req);
     let client = super::shared_http_client();
     let mut headers = request_headers(&req.model, req.session_id.as_deref(), &req.headers);
-    if !has_header_ci(&headers, "authorization") {
-        headers.insert("authorization".into(), format!("Bearer {api_key}"));
+    if api_key.is_none() && !super::has_auth_header(&headers) {
+        return Err(ProviderError::new(format!(
+            "No API key for provider: {}",
+            req.model.provider
+        )));
+    }
+    if let Some(key) = api_key
+        && !has_header_ci(&headers, "authorization")
+    {
+        headers.insert("authorization".into(), format!("Bearer {key}"));
     }
     if !has_header_ci(&headers, "accept") {
         headers.insert("accept".into(), "text/event-stream".into());
@@ -959,5 +959,62 @@ mod stop_reason_tests {
                 .as_deref()
                 .is_some_and(|m| m.contains("content filter"))
         );
+    }
+}
+
+#[cfg(test)]
+mod header_auth_tests {
+    use super::*;
+    use crate::types::{LlmMessage, Model, ThinkingLevel};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn header_only_auth_is_accepted_for_openai_responses() {
+        crate::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(std::sync::Mutex::new(String::new()));
+        let captured_server = captured.clone();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap();
+            *captured_server.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = concat!(
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let model: Model = serde_json::from_value(json!({
+            "id": "test-model",
+            "name": "Test",
+            "api": "openai-responses",
+            "provider": "mock",
+            "baseUrl": format!("http://{addr}"),
+            "maxTokens": 1024
+        }))
+        .unwrap();
+        let mut req = StreamRequest::new(
+            model,
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.thinking_level = ThinkingLevel::Off;
+        req.headers
+            .insert("api-key".into(), "header-only-key".into());
+        let message = stream(req, EventSink::new(None)).await.unwrap();
+        assert_eq!(message.text(), "ok");
+        let headers = captured.lock().unwrap().to_lowercase();
+        assert!(headers.contains("api-key: header-only-key"), "{headers}");
+        assert!(!headers.contains("authorization:"), "{headers}");
     }
 }

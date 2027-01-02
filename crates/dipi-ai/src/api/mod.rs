@@ -405,6 +405,14 @@ pub fn has_header_ci(headers: &BTreeMap<String, String>, name: &str) -> bool {
     headers.keys().any(|k| k.eq_ignore_ascii_case(name))
 }
 
+/// Whether the merged request headers already carry provider authentication.
+/// Matches the auth header names accepted by `ModelRegistry`.
+pub(crate) fn has_auth_header(headers: &BTreeMap<String, String>) -> bool {
+    ["authorization", "x-api-key", "x-goog-api-key", "api-key"]
+        .iter()
+        .any(|name| has_header_ci(headers, name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1370,3 +1370,8 @@
 ## 2027-01-02 Delete cleanup ordering
 
 - Use the same discard-before-abort ordering as session replacement for live deletion: clear queues, abort, then clear again, because abort continuation drains queued prompts into a fresh turn.
+
+
+## 2027-01-02 Shared provider auth header acceptance
+
+- Provider clients share `has_auth_header` covering the same four auth header names as `ModelRegistry`; an absent API key errors only when no auth header is present, and bearer/key injection still respects existing headers case-insensitively.

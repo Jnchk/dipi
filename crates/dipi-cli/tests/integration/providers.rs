@@ -365,3 +365,47 @@ fn google_x_goog_api_key_header_auth_without_api_key_field_works() {
         );
     });
 }
+
+#[test]
+fn header_only_auth_works_end_to_end() {
+    run_async(async {
+        let env = TestEnv::new("header_auth");
+        let mock = MockLlm::start(vec![Scenario::text("header auth reply")]).await;
+        env.default_settings();
+        std::fs::write(
+            env.agent_dir.join("models.json"),
+            json!({
+                "providers": {
+                    "mock": {
+                        "baseUrl": mock.addr,
+                        "api": "openai-completions",
+                        "headers": {"x-api-key": "header-only-secret"},
+                        "models": [{
+                            "id": "mock-model",
+                            "name": "Mock Model",
+                            "maxTokens": 1024
+                        }]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (code, stdout, stderr) = env.run_cli(&["-p", "hello"], None).await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("header auth reply"), "stdout: {stdout}");
+        let headers = mock.headers();
+        assert_eq!(headers.len(), 1);
+        assert_eq!(
+            headers[0].get("x-api-key").map(String::as_str),
+            Some("header-only-secret"),
+            "{:?}",
+            headers[0]
+        );
+        assert!(
+            !headers[0].contains_key("authorization"),
+            "unexpected bearer header: {:?}",
+            headers[0]
+        );
+    });
+}

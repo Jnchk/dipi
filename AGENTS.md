@@ -1520,3 +1520,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Live session deletion queue ordering (2027-01-02 audit)**: `session_delete` clears the live session's steering/follow-up queues before aborting and clears again afterward, so queued prompts from a deleted session never start via abort continuation.
+
+
+- **Provider header-only auth (2027-01-02 audit)**: OpenAI-compatible, OpenAI Responses, and Google streaming must accept merged `Authorization`/`x-api-key`/`x-goog-api-key`/`api-key` headers as authentication without an explicit API key field (matching `ModelRegistry`), and must not override configured auth headers.

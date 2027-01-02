@@ -544,19 +544,7 @@ pub async fn stream(
     req: StreamRequest,
     sink: EventSink,
 ) -> Result<AssistantMessage, ProviderError> {
-    let api_key = req
-        .api_key
-        .clone()
-        .filter(|k| !k.is_empty())
-        .or_else(|| {
-            req.headers
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
-                .map(|(_, v)| v.clone())
-        })
-        .ok_or_else(|| {
-            ProviderError::new(format!("No API key for provider: {}", req.model.provider))
-        })?;
+    let api_key = req.api_key.clone().filter(|k| !k.is_empty());
 
     let url = format!(
         "{}/chat/completions",
@@ -565,8 +553,16 @@ pub async fn stream(
     let body = build_body(&req);
     let client = super::shared_http_client();
     let mut headers = request_headers(&req.model, req.session_id.as_deref(), &req.headers);
-    if !has_header_ci(&headers, "authorization") {
-        headers.insert("authorization".into(), format!("Bearer {api_key}"));
+    if api_key.is_none() && !super::has_auth_header(&headers) {
+        return Err(ProviderError::new(format!(
+            "No API key for provider: {}",
+            req.model.provider
+        )));
+    }
+    if let Some(key) = api_key
+        && !has_header_ci(&headers, "authorization")
+    {
+        headers.insert("authorization".into(), format!("Bearer {key}"));
     }
     if !has_header_ci(&headers, "accept") {
         headers.insert("accept".into(), "text/event-stream".into());
@@ -821,5 +817,64 @@ mod tests {
         assert_eq!(message.usage.cache_read, 400);
         assert_eq!(message.usage.output, 100);
         assert_eq!(message.usage.total(), 1100);
+    }
+}
+
+#[cfg(test)]
+mod header_auth_tests {
+    use super::*;
+    use crate::types::{LlmMessage, Model, ThinkingLevel};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn header_only_auth_is_accepted_for_openai_completions() {
+        crate::install_crypto_provider();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(std::sync::Mutex::new(String::new()));
+        let captured_server = captured.clone();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap();
+            *captured_server.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let model: Model = serde_json::from_value(json!({
+            "id": "test-model",
+            "name": "Test",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": format!("http://{addr}"),
+            "maxTokens": 1024
+        }))
+        .unwrap();
+        let mut req = StreamRequest::new(
+            model,
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.thinking_level = ThinkingLevel::Off;
+        req.headers
+            .insert("x-api-key".into(), "header-only-key".into());
+        let message = stream(req, EventSink::new(None)).await.unwrap();
+        assert_eq!(message.text(), "ok");
+        let headers = captured.lock().unwrap().to_lowercase();
+        assert!(headers.contains("x-api-key: header-only-key"), "{headers}");
+        assert!(!headers.contains("authorization:"), "{headers}");
     }
 }
