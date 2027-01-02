@@ -2100,3 +2100,7 @@
 ## 2027-01-02 Eleventh audit fix: cwd rollback
 
 - Failed working-directory changes no longer leave memory and system prompt diverged from the persisted session.
+
+## 2027-01-02 Eleventh audit fix: queue push/settlement race
+
+- Prompts can no longer be queued into a just-settled run and left stranded.

@@ -18,6 +18,17 @@ impl AgentSession {
     }
 
     pub async fn try_push_steering(&self, prompt: QueuedPrompt) -> Result<(), String> {
+        let _dispatch = self.dispatch_lock.lock().await;
+        if !self.is_streaming() {
+            return Err("not_streaming".into());
+        }
+        self.try_push_steering_locked(prompt).await
+    }
+
+    pub(crate) async fn try_push_steering_locked(
+        &self,
+        prompt: QueuedPrompt,
+    ) -> Result<(), String> {
         let mut steering = self.steering.lock().await;
         let follow_up = self.follow_up.lock().await;
         if steering.len() + follow_up.len() >= self.max_pending_prompts() {
@@ -31,6 +42,17 @@ impl AgentSession {
     }
 
     pub async fn try_push_follow_up(&self, prompt: QueuedPrompt) -> Result<(), String> {
+        let _dispatch = self.dispatch_lock.lock().await;
+        if !self.is_streaming() {
+            return Err("not_streaming".into());
+        }
+        self.try_push_follow_up_locked(prompt).await
+    }
+
+    pub(crate) async fn try_push_follow_up_locked(
+        &self,
+        prompt: QueuedPrompt,
+    ) -> Result<(), String> {
         let steering = self.steering.lock().await;
         let mut follow_up = self.follow_up.lock().await;
         if steering.len() + follow_up.len() >= self.max_pending_prompts() {

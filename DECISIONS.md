@@ -2328,3 +2328,7 @@
 ## 2027-01-02 Transactional cwd updates
 
 - Persist failure after cwd mutation rolls back header/self/resources and rebuilds the system prompt from the old cwd.
+
+## 2027-01-02 Guard queue pushes with dispatch lock and streaming check
+
+- Avoid re-entrant deadlock by splitting locked helpers; reject idle pushes so delivery retries when streaming ends.

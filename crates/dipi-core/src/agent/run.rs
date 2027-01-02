@@ -22,13 +22,13 @@ impl AgentSession {
             if self.is_streaming.load(Ordering::SeqCst) {
                 return match behavior {
                     Some(StreamingBehavior::Steer) => {
-                        self.try_push_steering(prompt)
+                        self.try_push_steering_locked(prompt)
                             .await
                             .map_err(|_| self.queue_full_error())?;
                         Ok("queued".into())
                     }
                     Some(StreamingBehavior::FollowUp) => {
-                        self.try_push_follow_up(prompt)
+                        self.try_push_follow_up_locked(prompt)
                             .await
                             .map_err(|_| self.queue_full_error())?;
                         Ok("queued".into())
@@ -79,11 +79,11 @@ impl AgentSession {
         if streaming {
             return match mode {
                 PromptSendMode::Auto | PromptSendMode::Steer => {
-                    self.try_push_steering(prompt).await?;
+                    self.try_push_steering_locked(prompt).await?;
                     Ok(PromptSendOutcome::Steered)
                 }
                 PromptSendMode::FollowUp => {
-                    self.try_push_follow_up(prompt).await?;
+                    self.try_push_follow_up_locked(prompt).await?;
                     Ok(PromptSendOutcome::Queued)
                 }
                 PromptSendMode::Prompt => Err("already_streaming".into()),
@@ -93,7 +93,7 @@ impl AgentSession {
             PromptSendMode::Steer | PromptSendMode::FollowUp => Err("not_streaming".into()),
             PromptSendMode::Prompt | PromptSendMode::Auto => {
                 if compacting {
-                    self.try_push_follow_up(prompt).await?;
+                    self.try_push_follow_up_locked(prompt).await?;
                     return Ok(PromptSendOutcome::WaitingCompaction);
                 }
                 if self
@@ -184,7 +184,11 @@ impl AgentSession {
                 drop(dispatch);
                 break;
             }
-            if self.try_push_follow_up(prompt.clone()).await.is_err() {
+            if self
+                .try_push_follow_up_locked(prompt.clone())
+                .await
+                .is_err()
+            {
                 let model = self.model.read().await.clone();
                 let err = self.queue_full_error();
                 return PromptRunResult {

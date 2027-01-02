@@ -3511,3 +3511,91 @@ mod eleventh_cwd_rollback_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod eleventh_queue_race_tests {
+    use super::*;
+    use crate::config::RetrySettings;
+    use crate::context::ResourceLoaderOptions;
+    use crate::extensions::NoopExtensionHost;
+
+    async fn idle_agent(root: &std::path::Path) -> Arc<AgentSession> {
+        let agent_dir = root.join("agent");
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, Some("k".into())));
+        let model: Model = serde_json::from_value(json!({
+            "id": "mock-model", "name": "Mock", "api": "openai-completions",
+            "provider": "mock", "baseUrl": "http://127.0.0.1:1/v1"
+        }))
+        .unwrap();
+        let session = SessionManager::create(&cwd, &agent_dir, None, false, None, None).unwrap();
+        let resources = ResourceLoader::new(ResourceLoaderOptions {
+            cwd,
+            agent_dir: agent_dir.clone(),
+            ..Default::default()
+        });
+        AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir,
+                cwd: std::path::PathBuf::from("."),
+                session_dir: None,
+                no_session: true,
+            },
+            settings: Settings {
+                retry: Some(RetrySettings {
+                    enabled: Some(false),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            registry,
+            resources,
+            session,
+            model,
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::default(),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+            no_mcp: false,
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn idle_try_push_is_rejected_without_queueing() {
+        let root = tempfile::tempdir().unwrap();
+        let agent = idle_agent(root.path()).await;
+        let err = agent
+            .try_push_follow_up(QueuedPrompt::new("lost".into(), Vec::new()))
+            .await
+            .unwrap_err();
+        assert_eq!(err, "not_streaming");
+        assert_eq!(agent.pending_count().await, 0);
+    }
+
+    #[tokio::test]
+    async fn settle_race_serializes_with_dispatch_lock_and_rejects_straggler() {
+        let root = tempfile::tempdir().unwrap();
+        let agent = idle_agent(root.path()).await;
+        agent.is_streaming.store(true, Ordering::SeqCst);
+        let guard = agent.dispatch_lock.lock().await;
+        let pusher = agent.clone();
+        let task = tokio::spawn(async move {
+            pusher
+                .try_push_steering(QueuedPrompt::new("late".into(), Vec::new()))
+                .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        agent.is_streaming.store(false, Ordering::SeqCst);
+        drop(guard);
+        assert_eq!(task.await.unwrap().unwrap_err(), "not_streaming");
+        assert_eq!(agent.pending_count().await, 0);
+    }
+}

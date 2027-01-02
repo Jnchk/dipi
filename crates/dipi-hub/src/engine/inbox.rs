@@ -248,7 +248,7 @@ pub(crate) async fn process_inbox_delivery(inner: &Arc<HubInner>) -> Result<(), 
 pub(crate) fn inbox_delivery_retryable(err: &str) -> bool {
     matches!(
         err,
-        "queue_full" | "busy_compacting" | "busy_streaming" | "already_streaming"
+        "queue_full" | "busy_compacting" | "busy_streaming" | "already_streaming" | "not_streaming"
     )
 }
 

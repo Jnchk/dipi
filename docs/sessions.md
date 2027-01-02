@@ -43,3 +43,5 @@ Branch creation reloads pruned history fail-closed before writing a branch file,
 Live streaming state derives only from run/turn boundaries (not standalone persistence-error assistant events). Fatal assistant/tool persistence failures stop the run instead of continuing queued prompts, and queued prompts that fail to append are re-queued in order rather than dropped.
 
 A failed `session_set_cwd`/`cd` (for example snapshot persistence failure) rolls back the in-memory cwd, session header cwd, resource loader cwd, and rebuilt system prompt so memory never diverges from disk.
+
+Queue pushes serialize with run settlement via the dispatch lock and reject idle/not-streaming sessions (`not_streaming`); inbox delivery treats that contention as retryable.

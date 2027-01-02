@@ -2808,3 +2808,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: roll back in-memory cwd on persist failure
 
 - `AgentSession::set_cwd` now restores cwd/session header/resources/system prompt when applying or persisting the snapshot fails; added agent regression and synced docs.
+
+## 2027-01-02 Eleventh audit fix: serialize queue pushes with run settlement
+
+- Public try-push queue APIs now take `dispatch_lock` and reject non-streaming targets, internal locked helpers serve run-loop callers, and inbox retryability includes `not_streaming`; added race regressions and synced docs.
