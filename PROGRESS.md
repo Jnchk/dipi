@@ -2538,3 +2538,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: relative live session delete aborts and removes live entry
 
 - Session delete now resolves relative path targets against connection launch cwd before live lookup, and `remove_live_by_file` defensively aborts/clears matched live sessions. Added a hub RPC regression using `../agent/...` relative path; docs synced.
+
+
+## 2027-01-02 Audit fix: idempotent request replay survives target removal
+
+- Moved idempotency-ledger lookup before target/owner/chain resolution while retaining the transactional recheck. Added a hub test replaying a key after `delete_live_by_session`; docs synced.

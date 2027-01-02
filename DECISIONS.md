@@ -2077,3 +2077,8 @@
 ## 2027-01-02 Resolve session_delete paths before live lookup
 
 - If `find_live_unique(&target)` misses, resolve the target with launch dirs/cwd via `resolve_session_path_unique` and retry live lookup by resolved path. Also abort/clear matched live entries inside `remove_live_by_file`.
+
+
+## 2027-01-02 Check request idempotency before target liveness
+
+- Perform the preflight idempotency-key lookup immediately after policy action check, before validation/owner/target resolution; keep the same lookup inside `ControlStore::mutate` for concurrent duplicates.

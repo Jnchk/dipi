@@ -667,3 +667,64 @@ mod watch_owner_policy_tests {
         let _ = std::fs::remove_dir_all(root.path());
     }
 }
+
+#[cfg(test)]
+mod idempotent_replay_tests {
+    use super::*;
+    use dipi_session_api::{
+        AggregateMode, NotifyMode, RequestSpec, RequestTarget, SessionControlPolicy,
+    };
+
+    #[tokio::test]
+    async fn idempotent_request_replay_succeeds_after_target_is_gone() {
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        let hub = crate::HubBuilder::new()
+            .agent_dir(Some(agent_dir))
+            .policy(SessionControlPolicy::default())
+            .build()
+            .await
+            .unwrap();
+        let create = |cwd: &std::path::Path| {
+            let hub = hub.clone();
+            let cwd = cwd.to_string_lossy().into_owned();
+            async move {
+                let (_, state, _) = hub
+                    .create_session(serde_json::json!({}), cwd)
+                    .await
+                    .unwrap();
+                state["sessionId"].as_str().unwrap().to_string()
+            }
+        };
+        let target = create(root.path()).await;
+        let requester = create(root.path()).await;
+        let spec = RequestSpec {
+            requests: vec![RequestTarget {
+                session_id: target.clone(),
+                message: "hello".into(),
+            }],
+            mode: AggregateMode::All,
+            quorum: None,
+            timeout_ms: Some(5_000),
+            notify: NotifyMode::None,
+            on_target_error: None,
+            idempotency_key: Some("replay-key".into()),
+            owner_session_id: None,
+        };
+        let first = hub
+            .request(&Requester::agent(requester.clone()), spec.clone())
+            .await
+            .expect("initial request");
+        hub.delete_live_by_session(&target).await;
+        assert!(hub.resolve_live(&target).await.is_none());
+        let replay = hub
+            .request(&Requester::agent(requester), spec)
+            .await
+            .expect("replay after target removal");
+        assert_eq!(replay.group_id, first.group_id);
+        hub.shutdown();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
+    }
+}

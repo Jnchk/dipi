@@ -8,6 +8,36 @@ impl Hub {
         spec: RequestSpec,
     ) -> Result<RequestReceipt, ControlError> {
         self.policy_action_allowed(req, "request")?;
+        let idempotency_key = spec.idempotency_key.as_ref().map(|key| match req {
+            Requester::Agent { session_id, .. } => format!("agent:{session_id}:{key}"),
+            Requester::User => format!("user:{key}"),
+        });
+        if let Some(key) = &idempotency_key {
+            let snapshot = self.inner.store.snapshot();
+            if let Some(group_id) = snapshot.dedup_idempotency.get(key)
+                && let Some(group) = snapshot.groups.get(group_id)
+            {
+                let requests: Vec<dipi_session_api::RequestItemReceipt> = group
+                    .request_ids
+                    .iter()
+                    .filter_map(|id| snapshot.requests.get(id))
+                    .map(|r| dipi_session_api::RequestItemReceipt {
+                        session_id: r.target_session_id.clone(),
+                        request_id: r.request_id.clone(),
+                        status: r.status.clone(),
+                    })
+                    .collect();
+                return Ok(RequestReceipt {
+                    group_id: group.group_id.clone(),
+                    mode: spec.mode,
+                    status: "accepted".into(),
+                    requests,
+                    created_at: group.created_at,
+                    deadline: group.deadline,
+                    revision: 0,
+                });
+            }
+        }
         if spec.requests.is_empty() {
             return Err(ControlError::invalid_argument(
                 "session_request requires at least one target",
@@ -120,36 +150,6 @@ impl Hub {
                 .to_string();
             target_info.insert(target.session_id.clone(), (file, cwd));
             let _ = entry;
-        }
-        let idempotency_key = spec.idempotency_key.as_ref().map(|key| match req {
-            Requester::Agent { session_id, .. } => format!("agent:{session_id}:{key}"),
-            Requester::User => format!("user:{key}"),
-        });
-        if let Some(key) = &idempotency_key {
-            let snapshot = self.inner.store.snapshot();
-            if let Some(group_id) = snapshot.dedup_idempotency.get(key)
-                && let Some(group) = snapshot.groups.get(group_id)
-            {
-                let requests: Vec<dipi_session_api::RequestItemReceipt> = group
-                    .request_ids
-                    .iter()
-                    .filter_map(|id| snapshot.requests.get(id))
-                    .map(|r| dipi_session_api::RequestItemReceipt {
-                        session_id: r.target_session_id.clone(),
-                        request_id: r.request_id.clone(),
-                        status: r.status.clone(),
-                    })
-                    .collect();
-                return Ok(RequestReceipt {
-                    group_id: group.group_id.clone(),
-                    mode: spec.mode,
-                    status: "accepted".into(),
-                    requests,
-                    created_at: group.created_at,
-                    deadline: group.deadline,
-                    revision: 0,
-                });
-            }
         }
         let header_body = match req {
             Requester::User => "user".to_string(),

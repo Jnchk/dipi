@@ -1864,3 +1864,8 @@
 ## 2027-01-02 Audit fix: relative-path live delete cleans up live session
 
 - Deleting a live session by relative path no longer bypasses abort/queue clearing or leaves the live entry running.
+
+
+## 2027-01-02 Audit fix: idempotent requests replay after target removal
+
+- Retrying a durable request with the same idempotency key now returns the original receipt even if the target is no longer live.
