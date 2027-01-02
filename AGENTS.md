@@ -1918,3 +1918,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Path helper safety (2027-01-02 eleventh audit)**: `dipi_ai::util::ensure_private_dir` must only chmod directories it creates (never existing directories; shared roots like `/tmp` or custom session dirs must keep permissions), and `expand_tilde_with_home` must strip repeated leading `/`/`\\` after `~`/`~/` so `~//etc/passwd` stays under the home directory.
 
 - **Mixed line endings through edit mutations (2027-01-02 eleventh audit)**: `edit` must track per-newline original terminators through edits so deleting/inserting lines preserves untouched lines' CRLF/LF/CR endings and new lines inherit the neighboring/default terminator.
+
+- **Edit resource bounds (2027-01-02 eleventh audit)**: `edit` must reject files larger than 16 MiB before reading, honor cancellation around read/normalize/apply/diff/write stages, bound `diff`/`patch` details to 50 KiB with an explicit truncation marker, and avoid overflowing diff DP size checks.

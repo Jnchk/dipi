@@ -76,3 +76,5 @@ questions persist in `LiveState` across reload/attach via the
 `QuestionAsked`/`QuestionAnswered` events and `answer_question` RPC command.
 
 `edit` preserves each original newline's terminator (CRLF, LF, or CR) even across insertions/deletions in mixed-ending files; newly inserted newlines inherit the preceding/default terminator.
+
+`edit` rejects files over 16 MiB before reading, checks cancellation between expensive stages, and caps `diff`/`patch` details at 50 KiB with explicit truncation markers.

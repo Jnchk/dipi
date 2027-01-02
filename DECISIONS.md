@@ -2264,3 +2264,7 @@
 ## 2027-01-02 Track line terminators through edit spans
 
 - Each normalized newline carries its original terminator; replacements consume covered old terminators in order and inserted newlines inherit the previous/default ending.
+
+## 2027-01-02 Bound edit inputs and details
+
+- A hard 16 MiB read cap prevents multi-hundred-MB edit allocations; 50 KiB detail caps keep persisted tool results small while marking truncation.

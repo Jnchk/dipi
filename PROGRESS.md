@@ -2744,3 +2744,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: edit preserves mixed line endings across insertions/deletions
 
 - Edit now maps each original newline's terminator through matched edit spans so deleting/inserting lines no longer shifts later CRLF/LF/CR endings (new newlines inherit neighboring/default terminator); added mixed-ending regressions and synced docs.
+
+## 2027-01-02 Eleventh audit fix: bound edit file/diff work and cancellation
+
+- Edit now enforces a 16 MiB file-size cap before reading, honors cancellation across stages, bounds diff/patch details to 50 KiB with truncation markers, and uses overflow-safe diff size checks; added bounds/cancel regressions and synced docs.

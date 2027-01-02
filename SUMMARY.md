@@ -2036,3 +2036,7 @@
 ## 2027-01-02 Eleventh audit fix: edit mixed line endings
 
 - Insertions and deletions in mixed-ending files now preserve all untouched original line terminators.
+
+## 2027-01-02 Eleventh audit fix: edit resource bounds
+
+- Oversized edits fail cleanly, cancellation is honored, and diff/patch details stay bounded with explicit markers.

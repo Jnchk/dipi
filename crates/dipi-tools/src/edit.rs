@@ -4,6 +4,9 @@ use async_trait::async_trait;
 use dipi_ai::{CancelToken, ContentBlock};
 use serde_json::{Value, json};
 
+const MAX_EDIT_FILE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_EDIT_DETAIL_BYTES: usize = 50 * 1024;
+
 fn line_endings(text: &str) -> Vec<&'static str> {
     let bytes = text.as_bytes();
     let mut endings = Vec::new();
@@ -410,7 +413,7 @@ fn diff_lines(old: &str, new: &str) -> Vec<(char, usize, usize, String)> {
     let n = old_lines.len();
     let m = new_lines.len();
     // Limit O(n*m) memory for huge files.
-    if n * m > 4_000_000 {
+    if n.saturating_mul(m) > 4_000_000 {
         let mut out = Vec::new();
         for (i, l) in old_lines.iter().enumerate() {
             out.push(('-', i + 1, 0, l.to_string()));
@@ -460,37 +463,47 @@ fn generate_details(path: &str, old: &str, new: &str) -> (String, String, Option
     let rows = diff_lines(old, new);
     let max_line = old.split('\n').count().max(new.split('\n').count());
     let width = max_line.to_string().len();
-    let mut diff_out = Vec::new();
-    let mut first_changed: Option<usize> = None;
-    // Show all context for simplicity (trims context around changes).
-    for (kind, old_n, new_n, line) in &rows {
-        match kind {
-            '+' => {
-                if first_changed.is_none() {
-                    first_changed = Some(*new_n);
-                }
-                diff_out.push(format!("+{:>width$} {line}", new_n, width = width));
-            }
-            '-' => {
-                diff_out.push(format!("-{:>width$} {line}", old_n, width = width));
-            }
-            _ => {
-                diff_out.push(format!(" {:>width$} {line}", new_n, width = width));
-            }
-        }
-    }
+    let mut diff_out = String::new();
     let mut patch = format!("--- {path}\n+++ {path}\n");
     patch.push_str(&format!(
         "@@ -1,{} +1,{} @@\n",
         old.split('\n').count(),
         new.split('\n').count()
     ));
-    for (kind, _, _, line) in &rows {
-        patch.push(*kind);
-        patch.push_str(line);
-        patch.push('\n');
+    let mut first_changed: Option<usize> = None;
+    let mut diff_truncated = false;
+    let mut patch_truncated = false;
+    for (kind, old_n, new_n, line) in &rows {
+        if *kind == '+' && first_changed.is_none() {
+            first_changed = Some(*new_n);
+        }
+        if !diff_truncated {
+            let row = match kind {
+                '+' => format!("+{:>width$} {line}\n", new_n, width = width),
+                '-' => format!("-{:>width$} {line}\n", old_n, width = width),
+                _ => format!(" {:>width$} {line}\n", new_n, width = width),
+            };
+            if diff_out.len().saturating_add(row.len()) > MAX_EDIT_DETAIL_BYTES {
+                diff_out.push_str("... [diff truncated]\n");
+                diff_truncated = true;
+            } else {
+                diff_out.push_str(&row);
+            }
+        }
+        if !patch_truncated {
+            let row = format!("{kind}{line}\n");
+            if patch.len().saturating_add(row.len()) > MAX_EDIT_DETAIL_BYTES {
+                patch.push_str("... [patch truncated]\n");
+                patch_truncated = true;
+            } else {
+                patch.push_str(&row);
+            }
+        }
     }
-    (diff_out.join("\n"), patch, first_changed)
+    if !diff_out.is_empty() && diff_out.ends_with('\n') {
+        diff_out.pop();
+    }
+    (diff_out, patch, first_changed)
 }
 
 pub struct EditTool;
@@ -587,6 +600,9 @@ impl crate::Tool for EditTool {
             ctx.cwd.clone()
         };
         let abs = resolve_to_cwd(&path, &cwd);
+        if cancel.is_cancelled() {
+            return Err("Operation aborted".into());
+        }
         if !abs.exists() {
             return Err(format!(
                 "Could not edit file: {path}. ENOENT: no such file or directory, access '{}'.",
@@ -598,7 +614,17 @@ impl crate::Tool for EditTool {
         if !meta.is_file() {
             return Err(format!("Could not edit file: {path}. Not a regular file."));
         }
+        if meta.len() > MAX_EDIT_FILE_BYTES as u64 {
+            return Err(format!(
+                "Could not edit file: {path}. File is too large ({} bytes; max {}).",
+                meta.len(),
+                MAX_EDIT_FILE_BYTES
+            ));
+        }
         let raw = std::fs::read(&abs).map_err(|e| format!("Could not edit file: {path}. {e}."))?;
+        if cancel.is_cancelled() {
+            return Err("Operation aborted".into());
+        }
         let raw_str = String::from_utf8(raw)
             .map_err(|_| format!("Could not edit file: {path}. File is not valid UTF-8."))?;
         let (bom, text) = split_bom(&raw_str);
@@ -857,5 +883,89 @@ mod mixed_line_ending_tests {
             .unwrap_err();
         assert!(err.contains("Not a regular file"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod edit_bounds_tests {
+    use super::*;
+    use crate::Tool;
+    use crate::types::ToolContext;
+
+    #[tokio::test]
+    async fn edit_rejects_oversized_file_before_reading() {
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-edit-size-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("huge.txt");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_EDIT_FILE_BYTES as u64 + 1).unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let err = EditTool
+            .execute(
+                json!({"path": "huge.txt", "edits": [{"oldText": "a", "newText": "b"}]}),
+                &ctx,
+                CancelToken::new(),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("too large"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn cancelled_edit_leaves_file_untouched() {
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-edit-cancel-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.txt");
+        std::fs::write(&path, "hello\n").unwrap();
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let err = EditTool
+            .execute(
+                json!({"path": "a.txt", "edits": [{"oldText": "hello", "newText": "bye"}]}),
+                &ctx,
+                cancel,
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("aborted"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "hello\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn diff_details_are_bounded_and_marked_truncated() {
+        let old = (0..5000)
+            .map(|i| format!("old line {i} with some padding text"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let new = old.replace("old line 2500", "new line 2500");
+        let (diff, patch, first) = generate_details("big.txt", &old, &new);
+        assert!(diff.len() <= MAX_EDIT_DETAIL_BYTES + 32, "{}", diff.len());
+        assert!(
+            patch.len() <= MAX_EDIT_DETAIL_BYTES + 128,
+            "{}",
+            patch.len()
+        );
+        assert!(diff.contains("diff truncated"), "{diff:.200}");
+        assert!(patch.contains("patch truncated"), "{patch:.200}");
+        assert!(first.is_some());
     }
 }
