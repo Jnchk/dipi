@@ -472,6 +472,7 @@ pub(crate) fn compaction_retry_delay_ms(
     backoff.max(retry_after_ms.unwrap_or(0).min(cap))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn generate_summary(
     preparation: &CompactionPreparation,
     model: &Model,
