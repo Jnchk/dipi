@@ -1580,3 +1580,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Provider SSE termination and classification (2027-01-02 audit)**: SSE callbacks return `SseFlow`; error events must return a classified `ProviderError` immediately (permanent provider error types remain non-retryable) and terminal events (`[DONE]`, `message_stop`, Responses `response.completed`/`incomplete`/`failed`) must stop consumption without waiting for EOF.
+
+
+- **Anthropic header-only auth (2027-01-02 audit)**: `Authorization: Bearer <key>` header-only auth must synthesize `x-api-key` with the raw key (case-insensitive bearer prefix stripped), never `Bearer <key>`.

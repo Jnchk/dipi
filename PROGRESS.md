@@ -1932,3 +1932,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: provider SSE errors stop streams with explicit retryability
 
 - Added `SseFlow::{Continue,Stop}` to `consume_sse` and a shared `provider_error_from_value` classifier honoring explicit structured `type`/`code`/`status` retryability. Anthropic/OpenAI-compatible/Google/Responses stream error events now return classified errors immediately (permanent invalid/auth errors are non-retryable), terminal `[DONE]`/`message_stop`/`response.completed`/`response.incomplete`/`response.failed` events stop reading without waiting for EOF, and MCP SSE stops via `SseFlow::Stop` instead of cancelling. Added classifier unit tests plus open-connection regressions for Anthropic error events and Responses `response.completed`; docs synced.
+
+
+## 2027-01-02 Audit fix: Anthropic header-only bearer auth
+
+- Anthropic request setup now extracts the raw key from `x-api-key` or an `Authorization: Bearer ...` header (case-insensitive, trimmed), so header-only bearer auth no longer produces `x-api-key: Bearer ...` while keeping the existing Authorization header. Added a unit test for bearer extraction and a mock-HTTP regression asserting the captured `x-api-key` is the raw key; docs synced.

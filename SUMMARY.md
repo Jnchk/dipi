@@ -1359,3 +1359,8 @@
 ## 2027-01-02 Audit fix: provider SSE errors stop streams with explicit retryability
 
 - Provider SSE error events stop consumption immediately and preserve structured permanent/retryable classification; terminal stream events end reading without waiting for connection close.
+
+
+## 2027-01-02 Audit fix: Anthropic header-only bearer auth
+
+- Anthropic header-only `Authorization: Bearer` credentials now synthesize a clean `x-api-key` without the bearer prefix.

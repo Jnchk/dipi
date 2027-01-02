@@ -1481,3 +1481,8 @@
 ## 2027-01-02 SSE terminal/error control flow
 
 - `consume_sse` callbacks return `SseFlow`; terminal provider events stop reading immediately. Structured provider error objects are classified by explicit `type`/`code`/`status` before falling back to `ProviderError::new`, and MCP HTTP SSE stops on the matching JSON-RPC response.
+
+
+## 2027-01-02 Anthropic header-only bearer extraction
+
+- When deriving the Anthropic API key from merged headers, use `x-api-key` verbatim or strip a case-insensitive `Bearer ` prefix from `Authorization`; keep any caller-provided auth headers unchanged.

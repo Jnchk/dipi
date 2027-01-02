@@ -534,17 +534,33 @@ fn apply_anthropic_usage(
     message.usage.recalc_cost(&req.model);
 }
 
+fn strip_bearer_prefix(value: &str) -> &str {
+    let trimmed = value.trim();
+    if trimmed.eq_ignore_ascii_case("bearer") {
+        return "";
+    }
+    match trimmed.get(..7) {
+        Some(prefix) if prefix.eq_ignore_ascii_case("bearer ") => trimmed[7..].trim(),
+        _ => trimmed,
+    }
+}
+
 pub async fn stream(
     req: StreamRequest,
     sink: EventSink,
 ) -> Result<AssistantMessage, ProviderError> {
     let api_key = req.api_key.clone().filter(|k| !k.is_empty()).or_else(|| {
-        req.headers
-            .iter()
-            .find(|(k, _)| {
-                k.eq_ignore_ascii_case("x-api-key") || k.eq_ignore_ascii_case("authorization")
-            })
-            .map(|(_, v)| v.clone())
+        req.headers.iter().find_map(|(k, v)| {
+            if k.eq_ignore_ascii_case("x-api-key") {
+                let key = v.trim();
+                (!key.is_empty()).then(|| key.to_string())
+            } else if k.eq_ignore_ascii_case("authorization") {
+                let key = strip_bearer_prefix(v);
+                (!key.is_empty()).then(|| key.to_string())
+            } else {
+                None
+            }
+        })
     });
     let base = req.model.base_url.trim_end_matches('/');
     let url = if base.ends_with("/v1") {
@@ -756,6 +772,67 @@ mod tests {
     use crate::types::{AssistantStreamEvent, Model, ThinkingLevel};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn bearer_prefix_extraction_handles_case_and_trim() {
+        assert_eq!(strip_bearer_prefix("Bearer sk-ant-1"), "sk-ant-1");
+        assert_eq!(strip_bearer_prefix("bearer   sk-ant-2 "), "sk-ant-2");
+        assert_eq!(strip_bearer_prefix("sk-ant-3"), "sk-ant-3");
+        assert_eq!(strip_bearer_prefix("Bearer "), "");
+    }
+
+    #[tokio::test]
+    async fn header_only_bearer_auth_sends_clean_x_api_key() {
+        crate::install_crypto_provider();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let captured_server = captured.clone();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap();
+            *captured_server.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).to_string();
+            let body = concat!(
+                "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\"}}\n\n",
+                "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+                "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let model: Model = serde_json::from_value(json!({
+            "id": "claude-test",
+            "name": "Claude Test",
+            "api": "anthropic-messages",
+            "provider": "anthropic",
+            "baseUrl": format!("http://{addr}")
+        }))
+        .unwrap();
+        let mut req = StreamRequest::new(
+            model,
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.thinking_level = ThinkingLevel::Off;
+        req.headers
+            .insert("Authorization".into(), "Bearer sk-ant-secret".into());
+        let message = stream(req, EventSink::new(None)).await.unwrap();
+        assert_eq!(message.stop_reason, StopReason::Stop);
+        let headers = captured.lock().unwrap().to_lowercase();
+        assert!(headers.contains("x-api-key: sk-ant-secret"), "{headers}");
+        assert!(
+            headers.contains("authorization: bearer sk-ant-secret"),
+            "{headers}"
+        );
+        assert!(!headers.contains("x-api-key: bearer"), "{headers}");
+    }
 
     #[tokio::test]
     async fn sse_tool_use_emits_single_toolcall_end() {
