@@ -1888,3 +1888,7 @@
 ## 2027-01-02 Tenth whole-repository audit plan
 
 - Documented 20 planned findings plus 4 addendum findings covering local user prompt identity/optimistic reconciliation, TUI clear/model/delete flows, serve directory permissions and HTTP cleanup, hub lease/target/idempotency/rename correctness, redaction JSON safety, thinking clamp, abort status, MCP metadata/transport/stdio lifecycle, embedded steer/queue semantics, print/JSON exit codes, grep boundary notice, `/ws` auth parsing, session tree traversal, workspace-name rollback, and `WsStream` cancellation; fixes will land as focused commits with regressions and docs sync.
+
+## 2027-01-02 Audit fix: user send prompts stay verbatim
+
+- Local user prompts no longer include a cross-session source header; only Agent-to-session sends carry the header.

@@ -113,8 +113,15 @@ impl Hub {
         } else {
             (Vec::new(), 0, 0)
         };
-        let header = self.source_header(req).await;
-        let text = format!("{header}\n\n{}", msg.message);
+        // Cross-session Agent messages carry a visible source header; local user
+        // prompts are ordinary user input and must stay verbatim (the TUI also
+        // reconciles optimistic prompts against this text).
+        let text = if req.is_agent() {
+            let header = self.source_header(req).await;
+            format!("{header}\n\n{}", msg.message)
+        } else {
+            msg.message.clone()
+        };
         let (expanded, extra_images) = entry
             .session
             .resolve_input(&text)

@@ -2564,3 +2564,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Tenth whole-repository audit planned
 
 - Planned 20 findings plus 4 addendum findings for focused one-problem-per-commit fixes with unit/functional regressions and synced docs: local user prompt source-header corruption and `clientOpId` optimistic reconciliation; TUI `/clear` view resurrection; serve socket/token parent-directory chmod; TUI `/model` exact-match selection; delete-current fallback session inheritance; stale hub session leases after entry replacement; `ensure_live_target` session-id verification; idempotent request replay mode; relative live session rename; redaction JSON corruption; `modelThinkingLevels` clamping; retry-abort aborted status; MCP prompt metadata in commands; MCP url/command transport conflict; embedded steer/follow_up idle rejection; print/JSON multi-message exit status; grep byte-boundary omission notice; `/ws` bearer scheme parsing; iterative session tree building; plus addendum fixes for `WsStream` task cancellation, workspace-name persistence rollback, HTTP startup cleanup, and MCP stdio EOF close ordering.
+
+## 2027-01-02 Audit fix: user send prompts stay verbatim
+
+- `Hub::control_send` now prepends the cross-session source header only for Agent senders; local User/TUI prompts persist exactly as typed. `source_header` for User returns `user` for ask envelopes. Added hub regression asserting verbatim User prompts and preserved Agent source headers; docs synced.

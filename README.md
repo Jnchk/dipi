@@ -1472,3 +1472,5 @@ Sampling parameters: `samplingParams` defaults are overridden by
 request-level sampling parameters; protocol fields (model, messages/input,
 tools, streaming, token limits, thinking/reasoning/system controls) cannot be
 overridden by sampling parameters on any provider.
+
+- Local user prompts sent from the TUI are stored and displayed verbatim; only cross-session Agent messages carry the visible `[dipi session message from ...]` source header.

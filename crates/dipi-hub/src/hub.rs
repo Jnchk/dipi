@@ -990,7 +990,7 @@ impl Hub {
 
     pub async fn source_header(&self, req: &Requester) -> String {
         match req {
-            Requester::User => "[dipi session message from user]".into(),
+            Requester::User => "user".into(),
             Requester::Agent { session_id, .. } => {
                 let name = if let Some((entry, _)) = self.resolve_live(session_id).await {
                     entry

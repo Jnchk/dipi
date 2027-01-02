@@ -728,3 +728,111 @@ mod idempotent_replay_tests {
         let _ = std::fs::remove_dir_all(root.path());
     }
 }
+
+#[cfg(test)]
+mod prompt_source_header_tests {
+    use super::*;
+    use dipi_ai::types::AgentMessage;
+    use dipi_session_api::{OutgoingMessage, SendMode, TargetSpec};
+
+    #[tokio::test]
+    async fn user_prompts_stay_verbatim_while_agent_messages_keep_source_header() {
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        let hub = crate::HubBuilder::new()
+            .agent_dir(Some(agent_dir))
+            .build()
+            .await
+            .unwrap();
+        let create = |cwd: &std::path::Path| {
+            let hub = hub.clone();
+            let cwd = cwd.to_string_lossy().into_owned();
+            async move {
+                let (_, state, _) = hub
+                    .create_session(serde_json::json!({}), cwd)
+                    .await
+                    .unwrap();
+                state["sessionId"].as_str().unwrap().to_string()
+            }
+        };
+        let target = create(root.path()).await;
+        let sender = create(root.path()).await;
+        let target_spec = TargetSpec {
+            session_id: target.clone(),
+            since_revision: None,
+            since_message_count: None,
+        };
+        hub.send(
+            &Requester::User,
+            &target_spec,
+            OutgoingMessage {
+                message: "local hello".into(),
+                images: Vec::new(),
+                client_op_id: None,
+            },
+            SendMode::Auto,
+        )
+        .await
+        .unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let user_text = loop {
+            let entry = hub.resolve_live(&target).await.unwrap().0;
+            if !entry.session.is_streaming() {
+                let (messages, _) = entry.session.get_messages_and_live_state().await;
+                if let Some(text) = messages.iter().find_map(|m| match m {
+                    AgentMessage::User(u) => Some(u.content.text()),
+                    _ => None,
+                }) {
+                    break text;
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                panic!("user message was not persisted");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        };
+        assert_eq!(user_text, "local hello");
+        assert!(!user_text.contains("[dipi session message from user]"));
+
+        hub.send(
+            &Requester::agent(sender.clone()),
+            &target_spec,
+            OutgoingMessage {
+                message: "agent hello".into(),
+                images: Vec::new(),
+                client_op_id: None,
+            },
+            SendMode::Auto,
+        )
+        .await
+        .unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let agent_text = loop {
+            let entry = hub.resolve_live(&target).await.unwrap().0;
+            if !entry.session.is_streaming() {
+                let (messages, _) = entry.session.get_messages_and_live_state().await;
+                if let Some(text) = messages.iter().rev().find_map(|m| match m {
+                    AgentMessage::User(u) => Some(u.content.text()),
+                    _ => None,
+                }) {
+                    if text.contains("agent hello") {
+                        break text;
+                    }
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                panic!("agent message was not persisted");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        };
+        assert!(
+            agent_text.contains("[dipi session message from "),
+            "{agent_text}"
+        );
+        assert!(agent_text.contains("agent hello"), "{agent_text}");
+        hub.shutdown();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
+    }
+}
