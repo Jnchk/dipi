@@ -728,11 +728,11 @@ mod ws_validation_tests {
         // New data frame while a fragmented message is open.
         let mut client = connect_ws(addr).await;
         client
-            .write_all(&non_fin_text(b"{\"type\":\"pi"))
+            .write_all(&non_fin_text(b"{\"type\":\"p"))
             .await
             .unwrap();
         client
-            .write_all(&dipi_client::ws::ws_frame_masked(0x1, b"ng}"))
+            .write_all(&dipi_client::ws::ws_frame_masked(0x1, b"ing}"))
             .await
             .unwrap();
         let (opcode, payload) = read_frame(&mut client).await;
@@ -769,11 +769,11 @@ mod ws_validation_tests {
         // Fragmented valid JSON still routes normally.
         let mut client = connect_ws(addr).await;
         client
-            .write_all(&non_fin_text(b"{\"type\":\"pi"))
+            .write_all(&non_fin_text(b"{\"type\":\"p"))
             .await
             .unwrap();
         client
-            .write_all(&dipi_client::ws::ws_frame_masked(0x0, b"ng\",\"id\":9}"))
+            .write_all(&dipi_client::ws::ws_frame_masked(0x0, b"ing\",\"id\":9}"))
             .await
             .unwrap();
         let (opcode, payload) = read_frame(&mut client).await;
