@@ -2168,3 +2168,5 @@
 - 2027-01-02 twelfth audit fix completed: TUI modals consume mouse input without underlying selection/drag.
 
 - 2027-01-02 twelfth audit fix completed: client WS handshake rejects oversized header blocks.
+
+- 2027-01-02 twelfth audit fix completed: client WsStream rejects invalid fragmentation with 1002 close.

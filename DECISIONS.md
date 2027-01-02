@@ -2424,3 +2424,7 @@
 ## 2027-01-02 Cap client WebSocket handshake headers before parsing
 
 - Check total header bytes including terminator immediately when the terminator is found, matching serve-side HTTP request limits instead of checking only before header completion.
+
+## 2027-01-02 Track fragment state in client WsStream
+
+- Keep fragmented data in an `Option` so continuation requires an open message, new data frames cannot replace buffered fragments, and protocol violations emit close 1002 before ending the reader task.

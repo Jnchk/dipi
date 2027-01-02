@@ -2929,3 +2929,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Twelfth audit fix: enforce client WebSocket handshake header cap
 
 - Remote client WebSocket handshake parsing now checks the 64 KiB header block cap including the terminating CRLFCRLF even when terminators arrive in the same chunk as the headers; added oversized single-chunk regression and synced docs.
+
+## 2027-01-02 Twelfth audit fix: enforce client WebSocket fragmentation state
+
+- `WsStream` now tracks an open fragmented message and sends a protocol close (1002) when a new data frame starts mid-fragment or a continuation arrives without an initial frame; added fragmentation regressions and synced docs.

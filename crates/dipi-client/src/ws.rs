@@ -386,7 +386,7 @@ async fn ws_reader_task<S>(
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let mut fragmented: Vec<u8> = Vec::new();
+    let mut fragmented: Option<Vec<u8>> = None;
     loop {
         let frame = tokio::select! {
             _ = cancel.cancelled() => break,
@@ -397,6 +397,10 @@ async fn ws_reader_task<S>(
         };
         match opcode {
             0x1 | 0x2 => {
+                if fragmented.is_some() {
+                    let _ = write_ws_frame(&out_write, 0x8, &1002u16.to_be_bytes()).await;
+                    break;
+                }
                 if fin {
                     if payload.is_empty() {
                         continue;
@@ -410,16 +414,20 @@ async fn ws_reader_task<S>(
                     if payload.len() > MAX_WS_FRAGMENTED_BYTES {
                         break;
                     }
-                    fragmented = payload;
+                    fragmented = Some(payload);
                 }
             }
             0x0 => {
-                if fragmented.len().saturating_add(payload.len()) > MAX_WS_FRAGMENTED_BYTES {
+                let Some(buffer) = fragmented.as_mut() else {
+                    let _ = write_ws_frame(&out_write, 0x8, &1002u16.to_be_bytes()).await;
+                    break;
+                };
+                if buffer.len().saturating_add(payload.len()) > MAX_WS_FRAGMENTED_BYTES {
                     break;
                 }
-                fragmented.extend_from_slice(&payload);
+                buffer.extend_from_slice(&payload);
                 if fin {
-                    let text = std::mem::take(&mut fragmented);
+                    let text = fragmented.take().unwrap_or_default();
                     if !text.is_empty()
                         && (in_write.write_all(&text).await.is_err()
                             || in_write.write_all(b"\n").await.is_err())
@@ -790,6 +798,44 @@ mod tests {
             read(masked, Some(true)).await,
             Ok(Some((true, 0x1, payload))) if payload == b"x"
         ));
+    }
+
+    #[tokio::test]
+    async fn ws_stream_rejects_invalid_fragmentation_with_protocol_close() {
+        let mut fragment_start = ws_frame(0x1, b"first");
+        fragment_start[0] &= 0x7f;
+        for (case, frames) in [
+            (0, vec![ws_frame(0x0, b"orphan continuation")]),
+            (
+                1,
+                vec![fragment_start, ws_frame(0x1, b"new data mid fragment")],
+            ),
+            (
+                2,
+                vec![
+                    ws_frame(0x1, b"begin"),
+                    ws_frame(0x0, b"middle"),
+                    ws_frame(0x0, b"end"),
+                ],
+            ),
+        ] {
+            let (client, mut server) = tokio::io::duplex(4096);
+            let ws = WsStream::new(client);
+            for frame in &frames {
+                server.write_all(frame).await.unwrap();
+            }
+            let (_, opcode, payload) = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                read_ws_frame_with_mask(&mut server, Some(true)),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("close frame case {case}"))
+            .unwrap()
+            .expect("frame");
+            assert_eq!(opcode, 0x8);
+            assert_eq!(&payload[..2], &1002u16.to_be_bytes());
+            drop(ws);
+        }
     }
 
     #[tokio::test]
