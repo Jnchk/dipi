@@ -2052,3 +2052,7 @@
 ## 2027-01-02 Eleventh audit fix: session projection fidelity
 
 - Session projections retain stored checkpoint/custom timestamps and correct model identity across legacy messages and compaction pruning.
+
+## 2027-01-02 Eleventh audit fix: HTML export safety/completeness
+
+- Session HTML export can no longer overwrite session data and includes full pre-compaction transcript history.

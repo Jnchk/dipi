@@ -1926,3 +1926,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Grep context memory bound (2027-01-02 eleventh audit)**: grep's before-context queue must store already-truncated 500-char previews (plus a truncation flag) rather than full up-to-1MB lines, keeping memory bounded.
 
 - **Session projection fidelity (2027-01-02 eleventh audit)**: entry timestamps for custom/branch/compaction projections must come from the session entry's stored RFC3339 `timestamp`; assistant messages with empty provider/model must not overwrite the last valid model; pruning must retain model from removed assistant messages when both provider/model are non-empty.
+
+- **HTML export safety and completeness (2027-01-02 eleventh audit)**: `export_session_html` must refuse any output path resolving to the active session JSONL file and must render the full session path history (including pre-compaction messages and checkpoint summaries), not only the active post-compaction context.

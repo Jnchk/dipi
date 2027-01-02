@@ -2280,3 +2280,7 @@
 ## 2027-01-02 Read entry timestamps and preserve model identity
 
 - Entry timestamps live on `SessionEntry.timestamp`; projection parses that RFC3339 value instead of looking inside fields, and only non-empty assistant model metadata overrides model history.
+
+## 2027-01-02 Protect session files and export the full path
+
+- Canonical and normalized path comparison rejects exporting over the active JSONL; full path entries are projected without context-edit truncation for archival output.

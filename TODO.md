@@ -185,3 +185,4 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 eleventh audit fix completed: gitignore ancestor boundary.
 - 2027-01-02 eleventh audit fix completed: grep context memory bound.
 - 2027-01-02 eleventh audit fix completed: session projection model/timestamp fidelity.
+- 2027-01-02 eleventh audit fix completed: session HTML export overwrite guard and full history.

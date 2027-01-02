@@ -2760,3 +2760,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: preserve session projection model and timestamps
 
 - Projection now parses stored entry RFC3339 timestamps for custom/branch/compaction messages, ignores empty provider/model assistant fields, and updates pruned model state from removed assistant messages; added session regressions and synced docs.
+
+## 2027-01-02 Eleventh audit fix: HTML export overwrite guard and full history
+
+- Export now rejects output paths resolving to the active session file and renders all path entries (including compacted history/summaries) instead of only active context; added regressions and synced docs.
