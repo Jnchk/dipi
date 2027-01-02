@@ -132,6 +132,7 @@ pub struct SessionManager {
     pub(crate) pruned_thinking_level: Option<String>,
     pub(crate) pruned_model: Option<(String, String)>,
     pub(crate) pruned_session_name: Option<Option<String>>,
+    pub(crate) pruned_last_assistant_text: Option<String>,
 }
 
 impl SessionManager {
@@ -184,6 +185,7 @@ impl SessionManager {
             pruned_thinking_level: None,
             pruned_model: None,
             pruned_session_name: None,
+            pruned_last_assistant_text: None,
         };
         manager.persist_new_header()?;
         Ok(manager)
@@ -249,6 +251,7 @@ impl SessionManager {
             pruned_thinking_level: None,
             pruned_model: None,
             pruned_session_name: None,
+            pruned_last_assistant_text: None,
         })
     }
 
@@ -393,6 +396,12 @@ impl SessionManager {
                 }
                 _ => {}
             }
+            if let Some(AgentMessage::Assistant(assistant)) = entry.message() {
+                let text = assistant.text();
+                if !text.trim().is_empty() {
+                    self.pruned_last_assistant_text = Some(text);
+                }
+            }
         }
         self.pruned_entries = true;
     }
@@ -403,6 +412,7 @@ impl SessionManager {
         self.pruned_thinking_level = None;
         self.pruned_model = None;
         self.pruned_session_name = None;
+        self.pruned_last_assistant_text = None;
     }
 
     fn persist_entry(&mut self, entry: &SessionEntry) -> Result<(), String> {
@@ -736,6 +746,7 @@ impl SessionManager {
             pruned_thinking_level: None,
             pruned_model: None,
             pruned_session_name: None,
+            pruned_last_assistant_text: None,
         })
     }
 }

@@ -738,14 +738,7 @@ impl SessionManager {
     }
 
     pub fn get_last_assistant_text(&self) -> Option<String> {
-        let all_entries;
-        let entries: &[SessionEntry] = if self.pruned_entries {
-            all_entries = self.load_all_entries();
-            &all_entries
-        } else {
-            &self.entries
-        };
-        let path = Self::build_path_refs_in(entries, None, self.leaf_id.as_deref());
+        let path = self.build_path_refs(None);
         for entry in path.iter().rev() {
             if entry.kind == "message"
                 && let Some(AgentMessage::Assistant(a)) = entry.message()
@@ -756,7 +749,7 @@ impl SessionManager {
                 }
             }
         }
-        None
+        self.pruned_last_assistant_text.clone()
     }
 
     pub fn get_fork_messages(&self) -> Vec<(String, String)> {

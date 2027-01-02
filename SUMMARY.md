@@ -1114,3 +1114,7 @@
 ## 2027-01-02 Audit fix: async bash output file writes
 
 - Bash output no longer performs blocking disk writes inside pipe-reader async tasks.
+
+## 2027-01-02 Audit fix: cached last assistant text after compaction
+
+- Live session listings no longer reread the whole session file after compaction to show the last assistant preview.

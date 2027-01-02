@@ -332,3 +332,41 @@ fn manager_assistant(mgr: &mut SessionManager, assistant: AssistantMessage) {
     mgr.append_message(&AgentMessage::Assistant(assistant))
         .unwrap();
 }
+
+#[test]
+fn pruned_last_assistant_text_is_cached_without_rereading_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent_dir = dir.path().join("agent");
+    let cwd = dir.path().join("project");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut mgr =
+        SessionManager::create(&cwd, &agent_dir, None, true, Some("last-text"), None).unwrap();
+    mgr.append_message(&AgentMessage::User(UserMessage::text("question")))
+        .unwrap();
+    let model = dipi_ai::models::builtin_models()
+        .into_iter()
+        .next()
+        .unwrap();
+    let mut assistant = AssistantMessage::empty(&model);
+    assistant.stop_reason = dipi_ai::StopReason::Stop;
+    assistant.content = vec![ContentBlock::text("cached answer")];
+    mgr.append_message(&AgentMessage::Assistant(assistant))
+        .unwrap();
+    let path = PathBuf::from(mgr.path_string().unwrap());
+    mgr.append_compaction_retain_none("summary", 100, None, None, None)
+        .unwrap();
+    let first_kept = mgr.leaf_id.clone().unwrap();
+    mgr.prune_history_before(&first_kept);
+    assert!(mgr.pruned_entries);
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(
+        mgr.get_last_assistant_text().as_deref(),
+        Some("cached answer")
+    );
+    let mut fresh = AssistantMessage::empty(&model);
+    fresh.stop_reason = dipi_ai::StopReason::Stop;
+    fresh.content = vec![ContentBlock::text("new answer")];
+    mgr.append_message(&AgentMessage::Assistant(fresh)).unwrap();
+    assert_eq!(mgr.get_last_assistant_text().as_deref(), Some("new answer"));
+}

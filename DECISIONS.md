@@ -1239,3 +1239,7 @@
 ## 2027-01-02 Bash live output writer
 
 - Pipe reader tasks update the in-memory preview and forward capped chunks to an async writer task; the writer closes the file before the live file is renamed to final full output.
+
+## 2027-01-02 Pruned history preview cache
+
+- Keep `pruned_last_assistant_text` in `SessionManager` during history pruning; live preview lookup walks in-memory entries and falls back to that cache without disk access.

@@ -1678,3 +1678,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: async bash output file writes
 
 - Bash live output file writes moved from the async pipe-reader task to a dedicated async writer task using `tokio::fs::File`; capture still enforces the 64 MiB cap and marker in memory before queueing. Existing capped/full-output regressions pass.
+
+## 2027-01-02 Audit fix: cached last assistant text after compaction
+
+- `SessionManager::prune_history_before` caches the newest pruned assistant text, and `get_last_assistant_text` checks the in-memory path before returning that cache instead of calling `load_all_entries()` (which reread the full JSONL file on every live `session_list` poll). Added a disk-independent regression.
