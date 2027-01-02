@@ -336,7 +336,7 @@ impl SessionManager {
         }
         let full_entries;
         let entries: &[SessionEntry] = if self.pruned_entries {
-            full_entries = self.load_all_entries();
+            full_entries = self.try_load_all_entries()?;
             &full_entries
         } else {
             &self.entries
@@ -345,15 +345,18 @@ impl SessionManager {
     }
 
     pub(crate) fn load_all_entries(&self) -> Vec<SessionEntry> {
+        self.try_load_all_entries()
+            .unwrap_or_else(|_| self.entries.clone())
+    }
+
+    pub(crate) fn try_load_all_entries(&self) -> Result<Vec<SessionEntry>, String> {
         if !self.pruned_entries {
-            return self.entries.clone();
+            return Ok(self.entries.clone());
         }
         let Some(path) = &self.session_file else {
-            return self.entries.clone();
+            return Ok(self.entries.clone());
         };
-        let Ok(values) = load_raw_entries(path) else {
-            return self.entries.clone();
-        };
+        let values = load_raw_entries(path)?;
         let mut full: Vec<SessionEntry> = values
             .into_iter()
             .skip(1)
@@ -366,7 +369,7 @@ impl SessionManager {
                 full.push(entry.clone());
             }
         }
-        full
+        Ok(full)
     }
 
     /// Drop entries before the compaction retention window from memory while
@@ -456,8 +459,8 @@ impl SessionManager {
             return Ok(());
         }
         if self.migrated {
-            self.migrated = false;
             self.rewrite_file()?;
+            self.migrated = false;
             return Ok(());
         }
         let line = format!(

@@ -1595,3 +1595,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Session header ID validation (2027-01-02 audit)**: `SessionHeader::from_value` must validate `id` with `assert_valid_session_id` (reject empty/traversal/path-separator ids), and default HTML export must re-validate `session_id` before constructing `<session_dir>/<id>.html`.
+
+
+- **Pruned session rewrite safety (2027-01-02 audit)**: rewriting a pruned session must reload full history via a fallible path and fail closed if any entry cannot be loaded; never replace the file with only the in-memory post-compaction working set. Clear the `migrated` flag only after the migration rewrite succeeds.

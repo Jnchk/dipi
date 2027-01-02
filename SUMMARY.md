@@ -1384,3 +1384,8 @@
 ## 2027-01-02 Audit fix: session header IDs validated and export path confined
 
 - Session headers with invalid IDs are rejected on open/catalog scan and default HTML export re-validates the ID, closing arbitrary path writes through crafted `--export` input.
+
+
+## 2027-01-02 Audit fix: pruned-session rewrites fail closed and migration retries
+
+- Pruned sessions refuse metadata rewrites if full history reload fails, and session migration stays pending until its rewrite succeeds.

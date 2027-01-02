@@ -1957,3 +1957,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: session header IDs validated and export path confined
 
 - `SessionHeader::from_value` now rejects ids failing `assert_valid_session_id` (empty, path separators, traversal, leading/trailing punctuation), so `SessionManager::open` and session catalog scans refuse crafted headers; default `--export` output re-validates the session id before joining `<session_dir>/<id>.html`. Added tests rejecting malicious header ids (`/tmp/evil`, `../../outside`, empty, leading hyphen) and confirming valid export stays in the session directory while an invalid in-memory id fails closed; docs synced.
+
+
+## 2027-01-02 Audit fix: pruned-session rewrites fail closed and migration retries
+
+- `rewrite_file` now uses fallible `try_load_all_entries` and returns an error when the pruned session's on-disk history cannot be loaded, instead of silently rewriting the file with only the post-compaction working set; read-only fallback remains for query APIs. `persist_entry` clears `migrated` only after the rewrite succeeds so a transient failure retries the full migration rewrite instead of appending migrated entries to an unmigrated file. Added regressions for missing-history rewrite refusal and migration retry after a failed write; docs synced.

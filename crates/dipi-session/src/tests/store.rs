@@ -405,3 +405,77 @@ fn session_open_rejects_invalid_header_ids_and_export_stays_in_session_dir() {
     assert!(err.contains("invalid id"), "{err}");
     assert!(!dir.path().join("escape.html").exists());
 }
+
+#[test]
+fn pruned_session_rewrite_fails_closed_when_disk_history_cannot_be_loaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent_dir = dir.path().join("agent");
+    let cwd = dir.path().join("cwd");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut mgr =
+        SessionManager::create(&cwd, &agent_dir, None, true, Some("prune-fail"), None).unwrap();
+    mgr.append_message(&AgentMessage::User(UserMessage::text("old question")))
+        .unwrap();
+    let compaction = mgr
+        .append_compaction_retain_none("summary", 10, None, None, None)
+        .unwrap();
+    let first_kept = compaction.id.clone();
+    mgr.prune_history_before(&first_kept);
+    let path = PathBuf::from(mgr.path_string().unwrap());
+    std::fs::remove_file(&path).unwrap();
+    mgr.set_workspace_name(Some("ws")).unwrap();
+    let err = mgr.persist_snapshot().unwrap_err();
+    assert!(err.contains("No such file") || err.contains("not"), "{err}");
+    assert!(
+        !path.exists(),
+        "failed rewrite must not recreate a truncated session file"
+    );
+}
+
+#[test]
+fn migration_flag_retries_rewrite_after_transient_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent_dir = dir.path().join("agent");
+    let cwd = dir.path().join("cwd");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let path = dir.path().join("legacy.jsonl");
+    let header = json!({"type":"session","version":1,"id":"legacy1","timestamp":"t","cwd":cwd});
+    let message =
+        json!({"type":"message","message":{"role":"user","content":"hello","timestamp":1}});
+    std::fs::write(&path, format!("{header}\n{message}\n")).unwrap();
+    let mut mgr = SessionManager::open(&path, &agent_dir, None, true).unwrap();
+    assert!(mgr.migrated);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(
+        mgr.append_message(&AgentMessage::User(UserMessage::text("first")))
+            .is_err()
+    );
+    assert!(mgr.migrated, "failed migration rewrite must remain pending");
+    std::fs::remove_dir(&path).unwrap();
+    mgr.append_message(&AgentMessage::User(UserMessage::text("second")))
+        .unwrap();
+    assert!(!mgr.migrated);
+    let reopened = SessionManager::open(&path, &agent_dir, None, false).unwrap();
+    let texts: Vec<String> = reopened
+        .entries
+        .iter()
+        .filter_map(|e| e.message())
+        .filter_map(|m| match m {
+            AgentMessage::User(u) => Some(u.content.text()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, vec!["hello", "second"]);
+    let first_line: Value = serde_json::from_str(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(first_line["version"], 3);
+}

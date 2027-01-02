@@ -1506,3 +1506,8 @@
 ## 2027-01-02 Validated session header IDs
 
 - Treat `SessionHeader.id` as untrusted input: validate with `assert_valid_session_id` in `SessionHeader::from_value`, and validate again before deriving default export filenames so `session_id` can never contain path separators or traversal segments.
+
+
+## 2027-01-02 Fail-closed pruned rewrites
+
+- `SessionManager::rewrite_file` reloads pruned history via `try_load_all_entries` and propagates errors instead of writing a partial file. `persist_entry` only clears `migrated` after `rewrite_file` succeeds.
