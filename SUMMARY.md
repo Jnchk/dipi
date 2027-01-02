@@ -1146,3 +1146,7 @@
 ## 2027-01-02 Audit fixes verification
 
 - All 20 audit findings were fixed in focused commits with unit and functional regressions; README and AGENTS/DECISIONS/PROGRESS/SUMMARY were kept in sync, full workspace tests and clippy passed, Windows GNU check and static musl release succeeded, and the binary was deployed.
+
+## 2027-01-02 Fifth whole-repository audit plan
+
+- Full-repository audit scheduled 2027-01-02; 20 findings planned across provider retry/budget/stop-reason correctness, HTTP abort handling, edit/grep/limits correctness, path/session safety, session replacement isolation, queue/control policy and cancellation semantics, watch inbox durability, active request slots, and MCP stdio shutdown. Each finding will be fixed in its own commit with unit/functional tests and documentation sync before final verification and deployment.

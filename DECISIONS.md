@@ -1267,3 +1267,7 @@
 ## 2027-01-02 Separate abort slots
 
 - `abort_slot` owns the turn cancel token and `compaction_abort_slot` owns compaction; scope-specific signals cancel only their slot and `signal_abort` cancels both. Automatic compaction awaits no longer overwrite the turn slot, and the run loop checks cancellation immediately after auto-compaction.
+
+## 2027-01-02 Fifth whole-repository audit scope
+
+- Treat explicit structured flags (provider `retryable`/`retry_after_ms`, provider stop reasons, policy actions) as authoritative instead of re-deriving them from strings; bound untrusted tool/provider/config inputs (grep/find/ls limits, session JSONL lines, session-id scans, path normalization, thinking budgets); keep session replacement, queue limits, watch inbox durability, request slot/group aggregation, and MCP shutdown state consistent across live/restarted sessions. All 20 findings will be fixed one per commit with regression tests and synced docs.
