@@ -2300,3 +2300,7 @@
 ## 2027-01-02 Resync tick runs even while degraded inputs arrive
 
 - Degraded input handling discards the patch but falls through to `publisher_tick`, keeping resync responsive under load.
+
+## 2027-01-02 Guard inbox transitions by current ack state
+
+- Centralize delivered marking with acked/status guard and guard retry/held mutations so delivery cannot resurrect acked notifications.

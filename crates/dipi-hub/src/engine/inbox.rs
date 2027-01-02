@@ -97,6 +97,19 @@ pub(crate) fn create_inbox_record(
     Some(inbox_id)
 }
 
+fn mark_inbox_delivered(state: &mut crate::store::StoreState, inbox_id: &str) -> bool {
+    let Some(m) = state.inbox.iter_mut().find(|m| m.inbox_id == inbox_id) else {
+        return false;
+    };
+    if m.acked || !matches!(m.delivery_status.as_str(), "pending" | "pending_delivery") {
+        return false;
+    }
+    m.delivered = true;
+    m.delivery_status = "delivered".into();
+    m.delivery_attempts = m.delivery_attempts.saturating_add(1);
+    true
+}
+
 pub(crate) async fn process_inbox_delivery(inner: &Arc<HubInner>) -> Result<(), ControlError> {
     let pending: Vec<InboxRecord> = inner.store.with_state(|state| {
         state
@@ -144,6 +157,7 @@ pub(crate) async fn process_inbox_delivery(inner: &Arc<HubInner>) -> Result<(), 
             inner.store.mutate(|state| {
                 if let Some(m) = state.inbox.iter_mut().find(|m| m.inbox_id == msg.inbox_id)
                     && !m.acked
+                    && matches!(m.delivery_status.as_str(), "pending" | "pending_delivery")
                 {
                     m.delivery_status = "held".into();
                 }
@@ -153,12 +167,24 @@ pub(crate) async fn process_inbox_delivery(inner: &Arc<HubInner>) -> Result<(), 
         }
         if entry.session.has_inbox_marker(&msg.inbox_id).await {
             inner.store.mutate(|state| {
-                if let Some(m) = state.inbox.iter_mut().find(|m| m.inbox_id == msg.inbox_id) {
-                    m.delivered = true;
-                    m.delivery_status = "delivered".into();
-                }
+                mark_inbox_delivered(state, &msg.inbox_id);
                 Ok(())
             })?;
+            continue;
+        }
+        // Re-check immediately before enqueueing: an ack may have arrived
+        // while awaiting target lookup/marker inspection above.
+        let still_pending = inner.store.with_state(|state| {
+            state.inbox.iter().any(|current| {
+                current.inbox_id == msg.inbox_id
+                    && !current.acked
+                    && matches!(
+                        current.delivery_status.as_str(),
+                        "pending" | "pending_delivery"
+                    )
+            })
+        });
+        if !still_pending {
             continue;
         }
         let streaming = entry.session.is_streaming();
@@ -191,18 +217,17 @@ pub(crate) async fn process_inbox_delivery(inner: &Arc<HubInner>) -> Result<(), 
         match result {
             Ok(()) => {
                 inner.store.mutate(|state| {
-                    if let Some(m) = state.inbox.iter_mut().find(|m| m.inbox_id == msg.inbox_id) {
-                        m.delivered = true;
-                        m.delivery_status = "delivered".into();
-                        m.delivery_attempts = m.delivery_attempts.saturating_add(1);
-                    }
+                    mark_inbox_delivered(state, &msg.inbox_id);
                     Ok(())
                 })?;
             }
             Err(err) => {
                 let retryable = inbox_delivery_retryable(&err);
                 inner.store.mutate(|state| {
-                    if let Some(m) = state.inbox.iter_mut().find(|m| m.inbox_id == msg.inbox_id) {
+                    if let Some(m) = state.inbox.iter_mut().find(|m| m.inbox_id == msg.inbox_id)
+                        && !m.acked
+                        && matches!(m.delivery_status.as_str(), "pending" | "pending_delivery")
+                    {
                         m.delivery_attempts = m.delivery_attempts.saturating_add(1);
                         m.delivery_status = if !retryable || m.delivery_attempts >= 5000 {
                             "delivery_failed".into()
@@ -263,4 +288,39 @@ pub(crate) fn inbox_prompt(msg: &InboxRecord) -> QueuedPrompt {
     origin.inbox_id = Some(msg.inbox_id.clone());
     origin.kind = Some(msg.kind.clone());
     QueuedPrompt::new(text, Vec::new()).with_origin(origin)
+}
+
+#[cfg(test)]
+mod eleventh_delivery_race_tests {
+    use super::*;
+    use crate::store::{InboxRecord, StoreState};
+    use dipi_session_api::NotifyMode;
+
+    fn inbox_record(id: &str, acked: bool, delivery_status: &str) -> InboxRecord {
+        InboxRecord {
+            inbox_id: id.into(),
+            owner_session_id: Some("owner".into()),
+            kind: "reply".into(),
+            status: "completed".into(),
+            acked,
+            unread: !acked,
+            delivery_status: delivery_status.into(),
+            notify: NotifyMode::Auto,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn delivered_marker_never_overwrites_ack_or_non_pending_state() {
+        let mut state = StoreState::default();
+        state.inbox.push(inbox_record("m1", true, "acked"));
+        assert!(!mark_inbox_delivered(&mut state, "m1"));
+        assert!(!state.inbox[0].delivered);
+        assert_eq!(state.inbox[0].delivery_status, "acked");
+
+        state.inbox.push(inbox_record("m2", false, "pending"));
+        assert!(mark_inbox_delivered(&mut state, "m2"));
+        assert!(state.inbox[1].delivered);
+        assert_eq!(state.inbox[1].delivery_status, "delivered");
+    }
 }

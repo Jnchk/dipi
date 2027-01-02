@@ -190,3 +190,4 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 eleventh audit fix completed: watch cleanup semantics.
 - 2027-01-02 eleventh audit fix completed: blank idempotency keys ignored.
 - 2027-01-02 eleventh audit fix completed: degraded subscriber resync under traffic.
+- 2027-01-02 eleventh audit fix completed: inbox ack vs delivery race.

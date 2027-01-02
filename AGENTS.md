@@ -1936,3 +1936,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Idempotency key normalization (2027-01-02 eleventh audit)**: blank/whitespace `idempotencyKey` values are ignored (treated as absent) and stored trimmed so independent requests never share one empty-key dedup entry.
 
 - **Degraded subscriber resync under traffic (2027-01-02 eleventh audit)**: a degraded broadcaster subscriber must not skip `publisher_tick` when inputs arrive; inputs are dropped/replaced while still falling through to the periodic snapshot resync until successful.
+
+- **Inbox delivery vs ack race (2027-01-02 eleventh audit)**: inbox delivery must re-check pending/unacked immediately before enqueueing, and delivered/held/retry transitions must only update records that are still unacked and pending (never overwrite `acked`/`delivery_status:"acked"`).

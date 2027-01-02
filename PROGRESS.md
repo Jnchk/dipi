@@ -2780,3 +2780,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: degraded subscriber resync under continuous traffic
 
 - Publisher task no longer `continue`s past the resync tick when degraded and inputs keep arriving; added timing regression proving resync occurs during continuous events; docs synced.
+
+## 2027-01-02 Eleventh audit fix: make inbox delivery ack-race safe
+
+- Delivery rechecks pending/unacked immediately before enqueue and success/retry/held mutations guard on unacked pending state, preventing a concurrent ack from being overwritten to delivered/pending_delivery; added unit regression and synced docs.

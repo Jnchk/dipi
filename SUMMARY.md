@@ -2072,3 +2072,7 @@
 ## 2027-01-02 Eleventh audit fix: degraded subscriber resync
 
 - Slow/degraded subscribers now resync under constant streaming traffic instead of waiting for a quiet gap.
+
+## 2027-01-02 Eleventh audit fix: inbox ack/delivery race
+
+- Acknowledging an inbox item during delivery no longer gets overwritten by the delivery task.

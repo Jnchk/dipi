@@ -130,3 +130,5 @@ binary/directory/missing errors verbatim).
 Deleting a session cancels only watches it owns; terminal watch history is never rewritten, and watches observing the deleted target mark that target `targetClosed` (`target_closed`) and continue through normal multi-target `onTargetError`/mode evaluation and notifications.
 
 Empty or whitespace-only `idempotencyKey` values are ignored rather than sharing a global dedup entry; non-empty keys are trimmed.
+
+Inbox delivery re-checks the unacked/pending state right before enqueueing, and delivered/held/retry status updates only apply to still-unacked pending records so a concurrent `session_inbox_ack` is never overwritten.
