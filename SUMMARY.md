@@ -1699,3 +1699,8 @@
 ## 2027-01-02 Audit fix: prompt XML attributes are escaped
 
 - File/context paths and names containing XML special characters no longer corrupt generated prompt markup.
+
+
+## 2027-01-02 Audit fix: file tools reject FIFOs and devices
+
+- `read`/`edit`/`grep` no longer hang on non-regular file paths.

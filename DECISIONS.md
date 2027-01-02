@@ -1912,3 +1912,8 @@
 ## 2027-01-02 Share XML escaping across prompt markup
 
 - Move `escape_xml` into `dipi_ai::util` (re-exported by `dipi-skills`) and apply it to `@file` and TUI pending-file `<file name>` attributes plus `project_instructions path` attributes.
+
+
+## 2027-01-02 Reject non-regular files in file tools
+
+- Check `std::fs::metadata(...).is_file()` in `ReadTool`, `EditTool`, and explicit-file `GrepTool` before opening/reading, matching workspace `read_file` safety.

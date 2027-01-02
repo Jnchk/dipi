@@ -283,6 +283,13 @@ impl crate::Tool for GrepTool {
             .build()
             .map_err(|e| format!("Invalid regex pattern: {e}"))?;
         let is_dir = search_path.is_dir();
+        if !is_dir {
+            let meta = std::fs::metadata(&search_path)
+                .map_err(|e| format!("Could not check {}: {e}", search_path.display()))?;
+            if !meta.is_file() {
+                return Err(format!("Not a regular file: {}", search_path.display()));
+            }
+        }
         let root_for_rel = if is_dir {
             search_path.clone()
         } else {
@@ -1130,6 +1137,42 @@ mod crlf_grep_tests {
             assert!(text.contains("crlf.txt:"), "{pattern}: {text}");
             assert!(!text.contains('\r'), "{pattern}: {text:?}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod fifo_path_tests {
+    use super::*;
+    use crate::Tool;
+    use crate::search::GrepTool;
+    use crate::types::ToolContext;
+
+    #[tokio::test]
+    async fn grep_rejects_explicit_fifo_path_without_blocking() {
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-grep-fifo-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("pipe");
+        let cpath = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) }, 0);
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let err = GrepTool
+            .execute(
+                json!({"pattern": "x", "path": "pipe"}),
+                &ctx,
+                CancelToken::new(),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("Not a regular file"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

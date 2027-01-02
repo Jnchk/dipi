@@ -111,6 +111,9 @@ impl crate::Tool for ReadTool {
                 abs.display()
             ));
         }
+        if !meta.is_file() {
+            return Err(format!("Not a regular file: {}", abs.display()));
+        }
         let mut file = std::fs::File::open(&abs).map_err(|e| format!("{e}"))?;
         let mut prefix = Vec::with_capacity(16);
         (&mut file)
@@ -453,6 +456,32 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(zero_limit.content[0].as_text().unwrap(), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn read_rejects_fifo_and_device_paths_without_blocking() {
+        let dir = temp_dir("nonregular");
+        let fifo = dir.join("pipe");
+        let cpath = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) }, 0);
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let err = ReadTool
+            .execute(json!({"path": "pipe"}), &ctx, CancelToken::new(), None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("Not a regular file"), "{err}");
+        if std::path::Path::new("/dev/zero").exists() {
+            let err = ReadTool
+                .execute(json!({"path": "/dev/zero"}), &ctx, CancelToken::new(), None)
+                .await
+                .unwrap_err();
+            assert!(err.contains("Not a regular file"), "{err}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

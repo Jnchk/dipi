@@ -2373,3 +2373,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: escape XML attributes in prompt file/context markup
 
 - Centralized `escape_xml` in `dipi_ai::util`, reused by skills, and escaped CLI `@file` and TUI pending text-file `<file name>` attributes and project-context paths. Added unit regressions for helper, file markup, project context, and TUI pending-file markup; docs synced.
+
+
+## 2027-01-02 Audit fix: file tools reject non-regular files
+
+- `read`, `edit`, and explicit-file `grep` now reject FIFOs/devices/directories with a clear error instead of blocking or looping indefinitely. Added Unix FIFO/`/dev/zero` regressions for all three tools; docs synced.

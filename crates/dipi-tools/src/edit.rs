@@ -519,6 +519,11 @@ impl crate::Tool for EditTool {
                 abs.display()
             ));
         }
+        let meta =
+            std::fs::metadata(&abs).map_err(|e| format!("Could not edit file: {path}. {e}."))?;
+        if !meta.is_file() {
+            return Err(format!("Could not edit file: {path}. Not a regular file."));
+        }
         let raw = std::fs::read(&abs).map_err(|e| format!("Could not edit file: {path}. {e}."))?;
         let raw_str = String::from_utf8(raw)
             .map_err(|_| format!("Could not edit file: {path}. File is not valid UTF-8."))?;
@@ -725,5 +730,35 @@ mod mixed_line_ending_tests {
         assert_eq!(restored, "A\nb\r\nc\r\n");
         let crlf = restore_line_endings("a\r\nb\r\n", "A\nb\n");
         assert_eq!(crlf, "A\r\nb\r\n");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn edit_rejects_fifo_without_blocking() {
+        use crate::Tool;
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-edit-fifo-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("pipe");
+        let cpath = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) }, 0);
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let err = EditTool
+            .execute(
+                json!({"path": "pipe", "edits": [{"oldText": "a", "newText": "b"}]}),
+                &ctx,
+                CancelToken::new(),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert!(err.contains("Not a regular file"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

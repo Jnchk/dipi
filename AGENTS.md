@@ -1780,3 +1780,5 @@ changes in this repository unless the user explicitly overrides them.
 - **UNC root normalization (2027-01-02 ninth audit)**: `normalize_modified_path` must preserve the first two UNC components (`//server/share`) as the protected root so `..` never pops the share name.
 
 - **Prompt XML attribute escaping (2027-01-02 ninth audit)**: use shared `dipi_ai::util::escape_xml` for all generated XML attributes in prompt markup (`@file` tags, TUI pending text-file tags, project-context paths, skill tags) so paths/names with special characters cannot break markup.
+
+- **File tools reject non-regular files (2027-01-02 ninth audit)**: `read`, `edit`, and explicit-file `grep` must require `metadata.is_file()` after path resolution so FIFOs, char devices, and sockets fail with a clear error instead of blocking or looping.
