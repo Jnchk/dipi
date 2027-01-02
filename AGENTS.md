@@ -1697,3 +1697,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Wide-character-safe column overlays (2027-01-02 eighth audit)**: `overlay_ansi_columns` must never drop a wide CJK character that straddles the overlay boundary; blank the cells of the character outside the overlay and render the replacement over the covered cells so total display width and alignment are preserved.
+
+
+- **Empty editor row copy prefix (2027-01-02 eighth audit)**: editor render metadata must set `copy_prefix_ends` for every editor row, including empty content width, so copying a full empty editor row excludes the `> `/two-space prompt prefix and yields empty text.

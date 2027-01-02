@@ -1574,3 +1574,8 @@
 ## 2027-01-02 Audit fix: column overlays keep width across wide CJK characters
 
 - Overlaying `[↓]` and similar buttons over wide characters no longer corrupts row width.
+
+
+## 2027-01-02 Audit fix: copying an empty editor row yields empty text
+
+- Empty prompt editor rows no longer copy the `> ` decoration prefix.

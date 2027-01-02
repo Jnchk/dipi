@@ -1697,3 +1697,8 @@
 ## 2027-01-02 Preserve width when overlaying over wide characters
 
 - Overlapping wide characters are replaced by spaces for their cells outside `[start_col,end_col]` and covered by the replacement inside; the character itself is not emitted to avoid splitting a double-width glyph.
+
+
+## 2027-01-02 Always mark editor copy prefix end
+
+- Render sets `copy_prefix_ends[row] = main_x + 3` unconditionally for editor rows; `copy_content_ends` still only applies when content width is positive.

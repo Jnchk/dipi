@@ -454,8 +454,8 @@ impl TuiApp {
                 // soft-wrapped continuation rows without inserting newlines.
                 let content_start = main_x + 3;
                 let content_width = display_width(&visible);
+                copy_prefix_ends[row] = content_start;
                 if content_width > 0 {
-                    copy_prefix_ends[row] = content_start;
                     copy_content_ends[row] = content_start + content_width - 1;
                 }
                 if !visual.is_first {

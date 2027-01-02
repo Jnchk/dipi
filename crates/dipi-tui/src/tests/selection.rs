@@ -429,3 +429,57 @@ fn overlay_columns_preserve_width_across_wide_char_boundaries() {
     assert_eq!(strip_ansi_sequences(&overlay), "aX b");
     assert!(overlay.contains("\x1b[32m"), "{overlay}");
 }
+
+#[test]
+fn copying_empty_editor_row_excludes_prompt_prefix() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (client, _server) = tokio::io::duplex(64);
+    let remote = {
+        let _guard = rt.enter();
+        dipi_client::backend::RemoteSession::from_stream(client)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = TuiApp::new(
+        SessionBackend::Remote(remote),
+        PathBuf::from("/tmp"),
+        dir.path().to_path_buf(),
+    );
+    app.current_session_id = "s".into();
+    app.editor.set_text("");
+    let mut out = String::new();
+    app.render(&mut out);
+    let geometry = app
+        .editor_row_geometries
+        .first()
+        .expect("empty editor row geometry");
+    let row = geometry.screen_row;
+    let row_idx = row - 1;
+    assert!(
+        app.last_copy_prefix_ends[row_idx] > 0,
+        "empty editor row must exclude its `> ` prefix"
+    );
+    let content_start = app.last_copy_prefix_ends[row_idx];
+    let selection = TextSelection {
+        anchor: ScreenPos { row, col: 1 },
+        focus: ScreenPos {
+            row,
+            col: content_start,
+        },
+        finished: true,
+        min_col: 1,
+        max_col: content_start,
+    };
+    let text = extract_selected_text_with_metadata(
+        &app.prev_frame,
+        &selection,
+        &app.last_copy_prefix_ends,
+        &app.last_copy_content_ends,
+        &app.last_copy_join_previous,
+        &app.last_copy_skip,
+        &app.last_copy_skip_ranges,
+    );
+    assert_eq!(text, "");
+}

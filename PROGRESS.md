@@ -2153,3 +2153,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: column overlays keep width across wide CJK characters
 
 - `overlay_ansi_columns` now replaces partially overlapping wide characters with spaces outside the overlay range instead of dropping them, preserving line display width and style restoration. Added boundary regressions for wide characters starting before/ending after the overlay; docs synced.
+
+
+## 2027-01-02 Audit fix: copying an empty editor row yields empty text
+
+- Editor row rendering now always records the copy prefix boundary even when the visible content width is zero, so selecting/copying an empty input row excludes `> `/`  `. Added a render-and-extract regression; docs synced.
