@@ -2122,3 +2122,8 @@
 ## 2027-01-02 Only chmod newly created socket/token directories
 
 - `ensure_private_parent_dir` creates missing parents with 0700 and accepts existing directories unchanged; endpoint/token files stay owner-private 0600.
+
+
+## 2027-01-02 Exact-first TUI model query
+
+- `/model` query matching evaluates exact provider/id, id, and name matches first, then id substrings, then name/combined substrings, matching the server registry's priority.

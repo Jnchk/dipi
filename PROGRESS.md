@@ -2580,3 +2580,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: serve never chmods existing parent directories
 
 - `dipi serve` socket setup and HTTP token generation now create missing parent directories owner-private (0700) but leave existing shared directories (e.g. `/tmp` or home) untouched; socket/token files remain 0600. Added permission regression; docs synced.
+
+## 2027-01-02 Audit fix: /model prefers exact identifier matches
+
+- TUI `/model <query>` now checks exact provider/id, id, and display-name matches before substring/name search, so `gpt-5.1` no longer selects an earlier `gpt-5.1-codex` entry. Added RPC request capture regression; docs synced.

@@ -1904,3 +1904,7 @@
 ## 2027-01-02 Audit fix: serve never chmods existing parent directories
 
 - Starting `dipi serve` or generating an HTTP token no longer changes permissions of existing parent directories.
+
+## 2027-01-02 Audit fix: /model prefers exact identifier matches
+
+- `/model gpt-5.1` selects the exact model id instead of the first substring match.

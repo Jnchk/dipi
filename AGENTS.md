@@ -1860,3 +1860,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Local `/clear` view isolation (2027-01-02 tenth audit)**: `/clear` must hide all current view item ids until the next snapshot so streaming patches for pre-clear items never resurrect transcript rows.
 
 - **Serve parent directory permissions (2027-01-02 tenth audit)**: creating/missing socket or HTTP token parent directories uses owner-private 0700; existing parent directories such as `/tmp` or a user home must never be chmod-ed. Socket/token files remain 0600.
+
+- **TUI `/model` exact-first matching (2027-01-02 tenth audit)**: `/model <query>` must prefer exact provider/id, id, or display-name matches before substring matches.

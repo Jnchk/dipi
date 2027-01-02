@@ -478,15 +478,39 @@ impl TuiApp {
                         .cloned()
                         .unwrap_or_default();
                     let query = arg.to_lowercase();
-                    let found = models.iter().find(|m| {
-                        let provider = m.get("provider").and_then(|v| v.as_str()).unwrap_or("");
-                        let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                        let name = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                        format!("{provider}/{id}").to_lowercase() == query
-                            || id.to_lowercase() == query
-                            || id.to_lowercase().contains(&query)
-                            || name.to_lowercase().contains(&query)
-                    });
+                    let field = |m: &Value, key: &str| {
+                        m.get(key)
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_lowercase()
+                    };
+                    let full = |m: &Value| {
+                        let provider = field(m, "provider");
+                        let id = field(m, "id");
+                        if provider.is_empty() {
+                            id
+                        } else if id.is_empty() {
+                            provider
+                        } else {
+                            format!("{provider}/{id}")
+                        }
+                    };
+                    // Prefer exact provider/id, id, and display-name matches before
+                    // substring matches so e.g. "gpt-5.1" never resolves to
+                    // "gpt-5.1-codex" just because it appears earlier in the list.
+                    let found = models
+                        .iter()
+                        .find(|m| {
+                            full(m) == query || field(m, "id") == query || field(m, "name") == query
+                        })
+                        .or_else(|| models.iter().find(|m| field(m, "id").contains(&query)))
+                        .or_else(|| {
+                            models.iter().find(|m| {
+                                let name = field(m, "name");
+                                let combined = full(m);
+                                name.contains(&query) || combined.contains(&query)
+                            })
+                        });
                     match found {
                         Some(model) => {
                             let provider =

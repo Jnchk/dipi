@@ -2385,3 +2385,49 @@ fn clear_hides_old_view_items_until_next_snapshot() {
     assert_eq!(app.entries.len(), 1);
     assert!(app.cleared_view_item_ids.is_empty());
 }
+
+#[test]
+fn model_lookup_prefers_exact_id_over_earlier_substring_match() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let (client, mut server) = tokio::io::duplex(4096);
+        let remote = dipi_client::backend::RemoteSession::from_stream(client);
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = TuiApp::new(
+            SessionBackend::Remote(remote),
+            PathBuf::from("/tmp"),
+            dir.path().to_path_buf(),
+        );
+        let (tx, _rx) = mpsc::unbounded_channel::<crate::events::TuiMsg>();
+        app.out_tx = Some(tx);
+        app.current_session_id = "s1".into();
+        app.bg_context
+            .insert("slash_model_find#1".into(), "gpt-5.1".into());
+        app.handle_rpc_result(
+            "slash_model_find#1",
+            Ok(json!({
+                "models": [
+                    {"provider": "openai", "id": "gpt-5.1-codex", "name": "Codex"},
+                    {"provider": "openai", "id": "gpt-5.1", "name": "GPT-5.1"}
+                ]
+            })),
+        );
+        tokio::task::yield_now().await;
+        let mut reader = tokio::io::BufReader::new(&mut server);
+        let mut line = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let frame: Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(frame["type"], "session_set_model");
+        assert_eq!(frame["modelId"], "gpt-5.1", "{frame}");
+        assert_eq!(frame["provider"], "openai");
+    });
+}
