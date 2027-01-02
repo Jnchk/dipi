@@ -326,6 +326,7 @@ impl AgentSession {
         let mut turn_count: u32 = 0;
         let max_turns = self.settings.max_turns();
         let mut keep_running = true;
+        let mut fatal_persistence_error = false;
         'run: loop {
             while keep_running {
                 if needs_system_message {
@@ -368,6 +369,7 @@ impl AgentSession {
                         .append_queued_prompts(continuation, &mut new_messages, &mut result)
                         .await
                     {
+                        fatal_persistence_error = true;
                         break;
                     }
                     continue;
@@ -388,6 +390,7 @@ impl AgentSession {
                         .err();
                     result.last_assistant = Some(assistant.clone());
                     if let Some(err) = persist_error {
+                        fatal_persistence_error = true;
                         result.error = Some(err.clone());
                         self.emit_persistence_error(&err).await;
                     } else {
@@ -423,6 +426,7 @@ impl AgentSession {
                         .append_queued_prompts(steering, &mut new_messages, &mut result)
                         .await
                     {
+                        fatal_persistence_error = true;
                         break;
                     }
                 }
@@ -445,6 +449,7 @@ impl AgentSession {
                     .await
                     .err();
                 if let Some(err) = persist_error {
+                    fatal_persistence_error = true;
                     result.error = Some(err.clone());
                     self.emit_persistence_error(&err).await;
                     self.emit(SessionEvent::TurnEnd {
@@ -483,6 +488,7 @@ impl AgentSession {
                                 .append_queued_prompts(continuation, &mut new_messages, &mut result)
                                 .await
                             {
+                                fatal_persistence_error = true;
                                 break;
                             }
                             continue;
@@ -558,6 +564,7 @@ impl AgentSession {
                 });
 
                 if persistence_failed {
+                    fatal_persistence_error = true;
                     break;
                 }
 
@@ -579,6 +586,7 @@ impl AgentSession {
                         .append_queued_prompts(prompts, &mut new_messages, &mut result)
                         .await
                     {
+                        fatal_persistence_error = true;
                         break;
                     }
                     // Next loop iteration must not drain steering unnecessarily; continue to LLM.
@@ -592,7 +600,8 @@ impl AgentSession {
             // the window between the loop's queue checks and clearing is_streaming:
             // a concurrent send/steer cannot enqueue into an already-finished run.
             let mut dispatch = Some(self.dispatch_lock.lock().await);
-            let has_pending = !self.is_compacting.load(Ordering::SeqCst)
+            let has_pending = !fatal_persistence_error
+                && !self.is_compacting.load(Ordering::SeqCst)
                 && (!self.steering.lock().await.is_empty()
                     || !self.follow_up.lock().await.is_empty());
             if has_pending {
@@ -696,14 +705,17 @@ impl AgentSession {
 
     pub(crate) async fn append_queued_prompts(
         &self,
-        prompts: Vec<QueuedPrompt>,
+        mut prompts: Vec<QueuedPrompt>,
         new_messages: &mut Vec<AgentMessage>,
         result: &mut PromptRunResult,
     ) -> bool {
-        for prompt in prompts {
+        while !prompts.is_empty() {
+            let prompt = prompts.remove(0);
             if let Err(err) = self.append_and_emit_user(&prompt, new_messages).await {
                 result.error = Some(err.clone());
                 self.emit_persistence_error(&err).await;
+                prompts.insert(0, prompt);
+                self.requeue_prompts(prompts).await;
                 return false;
             }
         }

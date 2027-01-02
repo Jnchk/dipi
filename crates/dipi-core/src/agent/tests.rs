@@ -149,7 +149,11 @@ mod persistence_tests {
         let result = agent.prompt("hello".into(), Vec::new()).await;
         assert!(result.error.is_some());
         assert!(!agent.is_streaming());
-        assert_eq!(agent.pending_count().await, 0, "pending prompt stranded");
+        assert_eq!(
+            agent.pending_count().await,
+            1,
+            "unappended pending prompt must be re-queued rather than dropped"
+        );
         let mut settled = false;
         while let Ok(event) = rx.try_recv() {
             if matches!(event, SessionEvent::AgentSettled { .. }) {
@@ -3311,5 +3315,103 @@ mod compaction_error_seq_tests {
             before + 1,
             "credential failure must advance error_seq"
         );
+    }
+}
+
+#[cfg(test)]
+mod eleventh_persistence_consistency_tests {
+    use super::*;
+    use crate::config::RetrySettings;
+    use crate::context::ResourceLoaderOptions;
+    use crate::extensions::NoopExtensionHost;
+
+    async fn broken_agent(root: &std::path::Path) -> Arc<AgentSession> {
+        let agent_dir = root.join("agent");
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let settings = Settings {
+            retry: Some(RetrySettings {
+                enabled: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, Some("k".into())));
+        let model: Model = serde_json::from_value(json!({
+            "id": "mock-model", "name": "Mock", "api": "openai-completions",
+            "provider": "mock", "baseUrl": "http://127.0.0.1:1/v1"
+        }))
+        .unwrap();
+        let session = SessionManager::create(&cwd, &agent_dir, None, true, None, None).unwrap();
+        let file = session.session_file.clone().unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let resources = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: cwd.clone(),
+            agent_dir: agent_dir.clone(),
+            ..Default::default()
+        });
+        AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir,
+                cwd,
+                session_dir: None,
+                no_session: false,
+            },
+            settings,
+            registry,
+            resources,
+            session,
+            model,
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::default(),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+            no_mcp: false,
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn persistence_error_outside_run_does_not_mark_live_streaming() {
+        let root = tempfile::tempdir().unwrap();
+        let agent = broken_agent(root.path()).await;
+        agent.emit_persistence_error("disk full").await;
+        let (_, live) = agent.get_messages_and_live_state().await;
+        assert!(!live.streaming);
+        assert!(live.assistant.is_none());
+    }
+
+    #[tokio::test]
+    async fn append_queued_prompts_requeues_remaining_on_persistence_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let agent = broken_agent(root.path()).await;
+        let mut msgs = Vec::new();
+        let mut result = PromptRunResult::default();
+        let ok = agent
+            .append_queued_prompts(
+                vec![
+                    QueuedPrompt::new("first".into(), Vec::new()),
+                    QueuedPrompt::new("second".into(), Vec::new()),
+                ],
+                &mut msgs,
+                &mut result,
+            )
+            .await;
+        assert!(!ok);
+        assert_eq!(agent.pending_count().await, 2);
+        let (_, live) = agent.get_messages_and_live_state().await;
+        let texts: Vec<String> = live
+            .follow_up_items
+            .iter()
+            .map(|i| i.text.clone())
+            .collect();
+        assert_eq!(texts, vec!["first", "second"]);
     }
 }

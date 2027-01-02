@@ -212,7 +212,6 @@ impl AgentSession {
             }
             SessionEvent::MessageStart { message } => match message {
                 AgentMessage::Assistant(a) => {
-                    live.streaming = true;
                     live.assistant = Some(a.clone());
                 }
                 AgentMessage::ToolResult(r) => {
@@ -221,7 +220,6 @@ impl AgentSession {
                 _ => {}
             },
             SessionEvent::MessageUpdate { message, .. } => {
-                live.streaming = true;
                 live.assistant = Some(message.clone());
             }
             SessionEvent::MessageEnd { message } => match message {

@@ -2320,3 +2320,7 @@
 ## 2027-01-02 Resolve serve agent dir before subsystems
 
 - One shared helper feeds hub/config/debug-log paths, and init_client uses `normalize_path` with the process cwd to prevent self-relative duplication.
+
+## 2027-01-02 Separate run streaming state from standalone error messages
+
+- Streaming flags come from AgentStart/TurnStart/AgentSettled; persistence failures are fatal to the current run's continuation and preserve queued prompts by requeueing.

@@ -2800,3 +2800,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: unify serve agent directory and init cwd resolution
 
 - Serve now resolves the effective agent dir (explicit/env/default) once for hub, policy settings, and debug logging, rejects empty `--agent-dir`, and normalizes relative `init_client` cwd against server cwd once; added regressions and synced docs.
+
+## 2027-01-02 Eleventh audit fix: persistence failure settlement and LiveState consistency
+
+- LiveState streaming is no longer toggled by assistant MessageStart/Update events; fatal assistant/tool persistence failures block settlement continuation; append_queued_prompts re-queues failing/remaining prompts; updated/added core regressions and synced docs.

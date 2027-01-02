@@ -39,3 +39,5 @@ Projected custom/branch/compaction messages keep their persisted entry timestamp
 HTML export refuses to overwrite the active session JSONL file and renders the complete session path history (including pre-compaction messages and checkpoint summaries).
 
 Branch creation reloads pruned history fail-closed before writing a branch file, updates the manager's `session_dir` after cwd changes, and a successful `persist_snapshot` migration rewrite clears the pending migration flag.
+
+Live streaming state derives only from run/turn boundaries (not standalone persistence-error assistant events). Fatal assistant/tool persistence failures stop the run instead of continuing queued prompts, and queued prompts that fail to append are re-queued in order rather than dropped.

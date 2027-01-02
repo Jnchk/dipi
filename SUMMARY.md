@@ -2092,3 +2092,7 @@
 ## 2027-01-02 Eleventh audit fix: serve directory resolution
 
 - `DIPI_AGENT_DIR` consistently drives serve logging/policy/storage, empty `--agent-dir` is rejected, and relative remote init cwd no longer duplicates segments.
+
+## 2027-01-02 Eleventh audit fix: persistence failure consistency
+
+- Persistence errors no longer leave live state falsely streaming, do not continue queued work after fatal write failures, and re-queue unappended prompts instead of dropping them.

@@ -165,6 +165,18 @@ impl AgentSession {
         removed
     }
 
+    pub(crate) async fn requeue_prompts(&self, prompts: Vec<QueuedPrompt>) {
+        if prompts.is_empty() {
+            return;
+        }
+        let mut follow_up = self.follow_up.lock().await;
+        for prompt in prompts.into_iter().rev() {
+            follow_up.push_front(prompt);
+        }
+        drop(follow_up);
+        self.emit_queue_update().await;
+    }
+
     pub(crate) async fn drain_continuation_queue(&self) -> Vec<QueuedPrompt> {
         let steering = self.drain_queue(true).await;
         if !steering.is_empty() {
