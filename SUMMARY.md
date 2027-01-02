@@ -1759,3 +1759,8 @@
 ## 2027-01-02 Audit fix: attachment prompts reconcile optimistically
 
 - TUI no longer shows duplicate user prompts after sending pending text-file attachments.
+
+
+## 2027-01-02 Audit fix: failed TUI prompts keep attachments
+
+- Prompt RPC failures restore attached files/images and the editor draft instead of dropping them.

@@ -1767,3 +1767,56 @@ fn optimistic_prompt_with_text_attachment_reconciles() {
     assert!(app.optimistic_pending.is_empty());
     assert!(app.optimistic_entry_indices.is_empty());
 }
+
+#[test]
+fn failed_prompt_restores_drained_attachments() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (client, _server) = tokio::io::duplex(64);
+    let remote = {
+        let _guard = rt.enter();
+        dipi_client::backend::RemoteSession::from_stream(client)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = TuiApp::new(
+        SessionBackend::Remote(remote),
+        PathBuf::from("/tmp"),
+        dir.path().to_path_buf(),
+    );
+    app.current_session_id = "s1".into();
+    let (tx, _rx) = mpsc::unbounded_channel::<crate::events::TuiMsg>();
+    app.out_tx = Some(tx);
+    app.pending_text_files.push(PendingTextFile {
+        name: "notes.txt".into(),
+        content: "content".into(),
+        size: 7,
+        truncated: false,
+    });
+    app.pending_images.push(PendingImage {
+        name: "pic.png".into(),
+        mime_type: "image/png".into(),
+        data: "QUJD".into(),
+        size: 3,
+    });
+    {
+        let _guard = rt.enter();
+        app.spawn_prompt("hello".into(), PromptDelivery::Normal);
+    }
+    assert!(app.pending_text_files.is_empty());
+    assert!(app.pending_images.is_empty());
+    assert_eq!(app.prompt_draft_backups.len(), 1);
+    let context = app.bg_context.get("prompt#1").cloned().unwrap();
+    let parsed: Value = serde_json::from_str(&context).unwrap();
+    let op_id = parsed["op_id"].as_str().unwrap();
+    assert!(app.prompt_draft_backups.contains_key(op_id));
+    app.handle_rpc_result("prompt#1", Err("send failed".into()));
+    assert_eq!(app.editor.text(), "hello");
+    assert_eq!(app.pending_text_files.len(), 1);
+    assert_eq!(app.pending_text_files[0].name, "notes.txt");
+    assert_eq!(app.pending_images.len(), 1);
+    assert_eq!(app.pending_images[0].data, "QUJD");
+    assert!(app.prompt_draft_backups.is_empty());
+    assert!(app.editor.text() == "hello");
+}

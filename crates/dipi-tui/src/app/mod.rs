@@ -48,6 +48,11 @@ pub(crate) mod notifications;
 pub(crate) mod rpc;
 pub(crate) mod sessions;
 
+pub(crate) struct PromptDraftBackup {
+    pub(crate) pending_images: Vec<PendingImage>,
+    pub(crate) pending_text_files: Vec<PendingTextFile>,
+}
+
 pub(crate) struct TuiApp {
     pub(crate) backend: SessionBackend,
     pub(crate) agent_dir: PathBuf,
@@ -90,6 +95,7 @@ pub(crate) struct TuiApp {
     pub(crate) pending_action: Option<SidebarAction>,
     pub(crate) pending_images: Vec<PendingImage>,
     pub(crate) pending_text_files: Vec<PendingTextFile>,
+    pub(crate) prompt_draft_backups: HashMap<String, PromptDraftBackup>,
     pub(crate) command_items: Vec<AutocompleteItem>,
     pub(crate) workspace_dirs: Vec<String>,
     pub(crate) workspace_files: Vec<String>,
@@ -232,6 +238,7 @@ impl TuiApp {
             pending_action: None,
             pending_images: Vec::new(),
             pending_text_files: Vec::new(),
+            prompt_draft_backups: HashMap::new(),
             command_items: builtin_commands(),
             workspace_dirs: Vec::new(),
             workspace_files: Vec::new(),

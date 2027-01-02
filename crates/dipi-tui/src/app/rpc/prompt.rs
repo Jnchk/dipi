@@ -63,16 +63,16 @@ impl TuiApp {
             return;
         }
         let pending_files = std::mem::take(&mut self.pending_text_files);
+        let pending_images = std::mem::take(&mut self.pending_images);
         let mut message = format_pending_text_files(&pending_files);
         message.push_str(&text);
         let optimistic_match_text = (!pending_files.is_empty()).then(|| message.clone());
-        let image_count = self.pending_images.len();
-        let images: Vec<Value> = self
-            .pending_images
-            .drain(..)
+        let image_count = pending_images.len();
+        let images: Vec<Value> = pending_images
+            .iter()
             .map(|image| {
                 json!({
-                    "data": image.data,
+                    "data": image.data.clone(),
                     "mimeType": image.mime_type,
                 })
             })
@@ -85,6 +85,15 @@ impl TuiApp {
         self.transcript_dirty = true;
         if self.out_tx.is_some() {
             let op_id = uuid::Uuid::new_v4().simple().to_string();
+            if !pending_files.is_empty() || !pending_images.is_empty() {
+                self.prompt_draft_backups.insert(
+                    op_id.clone(),
+                    PromptDraftBackup {
+                        pending_images,
+                        pending_text_files: pending_files,
+                    },
+                );
+            }
             if delivery == PromptDelivery::Normal && has_text {
                 let entry_index = self.entries.len();
                 self.entries.push(Entry::User {

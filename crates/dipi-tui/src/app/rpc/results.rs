@@ -37,6 +37,13 @@ impl TuiApp {
                 | "answer_question"
         );
         if session_scoped && !session_matches {
+            if kind == "prompt"
+                && let Some(ctx) = context.as_deref()
+                && let Ok(parsed) = serde_json::from_str::<Value>(ctx)
+                && let Some(op_id) = parsed.get("op_id").and_then(Value::as_str)
+            {
+                self.prompt_draft_backups.remove(op_id);
+            }
             return;
         }
         match kind {
@@ -243,20 +250,34 @@ impl TuiApp {
                     if !op_id.is_empty() {
                         self.remove_optimistic_prompt(&op_id, &text);
                     }
+                    if !text.is_empty() && self.editor.is_empty() {
+                        self.editor.set_text(&text);
+                    }
+                    if let Some(mut backup) = self.prompt_draft_backups.remove(&op_id) {
+                        if self.pending_images.is_empty() {
+                            self.pending_images = backup.pending_images;
+                        } else {
+                            backup.pending_images.append(&mut self.pending_images);
+                            self.pending_images = backup.pending_images;
+                        }
+                        if self.pending_text_files.is_empty() {
+                            self.pending_text_files = backup.pending_text_files;
+                        } else {
+                            backup
+                                .pending_text_files
+                                .append(&mut self.pending_text_files);
+                            self.pending_text_files = backup.pending_text_files;
+                        }
+                    }
                     if delivery == "normal" {
                         self.streaming = false;
-                        if !text.is_empty()
-                            && self.editor.is_empty()
-                            && self.pending_images.is_empty()
-                            && self.pending_text_files.is_empty()
-                        {
-                            self.editor.set_text(&text);
-                        }
                         self.needs_snapshot = true;
                     }
                     self.prompt_rpc_failed = true;
                     self.notify_action(format!("Prompt failed: {e}"), "error");
                     self.dirty = true;
+                } else if !op_id.is_empty() {
+                    self.prompt_draft_backups.remove(&op_id);
                 }
             }
             "slash_new" => match result {

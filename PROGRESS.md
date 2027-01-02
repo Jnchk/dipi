@@ -2433,3 +2433,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: reconcile TUI optimistic prompts with attachments
 
 - Optimistic prompt pending keys now use the full sent message when text files are attached, and indexed removal trusts the op-id index. Added a spawn/reconciliation regression with a pending text file; docs synced.
+
+
+## 2027-01-02 Audit fix: restore TUI prompt attachments on failure
+
+- Failed TUI prompt RPCs now restore drained pending images/text files (merging ahead of newly added pending attachments) and restore raw editor text; backups are dropped on success and stale-session results. Added a failure-restoration regression; docs synced.

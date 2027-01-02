@@ -1972,3 +1972,8 @@
 ## 2027-01-02 Reconcile optimistic TUI prompts using sent message text
 
 - Store the full sent message as the optimistic pending match key when text attachments are present (raw editor text remains the optimistic display), and remove indexed optimistic entries by op id rather than rechecking display text.
+
+
+## 2027-01-02 Restore drained TUI attachments on prompt failure
+
+- Add `PromptDraftBackup` keyed by prompt op id in `TuiApp`; `spawn_prompt` stores drained pending images/text files, failure results restore them (appending newer pending attachments after restored ones) and restore editor text if empty, while success/stale handlers remove the backup.
