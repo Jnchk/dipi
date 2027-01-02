@@ -237,11 +237,17 @@ fn ws_accepts_cookie_bearer_and_query_token() {
         );
         assert!(with_cookie.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
 
-        let with_bearer = read_head(addr, &handshake("Authorization: Bearer s3cret\r\n")).await;
-        assert!(
-            with_bearer.starts_with("HTTP/1.1 101 Switching Protocols"),
-            "{with_bearer}"
-        );
+        for header in [
+            "Authorization: Bearer s3cret\r\n",
+            "Authorization: bearer s3cret\r\n",
+            "Authorization: BEARER   s3cret\r\n",
+        ] {
+            let with_bearer = read_head(addr, &handshake(header)).await;
+            assert!(
+                with_bearer.starts_with("HTTP/1.1 101 Switching Protocols"),
+                "{header}: {with_bearer}"
+            );
+        }
 
         let with_query = read_head(addr, &handshake("")).await;
         assert!(with_query.starts_with("HTTP/1.1 401 Unauthorized"));

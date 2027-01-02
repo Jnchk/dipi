@@ -187,6 +187,19 @@ pub(crate) async fn write_http_response_with_headers(
     stream.write_all(response.as_bytes()).await
 }
 
+fn bearer_token(value: &str) -> Option<&str> {
+    let mut parts = value.trim().split_whitespace();
+    let scheme = parts.next()?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let token = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(token)
+}
+
 pub(crate) fn query_token(path: &str) -> Option<String> {
     let (_, query) = path.split_once('?')?;
     for pair in query.split('&') {
@@ -319,7 +332,8 @@ pub(crate) async fn handle_http_connection(
             let bearer_tok = req
                 .headers
                 .get("authorization")
-                .and_then(|v| v.strip_prefix("Bearer ").map(str::to_string));
+                .and_then(|v| bearer_token(v))
+                .map(str::to_string);
             let query_tok = query_token(&req.path);
             let token_ok = [bearer_tok, query_tok]
                 .into_iter()

@@ -2636,3 +2636,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: grep reports omission at exact byte boundary
 
 - `push_grep_output` now reports when a line is omitted; grep marks truncation true (`bytes`) when an omitted line leaves retained output exactly at the 50KB limit so the truncation notice/details cannot disappear at that boundary. Added byte-boundary regression; docs synced.
+
+## 2027-01-02 Audit fix: /ws accepts case-insensitive Bearer scheme
+
+- Serve HTTP `/ws` Authorization parsing now trims header whitespace, matches `Bearer` case-insensitively (RFC 7235 auth schemes), and tolerates extra spaces between scheme/token while rejecting extra fields; added handshake regressions. Docs synced.

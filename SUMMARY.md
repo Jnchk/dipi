@@ -1960,3 +1960,7 @@
 ## 2027-01-02 Audit fix: grep reports omission at exact byte boundary
 
 - Grep search output now reports the 50KB truncation notice when omitted matches land exactly on the byte limit.
+
+## 2027-01-02 Audit fix: /ws accepts case-insensitive Bearer scheme
+
+- WebSocket upgrades now accept `bearer`/`BEARER` Authorization headers with surrounding whitespace.

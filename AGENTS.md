@@ -1888,3 +1888,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Multi-prompt print/JSON exit status (2027-01-02 tenth audit)**: print and JSON modes must exit nonzero when any prompt in a multi-message run fails/aborts, not only the last result.
 
 - **Grep byte-boundary truncation notice (2027-01-02 tenth audit)**: grep must report truncation/notice whenever any output line was omitted, including when retained output length equals the 50KB limit exactly.
+
+- **Case-insensitive `/ws` Bearer auth (2027-01-02 tenth audit)**: serve `/ws` Authorization parsing must match the Bearer scheme case-insensitively with trimmed/whitespace-tolerant scheme-token separation.

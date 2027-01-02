@@ -2192,3 +2192,8 @@
 ## 2027-01-02 Track omitted grep lines explicitly
 
 - `push_grep_output` returns whether the line was omitted; grep ORs that into truncation so `truncate_head` seeing exactly max bytes cannot suppress the omission notice at the boundary.
+
+
+## 2027-01-02 Case-insensitive Bearer parsing for /ws
+
+- `bearer_token` splits the trimmed Authorization header on whitespace, compares the scheme via `eq_ignore_ascii_case("bearer")`, and requires exactly one non-empty token credential.
