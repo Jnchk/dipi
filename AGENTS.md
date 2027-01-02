@@ -1473,3 +1473,5 @@ changes in this repository unless the user explicitly overrides them.
 - Context-edit replacement logic lives only in `dipi-session::project_entry_messages`/`apply_context_edit`; compaction and live projection must share it.
 
 - Use `dipi_ai::util::read_capped_line` / `read_capped_line_async` for bounded line reads; do not add local capped line reader copies.
+
+- `build_tool_definitions` must materialize MCP definitions once per request, not once per active MCP tool.

@@ -1231,3 +1231,7 @@
 ## 2027-01-02 Bounded line reader ownership
 
 - Put byte-capped line reading in `dipi_ai::util` in sync and async forms; callers keep only their own cap constants and overflow policy.
+
+## 2027-01-02 MCP definition lookup
+
+- Build `McpManager::tool_definitions()` once per `build_tool_definitions` call and look up active tools in that list.

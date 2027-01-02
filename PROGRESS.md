@@ -1670,3 +1670,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: shared capped line readers
 
 - Consolidated the three capped line readers into `dipi_ai::util::read_capped_line` (blocking) and `read_capped_line_async` (tokio); session catalog, tools, and MCP stdio now share one implementation. Added sync/async limit regressions.
+
+## 2027-01-02 Audit fix: build MCP tool definitions once
+
+- `build_tool_definitions` builds the MCP definition list once per request instead of once per active MCP tool. Added a selection regression.

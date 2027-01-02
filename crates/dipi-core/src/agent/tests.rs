@@ -793,6 +793,41 @@ mod audit_regression_tests {
         let sid = agent.session_id().await;
         assert!(agent.persist_latest_compaction_status(&sid).await.is_err());
     }
+
+    #[tokio::test]
+    async fn mcp_tool_definitions_match_active_selection() {
+        let root = tempfile::tempdir().unwrap();
+        let (agent, _) = make_agent(root.path(), false).await;
+        let mcp = dipi_mcp::McpManager {
+            tools: vec![
+                dipi_mcp::McpToolBinding {
+                    server: "srv".into(),
+                    tool_name: "a".into(),
+                    exposed_name: "mcp__srv__a".into(),
+                    description: "tool a".into(),
+                    input_schema: json!({"type": "object"}),
+                },
+                dipi_mcp::McpToolBinding {
+                    server: "srv".into(),
+                    tool_name: "b".into(),
+                    exposed_name: "mcp__srv__b".into(),
+                    description: "tool b".into(),
+                    input_schema: json!({"type": "object"}),
+                },
+            ],
+            ..Default::default()
+        };
+        *agent.mcp.write().unwrap() = Arc::new(mcp);
+        *agent.selection.write().await = crate::tools_registry::ToolSelection {
+            builtin_active: Vec::new(),
+            mcp_active: vec!["mcp__srv__a".into(), "mcp__srv__b".into()],
+            all_declared: vec!["mcp__srv__a".into(), "mcp__srv__b".into()],
+        };
+        let defs = agent.build_tool_definitions().await;
+        let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, vec!["mcp__srv__a", "mcp__srv__b"]);
+        assert_eq!(defs[1].description, "tool b");
+    }
 }
 
 #[cfg(test)]

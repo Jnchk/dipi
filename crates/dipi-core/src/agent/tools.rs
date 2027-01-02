@@ -322,9 +322,10 @@ impl AgentSession {
                 tools.push(def);
             }
         }
+        let mcp_defs = mcp.tool_definitions();
         for name in &selection.mcp_active {
-            if let Some(def) = mcp.tool_definitions().into_iter().find(|d| &d.name == name) {
-                tools.push(def);
+            if let Some(def) = mcp_defs.iter().find(|d| &d.name == name) {
+                tools.push(def.clone());
             }
         }
         tools

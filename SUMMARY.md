@@ -1106,3 +1106,7 @@
 ## 2027-01-02 Audit fix: shared capped line readers
 
 - Session, tool, and MCP line readers now share one bounded implementation.
+
+## 2027-01-02 Audit fix: build MCP tool definitions once
+
+- MCP tool definitions are collected once per model request.
