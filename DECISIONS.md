@@ -1331,3 +1331,7 @@
 ## 2027-01-02 Pending queue limit paths
 
 - All production queueing paths go through `try_push_steering`/`try_push_follow_up`; unbounded `push_*` helpers remain test-only conveniences.
+
+## 2027-01-02 Watch notify=none inbox records
+
+- `NotifyMode::None` is a wake policy, not an inbox suppression: `create_watch_inbox` always creates the owner record and delivery_status handles no-wake semantics.

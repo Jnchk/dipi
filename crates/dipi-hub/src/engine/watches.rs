@@ -181,20 +181,18 @@ pub(crate) async fn evaluate_watch(
                 }
                 let final_result = watch_result(&watch, &targets, &first.status);
                 let text = watch_notice_text(watch_id, &final_result);
-                if notify != NotifyMode::None {
-                    create_watch_inbox(
-                        state,
-                        &inner.policy,
-                        owner.as_deref(),
-                        watch_id,
-                        &first.status,
-                        &text,
-                        Some(serde_json::to_value(&final_result).unwrap_or(Value::Null)),
-                        notify,
-                        callback_hops,
-                        &first.session_id,
-                    );
-                }
+                let inbox_id = create_watch_inbox(
+                    state,
+                    &inner.policy,
+                    owner.as_deref(),
+                    watch_id,
+                    &first.status,
+                    &text,
+                    Some(serde_json::to_value(&final_result).unwrap_or(Value::Null)),
+                    notify,
+                    callback_hops,
+                    &first.session_id,
+                );
                 if let Some(w) = state.watches.get_mut(watch_id) {
                     w.targets = targets;
                     w.status = final_result.status.clone();
@@ -202,6 +200,9 @@ pub(crate) async fn evaluate_watch(
                     w.expires_at = now_ms() + WATCH_RETENTION_MS;
                     w.final_notified = true;
                     w.result = Some(final_result);
+                    if w.inbox_id.is_none() {
+                        w.inbox_id = inbox_id;
+                    }
                 }
                 return Ok(());
             }
@@ -214,26 +215,24 @@ pub(crate) async fn evaluate_watch(
                     abnormal.status,
                     abnormal.error.clone().unwrap_or_default()
                 );
-                if notify != NotifyMode::None {
-                    create_watch_inbox(
-                        state,
-                        &inner.policy,
-                        owner.as_deref(),
-                        watch_id,
-                        &abnormal.status,
-                        &text,
-                        Some(json!({
-                            "watchId": watch_id,
-                            "sessionId": abnormal.session_id,
-                            "status": abnormal.status,
-                            "error": abnormal.error,
-                            "aborted": abnormal.aborted
-                        })),
-                        notify,
-                        callback_hops,
-                        &abnormal.session_id,
-                    );
-                }
+                create_watch_inbox(
+                    state,
+                    &inner.policy,
+                    owner.as_deref(),
+                    watch_id,
+                    &abnormal.status,
+                    &text,
+                    Some(json!({
+                        "watchId": watch_id,
+                        "sessionId": abnormal.session_id,
+                        "status": abnormal.status,
+                        "error": abnormal.error,
+                        "aborted": abnormal.aborted
+                    })),
+                    notify,
+                    callback_hops,
+                    &abnormal.session_id,
+                );
             }
             for t in &mut targets {
                 if newly_abnormal.iter().any(|n| n.session_id == t.session_id) {

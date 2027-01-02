@@ -1210,3 +1210,7 @@
 ## 2027-01-02 Audit fix: pending prompt limit enforcement
 
 - Core `submit` streaming steer/follow-up, concurrent `prompt`, and embedded RPC `steer`/`follow_up` now enforce the shared max-pending limit via `try_push_*` instead of pushing unbounded queues, returning a queue-full error that preserves the draft. Added core and CLI RPC integration regressions; docs synced.
+
+## 2027-01-02 Audit fix: notify=none watch inbox durability
+
+- Watch fail-fast and continue-mode abnormal notice paths now always record durable inbox entries even with `notify:none` (stored with `deliveryStatus: none`, no model wake) and fail-fast stores the watch inbox id. Added hub watch regressions for both modes; docs synced.

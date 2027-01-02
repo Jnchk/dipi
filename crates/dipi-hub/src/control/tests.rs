@@ -198,6 +198,104 @@ mod concurrency_tests {
     }
 
     #[tokio::test]
+    async fn notify_none_abnormal_watches_record_durable_inbox_notices() {
+        let (hub, root) = test_hub(SessionControlPolicy::default()).await;
+        let target = create_live(&hub, root.path()).await;
+        let target2 = create_live(&hub, root.path()).await;
+        let owner = create_live(&hub, root.path()).await;
+        let watch = hub
+            .watch(
+                &Requester::User,
+                WatchRequest {
+                    targets: vec![TargetSpec {
+                        session_id: target.clone(),
+                        since_revision: None,
+                        since_message_count: None,
+                    }],
+                    mode: dipi_session_api::AggregateMode::All,
+                    quorum: None,
+                    until: dipi_session_api::WaitUntil::RevisionChanged,
+                    timeout_ms: Some(5_000),
+                    notify: NotifyMode::None,
+                    on_target_error: None,
+                    owner_session_id: Some(owner.clone()),
+                },
+            )
+            .await
+            .unwrap();
+        let watch_id = watch.watch_id.expect("persisted watch id");
+        let (entry, _) = hub.resolve_live(&target).await.unwrap();
+        entry.session.error_seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        crate::engine::evaluate_watch(&hub.inner, &watch_id)
+            .await
+            .unwrap();
+        let snapshot = hub.control_store().snapshot();
+        let notices: Vec<_> = snapshot
+            .inbox
+            .iter()
+            .filter(|m| m.kind == "watch_notice" && m.watch_id.as_deref() == Some(watch_id.as_str()))
+            .collect();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert_eq!(notices[0].delivery_status, "none");
+        assert_eq!(notices[0].notify, NotifyMode::None);
+        assert_eq!(notices[0].status, "targetError");
+        assert!(
+            snapshot.watches[&watch_id]
+                .inbox_id
+                .as_deref()
+                .is_some_and(|id| id == notices[0].inbox_id)
+        );
+
+        // Continue mode also records a durable abnormal notice with notify=none.
+        let watch2 = hub
+            .watch(
+                &Requester::User,
+                WatchRequest {
+                    targets: vec![
+                        TargetSpec {
+                            session_id: target.clone(),
+                            since_revision: None,
+                            since_message_count: None,
+                        },
+                        TargetSpec {
+                            session_id: target2.clone(),
+                            since_revision: None,
+                            since_message_count: None,
+                        },
+                    ],
+                    mode: dipi_session_api::AggregateMode::All,
+                    quorum: None,
+                    until: dipi_session_api::WaitUntil::RevisionChanged,
+                    timeout_ms: Some(5_000),
+                    notify: NotifyMode::None,
+                    on_target_error: Some(dipi_session_api::OnTargetError::Continue),
+                    owner_session_id: Some(owner.clone()),
+                },
+            )
+            .await
+            .unwrap();
+        let watch2_id = watch2.watch_id.expect("persisted watch2 id");
+        let (entry2, _) = hub.resolve_live(&target2).await.unwrap();
+        entry2
+            .session
+            .error_seq
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        crate::engine::evaluate_watch(&hub.inner, &watch2_id)
+            .await
+            .unwrap();
+        let snapshot = hub.control_store().snapshot();
+        assert!(snapshot.inbox.iter().any(|m| {
+            m.kind == "watch_notice"
+                && m.watch_id.as_deref() == Some(watch2_id.as_str())
+                && m.status == "targetError"
+                && m.delivery_status == "none"
+        }));
+        hub.shutdown();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
+    }
+
+    #[tokio::test]
     async fn idle_pending_watch_does_not_rewrite_control_store() {
         let policy = SessionControlPolicy {
             watch_poll_interval_ms: Some(50),
