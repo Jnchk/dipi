@@ -158,6 +158,163 @@ fn redact_json_fields(input: &str) -> String {
     out
 }
 
+fn json_string_end(chars: &[char], start: usize) -> Option<usize> {
+    if chars.get(start) != Some(&'"') {
+        return None;
+    }
+    let mut i = start + 1;
+    let mut escaped = false;
+    while i < chars.len() {
+        let c = chars[i];
+        if escaped {
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            return Some(i + 1);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn copy_json_ws(chars: &[char], i: &mut usize, out: &mut String) {
+    while *i < chars.len() && chars[*i].is_whitespace() {
+        out.push(chars[*i]);
+        *i += 1;
+    }
+}
+
+fn json_primitive_end(chars: &[char], start: usize) -> Option<usize> {
+    let mut i = start;
+    while i < chars.len()
+        && !chars[i].is_whitespace()
+        && !matches!(chars[i], ',' | ']' | '}' | '{' | '[' | '"')
+    {
+        i += 1;
+    }
+    (i > start).then_some(i)
+}
+
+fn redact_json_value(
+    chars: &[char],
+    start: usize,
+    out: &mut String,
+    redact_strings: bool,
+) -> Option<usize> {
+    let mut i = start;
+    match *chars.get(i)? {
+        '"' => {
+            let end = json_string_end(chars, i)?;
+            let raw: String = chars[i..end].iter().collect();
+            if redact_strings {
+                let decoded: String = serde_json::from_str(&raw).ok()?;
+                let redacted = redact_line_secrets(&decoded);
+                if redacted != decoded {
+                    out.push_str(&serde_json::to_string(&redacted).ok()?);
+                } else {
+                    out.push_str(&raw);
+                }
+            } else {
+                out.push_str(&raw);
+            }
+            Some(end)
+        }
+        '{' => {
+            out.push('{');
+            i += 1;
+            copy_json_ws(chars, &mut i, out);
+            if chars.get(i) == Some(&'}') {
+                out.push('}');
+                return Some(i + 1);
+            }
+            loop {
+                if chars.get(i) != Some(&'"') {
+                    return None;
+                }
+                let key_end = json_string_end(chars, i)?;
+                let key_raw: String = chars[i..key_end].iter().collect();
+                let key_decoded: String = serde_json::from_str(&key_raw).ok()?;
+                out.push_str(&key_raw);
+                i = key_end;
+                copy_json_ws(chars, &mut i, out);
+                if chars.get(i) != Some(&':') {
+                    return None;
+                }
+                out.push(':');
+                i += 1;
+                copy_json_ws(chars, &mut i, out);
+                if is_sensitive_field(&key_decoded) {
+                    let mut discard = String::new();
+                    i = redact_json_value(chars, i, &mut discard, false)?;
+                    out.push('"');
+                    out.push_str(REDACTED);
+                    out.push('"');
+                } else {
+                    i = redact_json_value(chars, i, out, redact_strings)?;
+                }
+                copy_json_ws(chars, &mut i, out);
+                match chars.get(i)? {
+                    ',' => {
+                        out.push(',');
+                        i += 1;
+                        copy_json_ws(chars, &mut i, out);
+                    }
+                    '}' => {
+                        out.push('}');
+                        return Some(i + 1);
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        '[' => {
+            out.push('[');
+            i += 1;
+            copy_json_ws(chars, &mut i, out);
+            if chars.get(i) == Some(&']') {
+                out.push(']');
+                return Some(i + 1);
+            }
+            loop {
+                i = redact_json_value(chars, i, out, redact_strings)?;
+                copy_json_ws(chars, &mut i, out);
+                match chars.get(i)? {
+                    ',' => {
+                        out.push(',');
+                        i += 1;
+                        copy_json_ws(chars, &mut i, out);
+                    }
+                    ']' => {
+                        out.push(']');
+                        return Some(i + 1);
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        _ => {
+            let end = json_primitive_end(chars, i)?;
+            out.extend(chars[i..end].iter());
+            Some(end)
+        }
+    }
+}
+
+/// Redact a complete JSON document while preserving raw spans (including
+/// escapes) for unchanged strings and keeping the result valid JSON. Secret-like
+/// text inside string values is redacted on the decoded content and re-encoded.
+fn redact_json_document(input: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(input).ok()?;
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    copy_json_ws(&chars, &mut i, &mut out);
+    i = redact_json_value(&chars, i, &mut out, true)?;
+    copy_json_ws(&chars, &mut i, &mut out);
+    (i == chars.len()).then_some(out)
+}
+
 fn starts_with_ignore_case(chars: &[char], at: usize, needle: &str) -> bool {
     needle.chars().enumerate().all(|(offset, want)| {
         chars
@@ -322,6 +479,9 @@ fn redact_line_secrets(line: &str) -> String {
 /// Redact likely secrets (Authorization/Bearer tokens, API keys, access tokens,
 /// attachment base64 payloads) from log or error text.
 pub fn redact_sensitive(input: &str) -> String {
+    if let Some(redacted) = redact_json_document(input) {
+        return redacted;
+    }
     let first = redact_json_fields(input);
     first
         .split('\n')
@@ -380,6 +540,28 @@ mod tests {
         assert!(!out.contains("sk-secret-value"), "{out}");
         assert_eq!(parsed["apiKey"], "<redacted>");
         assert_eq!(parsed["message"], "provider \"opencode\" failed");
+    }
+
+    #[test]
+    fn secret_like_text_inside_json_strings_keeps_valid_json() {
+        for input in [
+            r#"{"error":"Authorization: Bearer secret-token","ok":true}"#,
+            r#"{"error":"password: topsecret","ok":true}"#,
+            r#"{"error":"token='secret'","ok":true}"#,
+            r#"{"error":"token=\"secret\"","ok":true}"#,
+        ] {
+            let out = redact_sensitive(input);
+            let parsed: serde_json::Value =
+                serde_json::from_str(&out).unwrap_or_else(|e| panic!("invalid JSON {e}: {out}"));
+            assert_eq!(parsed["ok"], true, "{out}");
+            assert!(
+                !out.contains("secret-token")
+                    && !out.contains("topsecret")
+                    && !out.contains("'secret'")
+                    && !out.contains("\\\"secret"),
+                "{out}"
+            );
+        }
     }
 
     #[test]

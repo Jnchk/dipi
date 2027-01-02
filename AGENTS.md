@@ -1872,3 +1872,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Idempotent request replay mode (2027-01-02 tenth audit)**: idempotency replay must return the recorded group's aggregate mode, not the retried `spec.mode`.
 
 - **Live delete/rename relative path resolution (2027-01-02 tenth audit)**: `session_rename` with a relative `sessionPath` must resolve it against the connection launch cwd before live lookup so the live session is renamed instead of a duplicate disk open.
+
+- **JSON-valid redaction (2027-01-02 tenth audit)**: `redact_sensitive` must keep complete JSON inputs valid (including secrets inside escaped JSON string values) while preserving raw escapes/spans for unchanged strings; sensitive JSON keys redact their values structurally.

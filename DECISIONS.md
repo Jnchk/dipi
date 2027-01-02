@@ -2152,3 +2152,8 @@
 ## 2027-01-02 Resolve relative rename paths against launch cwd
 
 - `session_rename` path-only lookup normalizes relative queries against the connection launch cwd before `find_live_unique` and `resolve_session_path_unique`, matching delete/open path resolution.
+
+
+## 2027-01-02 Redact valid JSON documents semantically
+
+- Detect complete valid JSON inputs and run a raw-span-preserving JSON walker: sensitive keys replace their value with `"<redacted>"`, non-sensitive strings are redacted on decoded content and re-encoded only when changed, and whitespace/escapes stay intact; non-JSON text keeps the existing field/line passes.

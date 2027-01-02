@@ -1928,3 +1928,7 @@
 ## 2027-01-02 Audit fix: relative sessionPath rename targets live session
 
 - Renaming a live session by relative `sessionPath` now updates the live session rather than only rewriting the file on disk.
+
+## 2027-01-02 Audit fix: redaction keeps JSON valid
+
+- Redacting secrets that appear inside JSON string values no longer corrupts escaped quotes or consumes closing delimiters.

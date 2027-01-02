@@ -2604,3 +2604,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: relative sessionPath rename targets live session
 
 - `session_rename` now resolves relative `sessionPath` strings against the connection launch cwd before live lookup (and before disk resolution), so a live session addressed by relative path is renamed in memory/JSONL instead of opening a duplicate disk handle. Added hub RPC regression; docs synced.
+
+## 2027-01-02 Audit fix: redaction keeps JSON valid
+
+- Secret-like text inside valid JSON string values (for example `Authorization:`, `password:`, `token=`) is now redacted on decoded content and re-encoded, with sensitive field values replaced structurally, so `redact_sensitive` preserves valid JSON and raw spans for unchanged strings. Added JSON-string redaction regression; docs synced.
