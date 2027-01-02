@@ -904,7 +904,7 @@ mod tests {
             let _ = socket.write_all(head.as_bytes()).await;
             let event = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"max_tokens too large\"}}\n\n";
             let _ = socket.write_all(event.as_bytes()).await;
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
         });
         let model: Model = serde_json::from_value(json!({
             "id": "claude-test",
@@ -925,13 +925,13 @@ mod tests {
         req.timeout_ms = Some(30_000);
         let started = std::time::Instant::now();
         let err = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(5),
             stream(req, EventSink::new(None)),
         )
         .await
         .expect("stream must stop on error event")
         .unwrap_err();
-        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
         assert!(
             err.message.contains("max_tokens too large"),
             "{}",

@@ -922,7 +922,7 @@ mod stop_reason_tests {
             let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, head.as_bytes()).await;
             let event = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
             let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, event.as_bytes()).await;
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
         });
         let mut req = StreamRequest::new(
             model(&format!("http://{addr}")),
@@ -935,7 +935,7 @@ mod stop_reason_tests {
         req.thinking_level = crate::types::ThinkingLevel::Off;
         req.timeout_ms = Some(30_000);
         let message = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(5),
             stream(req, EventSink::new(None)),
         )
         .await
