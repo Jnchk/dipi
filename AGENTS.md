@@ -1604,3 +1604,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Duplicate live session open (2027-01-02 audit)**: `Hub::build_entry` must reuse an existing live entry for matching session/session-id/continue/resume selections before calling `runtime::setup`, and `apply_current_system_message` must only mark/rewrite entries when the system prompt value actually changes.
+
+
+- **Server-owned hub roots (2027-01-02 audit)**: serve/hub sessions must ignore client-supplied `agent_dir`/`session_dir` options: `launch_dirs` uses the server agent dir plus server `DIPI_SESSION_DIR`/user settings only, and `build_entry` forces `args.agent_dir` to the server dir and clears `args.session_dir`.

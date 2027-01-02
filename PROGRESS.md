@@ -1972,3 +1972,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: duplicate live session opens reuse entries without rewriting JSONL
 
 - `Hub::build_entry` now resolves the requested session selection (`session`, `session_id`, `continue`/`resume`) against live entries under `create_lock` before calling `runtime::setup`, returning the existing live entry (applying an explicit `name` update) instead of opening a second `SessionManager` over the same file; `apply_current_system_message` only marks entries changed when the serialized system message actually differs, preventing identical refreshes from persisting a snapshot. Added a core no-op refresh test and hub regressions for duplicate `session_id` and path opens asserting Arc reuse, single live entry, and unchanged JSONL; docs synced.
+
+
+## 2027-01-02 Audit fix: server-owned config and session roots
+
+- `Hub::launch_dirs` now always resolves the server agent dir from `HubConfig`/server environment and derives custom session directories only from server `DIPI_SESSION_DIR` or server agent-dir settings; client-supplied `agent_dir`/`session_dir` launch options are ignored. `Hub::build_entry` overwrites request `agent_dir` with the server dir and clears `session_dir` before `runtime::setup`, preventing remote clients from choosing config/credential files or widening destructive session validation roots. Added a hub regression with conflicting client config and an evil session root asserting server model/session storage are used; docs synced.

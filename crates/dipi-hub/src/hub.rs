@@ -191,23 +191,14 @@ impl Hub {
             .map(Path::to_path_buf)
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
         let cwd = dipi_core::config::normalize_path(&base_cwd, &base_cwd);
-        let options = options.cloned().unwrap_or_default();
-        let agent_dir = if let Some(dir) = &options.agent_dir {
-            dipi_core::config::normalize_path(dir, &cwd)
-        } else if let Some(dir) = &self.inner.config.default_agent_dir {
-            dipi_core::config::normalize_path(dir, &cwd)
-        } else if let Some(env) = std::env::var_os("DIPI_AGENT_DIR") {
-            dipi_core::config::normalize_path(Path::new(&env), &cwd)
-        } else {
-            dipi_core::config::default_agent_dir()
-        };
-        let custom_session_dir = if let Some(dir) = &options.session_dir {
-            Some(dipi_core::config::normalize_path(dir, &cwd))
-        } else if let Some(env) = std::env::var_os("DIPI_SESSION_DIR") {
+        let _ = options;
+        // Server-owned configuration and storage roots: connection/request
+        // options must never redirect config resolution or session roots.
+        let agent_dir = self.inner.agent_dir.clone();
+        let custom_session_dir = if let Some(env) = std::env::var_os("DIPI_SESSION_DIR") {
             Some(dipi_core::config::normalize_path(Path::new(&env), &cwd))
         } else {
-            let (settings, _) =
-                dipi_core::config::load_settings(&agent_dir, &cwd, !options.no_approve);
+            let (settings, _) = dipi_core::config::load_settings(&agent_dir, &cwd, false);
             settings
                 .session_dir
                 .as_ref()
@@ -301,10 +292,12 @@ impl Hub {
 
     pub async fn build_entry(
         &self,
-        args: CliArgs,
+        mut args: CliArgs,
         cwd_path: PathBuf,
     ) -> Result<(Arc<SessionEntry>, Value, Vec<String>), String> {
         let _create_guard = self.inner.create_lock.lock().await;
+        args.agent_dir = Some(self.inner.agent_dir.clone());
+        args.session_dir = None;
         if let Some(existing) = self.find_live_entry_for_selection(&args, &cwd_path).await {
             if let Some(name) = &args.name {
                 let trimmed = name.trim();

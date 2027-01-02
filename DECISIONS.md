@@ -1521,3 +1521,8 @@
 ## 2027-01-02 Reuse live entries before setup
 
 - `Hub::build_entry` checks for an existing live entry matching explicit session/session-id/continue/resume selection before constructing a new AgentSession; explicit names are applied to that entry. System prompt refresh compares serialized values before mutating/persisting.
+
+
+## 2027-01-02 Server-owned hub storage roots
+
+- `Hub::launch_dirs` uses `HubInner.agent_dir` plus server env/agent settings only; `build_entry` forces `args.agent_dir` to the server directory and clears `args.session_dir` so client payloads cannot redirect model/config resolution or destructive session roots.

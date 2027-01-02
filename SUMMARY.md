@@ -1399,3 +1399,8 @@
 ## 2027-01-02 Audit fix: duplicate live session opens reuse entries without rewriting JSONL
 
 - Reopening an already-live session returns the live entry instead of rewriting its file, and unchanged system-prompt refreshes no longer persist snapshots.
+
+
+## 2027-01-02 Audit fix: server-owned config and session roots
+
+- Serve/hub sessions ignore client-provided `agentDir`/`sessionDir` overrides and always use server-owned agent configuration and session storage roots.

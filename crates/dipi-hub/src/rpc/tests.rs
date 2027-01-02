@@ -362,3 +362,72 @@ async fn duplicate_live_session_open_by_path_reuses_entry() {
     hub.shutdown();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn client_agent_dir_and_session_dir_overrides_are_ignored() {
+    let root = std::env::temp_dir().join(format!(
+        "dipi-hub-rpc-roots-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let server_agent = root.join("server-agent");
+    let client_agent = root.join("client-agent");
+    let evil_sessions = root.join("evil-sessions");
+    let cwd = root.join("cwd");
+    std::fs::create_dir_all(&server_agent).unwrap();
+    std::fs::create_dir_all(&client_agent).unwrap();
+    std::fs::create_dir_all(&evil_sessions).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    write_live_test_config(&server_agent);
+    std::fs::write(
+        client_agent.join("settings.json"),
+        json!({"defaultProvider":"client","defaultModel":"client-model"}).to_string(),
+    )
+    .unwrap();
+    let hub = Hub::new(crate::HubConfig {
+        default_agent_dir: Some(server_agent.clone()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let (_, state, _) = hub
+        .build_entry(
+            CliArgs {
+                agent_dir: Some(client_agent.clone()),
+                session_dir: Some(evil_sessions.clone()),
+                session_id: Some("roots-session".into()),
+                no_mcp: true,
+                no_skills: true,
+                no_prompt_templates: true,
+                no_context_files: true,
+                ..Default::default()
+            },
+            cwd.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(state["model"]["id"], "mock-model");
+    let session_file = PathBuf::from(state["sessionFile"].as_str().unwrap());
+    assert!(
+        session_file.starts_with(server_agent.join("sessions")),
+        "session file escaped server storage: {}",
+        session_file.display()
+    );
+    assert!(!session_file.starts_with(&evil_sessions));
+    let launch = RpcLaunchContext {
+        options: Some(CliArgs {
+            agent_dir: Some(client_agent),
+            session_dir: Some(evil_sessions),
+            ..Default::default()
+        }),
+        cwd: Some(cwd),
+    };
+    let (agent_dir, custom, _) = hub.launch_dirs(launch.options.as_ref(), launch.cwd.as_deref());
+    assert_eq!(agent_dir, server_agent);
+    assert!(custom.is_none());
+    hub.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
+}
