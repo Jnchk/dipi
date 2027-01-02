@@ -1887,3 +1887,8 @@
 ## 2027-01-02 Single AutoRetryEnd authority
 
 - Remove `AttemptOutcome.retried_attempt` and the outer `AutoRetryEnd` emission; the retry loop now emits exactly one terminal event for exhausted errors, resolve failures, aborts during a retried request, and successes.
+
+
+## 2027-01-02 Propagate startup session-name persistence errors
+
+- Embedded CLI `--name` setup checks `append_session_info` and returns nonzero on failure; Hub `build_entry` uses `set_session_name(trimmed).await?` for new sessions.

@@ -323,7 +323,7 @@ impl Hub {
         if let Some(name) = &args.name {
             let trimmed = name.trim();
             if !trimmed.is_empty() {
-                let _ = new_session.set_session_name(trimmed).await;
+                new_session.set_session_name(trimmed).await?;
             }
         }
         let state = new_session.get_state().await;

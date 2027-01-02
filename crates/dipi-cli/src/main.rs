@@ -287,8 +287,17 @@ async fn async_main() -> i32 {
     if let Some(name) = &args.name {
         let trimmed = name.trim();
         if !trimmed.is_empty() {
-            let mut manager = session.session.lock().await;
-            let _ = manager.append_session_info(Some(trimmed));
+            let result = {
+                let mut manager = session.session.lock().await;
+                manager.append_session_info(Some(trimmed)).map(|_| ())
+            };
+            if let Err(e) = result {
+                eprintln!(
+                    "Error: failed to persist session name: {}",
+                    dipi_ai::redact::redact_sensitive(&e)
+                );
+                return 1;
+            }
         }
     }
 

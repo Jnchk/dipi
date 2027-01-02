@@ -1674,3 +1674,8 @@
 ## 2027-01-02 Audit fix: single terminal AutoRetryEnd
 
 - Exhausted retries and aborted retried attempts emit one `AutoRetryEnd` with the right success flag.
+
+
+## 2027-01-02 Audit fix: startup session name errors surface
+
+- `--name` setup no longer silently ignores session-write failures in embedded CLI or new hub sessions.

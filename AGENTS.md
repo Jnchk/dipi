@@ -1772,3 +1772,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Retry abort token publication (2027-01-02 ninth audit)**: publish the retry cancel token in `abort_retry_slot` before emitting `AgentEnd { will_retry: true }` / `AutoRetryStart`, and clear it after the retry wait completes, so an immediate `abort_retry` reaction cannot be lost.
 
 - **Single terminal retry event (2027-01-02 ninth audit)**: `run_assistant_with_retries` owns every `AutoRetryEnd` emission (failure, abort, or success); the outer run loop must not emit a second one, and an aborted retried attempt is reported as a failed retry.
+
+- **Startup session-name persistence (2027-01-02 ninth audit)**: embedded CLI startup `--name` and new hub sessions must propagate `append_session_info`/`set_session_name` failures instead of discarding them; never start with an unpersisted requested name.

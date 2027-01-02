@@ -2347,3 +2347,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: emit AutoRetryEnd exactly once
 
 - Retry loop now owns every `AutoRetryEnd` emission, including resolve-for-stream failures and aborted retried attempts, and the outer run loop no longer duplicates it. Added an exhausted-retry mock-HTTP regression asserting one failure event; docs synced.
+
+
+## 2027-01-02 Audit fix: propagate startup session-name persistence failures
+
+- Embedded CLI `--name` now reports and fails on `append_session_info` errors, and Hub new-session creation propagates `set_session_name` failures. Added a core persistence-error regression; docs synced.
