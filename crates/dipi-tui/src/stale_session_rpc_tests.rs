@@ -266,3 +266,55 @@ fn view_snapshot_clears_stale_optimistic_prompt_state() {
     assert!(app.optimistic_pending.is_empty());
     assert!(app.optimistic_entry_indices.is_empty());
 }
+
+#[test]
+fn compact_rpc_failure_is_reported_and_stale_result_is_ignored() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (client, _server) = tokio::io::duplex(64);
+    let remote = {
+        let _guard = rt.enter();
+        dipi_client::backend::RemoteSession::from_stream(client)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = TuiApp::new(
+        SessionBackend::Remote(remote),
+        PathBuf::from("/tmp"),
+        dir.path().to_path_buf(),
+    );
+    app.current_session_id = "session-a".into();
+    app.bg_session
+        .insert("slash_compact#1".into(), "session-a".into());
+    app.handle_rpc_result(
+        "slash_compact#1",
+        Err("already_compacting: Compaction already in progress".into()),
+    );
+    let notification = app
+        .notifications
+        .iter()
+        .find(|n| n.key == crate::notifications::NotificationKey::Action)
+        .expect("compact failure notification");
+    assert!(
+        notification
+            .text
+            .contains("Compaction failed to start: already_compacting"),
+        "{}",
+        notification.text
+    );
+    assert_eq!(
+        notification.level,
+        crate::notifications::NotificationLevel::Error
+    );
+
+    app.notifications.clear();
+    app.bg_session
+        .insert("slash_compact#2".into(), "session-old".into());
+    app.handle_rpc_result("slash_compact#2", Ok(json!({"started": true})));
+    assert!(
+        app.notifications.is_empty(),
+        "stale compact response should not notify: {:?}",
+        app.notifications
+    );
+}

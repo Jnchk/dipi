@@ -1400,3 +1400,8 @@
 ## 2027-01-02 Indexed optimistic prompt tracking
 
 - Keep `optimistic_entry_indices` keyed by `op_id` alongside `optimistic_pending`; removals adjust indices and fallback removal only considers entries not mapped to view items. Snapshots and `/clear` reset optimistic state because they rebuild/empty the transcript.
+
+
+## 2027-01-02 `/compact` background dispatch
+
+- `/compact` uses `spawn_session_bg("slash_compact", ...)` so the existing session-scoping and result-handling paths apply; an empty active session warns instead of spawning.

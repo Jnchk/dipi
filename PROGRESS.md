@@ -1849,3 +1849,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: TUI optimistic prompt reconciliation
 
 - Optimistic user prompts are tracked by registered entry index/op id instead of removing the last matching text anywhere in the transcript; reconciliation/removal only deletes the originating optimistic entry (or an unmapped optimistic fallback), and snapshots/`/clear` drop stale optimistic pending state. Repeated identical prompts and stale optimistic markers no longer remove confirmed messages. Added TUI regressions for duplicate prompts, stale markers, and snapshot cleanup; docs synced.
+
+
+## 2027-01-02 Audit fix: TUI `/compact` error feedback
+
+- `/compact` now dispatches through the session-tagged background RPC path, reports start failures in the Notification Center as errors (and confirms start with an info notification), ignores stale responses from another session, and warns when no session is active. Added TUI regressions; docs synced.

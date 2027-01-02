@@ -1538,3 +1538,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **TUI optimistic prompt reconciliation (2027-01-02 audit)**: optimistic user entries are tracked by op id/index; authoritative view reconciliation or failed prompt removal must remove only the originating optimistic entry (never a text-matched confirmed entry), and snapshots/`/clear` must clear stale optimistic pending/entry state.
+
+
+- **TUI `/compact` feedback (2027-01-02 audit)**: `/compact` uses the session-tagged background RPC path; RPC errors surface as error notifications (`Compaction failed to start: ...`), success as an info notification, stale cross-session results are ignored, and no-session submissions warn.

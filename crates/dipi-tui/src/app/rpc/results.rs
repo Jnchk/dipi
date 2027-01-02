@@ -32,6 +32,7 @@ impl TuiApp {
                 | "slash_reload"
                 | "slash_models"
                 | "slash_set_cwd"
+                | "slash_compact"
                 | "prompt"
                 | "answer_question"
         );
@@ -52,7 +53,8 @@ impl TuiApp {
             | "slash_resolve_resume"
             | "slash_switch"
             | "slash_resolve_delete"
-            | "slash_delete" => {
+            | "slash_delete"
+            | "slash_compact" => {
                 self.handle_session_rpc_result(kind, result, context);
             }
             "slash_models"
@@ -392,6 +394,10 @@ impl TuiApp {
                     self.sidebar_dirty = true;
                 }
                 Err(e) => self.notify_action(format!("Delete session failed: {e}"), "error"),
+            },
+            "slash_compact" => match result {
+                Ok(_) => self.notify_action("Compaction started", "info"),
+                Err(e) => self.notify_action(format!("Compaction failed to start: {e}"), "error"),
             },
             _ => {}
         }

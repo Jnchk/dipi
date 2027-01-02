@@ -445,20 +445,22 @@ impl TuiApp {
                 }
             }
             "/compact" => {
+                if !self.has_session() {
+                    self.notify_action("Compaction requires an active session", "warning");
+                    return;
+                }
                 let instructions = if arg.is_empty() {
                     None
                 } else {
                     Some(arg.to_string())
                 };
                 self.dirty = true;
-                let session_id = self.current_session_id.clone();
-                let backend = self.backend.clone();
-                let args = json!({"sessionId": session_id, "customInstructions": instructions});
-                tokio::spawn(async move {
-                    if !args["sessionId"].as_str().unwrap_or("").is_empty() {
-                        let _ = backend.request("session_compact", args).await;
-                    }
-                });
+                self.spawn_session_bg(
+                    "slash_compact",
+                    "session_compact",
+                    json!({"customInstructions": instructions}),
+                    None,
+                );
             }
             _ => {}
         }

@@ -1279,3 +1279,8 @@
 ## 2027-01-02 Audit fix: TUI optimistic prompt reconciliation
 
 - TUI optimistic prompt reconciliation now targets the originating optimistic entry and clears stale state on snapshots/clear, preventing duplicate-text prompts from deleting confirmed messages.
+
+
+## 2027-01-02 Audit fix: TUI `/compact` error feedback
+
+- `/compact` failures are surfaced in the notification center instead of being silently discarded.
