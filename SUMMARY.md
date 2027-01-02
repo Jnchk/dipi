@@ -2172,3 +2172,5 @@
 - 2027-01-02 twelfth audit fix completed: client WsStream rejects invalid fragmentation with 1002 close.
 
 - 2027-01-02 twelfth audit fix completed: serve WS validates binary/fragmentation/UTF-8 and fragmented JSON parse errors.
+
+- 2027-01-02 twelfth audit fix completed: live delete failure leaves session state untouched.

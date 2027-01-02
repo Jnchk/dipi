@@ -2432,3 +2432,7 @@
 ## 2027-01-02 One WebSocket payload path for serve
 
 - Serve WS routes complete text/fragmented messages through one helper that validates UTF-8 and emits parse errors, while invalid opcode/fragment transitions close with 1002 and oversize remains bounded by the shared 32 MiB limit.
+
+## 2027-01-02 Commit live delete mutations after file removal
+
+- File removal is the irreversible storage step; only after it succeeds (or the file is already absent) does `session_delete` discard queued prompts, abort the run, and drop the live entry.

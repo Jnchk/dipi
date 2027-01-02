@@ -300,11 +300,6 @@ pub(crate) async fn handle(
                     Ok(file) => file,
                     Err(e) => return err("invalid_argument", e),
                 };
-                // Discard pending prompts before aborting so abort continuation
-                // cannot execute prompts from the session being deleted.
-                let _ = entry.session.clear_queue().await;
-                let _ = entry.session.abort().await;
-                let _ = entry.session.clear_queue().await;
                 if !file.is_empty() {
                     match std::fs::remove_file(&file) {
                         Ok(()) => {}
@@ -317,6 +312,12 @@ pub(crate) async fn handle(
                         }
                     }
                 }
+                // Only mutate live session state (discard pending prompts and
+                // abort active generation) after the file removal succeeded;
+                // a storage failure must leave the session untouched.
+                let _ = entry.session.clear_queue().await;
+                let _ = entry.session.abort().await;
+                let _ = entry.session.clear_queue().await;
                 if !sid.is_empty() {
                     hub.delete_live_by_session(&sid).await;
                 } else if !file.is_empty() {

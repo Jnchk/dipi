@@ -814,3 +814,91 @@ async fn wait_and_ask_rpc_honor_cancellation_and_clean_up() {
     hub.shutdown();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn live_session_delete_failure_leaves_session_and_queue_untouched() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = std::env::temp_dir().join(format!(
+        "dipi-hub-rpc-delete-fail-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let agent_dir = root.join("agent");
+    let cwd = root.join("cwd");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    write_live_test_config(&agent_dir);
+    let hub = Hub::new(crate::HubConfig {
+        default_agent_dir: Some(agent_dir.clone()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let launch = RpcLaunchContext {
+        options: Some(live_test_args(&agent_dir, Some("delete-fail-target"), None)),
+        cwd: Some(cwd.clone()),
+    };
+    let (_, state, _) = hub
+        .build_entry(
+            live_test_args(&agent_dir, Some("delete-fail-target"), None),
+            cwd.clone(),
+        )
+        .await
+        .unwrap();
+    let target_id = state["sessionId"].as_str().unwrap().to_string();
+    let file = PathBuf::from(state["sessionFile"].as_str().unwrap());
+    let entry = hub.resolve_live(&target_id).await.expect("live entry").0;
+    entry
+        .session
+        .submit("first".into(), Vec::new(), None)
+        .await
+        .unwrap();
+    for _ in 0..100 {
+        if entry.session.is_streaming() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(entry.session.is_streaming(), "session should be streaming");
+    entry
+        .session
+        .submit(
+            "queued".into(),
+            Vec::new(),
+            Some(dipi_core::agent::StreamingBehavior::Steer),
+        )
+        .await
+        .unwrap();
+    assert_eq!(entry.session.pending_count().await, 1);
+
+    let parent = file.parent().unwrap();
+    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let response = dispatch_rpc(
+        &hub,
+        &Requester::User,
+        &launch,
+        json!({"type": "session_delete", "sessionId": target_id, "id": 1}),
+    )
+    .await;
+    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(response["success"], false, "{response}");
+    assert_eq!(response["errorCode"], "storage_error", "{response}");
+    assert!(hub.resolve_live(&target_id).await.is_some());
+    assert!(
+        entry.session.is_streaming(),
+        "delete failure must not abort"
+    );
+    assert_eq!(
+        entry.session.pending_count().await,
+        1,
+        "delete failure must not clear queued prompts"
+    );
+    let _ = entry.session.abort().await;
+    hub.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
+}
