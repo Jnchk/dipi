@@ -1303,3 +1303,7 @@
 ## 2027-01-02 Fuzzy edit overlap detection
 
 - Reuse the overlapping match counter for normalized fuzzy content; non-overlapping `str::matches` could accept ambiguous edits.
+
+## 2027-01-02 Grep EOF handling
+
+- Treat `read_capped_line` `None` as EOF directly; the unterminated final line is already processed in the `Some(had_newline=false)` iteration.

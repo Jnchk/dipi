@@ -285,7 +285,6 @@ impl crate::Tool for GrepTool {
             let mut before: VecDeque<(usize, String)> = VecDeque::new();
             let mut after_remaining = 0usize;
             let mut line_no = 0usize;
-            let mut last_terminated = true;
             const MAX_SCAN_LINE_BYTES: usize = 1024 * 1024;
             loop {
                 if cancel.is_cancelled() {
@@ -295,15 +294,8 @@ impl crate::Tool for GrepTool {
                     Ok(value) => value,
                     Err(_) => break,
                 };
-                let (bytes, _actual_len, had_newline) = match next {
-                    Some(value) => value,
-                    None => {
-                        if line_no == 0 || last_terminated {
-                            (Vec::new(), 0usize, false)
-                        } else {
-                            break;
-                        }
-                    }
+                let Some((bytes, _actual_len, had_newline)) = next else {
+                    break;
                 };
                 let line_text = String::from_utf8_lossy(&bytes).into_owned();
                 let is_match = re.is_match(&line_text);
@@ -355,7 +347,6 @@ impl crate::Tool for GrepTool {
                     }
                 }
                 line_no += 1;
-                last_terminated = had_newline;
                 if !had_newline {
                     break;
                 }
@@ -794,6 +785,72 @@ mod tests {
         assert!(text.contains("clamp.txt-150- line 150"), "{text}");
         assert!(!text.contains("clamp.txt-149- "), "{text}");
         assert!(!text.contains("clamp.txt-1- "), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+
+#[cfg(test)]
+mod grep_eof_tests {
+    use super::*;
+    use crate::Tool;
+    use crate::types::ToolContext;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-grep-eof-test-{name}-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn grep_does_not_report_phantom_trailing_empty_line() {
+        let dir = temp_dir("phantom");
+        std::fs::write(dir.join("one.txt"), "alpha\n").unwrap();
+        std::fs::write(dir.join("empty.txt"), "").unwrap();
+        std::fs::write(dir.join("unterminated.txt"), "omega").unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let result = GrepTool
+            .execute(
+                json!({"pattern": "^$", "path": "one.txt"}),
+                &ctx,
+                CancelToken::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        let text = result.content[0].as_text().unwrap();
+        assert_eq!(text, "No matches found", "{text}");
+
+        let result = GrepTool
+            .execute(
+                json!({"pattern": "^", "path": "empty.txt"}),
+                &ctx,
+                CancelToken::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        let text = result.content[0].as_text().unwrap();
+        assert_eq!(text, "No matches found", "{text}");
+
+        let result = GrepTool
+            .execute(
+                json!({"pattern": "omega$", "path": "unterminated.txt"}),
+                &ctx,
+                CancelToken::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        let text = result.content[0].as_text().unwrap();
+        assert!(text.contains("unterminated.txt:1: omega"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

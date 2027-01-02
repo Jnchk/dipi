@@ -1749,3 +1749,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: overlapping fuzzy edit matches
 
 - Fuzzy `edit` matching now uses overlapping occurrence counting like exact matching, rejecting ambiguous smart-quote/whitespace-normalized matches. Added a fuzzy overlap regression; docs synced.
+
+## 2027-01-02 Audit fix: grep phantom trailing line
+
+- Grep now stops at EOF without synthesizing an extra empty line, so `^$`/empty patterns no longer report a phantom final line for empty or newline-terminated files while unterminated final lines still match. Added a file/EOF regression; docs synced.
