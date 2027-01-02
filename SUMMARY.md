@@ -1110,3 +1110,7 @@
 ## 2027-01-02 Audit fix: build MCP tool definitions once
 
 - MCP tool definitions are collected once per model request.
+
+## 2027-01-02 Audit fix: async bash output file writes
+
+- Bash output no longer performs blocking disk writes inside pipe-reader async tasks.

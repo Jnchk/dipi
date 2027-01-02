@@ -1475,3 +1475,5 @@ changes in this repository unless the user explicitly overrides them.
 - Use `dipi_ai::util::read_capped_line` / `read_capped_line_async` for bounded line reads; do not add local capped line reader copies.
 
 - `build_tool_definitions` must materialize MCP definitions once per request, not once per active MCP tool.
+
+- Bash live output must be written asynchronously off the pipe-reader task (capped chunks to async writer); never block an async runtime thread on output file writes.

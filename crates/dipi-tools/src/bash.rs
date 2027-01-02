@@ -3,7 +3,6 @@ use crate::types::{ToolContext, ToolResult, UpdateCallback};
 use async_trait::async_trait;
 use dipi_ai::CancelToken;
 use serde_json::{Value, json};
-use std::io::Write;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use tokio::io::AsyncReadExt;
@@ -170,10 +169,9 @@ impl CaptureState {
 
 struct CaptureSink {
     capture: CaptureState,
-    file: Option<std::fs::File>,
+    writer: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
     written: u64,
     limit_reached: bool,
-    file_error: Option<String>,
     dirty: bool,
 }
 
@@ -184,7 +182,7 @@ impl CaptureSink {
         }
         self.capture.push_chunk(chunk);
         self.dirty = true;
-        let Some(file) = self.file.as_mut() else {
+        let Some(writer) = self.writer.as_ref() else {
             return;
         };
         if self.limit_reached {
@@ -193,8 +191,7 @@ impl CaptureSink {
         let remaining = MAX_LIVE_OUTPUT_BYTES.saturating_sub(self.written);
         let take = (chunk.len() as u64).min(remaining) as usize;
         if take > 0 {
-            if let Err(e) = file.write_all(&chunk[..take]) {
-                self.file_error = Some(format!("Failed writing bash output file: {e}"));
+            if writer.send(chunk[..take].to_vec()).is_err() {
                 self.limit_reached = true;
                 return;
             }
@@ -202,11 +199,32 @@ impl CaptureSink {
         }
         if (chunk.len() as u64) > remaining {
             self.limit_reached = true;
-            if let Err(e) = file.write_all(LIVE_OUTPUT_LIMIT_MARKER) {
-                self.file_error = Some(format!("Failed writing bash output limit marker: {e}"));
-            }
+            let _ = writer.send(LIVE_OUTPUT_LIMIT_MARKER.to_vec());
         }
     }
+}
+
+async fn write_live_output(
+    file: std::fs::File,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+) -> Option<String> {
+    use tokio::io::AsyncWriteExt;
+    let mut file = tokio::fs::File::from_std(file);
+    let mut error = None;
+    while let Some(chunk) = rx.recv().await {
+        if error.is_some() {
+            continue;
+        }
+        if let Err(e) = file.write_all(&chunk).await {
+            error = Some(format!("Failed writing bash output file: {e}"));
+        }
+    }
+    if error.is_none()
+        && let Err(e) = file.flush().await
+    {
+        error = Some(format!("Failed writing bash output file: {e}"));
+    }
+    error
 }
 
 fn preview_text(capture: &CaptureState) -> String {
@@ -369,12 +387,12 @@ impl crate::Tool for BashTool {
                 .open(&live_path)
                 .map_err(|e| format!("Failed to create bash output file: {e}"))?
         };
+        let (writer_tx, writer_rx) = tokio::sync::mpsc::unbounded_channel();
         let sink = Arc::new(Mutex::new(CaptureSink {
             capture: CaptureState::default(),
-            file: Some(live_file),
+            writer: Some(writer_tx),
             written: 0,
             limit_reached: false,
-            file_error: None,
             dirty: false,
         }));
         let mut cmd = Command::new(&shell_exec);
@@ -427,11 +445,16 @@ impl crate::Tool for BashTool {
         let mut child = match cmd.spawn() {
             Ok(child) => child,
             Err(e) => {
+                if let Ok(mut state) = sink.lock() {
+                    state.writer.take();
+                }
                 drop(sink);
+                drop(live_file);
                 let _ = std::fs::remove_file(&live_path);
                 return Err(format!("Failed to start shell: {e}"));
             }
         };
+        let writer_task = tokio::spawn(write_live_output(live_file, writer_rx));
         let pid = child.id();
         let stdout_task = spawn_pipe_reader(child.stdout.take(), sink.clone());
         let stderr_task = spawn_pipe_reader(child.stderr.take(), sink.clone());
@@ -528,23 +551,34 @@ impl crate::Tool for BashTool {
                     task.abort();
                 }
                 if let Ok(mut state) = sink.lock() {
-                    state.file.take();
+                    state.writer.take();
                 }
+                let _ = writer_task.await;
                 let _ = std::fs::remove_file(&live_path);
                 return Err(e);
             }
         };
+        if let Ok(mut state) = sink.lock() {
+            state.writer.take();
+        }
+        let file_error = match writer_task.await {
+            Ok(error) => error,
+            Err(e) => Some(format!("Failed writing bash output file: {e}")),
+        };
         emit_capture_update(&sink, on_update.as_ref());
         let (tail_bytes, total_lines, total_bytes, last_line_bytes, limit_reached, file_error) = {
-            let mut state = sink.lock().unwrap();
-            state.file.take();
+            let state = sink.lock().unwrap();
+            let mut limit_reached = state.limit_reached;
+            if file_error.is_some() {
+                limit_reached = true;
+            }
             (
                 state.capture.tail.clone(),
                 state.capture.total_lines(),
                 state.capture.total_bytes as usize,
                 state.capture.last_line_bytes,
-                state.limit_reached,
-                state.file_error.take(),
+                limit_reached,
+                file_error,
             )
         };
         let raw = String::from_utf8_lossy(&tail_bytes).into_owned();

@@ -1235,3 +1235,7 @@
 ## 2027-01-02 MCP definition lookup
 
 - Build `McpManager::tool_definitions()` once per `build_tool_definitions` call and look up active tools in that list.
+
+## 2027-01-02 Bash live output writer
+
+- Pipe reader tasks update the in-memory preview and forward capped chunks to an async writer task; the writer closes the file before the live file is renamed to final full output.

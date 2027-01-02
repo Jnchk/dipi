@@ -1674,3 +1674,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: build MCP tool definitions once
 
 - `build_tool_definitions` builds the MCP definition list once per request instead of once per active MCP tool. Added a selection regression.
+
+## 2027-01-02 Audit fix: async bash output file writes
+
+- Bash live output file writes moved from the async pipe-reader task to a dedicated async writer task using `tokio::fs::File`; capture still enforces the 64 MiB cap and marker in memory before queueing. Existing capped/full-output regressions pass.
