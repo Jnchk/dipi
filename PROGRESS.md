@@ -1992,3 +1992,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: settlement drains pending prompts and serializes submit
 
 - `submit` and `prompt` now serialize streaming/queue transitions through `dispatch_lock`, closing the enqueue-vs-settle window where a prompt could be reported queued after the final settle. The run settlement path now drains pending steering/follow-up prompts regardless of `result.error` (unless compacting), clears `result.error`, and continues the run instead of exiting with stranded queues after maxTurns/error exits; the lock is held through the settlement check/drain so no enqueue can slip past. Added regressions for submit blocking on dispatch_lock and maxTurns with a pending steering prompt draining at settlement; docs synced.
+
+
+## 2027-01-02 Audit fix: `--no-mcp` persists across reloads and session switches
+
+- `AgentSessionConfig`/`AgentSession` now retain `no_mcp` from runtime setup; `reload_resources` (used by `/reload`, `switch_session`, fork/clone resource refresh) skips MCP config loading/connection and swaps in an empty `McpManager` when `no_mcp` is set, shutting down any previous manager. Added a core regression with an MCP config whose command would create a marker file, asserting `reload_resources` and `switch_session` never spawn it; docs synced.

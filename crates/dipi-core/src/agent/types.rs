@@ -281,6 +281,7 @@ pub struct AgentSessionConfig {
     pub exclude_tools: Option<Vec<String>>,
     pub no_builtin_tools: bool,
     pub no_tools: bool,
+    pub no_mcp: bool,
 }
 
 pub(crate) struct AttemptOutcome {

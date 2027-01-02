@@ -531,9 +531,13 @@ impl AgentSession {
         let include_project = self.resources.lock().await.options.include_project;
         let cwd = self.cwd.read().await.clone();
         let agent_dir = self.paths.agent_dir.clone();
-        let loaded = dipi_mcp::load_mcp_config(&agent_dir, &cwd, include_project);
-        let (servers, _) = dipi_mcp::resolve_servers(&loaded, &cwd, &BTreeMap::new());
-        let manager = McpManager::connect_all(&servers).await;
+        let manager = if self.no_mcp {
+            McpManager::default()
+        } else {
+            let loaded = dipi_mcp::load_mcp_config(&agent_dir, &cwd, include_project);
+            let (servers, _) = dipi_mcp::resolve_servers(&loaded, &cwd, &BTreeMap::new());
+            McpManager::connect_all(&servers).await
+        };
         let old = {
             let mut slot = self.mcp.write().unwrap();
             std::mem::replace(&mut *slot, Arc::new(manager))

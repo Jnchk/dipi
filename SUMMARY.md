@@ -1419,3 +1419,8 @@
 ## 2027-01-02 Audit fix: settlement drains pending prompts and serializes submit
 
 - Prompt submission serializes on `dispatch_lock`, and run settlement drains queued prompts even after error/maxTurns exits instead of leaving them stranded.
+
+
+## 2027-01-02 Audit fix: `--no-mcp` persists across reloads and session switches
+
+- `--no-mcp` is carried on the session and suppresses MCP reconnection on resource reloads and session switches/fork/clone.

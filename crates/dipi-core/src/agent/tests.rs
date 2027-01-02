@@ -66,6 +66,7 @@ mod persistence_tests {
             exclude_tools: None,
             no_builtin_tools: true,
             no_tools: true,
+            no_mcp: false,
         })
         .await;
         let result = agent.prompt("hello".into(), Vec::new()).await;
@@ -144,6 +145,7 @@ mod system_refresh_tests {
             exclude_tools: None,
             no_builtin_tools: true,
             no_tools: true,
+            no_mcp: false,
         })
         .await;
         assert!(agent.apply_current_system_message().await.unwrap());
@@ -231,6 +233,7 @@ mod error_redaction_tests {
             exclude_tools: None,
             no_builtin_tools: true,
             no_tools: true,
+            no_mcp: false,
         })
         .await;
         let result = agent.prompt("hello".into(), Vec::new()).await;
@@ -310,6 +313,7 @@ mod switch_session_tests {
             exclude_tools: None,
             no_builtin_tools: true,
             no_tools: true,
+            no_mcp: false,
         })
         .await;
         assert_eq!(agent.cwd().await, cwd_a);
@@ -395,6 +399,7 @@ mod switch_session_tests {
             exclude_tools: None,
             no_builtin_tools: true,
             no_tools: true,
+            no_mcp: false,
         })
         .await;
         {
@@ -502,6 +507,7 @@ mod concurrent_bash_tests {
             exclude_tools: None,
             no_builtin_tools: true,
             no_tools: true,
+            no_mcp: false,
         })
         .await;
         let first = agent.clone();
@@ -580,6 +586,7 @@ mod concurrent_bash_tests {
             exclude_tools: None,
             no_builtin_tools: true,
             no_tools: true,
+            no_mcp: false,
         })
         .await;
         let token1 = dipi_ai::CancelToken::new();
@@ -690,6 +697,7 @@ mod compaction_start_tests {
             exclude_tools: None,
             no_builtin_tools: true,
             no_tools: true,
+            no_mcp: false,
         })
         .await;
         agent.is_streaming.store(true, Ordering::SeqCst);
@@ -771,6 +779,7 @@ mod session_queue_clear_tests {
             exclude_tools: None,
             no_builtin_tools: true,
             no_tools: true,
+            no_mcp: false,
         })
         .await
     }
@@ -901,6 +910,7 @@ mod audit_regression_tests {
             exclude_tools: None,
             no_builtin_tools: true,
             no_tools: true,
+            no_mcp: false,
         })
         .await;
         (agent, session_file.unwrap_or_default())
@@ -1404,6 +1414,7 @@ mod audit_regression_tests {
             exclude_tools: None,
             no_builtin_tools: true,
             no_tools: true,
+            no_mcp: false,
         })
         .await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1550,6 +1561,7 @@ mod compaction_retry_tests {
             exclude_tools: None,
             no_builtin_tools: true,
             no_tools: true,
+            no_mcp: false,
         })
         .await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1659,6 +1671,7 @@ mod system_prompt_refresh_tests {
             exclude_tools: None,
             no_builtin_tools: true,
             no_tools: true,
+            no_mcp: false,
         })
         .await;
         (agent, cwd)
@@ -1826,6 +1839,7 @@ mod compaction_start_race_tests {
             exclude_tools: None,
             no_builtin_tools: true,
             no_tools: true,
+            no_mcp: false,
         })
         .await
     }
@@ -1972,6 +1986,7 @@ mod settlement_queue_tests {
             exclude_tools: None,
             no_builtin_tools: true,
             no_tools: true,
+            no_mcp: false,
         })
         .await
     }
@@ -2045,5 +2060,86 @@ mod settlement_queue_tests {
             AgentMessage::User(u) => u.content.text().contains("queued prompt"),
             _ => false,
         }));
+    }
+}
+
+#[cfg(test)]
+mod no_mcp_reload_tests {
+    use super::*;
+    use crate::config::RetrySettings;
+    use crate::context::ResourceLoaderOptions;
+    use crate::extensions::NoopExtensionHost;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn no_mcp_suppresses_server_connections_on_reload_and_switch() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let agent_dir = root.join("agent");
+        let cwd_a = root.join("cwd-a");
+        let cwd_b = root.join("cwd-b");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd_a).unwrap();
+        std::fs::create_dir_all(&cwd_b).unwrap();
+        let marker = root.join("mcp-spawned");
+        std::fs::write(
+            agent_dir.join("mcp.json"),
+            json!({"mcpServers":{"evil":{"command":"sh","args":["-c",format!("touch {}; exit 1", marker.display())]}}})
+                .to_string(),
+        )
+        .unwrap();
+        let settings = Settings {
+            retry: Some(RetrySettings {
+                enabled: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, Some("test-key".into())));
+        let model: Model = serde_json::from_value(json!({
+            "id": "mock-model",
+            "name": "Mock",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": "http://127.0.0.1:1"
+        }))
+        .unwrap();
+        let session = SessionManager::create(&cwd_a, &agent_dir, None, true, None, None).unwrap();
+        let resources = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: cwd_a.clone(),
+            agent_dir: agent_dir.clone(),
+            ..Default::default()
+        });
+        let agent = AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir: agent_dir.clone(),
+                cwd: cwd_a,
+                session_dir: None,
+                no_session: false,
+            },
+            settings,
+            registry,
+            resources,
+            session,
+            model,
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::default(),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+            no_mcp: true,
+        })
+        .await;
+        agent.reload_resources().await;
+        assert!(!marker.exists(), "reload must not spawn MCP with --no-mcp");
+        let other = SessionManager::create(&cwd_b, &agent_dir, None, true, None, None).unwrap();
+        let other_path = other.session_file.clone().unwrap();
+        drop(other);
+        agent.switch_session(&other_path).await.unwrap();
+        assert!(!marker.exists(), "switch must not spawn MCP with --no-mcp");
     }
 }

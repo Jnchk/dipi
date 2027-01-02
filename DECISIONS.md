@@ -1541,3 +1541,8 @@
 ## 2027-01-02 Atomic run settlement and queue draining
 
 - `submit`/`prompt` acquire `dispatch_lock` around streaming checks, queue pushes and CAS start transitions. Settlement holds that lock while checking/draining steering/follow-up queues and ignores `result.error` when deciding to continue queued prompts (compaction still preserves queues via its resume path).
+
+
+## 2027-01-02 Persist no-mcp policy on sessions
+
+- Store `no_mcp` on `AgentSession` from `AgentSessionConfig`; `reload_resources` must not load/connect MCP servers when set and should replace any manager with an empty one.

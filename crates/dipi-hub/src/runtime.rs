@@ -316,6 +316,7 @@ pub async fn setup(args: &CliArgs, cwd: PathBuf) -> Result<SetupOutput, String> 
         exclude_tools: args.exclude_tools.clone(),
         no_builtin_tools: args.no_builtin_tools,
         no_tools: args.no_tools,
+        no_mcp: args.no_mcp,
     })
     .await;
     agent.refresh_system_message().await?;

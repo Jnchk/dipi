@@ -1616,3 +1616,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Run settlement queue drain (2027-01-02 audit)**: `submit`/`prompt` must serialize streaming/queue transitions with `dispatch_lock`; settlement must drain pending steering/follow-up prompts regardless of `result.error` (unless compacting), clear the error, and continue the run so prompts are never stranded when `is_streaming` clears.
+
+
+- **No-MCP policy persistence (2027-01-02 audit)**: `AgentSession` must retain the launch `no_mcp` flag so `/reload`, `switch_session`, fork, and clone resource refreshes never connect MCP servers when `--no-mcp` was used.

@@ -42,6 +42,7 @@ pub struct AgentSession {
     pub exclude_tools: Option<Vec<String>>,
     pub no_builtin_tools: bool,
     pub no_tools: bool,
+    pub no_mcp: bool,
 }
 
 impl AgentSession {
@@ -98,6 +99,7 @@ impl AgentSession {
             exclude_tools: config.exclude_tools,
             no_builtin_tools: config.no_builtin_tools,
             no_tools: config.no_tools,
+            no_mcp: config.no_mcp,
         })
     }
 
