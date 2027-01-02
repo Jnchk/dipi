@@ -2686,3 +2686,37 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 README split into topic docs
 
 - Split the monolithic README into a concise overview/quick-start file and topic-focused documents under `docs/` covering build, CLI, configuration, providers, MCP, tools/attachments, skills, sessions, JSON/RPC interfaces, serve protocol, shared serve, TUI layout/input/transcript/commands/sync, terminal support, diagnostics/logging, architecture, icon, and testing. All prior README content is preserved in the matching topic document.
+
+## 2027-01-02 Eleventh whole-repository audit planned
+
+- Whole-repository hardening audit completed across all crates with the ponytail-audit checklist; selected 20 planned findings plus 9 addendum findings for focused one-problem-per-commit remediation with unit/functional regressions, doc sync, full verification, static-musl deployment, and push:
+  1. Non-streaming provider HTTP-200 error payloads and failed Responses status handling;
+  2. Provider reasoning/refusal/safety content and blocked finish-reason preservation;
+  3. Secret redaction field-name variants, JSON string line boundaries, tabs, Bearer values, and escaped quotes;
+  4. Provider auth-header conflicts, Azure Responses API-key/query URL construction, and Anthropic OpenRouter affinity defaults;
+  5. Path helper safety for existing directories and tilde double-separator expansion;
+  6. Mixed line-ending preservation through edit insertions/deletions;
+  7. Edit file-size/diff-detail bounds and cancellation during expensive work;
+  8. Gitignore ancestor boundary (stop outside repo/workspace root);
+  9. Grep context buffer bounded to truncated previews;
+  10. Session projection model/timestamp fidelity after reload and pruning;
+  11. Session HTML export overwrite guard and complete path history;
+  12. Session branch/persistence integrity (fail-closed history reload, branch session_dir update, migrated flag clearing);
+  13. Watch cleanup semantics (targetClosed/continue, terminal watch history untouched);
+  14. Empty idempotency keys must not alias all requests;
+  15. Degraded subscriber resync must not starve under constant traffic;
+  16. Inbox delivery must not overwrite a concurrent ack;
+  17. Serve graceful shutdown must stop HTTP accept and handle SIGINT;
+  18. WebSocket handshake must preserve bytes after header terminator (server and client);
+  19. HTTP/WebSocket incoming request validation (duplicate headers, strict header cap, invalid UTF-8 rejection);
+  20. Serve directory resolution/normalization (env agent dir, empty --agent-dir, relative init cwd).
+- Addendum findings:
+  21. Core persistence failure settlement/LiveState streaming consistency;
+  22. Core set_cwd rollback on persistence failure;
+  23. Core streaming queue push vs run-settlement race stranding prompts;
+  24. Client RemoteSession timed-out queued request must not be sent later;
+  25. Client view-model malformed patch allocation/overflow bounds;
+  26. Client attachment validation (zero-byte image rejection, NUL check before truncation);
+  27. TUI session targeting safety (ambiguous /delete prefix, stale rename target);
+  28. TUI rendered line metadata/style preservation (sidebar filter style, OSC8 link spans after prefix, search copy metadata);
+  29. TUI input parsing (plain CSI-u Enter must be Enter, not Ctrl+Enter).

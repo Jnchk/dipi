@@ -173,3 +173,5 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 tenth audit cleanup: serve startup cleanup non-Unix warning.
 
 - 2027-01-02 tenth whole-repository audit remediation completed (20 planned + 4 addendum + ask quota + deterministic hit test): focused commits with regressions, docs sync, full verification, static-musl deployment, and push.
+
+- 2027-01-02 eleventh whole-repository audit planned (20 planned + 9 addendum findings): non-streaming provider errors/refusal/safety/redaction/auth/URL/path helpers; edit line endings/bounds/cancel; gitignore boundary; grep context memory; session projection/export/branch integrity; hub watch cleanup/idempotency/broadcaster/inbox races; serve shutdown/WebSocket leftovers/HTTP request validation/directory resolution; core persistence/live-state/cwd/queue races; client request timeout/view-model bounds/attachments; TUI session targeting/render metadata/input Enter parsing; to be fixed one per commit with regression tests, docs sync, full verification, deployment, and push.

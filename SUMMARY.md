@@ -2008,3 +2008,7 @@
 ## 2027-01-02 README split into topic docs
 
 - README now stays short (overview, build, quick start, minimal configuration) while detailed documentation lives in clearly named topic files under `docs/`.
+
+## 2027-01-02 Eleventh whole-repository audit planned
+
+- Audit pass selected 20 planned findings plus 9 addendum findings across AI providers, tools, sessions, hub control engine, serve transport/lifecycle, client protocol/view model, core agent consistency, and TUI input/render; each will be fixed in a focused commit with regression tests and synchronized documentation.

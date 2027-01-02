@@ -2236,3 +2236,7 @@
 ## 2027-01-02 Topic-based documentation layout
 
 - Keep `README.md` as a concise entry point (overview, build, quick start, minimal configuration) and move detailed behavior into subject-named files under `docs/` so documentation is discoverable by filename without a long link index in the README. Existing design documents remain alongside the new reference docs.
+
+## 2027-01-02 Eleventh whole-repository audit planned
+
+- Chose high-impact correctness, secret-handling, data-integrity, protocol, lifecycle, and concurrency findings across every crate for one-problem-per-commit remediation; smaller performance/style observations remain outside the selected report scope.
