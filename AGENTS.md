@@ -1652,3 +1652,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **MCP HTTP redirect refusal (2027-01-02 eighth audit)**: the MCP HTTP client must be built with `redirect::Policy::none()` so 3xx responses fail as transport errors and custom auth headers/bodies are never replayed to another host.
+
+
+- **JSON-safe redaction for non-string values (2027-01-02 eighth audit)**: `redact_json_fields` must replace non-string sensitive values (null/number/bool/object/array) with a quoted `"<redacted>"` string so redacted JSON stays parseable.

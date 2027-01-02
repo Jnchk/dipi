@@ -2078,3 +2078,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: MCP HTTP client refuses redirects
 
 - MCP HTTP clients now disable redirect following; a 3xx response fails as a non-success status error instead of replaying headers/body to another host. Added a two-listener regression proving a 307 never reaches the target; docs synced.
+
+
+## 2027-01-02 Audit fix: redaction keeps JSON valid for non-string sensitive values
+
+- `redact_json_fields` now wraps replacements for non-string sensitive values (null/number/bool/etc.) in quotes so redacted JSON remains parseable. Added a regression parsing redacted null/number tokens while preserving unrelated booleans; docs synced.

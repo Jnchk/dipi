@@ -1622,3 +1622,8 @@
 ## 2027-01-02 No redirects for MCP HTTP
 
 - Build the MCP HTTP reqwest client with `Policy::none()`, matching provider redirect safety.
+
+
+## 2027-01-02 Quote redacted non-string JSON values
+
+- Sensitive JSON keys whose values are not quoted strings are replaced with `"<redacted>"` (including null/number/bool) to preserve valid JSON.

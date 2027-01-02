@@ -1499,3 +1499,8 @@
 ## 2027-01-02 Audit fix: MCP HTTP client refuses redirects
 
 - MCP HTTP requests no longer follow redirects, preventing custom auth headers and request bodies from being sent to another host.
+
+
+## 2027-01-02 Audit fix: redaction keeps JSON valid for non-string sensitive values
+
+- Redacting non-string sensitive JSON fields now emits a quoted placeholder so logs remain valid JSON.

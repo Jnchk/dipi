@@ -107,11 +107,15 @@ fn redact_json_fields(input: &str) -> String {
             k += 1;
         }
         if k > j {
+            out.push('"');
             out.push_str(REDACTED);
+            out.push('"');
             i = k;
             continue;
         }
+        out.push('"');
         out.push_str(REDACTED);
+        out.push('"');
         i = j;
     }
     out
@@ -362,5 +366,12 @@ mod tests {
         let uniform = "x".repeat(100);
         let out = redact_sensitive(&uniform);
         assert_eq!(out, uniform);
+
+        let non_string = r#"{"token":null,"apiKey":123,"ok":true}"#;
+        let out = redact_sensitive(non_string);
+        let parsed: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
+        assert_eq!(parsed["token"], "<redacted>");
+        assert_eq!(parsed["apiKey"], "<redacted>");
+        assert_eq!(parsed["ok"], true);
     }
 }
