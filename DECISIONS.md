@@ -1187,3 +1187,7 @@
 - Header-only auth is evaluated against the merged effective headers after provider/model header merge; `has_auth`/`is_available` also honor model-level auth headers.
 - `RemoteSession` takes/takes the callback under the write lock after setting `closed`, while callback installation checks `closed` under the same lock and invokes immediately if already closed.
 - OpenAI Responses tracks finalized tool indices in a set so repeated finalization is idempotent per event stream.
+
+## 2027-01-02 Anthropic tool finalization
+
+- Anthropic streaming state tracks finalized tool indices; `content_block_stop` marks a tool finalized and the end-of-stream sweep only fills in missing ends.

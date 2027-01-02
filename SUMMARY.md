@@ -1062,3 +1062,7 @@
 ## 2027-01-01 Audit follow-up verification
 
 - All 14 audit findings were fixed with focused unit and/or CLI/serve integration regressions, formatted, clippy-clean, full workspace tests green, legacy brand clean, Windows GNU check passed, static musl release built/deployed, and docs synced.
+
+## 2027-01-02 Audit fix: Anthropic duplicate toolcall_end
+
+- Anthropic tool calls now emit one `toolcall_end` event per stream.

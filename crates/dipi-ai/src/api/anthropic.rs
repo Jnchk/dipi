@@ -273,6 +273,7 @@ struct AnthropicState {
     message: AssistantMessage,
     index_map: HashMap<u64, usize>,
     tool_buffers: HashMap<usize, String>,
+    finalized_tools: std::collections::HashSet<usize>,
     stop_reason: Option<String>,
 }
 
@@ -284,6 +285,7 @@ impl AnthropicState {
             message,
             index_map: HashMap::new(),
             tool_buffers: HashMap::new(),
+            finalized_tools: std::collections::HashSet::new(),
             stop_reason: None,
         }
     }
@@ -435,6 +437,9 @@ impl AnthropicState {
                 });
             }
             Some(ContentBlock::ToolCall { .. }) => {
+                if !self.finalized_tools.insert(our_idx) {
+                    return;
+                }
                 if let Some(buffer) = self.tool_buffers.get(&our_idx) {
                     let trimmed = buffer.trim();
                     let parsed = if trimmed.is_empty() {
@@ -467,7 +472,11 @@ impl AnthropicState {
                     self.message.content.get(our_idx),
                     Some(ContentBlock::ToolCall { .. })
                 )
+                && !self.finalized_tools.contains(&our_idx)
             {
+                if !self.finalized_tools.insert(our_idx) {
+                    continue;
+                }
                 if let Some(buffer) = self.tool_buffers.get(&our_idx) {
                     let trimmed = buffer.trim();
                     let parsed = if trimmed.is_empty() {
@@ -720,4 +729,69 @@ pub async fn stream(
         message: state.message.clone(),
     });
     Ok(state.message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{AssistantStreamEvent, Model, ThinkingLevel};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn sse_tool_use_emits_single_toolcall_end() {
+        crate::install_crypto_provider();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":10,\"output_tokens\":0}}}\n\n",
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tool_1\",\"name\":\"read\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}}\n\n",
+            "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":5}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+        );
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let model: Model = serde_json::from_value(json!({
+            "id": "claude-test",
+            "name": "Claude Test",
+            "api": "anthropic-messages",
+            "provider": "anthropic",
+            "baseUrl": format!("http://{addr}")
+        }))
+        .unwrap();
+        let mut req = StreamRequest::new(
+            model,
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.api_key = Some("test-key".into());
+        req.thinking_level = ThinkingLevel::Off;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(async move { stream(req, EventSink::new(Some(tx))).await });
+        let mut ends = 0usize;
+        while let Some(event) = rx.recv().await {
+            if matches!(event, AssistantStreamEvent::ToolcallEnd { .. }) {
+                ends += 1;
+            }
+        }
+        let message = task.await.unwrap().unwrap();
+        assert_eq!(ends, 1, "expected exactly one toolcall_end event");
+        assert!(matches!(
+            &message.content[0],
+            ContentBlock::ToolCall { arguments, .. } if arguments["path"] == "a.txt"
+        ));
+    }
 }

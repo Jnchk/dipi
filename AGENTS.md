@@ -1451,3 +1451,5 @@ changes in this repository unless the user explicitly overrides them.
 - `RemoteSession` close notification and callback installation synchronize under the callback write lock so the close callback is delivered exactly once.
 - OpenAI Responses function-call streaming finalizes each tool index once (`output_item.done` and end-of-stream sweep do not duplicate `ToolcallEnd`).
 - Removed dead `system_message_written` state and unused `execute_tool_batch` parameter/empty branch.
+
+- **Provider stream finalization**: every provider must emit exactly one `ToolcallEnd` per tool call; Anthropic tracks finalized tool indices so the end-of-stream sweep does not duplicate `content_block_stop`.
