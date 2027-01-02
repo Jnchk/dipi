@@ -2412,3 +2412,7 @@
 ## 2027-01-02 Doctor checks MCP resolution, not just parsing
 
 - The MCP check consumes `resolve_servers` diagnostics and displays resolved server names, matching startup behavior so invalid references fail the check instead of printing `[ok] MCP`.
+
+## 2027-01-02 Empty runtime API key is absent
+
+- A runtime key only overrides configured credentials when it has non-whitespace content, keeping `has_auth` and actual provider auth consistent.

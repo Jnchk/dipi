@@ -654,7 +654,9 @@ impl ModelRegistry {
     }
 
     pub fn provider_api_key(&self, provider: &str) -> Option<String> {
-        if let Some(key) = &self.runtime_api_key {
+        if let Some(key) = &self.runtime_api_key
+            && !key.trim().is_empty()
+        {
             return Some(key.clone());
         }
         if let Some(auth) = self.auth.get(provider) {
@@ -1242,6 +1244,33 @@ mod auth_token_resolution_tests {
             registry.diagnostics.is_empty(),
             "{:?}",
             registry.diagnostics
+        );
+    }
+
+    #[test]
+    fn empty_runtime_api_key_falls_back_to_auth_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent_dir = dir.path().join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::write(
+            agent_dir.join("auth.json"),
+            json!({"runtime-empty-test-provider": {"key": "auth-key"}}).to_string(),
+        )
+        .unwrap();
+        let registry = ModelRegistry::load(&agent_dir, Some("   ".into()));
+        assert_eq!(
+            registry
+                .provider_api_key("runtime-empty-test-provider")
+                .as_deref(),
+            Some("auth-key")
+        );
+        assert!(registry.has_auth("runtime-empty-test-provider"));
+        let registry = ModelRegistry::load(&agent_dir, Some("runtime-key".into()));
+        assert_eq!(
+            registry
+                .provider_api_key("runtime-empty-test-provider")
+                .as_deref(),
+            Some("runtime-key")
         );
     }
 

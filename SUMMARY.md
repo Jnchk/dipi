@@ -2162,3 +2162,5 @@
 - 2027-01-02 twelfth audit fix completed: HTTP header cap includes CRLFCRLF terminator.
 
 - 2027-01-02 twelfth audit fix completed: doctor reports MCP resolve_servers diagnostics.
+
+- 2027-01-02 twelfth audit fix completed: blank runtime API key falls back to configured auth.

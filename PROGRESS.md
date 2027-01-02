@@ -2917,3 +2917,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Twelfth audit fix: report MCP resolution diagnostics in doctor
 
 - `dipi doctor` now runs MCP config resolution (`resolve_servers`) in addition to loading, reporting unresolved env/command/url/header references as `[fail] MCP:` checks and exiting nonzero; added integration regression and synced docs.
+
+## 2027-01-02 Twelfth audit fix: ignore blank runtime API keys
+
+- `ModelRegistry::provider_api_key` now treats empty/whitespace-only runtime API keys as absent so auth lookup falls back to `auth.json`/models/environment instead of reporting authentication with an unusable empty key; added registry regression and synced docs.
