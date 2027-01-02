@@ -83,13 +83,12 @@ impl crate::Tool for WriteTool {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod symlink_tests {
     use super::*;
     use crate::Tool;
     use crate::types::ToolContext;
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn write_updates_symlink_target_without_replacing_link() {
         use std::os::unix::fs::symlink;

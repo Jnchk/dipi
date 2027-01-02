@@ -2063,14 +2063,13 @@ mod settlement_queue_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod no_mcp_reload_tests {
     use super::*;
     use crate::config::RetrySettings;
     use crate::context::ResourceLoaderOptions;
     use crate::extensions::NoopExtensionHost;
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn no_mcp_suppresses_server_connections_on_reload_and_switch() {
         let root = tempfile::tempdir().unwrap();
