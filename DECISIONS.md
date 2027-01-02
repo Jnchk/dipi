@@ -1962,3 +1962,8 @@
 ## 2027-01-02 Redact whole JSON object/array sensitive values
 
 - Scan balanced braces/brackets (ignoring delimiters inside JSON strings and escapes) for sensitive-key container values and replace the full span with a quoted `<redacted>`.
+
+
+## 2027-01-02 Owner-private debug logs and complete home expansion
+
+- Open debug log files with mode 0600 and reset permissions on Unix, create new parent directories with `ensure_private_dir`, and resolve home via HOME/USERPROFILE/HOMEDRIVE+HOMEPATH with `expand_tilde_with_home`.

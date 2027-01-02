@@ -1749,3 +1749,8 @@
 ## 2027-01-02 Audit fix: nested JSON secrets redact completely
 
 - Sensitive object/array values are replaced whole with `"<redacted>"` and remain valid JSON.
+
+
+## 2027-01-02 Audit fix: debug logs are private and expand home paths
+
+- Debug log files are owner-private, and `~` paths expand correctly on Windows without HOME.

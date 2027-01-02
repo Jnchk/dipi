@@ -2423,3 +2423,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: redact nested JSON container secrets
 
 - JSON redaction now consumes whole balanced object/array values under sensitive keys instead of stopping at the first comma/bracket, keeping redacted JSON valid and leak-free. Added array/object container regressions; docs synced.
+
+
+## 2027-01-02 Audit fix: debug log permissions and home expansion
+
+- Debug log files now use owner-private 0600 permissions (new parent dirs 0700) and `~/`/`~\` expand through the shared HOME/USERPROFILE/HOMEDRIVE+HOMEPATH resolver. Extended debug-log tests for permissions and Windows-style home lookup; docs synced.

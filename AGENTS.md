@@ -1800,3 +1800,5 @@ changes in this repository unless the user explicitly overrides them.
 - **MCP config command env (2027-01-02 ninth audit)**: `resolve_config_value` `!command` helpers must receive the resolved MCP env map so commands can read previously resolved env values like `$VAR` references do.
 
 - **JSON container redaction (2027-01-02 ninth audit)**: `redact_json_fields` must replace the entire balanced `{...}`/`[...]` value of a sensitive key (string/escape aware) with `"<redacted>"` so nested object/array secrets do not leak and JSON stays valid.
+
+- **Debug log privacy and home expansion (2027-01-02 ninth audit)**: debug log files are opened with Unix `0600` (and newly created parent dirs `0700`), and `~`/`~\` expansion uses HOME then USERPROFILE then HOMEDRIVE+HOMEPATH like the shared home resolver.

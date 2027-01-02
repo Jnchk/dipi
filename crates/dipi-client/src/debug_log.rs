@@ -53,7 +53,13 @@ impl DebugLogSink {
                 "1" | "true" | "on" | "yes" => Some(default_target()),
                 "stderr" => Some(DebugLogTarget::Stderr),
                 _ => {
-                    let expanded = expand_tilde(value, get("HOME").as_deref());
+                    let home = lookup_home(&get);
+                    let expanded = match home.as_deref() {
+                        Some(home) => {
+                            dipi_ai::util::expand_tilde_with_home(Path::new(value), Path::new(home))
+                        }
+                        None => PathBuf::from(value),
+                    };
                     Some(DebugLogTarget::File(expanded))
                 }
             },
@@ -97,14 +103,28 @@ impl DebugLogSink {
                 eprintln!("{line}");
             }
             DebugLogTarget::File(path) => {
-                if let Some(parent) = path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                if let Ok(mut file) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(path)
+                if let Some(parent) = path.parent()
+                    && !parent.as_os_str().is_empty()
                 {
+                    if !parent.exists() {
+                        let _ = dipi_ai::util::ensure_private_dir(parent);
+                    } else {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                }
+                let mut options = std::fs::OpenOptions::new();
+                options.create(true).append(true);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                if let Ok(mut file) = options.open(path) {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+                    }
                     let _ = writeln!(file, "{line}");
                 }
             }
@@ -112,18 +132,19 @@ impl DebugLogSink {
     }
 }
 
-fn expand_tilde(raw: &str, home: Option<&str>) -> PathBuf {
-    if raw == "~"
-        && let Some(home) = home
-    {
-        return PathBuf::from(home);
+fn lookup_home<F>(get: &F) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    if let Some(home) = get("HOME").filter(|v| !v.is_empty()) {
+        return Some(home);
     }
-    if let Some(rest) = raw.strip_prefix("~/")
-        && let Some(home) = home
-    {
-        return PathBuf::from(home).join(rest);
+    if let Some(profile) = get("USERPROFILE").filter(|v| !v.is_empty()) {
+        return Some(profile);
     }
-    PathBuf::from(raw)
+    let drive = get("HOMEDRIVE").filter(|v| !v.is_empty())?;
+    let path = get("HOMEPATH").filter(|v| !v.is_empty())?;
+    Some(format!("{drive}{path}"))
 }
 
 static GLOBAL_SINK: OnceLock<DebugLogSink> = OnceLock::new();
@@ -216,5 +237,52 @@ mod tests {
         assert!(!raw.contains("secret-token-123"), "{raw}");
         assert!(!raw.contains("sk-1234567890abcdef"), "{raw}");
         assert!(raw.contains("<redacted>"), "{raw}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&expected_path)
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+            assert_eq!(
+                std::fs::metadata(home.join("logs"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+        }
+    }
+
+    #[test]
+    fn windows_home_fallbacks_expand_tilde_and_are_private() {
+        let sink = DebugLogSink::from_lookup(
+            |key| match key {
+                "DIPI_DEBUG_LOG" => Some("~\\logs\\debug.jsonl".into()),
+                "USERPROFILE" => Some(r"C:\Users\alice".into()),
+                _ => None,
+            },
+            None,
+            false,
+        );
+        let target = sink.target_description().unwrap();
+        assert!(target.starts_with(r"C:\Users\alice"), "{target}");
+        let sink = DebugLogSink::from_lookup(
+            |key| match key {
+                "DIPI_DEBUG_LOG" => Some("~/logs/a.jsonl".into()),
+                "HOMEDRIVE" => Some("D:".into()),
+                "HOMEPATH" => Some(r"\Users\bob".into()),
+                _ => None,
+            },
+            None,
+            false,
+        );
+        let target = sink.target_description().unwrap();
+        assert!(target.starts_with(r"D:\Users\bob"), "{target}");
     }
 }
