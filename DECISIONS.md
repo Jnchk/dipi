@@ -1892,3 +1892,8 @@
 ## 2027-01-02 Propagate startup session-name persistence errors
 
 - Embedded CLI `--name` setup checks `append_session_info` and returns nonzero on failure; Hub `build_entry` uses `set_session_name(trimmed).await?` for new sessions.
+
+
+## 2027-01-02 Ignore empty agent/session dir env values
+
+- Add `dipi_core::config::env_path(name)` filtering empty `OsString` values and use it for `DIPI_AGENT_DIR`/`DIPI_SESSION_DIR` resolution in config, hub runtime/hub, CLI, and doctor.

@@ -16,6 +16,40 @@ fn help_and_version_cli() {
         assert!(stderr.contains("Unknown option"));
     });
 }
+
+#[test]
+fn empty_agent_dir_env_uses_default_home_agent_dir() {
+    run_async(async {
+        let env = TestEnv::new("empty_agent_dir_env");
+        let home_agent = env.home.join(".dipi");
+        std::fs::create_dir_all(&home_agent).unwrap();
+        let models = json!({
+            "providers": {
+                "mock": {
+                    "baseUrl": "http://127.0.0.1:1",
+                    "api": "openai-completions",
+                    "apiKey": "test-key",
+                    "models": [{"id": "mock-model", "name": "Mock Model"}]
+                }
+            }
+        });
+        std::fs::write(home_agent.join("models.json"), models.to_string()).unwrap();
+        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_dipi"))
+            .arg("--list-models")
+            .current_dir(&env.cwd)
+            .env("HOME", &env.home)
+            .env("DIPI_AGENT_DIR", "")
+            .env("DIPI_SESSION_DIR", "")
+            .env("NO_COLOR", "1")
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stdout}");
+        assert!(stdout.contains("mock/mock-model"), "{stdout}");
+    });
+}
 #[test]
 fn print_mode_streaming_text_and_json_events() {
     run_async(async {

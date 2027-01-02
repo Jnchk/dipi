@@ -1774,3 +1774,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Single terminal retry event (2027-01-02 ninth audit)**: `run_assistant_with_retries` owns every `AutoRetryEnd` emission (failure, abort, or success); the outer run loop must not emit a second one, and an aborted retried attempt is reported as a failed retry.
 
 - **Startup session-name persistence (2027-01-02 ninth audit)**: embedded CLI startup `--name` and new hub sessions must propagate `append_session_info`/`set_session_name` failures instead of discarding them; never start with an unpersisted requested name.
+
+- **Empty directory env overrides (2027-01-02 ninth audit)**: empty `DIPI_AGENT_DIR`/`DIPI_SESSION_DIR` values are treated as unset through the shared `dipi_core::config::env_path` helper in CLI, hub runtime, hub launch dirs, and doctor so they never resolve to the current directory.

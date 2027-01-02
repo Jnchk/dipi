@@ -205,8 +205,9 @@ impl Hub {
         // Server-owned configuration and storage roots: connection/request
         // options must never redirect config resolution or session roots.
         let agent_dir = self.inner.agent_dir.clone();
-        let custom_session_dir = if let Some(env) = std::env::var_os("DIPI_SESSION_DIR") {
-            Some(dipi_core::config::normalize_path(Path::new(&env), &cwd))
+        let custom_session_dir = if let Some(env) = dipi_core::config::env_path("DIPI_SESSION_DIR")
+        {
+            Some(dipi_core::config::normalize_path(&env, &cwd))
         } else {
             let (settings, _) = dipi_core::config::load_settings(&agent_dir, &cwd, false);
             settings
@@ -999,8 +1000,8 @@ pub fn resolve_agent_dir(explicit: Option<&Path>) -> PathBuf {
     if let Some(dir) = explicit {
         return dir.to_path_buf();
     }
-    if let Some(env) = std::env::var_os("DIPI_AGENT_DIR") {
-        return PathBuf::from(env);
+    if let Some(env) = dipi_core::config::env_path("DIPI_AGENT_DIR") {
+        return env;
     }
     dipi_core::config::default_agent_dir()
 }

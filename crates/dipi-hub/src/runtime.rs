@@ -99,8 +99,8 @@ pub async fn setup(args: &CliArgs, cwd: PathBuf) -> Result<SetupOutput, String> 
     let cwd = normalize_path(&cwd, &cwd);
     let agent_dir = if let Some(dir) = &args.agent_dir {
         normalize_path(dir, &cwd)
-    } else if let Some(env) = std::env::var_os("DIPI_AGENT_DIR") {
-        normalize_path(Path::new(&env), &cwd)
+    } else if let Some(env) = dipi_core::config::env_path("DIPI_AGENT_DIR") {
+        normalize_path(&env, &cwd)
     } else {
         dipi_core::config::default_agent_dir()
     };
@@ -112,8 +112,8 @@ pub async fn setup(args: &CliArgs, cwd: PathBuf) -> Result<SetupOutput, String> 
     // Custom session directory precedence: CLI > env > setting.
     let custom_session_dir: Option<PathBuf> = if let Some(dir) = &args.session_dir {
         Some(normalize_path(dir, &cwd))
-    } else if let Some(env) = std::env::var_os("DIPI_SESSION_DIR") {
-        Some(normalize_path(Path::new(&env), &cwd))
+    } else if let Some(env) = dipi_core::config::env_path("DIPI_SESSION_DIR") {
+        Some(normalize_path(&env, &cwd))
     } else {
         settings
             .session_dir

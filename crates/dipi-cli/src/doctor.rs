@@ -67,9 +67,8 @@ pub async fn run_doctor(args: &[String]) -> i32 {
     }
     let agent_dir = agent_dir
         .or_else(|| {
-            std::env::var_os("DIPI_AGENT_DIR")
-                .filter(|v| !v.is_empty())
-                .map(|raw| dipi_core::config::normalize_path(std::path::Path::new(&raw), &cwd))
+            dipi_core::config::env_path("DIPI_AGENT_DIR")
+                .map(|raw| dipi_core::config::normalize_path(&raw, &cwd))
         })
         .unwrap_or_else(dipi_core::config::default_agent_dir);
     let socket = socket.unwrap_or_else(backend::default_socket_path);

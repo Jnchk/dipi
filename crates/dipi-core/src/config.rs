@@ -13,6 +13,15 @@ pub struct AppPaths {
     pub no_session: bool,
 }
 
+fn path_from_env_value(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    value.filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// Read a directory environment override, treating an empty value as unset.
+pub fn env_path(name: &str) -> Option<PathBuf> {
+    path_from_env_value(std::env::var_os(name))
+}
+
 impl AppPaths {
     pub fn resolve(
         agent_dir_arg: Option<&Path>,
@@ -21,12 +30,12 @@ impl AppPaths {
     ) -> Self {
         let agent_dir = if let Some(dir) = agent_dir_arg {
             dir.to_path_buf()
-        } else if let Some(env) = std::env::var_os("DIPI_AGENT_DIR") {
-            PathBuf::from(env)
+        } else if let Some(env) = env_path("DIPI_AGENT_DIR") {
+            env
         } else {
             default_agent_dir()
         };
-        let session_dir_env = std::env::var_os("DIPI_SESSION_DIR").map(PathBuf::from);
+        let session_dir_env = env_path("DIPI_SESSION_DIR");
         let session_dir_cli = session_dir_cli.map(|p| p.to_path_buf());
         Self {
             agent_dir: normalize_path(&agent_dir, &cwd),
@@ -415,6 +424,16 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(settings.max_turns(), Some(5));
+    }
+
+    #[test]
+    fn empty_env_path_values_are_treated_as_unset() {
+        assert_eq!(path_from_env_value(None), None);
+        assert_eq!(path_from_env_value(Some(std::ffi::OsString::new())), None);
+        assert_eq!(
+            path_from_env_value(Some(std::ffi::OsString::from("/tmp/agent"))),
+            Some(PathBuf::from("/tmp/agent"))
+        );
     }
 
     #[test]

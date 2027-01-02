@@ -2352,3 +2352,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: propagate startup session-name persistence failures
 
 - Embedded CLI `--name` now reports and fails on `append_session_info` errors, and Hub new-session creation propagates `set_session_name` failures. Added a core persistence-error regression; docs synced.
+
+
+## 2027-01-02 Audit fix: ignore empty agent/session directory env overrides
+
+- Added `env_path` to ignore empty `DIPI_AGENT_DIR`/`DIPI_SESSION_DIR` values and wired it through `AppPaths`, hub runtime/hub, CLI, and doctor. Added pure unit and CLI integration regressions (`--list-models` with empty env reads `<home>/.dipi`); docs synced.

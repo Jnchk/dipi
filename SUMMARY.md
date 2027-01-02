@@ -1679,3 +1679,8 @@
 ## 2027-01-02 Audit fix: startup session name errors surface
 
 - `--name` setup no longer silently ignores session-write failures in embedded CLI or new hub sessions.
+
+
+## 2027-01-02 Audit fix: empty env dirs are ignored
+
+- Empty `DIPI_AGENT_DIR`/`DIPI_SESSION_DIR` no longer resolve to the current working directory.
