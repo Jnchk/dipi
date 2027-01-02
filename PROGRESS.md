@@ -2493,3 +2493,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: autocomplete replaces the whole token
 
 - Mid-token autocomplete acceptance now splices through the token end and avoids double separators; added file and slash completion regressions; docs synced.
+
+
+## 2027-01-02 Audit fix: autocomplete and Tab undo granularity
+
+- Autocomplete acceptance now records an undo snapshot and Tab inserts two spaces as one edit. Added single-step undo regressions for both; docs synced.

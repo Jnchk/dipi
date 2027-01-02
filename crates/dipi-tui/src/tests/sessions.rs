@@ -1973,3 +1973,47 @@ fn accept_autocomplete_replaces_whole_token_from_cursor_middle() {
     assert_eq!(app.editor.text(), "/command arg");
     assert_eq!(app.editor.col, "/command ".chars().count());
 }
+
+#[test]
+fn autocomplete_accept_and_tab_each_create_one_undo_step() {
+    use dipi_client::presentation::command_list::{AutocompleteItem, AutocompleteKind};
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (client, _server) = tokio::io::duplex(64);
+    let remote = {
+        let _guard = rt.enter();
+        dipi_client::backend::RemoteSession::from_stream(client)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = TuiApp::new(
+        SessionBackend::Remote(remote),
+        PathBuf::from("/tmp"),
+        dir.path().to_path_buf(),
+    );
+    app.current_session_id = "s1".into();
+    app.editor.set_text("/he");
+    app.set_autocomplete(
+        AutocompleteKind::Slash,
+        0,
+        "he",
+        vec![AutocompleteItem {
+            value: "help".into(),
+            label: "help".into(),
+            description: String::new(),
+            is_dir: false,
+        }],
+    );
+    app.accept_autocomplete();
+    assert_eq!(app.editor.text(), "/help ");
+    assert!(app.editor.undo());
+    assert_eq!(app.editor.text(), "/he");
+
+    app.editor.clear();
+    app.editor.set_text("a");
+    app.handle_key(Key::Tab);
+    assert_eq!(app.editor.text(), "a  ");
+    assert!(app.editor.undo());
+    assert_eq!(app.editor.text(), "a");
+}

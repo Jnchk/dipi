@@ -478,8 +478,7 @@ impl TuiApp {
             Key::End => self.editor.end(),
             Key::MouseMove { .. } => {}
             Key::Tab => {
-                self.editor.insert_char(' ');
-                self.editor.insert_char(' ');
+                self.editor.insert_str("  ");
             }
         }
         self.update_autocomplete();

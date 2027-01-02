@@ -1819,3 +1819,8 @@
 ## 2027-01-02 Audit fix: autocomplete handles mid-token cursor
 
 - Accepting file or slash completion with the cursor inside a token no longer leaves duplicated suffix text.
+
+
+## 2027-01-02 Audit fix: undo restores state before completion/Tab
+
+- Ctrl+Z now undoes a completion or Tab insertion in one step instead of popping older snapshots.

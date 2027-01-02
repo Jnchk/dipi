@@ -116,6 +116,7 @@ impl TuiApp {
             }
             let replacement_chars: Vec<char> = replacement.chars().collect();
             let new_col = start + replacement_chars.len();
+            self.editor.record_undo();
             self.editor.lines[row].splice(start..splice_end, replacement_chars);
             self.editor.col = new_col;
         }

@@ -2032,3 +2032,8 @@
 ## 2027-01-02 Replace full token on autocomplete acceptance
 
 - Extend the splice end past the cursor to the end of the whitespace-delimited token and consume one following space when the completion inserts a trailing space.
+
+
+## 2027-01-02 One undo snapshot per autocomplete/Tab action
+
+- Call `editor.record_undo()` before autocomplete line splice and replace two `insert_char` calls for Tab with `insert_str("  ")`.
