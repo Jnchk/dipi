@@ -503,8 +503,10 @@ impl Hub {
         if query.is_empty() {
             return Err("session_open requires sessionId, sessionPath, or query".into());
         }
-        if let Some((entry, state)) = self.find_live(query).await {
-            return Ok((entry, state, Vec::new()));
+        match self.find_live_unique(query).await {
+            Ok(Some((entry, state))) => return Ok((entry, state, Vec::new())),
+            Ok(None) => {}
+            Err(error) => return Err(error),
         }
         let (agent_dir, session_dir, _) = self.launch_dirs(Some(&options), Some(&launch_cwd));
         let path = dipi_session::resolve_session_path(
@@ -531,35 +533,6 @@ impl Hub {
             options.agent_dir = self.inner.config.default_agent_dir.clone();
         }
         self.build_entry(options, launch_cwd).await
-    }
-
-    pub async fn find_live(&self, query: &str) -> Option<(Arc<SessionEntry>, Value)> {
-        let entries = self.inner.entries.lock().unwrap().clone();
-        for entry in entries {
-            let state = entry.session.get_state().await;
-            let sid = state
-                .get("sessionId")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let file = state
-                .get("sessionFile")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let file_matches = !file.is_empty()
-                && !query.is_empty()
-                && (file == query
-                    || match (
-                        std::fs::canonicalize(file).ok(),
-                        std::fs::canonicalize(query).ok(),
-                    ) {
-                        (Some(a), Some(b)) => a == b,
-                        _ => false,
-                    });
-            if sid == query || (!query.is_empty() && sid.starts_with(query)) || file_matches {
-                return Some((entry, state));
-            }
-        }
-        None
     }
 
     /// Resolve a live session for destructive operations: exact id/path matches

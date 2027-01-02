@@ -1640,3 +1640,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Session switch restores defaults when no model/thinking saved (2027-01-02 eighth audit)**: `switch_session` must resolve the opened session's saved model from the registry or fall back to the configured default model, and restore the saved thinking level or configured default clamped to that model, instead of keeping the previous session's model/thinking.
+
+
+- **Exact/unique live session open lookup (2027-01-02 eighth audit)**: `session_open` must resolve live sessions exact-first (`find_live_unique`) and return an ambiguity error for duplicate prefixes instead of returning the first/prefix-matching entry.

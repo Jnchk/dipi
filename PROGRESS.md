@@ -2052,3 +2052,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: session switch restores model/thinking defaults
 
 - `AgentSession::switch_session` now snapshots the custom session dir safely, resolves the saved model from registry or falls back to the configured default (instead of retaining the previous session's model), and restores saved/default thinking clamped to that model; it updates model/thinking/cwd before resetting live state and reloading resources. Added a regression switching from a reasoning mock model/high thinking to a session without model entries and asserting the default model/medium thinking; docs synced.
+
+
+## 2027-01-02 Audit fix: exact-first live session lookup on open
+
+- `Hub::open_session_from_launch` now resolves live entries with `find_live_unique` (exact id/path matches first, ambiguity errors propagated), removing the old `find_live` that returned an earlier prefix match before an exact ID. Added a hub regression creating `open-exact-long` before `open-exact` and asserting exact open and ambiguous-prefix rejection; docs synced.

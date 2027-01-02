@@ -445,3 +445,66 @@ async fn client_agent_dir_and_session_dir_overrides_are_ignored() {
     hub.shutdown();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn session_open_prefers_exact_live_id_and_rejects_ambiguous_prefix() {
+    let root = std::env::temp_dir().join(format!(
+        "dipi-hub-rpc-open-exact-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let agent_dir = root.join("agent");
+    let cwd = root.join("cwd");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    write_live_test_config(&agent_dir);
+    let hub = Hub::new(crate::HubConfig {
+        default_agent_dir: Some(agent_dir.clone()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let _ = hub
+        .build_entry(
+            live_test_args(&agent_dir, Some("open-exact-long"), None),
+            cwd.clone(),
+        )
+        .await
+        .unwrap();
+    let (exact_entry, _, _) = hub
+        .build_entry(
+            live_test_args(&agent_dir, Some("open-exact"), None),
+            cwd.clone(),
+        )
+        .await
+        .unwrap();
+    let launch = RpcLaunchContext {
+        options: Some(live_test_args(&agent_dir, None, None)),
+        cwd: Some(cwd.clone()),
+    };
+    let response = dispatch_rpc(
+        &hub,
+        &Requester::User,
+        &launch,
+        json!({"type": "session_open", "sessionId": "open-exact", "id": 1}),
+    )
+    .await;
+    assert_eq!(response["success"], true, "{response}");
+    assert_eq!(response["data"]["sessionId"], "open-exact", "{response}");
+    let opened = hub.resolve_live("open-exact").await.unwrap().0;
+    assert!(Arc::ptr_eq(&opened, &exact_entry));
+    let ambiguous = dispatch_rpc(
+        &hub,
+        &Requester::User,
+        &launch,
+        json!({"type": "session_open", "sessionId": "open-ex", "id": 2}),
+    )
+    .await;
+    assert_eq!(ambiguous["success"], false, "{ambiguous}");
+    assert_eq!(ambiguous["errorCode"], "invalid_argument", "{ambiguous}");
+    hub.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
+}

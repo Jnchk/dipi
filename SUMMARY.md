@@ -1474,3 +1474,8 @@
 ## 2027-01-02 Audit fix: session switch restores model/thinking defaults
 
 - Switching to a session without model/thinking changes now resets to the configured default model and thinking instead of leaking the previous session's selection.
+
+
+## 2027-01-02 Audit fix: exact-first live session lookup on open
+
+- Opening a live session now prefers exact IDs/paths and rejects ambiguous prefixes instead of silently selecting a prefix match.

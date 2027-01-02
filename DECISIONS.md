@@ -1597,3 +1597,8 @@
 ## 2027-01-02 Session switch resets model/thinking defaults
 
 - Before replacing in-memory session state, `switch_session` resolves the opened session's model from its saved projection/registry, falling back to `default_model_with_settings`; thinking restores the latest session `thinking_level_change`/header value or `resolve_session_model_settings`, clamped to the selected model.
+
+
+## 2027-01-02 Exact-first live session open
+
+- `open_session_from_launch` uses `find_live_unique`, returning an error on ambiguous prefixes and preferring exact id/file matches; the old first-prefix `find_live` helper is removed.
