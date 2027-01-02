@@ -1725,3 +1725,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: compaction retry metadata
 
 - Compaction summarization now carries `retryable` and `Retry-After` metadata from the provider response; permanent failures are not retried from message text and retry delays honor `Retry-After` under the configured cap. Added a compactor retry-delay unit test and a mock-provider functional regression; docs synced.
+
+## 2027-01-02 Audit fix: OpenAI Responses stop reason mapping
+
+- OpenAI Responses streaming final responses and non-streaming JSON fallback now map failed/incomplete content-filter/refusal/safety outcomes to `StopReason::Error` with a non-empty error message while preserving `max_output_tokens` as `Length`. Added unit and mock HTTP functional regressions; docs synced.

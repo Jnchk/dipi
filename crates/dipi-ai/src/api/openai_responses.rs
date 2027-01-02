@@ -137,19 +137,57 @@ fn build_body(req: &StreamRequest) -> Value {
     Value::Object(body)
 }
 
+fn is_blocked_reason(reason: &str) -> bool {
+    matches!(
+        reason,
+        "content_filter"
+            | "refusal"
+            | "blocklist"
+            | "safety"
+            | "prohibited_content"
+            | "spii"
+            | "recitation"
+    )
+}
+
 fn map_stop_reason(status: Option<&str>, has_tools: bool, incomplete: Option<&str>) -> StopReason {
-    if (status == Some("incomplete") || incomplete.is_some())
-        && incomplete == Some("max_output_tokens")
-    {
+    if incomplete == Some("max_output_tokens") {
         return StopReason::Length;
     }
-    if status == Some("failed") {
+    if incomplete.is_some_and(is_blocked_reason) || status == Some("failed") {
         return StopReason::Error;
     }
     if has_tools {
         StopReason::ToolUse
     } else {
         StopReason::Stop
+    }
+}
+
+fn apply_stop_reason(
+    message: &mut AssistantMessage,
+    status: Option<&str>,
+    has_tools: bool,
+    incomplete: Option<&str>,
+    provider_error: Option<&str>,
+) {
+    message.stop_reason = map_stop_reason(status, has_tools, incomplete);
+    if message.stop_reason == StopReason::Error
+        && message
+            .error_message
+            .as_deref()
+            .is_none_or(|text| text.trim().is_empty())
+    {
+        message.error_message = Some(if let Some(err) = provider_error {
+            format!("Response failed: {err}")
+        } else if let Some(reason) = incomplete {
+            match reason {
+                "content_filter" => "Response blocked by content filter".into(),
+                other => format!("Response stopped by provider: {other}"),
+            }
+        } else {
+            "Provider returned an error response".into()
+        });
     }
 }
 
@@ -244,9 +282,28 @@ pub async fn stream(
                 truncate(&text, 300)
             ))
         })?;
+        let resp = value.get("response").unwrap_or(&value);
+        let status = resp
+            .get("status")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let incomplete = resp
+            .pointer("/incomplete_details/reason")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let provider_error = resp
+            .get("error")
+            .and_then(|e| e.get("message"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
         // Reuse the completed-response handler logic.
         handle_response_object(&req, &mut state, &value, &sink);
-        state.finalize(&req, &sink);
+        state.finalize(
+            &sink,
+            status.as_deref(),
+            incomplete.as_deref(),
+            provider_error.as_deref(),
+        );
         return Ok(state.message);
     }
 
@@ -444,10 +501,12 @@ pub async fn stream(
         .content
         .iter()
         .any(|b| matches!(b, ContentBlock::ToolCall { .. }));
-    state.message.stop_reason = map_stop_reason(
+    apply_stop_reason(
+        &mut state.message,
         completed_status.as_deref(),
         has_tools,
         incomplete_reason.as_deref(),
+        None,
     );
     state.message.timestamp = crate::types::now_ms();
     sink.send(AssistantStreamEvent::Done {
@@ -620,8 +679,13 @@ impl ResponsesState {
         });
     }
 
-    fn finalize(&mut self, req: &StreamRequest, sink: &EventSink) {
-        let _ = req;
+    fn finalize(
+        &mut self,
+        sink: &EventSink,
+        status: Option<&str>,
+        incomplete: Option<&str>,
+        provider_error: Option<&str>,
+    ) {
         self.close_open(sink);
         let indices: Vec<usize> = self.tool_buffers.keys().copied().collect();
         for idx in indices {
@@ -632,11 +696,13 @@ impl ResponsesState {
             .content
             .iter()
             .any(|b| matches!(b, ContentBlock::ToolCall { .. }));
-        self.message.stop_reason = if has_tools {
-            StopReason::ToolUse
-        } else {
-            StopReason::Stop
-        };
+        apply_stop_reason(
+            &mut self.message,
+            status,
+            has_tools,
+            incomplete,
+            provider_error,
+        );
         self.message.timestamp = crate::types::now_ms();
         sink.send(AssistantStreamEvent::Done {
             reason: self.message.stop_reason,
@@ -752,5 +818,107 @@ mod tests {
             ContentBlock::ToolCall { arguments, .. }
                 if arguments["path"] == "a.txt"
         ));
+    }
+}
+
+
+#[cfg(test)]
+mod stop_reason_tests {
+    use super::*;
+    use crate::types::{LlmMessage, MessageContent, Model};
+
+    fn model(base_url: &str) -> Model {
+        serde_json::from_value(json!({
+            "id": "test",
+            "name": "Test",
+            "api": "openai-responses",
+            "provider": "mock",
+            "baseUrl": base_url
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn incomplete_content_filter_and_failed_map_to_error_with_message() {
+        let mut message = AssistantMessage::empty(&model("http://127.0.0.1:1"));
+        apply_stop_reason(&mut message, Some("incomplete"), false, Some("content_filter"), None);
+        assert_eq!(message.stop_reason, StopReason::Error);
+        assert!(message.error_message.as_deref().unwrap().contains("content filter"));
+
+        let mut message = AssistantMessage::empty(&model("http://127.0.0.1:1"));
+        apply_stop_reason(&mut message, Some("failed"), false, None, Some("upstream failed"));
+        assert_eq!(message.stop_reason, StopReason::Error);
+        assert!(message.error_message.as_deref().unwrap().contains("upstream failed"));
+
+        let mut message = AssistantMessage::empty(&model("http://127.0.0.1:1"));
+        apply_stop_reason(&mut message, Some("incomplete"), false, Some("max_output_tokens"), None);
+        assert_eq!(message.stop_reason, StopReason::Length);
+    }
+
+    #[tokio::test]
+    async fn non_streaming_response_maps_incomplete_status_and_reason() {
+        crate::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = json!({
+            "status": "incomplete",
+            "incomplete_details": {"reason": "content_filter"},
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": "partial"}]}]
+        })
+        .to_string();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, response.as_bytes()).await;
+        });
+        let mut req = StreamRequest::new(
+            model(&format!("http://{addr}")),
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.api_key = Some("test-key".into());
+        req.thinking_level = crate::types::ThinkingLevel::Off;
+        let message = stream(req, EventSink::new(None)).await.unwrap();
+        assert_eq!(message.stop_reason, StopReason::Error);
+        assert!(message.error_message.as_deref().is_some_and(|m| m.contains("content filter")));
+    }
+
+    #[tokio::test]
+    async fn streaming_incomplete_content_filter_maps_to_error() {
+        crate::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = "data: {\"type\":\"response.incomplete\",\"response\":{\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"content_filter\"}}}\n\n";
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, response.as_bytes()).await;
+        });
+        let mut req = StreamRequest::new(
+            model(&format!("http://{addr}")),
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.api_key = Some("test-key".into());
+        req.thinking_level = crate::types::ThinkingLevel::Off;
+        let message = stream(req, EventSink::new(None)).await.unwrap();
+        assert_eq!(message.stop_reason, StopReason::Error);
+        assert!(message.error_message.as_deref().is_some_and(|m| m.contains("content filter")));
     }
 }

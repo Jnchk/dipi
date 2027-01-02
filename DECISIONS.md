@@ -1279,3 +1279,7 @@
 ## 2027-01-02 Structured compaction failures
 
 - `generate_summary` returns a structured `SummarizationError` preserving `retryable`/`retry_after_ms`; `compaction_retry_delay_ms` centralizes backoff plus capped `Retry-After` delay for compaction retries.
+
+## 2027-01-02 OpenAI Responses stop mapping
+
+- Share `map_stop_reason`/`apply_stop_reason` across streaming and non-streaming Responses paths so incomplete/failed status, block reasons, and provider error text produce the same typed stop reason and message.
