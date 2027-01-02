@@ -2104,3 +2104,7 @@
 ## 2027-01-02 Eleventh audit fix: queue push/settlement race
 
 - Prompts can no longer be queued into a just-settled run and left stranded.
+
+## 2027-01-02 Eleventh audit fix: timed-out request suppression
+
+- Queued client requests that already timed out are no longer sent to the server later.

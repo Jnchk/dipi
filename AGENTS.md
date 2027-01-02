@@ -1952,3 +1952,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Cwd change rollback (2027-01-02 eleventh audit)**: `AgentSession::set_cwd` must restore the previous cwd (self, session header, resources loader, and rebuilt system prompt) if applying the system prompt or persisting the session snapshot fails.
 
 - **Queue push vs settlement serialization (2027-01-02 eleventh audit)**: public `try_push_steering`/`try_push_follow_up` acquire `dispatch_lock` and reject non-streaming sessions (`not_streaming`), while locked helpers are used by callers already holding dispatch; inbox delivery retries `not_streaming` as contention so prompts cannot be stranded after settlement.
+
+- **Remote timed-out request suppression (2027-01-02 eleventh audit)**: the RemoteSession writer must skip any queued frame whose request `id` is no longer pending (timed out/cancelled) so side-effecting commands are never executed after the caller received an error.

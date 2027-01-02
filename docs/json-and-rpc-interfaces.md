@@ -38,3 +38,5 @@ the exact `/help` text. The built-in
 command catalog and `/help` text have a single definition in `dipi-core::commands`;
 TUI dispatch-only commands (`/copy`, `/find`, `/find-next`, `/find-prev`) and aliases
 (`/rename`, `/file`, `/exit`) are listed there as hidden/non-completable entries.
+
+Remote client requests that time out or are cancelled while still queued are skipped by the writer rather than transmitted later.

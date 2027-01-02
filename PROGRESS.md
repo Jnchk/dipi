@@ -2812,3 +2812,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: serialize queue pushes with run settlement
 
 - Public try-push queue APIs now take `dispatch_lock` and reject non-streaming targets, internal locked helpers serve run-loop callers, and inbox retryability includes `not_streaming`; added race regressions and synced docs.
+
+## 2027-01-02 Eleventh audit fix: suppress timed-out queued remote requests
+
+- RemoteSession's writer now skips frames whose pending request id was removed (timeout/cancel) before serialization/write; added backend regression and synced docs.

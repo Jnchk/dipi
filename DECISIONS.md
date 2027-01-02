@@ -2332,3 +2332,7 @@
 ## 2027-01-02 Guard queue pushes with dispatch lock and streaming check
 
 - Avoid re-entrant deadlock by splitting locked helpers; reject idle pushes so delivery retries when streaming ends.
+
+## 2027-01-02 Gate outgoing frames on pending state
+
+- Writer checks pending map membership just before serializing each frame, preventing late side effects after local timeout.

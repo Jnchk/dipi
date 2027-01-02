@@ -360,6 +360,11 @@ impl RemoteSession {
                     },
                 };
                 let request_id = frame.get("id").and_then(Value::as_u64);
+                if let Some(id) = request_id
+                    && !pending_writer.lock().unwrap().contains_key(&id)
+                {
+                    continue;
+                }
                 let line = match serialize_bounded_frame(&frame) {
                     Ok(line) => line,
                     Err(message) => {
@@ -1319,7 +1324,6 @@ mod tests {
             .expect("request after close must not hang")
             .unwrap_err();
             assert_eq!(err, "dipi serve connection closed");
-            drop(server);
         });
     }
 
@@ -1351,5 +1355,68 @@ mod tests {
             assert_eq!(hits.load(Ordering::SeqCst), 1);
             assert!(remote.is_closed());
         }
+    }
+}
+
+#[cfg(test)]
+mod eleventh_timeout_queue_tests {
+    use super::*;
+    use tokio::io::AsyncBufReadExt;
+
+    #[test]
+    fn timed_out_queued_request_is_not_written_later() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (client, server) = tokio::io::duplex(64);
+            let session = RemoteSession::from_stream(client);
+            // Occupy the writer with a frame larger than the duplex buffer while
+            // the peer is not reading.
+            let blocker_session = session.clone();
+            let blocker = tokio::spawn(async move {
+                let _ = blocker_session
+                    .request_with_timeout(
+                        "blocker",
+                        json!({"pad": "x".repeat(4096)}),
+                        Some(Duration::from_secs(5)),
+                    )
+                    .await;
+            });
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            let err = session
+                .request_with_timeout("timedout_cmd", json!({}), Some(Duration::from_millis(20)))
+                .await
+                .unwrap_err();
+            assert!(err.contains("timed out"), "{err}");
+            let (read_half, mut write_half) = tokio::io::split(server);
+            let mut reader = BufReader::new(read_half);
+            let mut seen = String::new();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while tokio::time::Instant::now() < deadline {
+                let mut line = String::new();
+                match tokio::time::timeout(Duration::from_millis(100), reader.read_line(&mut line))
+                    .await
+                {
+                    Ok(Ok(0)) => break,
+                    Ok(Ok(_)) => {
+                        seen.push_str(&line);
+                        if seen.contains("blocker") && line.trim_end().ends_with('}') {
+                            break;
+                        }
+                        let _ = write_half
+                            .write_all(
+                                b"{\"type\":\"response\",\"id\":1,\"success\":true,\"data\":{}}\n",
+                            )
+                            .await;
+                    }
+                    _ => {}
+                }
+            }
+            assert!(!seen.contains("timedout_cmd"), "{seen}");
+            blocker.abort();
+            let _ = blocker.await;
+        });
     }
 }
