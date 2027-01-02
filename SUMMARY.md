@@ -1206,3 +1206,7 @@
 ## 2027-01-02 Audit fix: session replacement derived/live state isolation
 
 - `switch_session` now restores the session's saved model/thinking before resource reload refreshes the stored system prompt, and session replacement (`new_session`, `switch_session`, `fork`, `clone_session`) clears stale live assistant/tools/question/compaction state (restoring only the opened session's persisted compaction status). Added a core session-switch/new-session regression; docs synced.
+
+## 2027-01-02 Audit fix: pending prompt limit enforcement
+
+- Core `submit` streaming steer/follow-up, concurrent `prompt`, and embedded RPC `steer`/`follow_up` now enforce the shared max-pending limit via `try_push_*` instead of pushing unbounded queues, returning a queue-full error that preserves the draft. Added core and CLI RPC integration regressions; docs synced.

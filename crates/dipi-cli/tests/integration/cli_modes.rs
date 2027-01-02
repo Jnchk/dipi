@@ -198,3 +198,52 @@ fn doctor_subcommand_checks_config_provider_mcp_terminal_and_debug_log() {
         assert!(stdout.contains("[fail] models config:"), "{stdout}");
     });
 }
+
+#[test]
+fn rpc_steer_and_follow_up_enforce_pending_limit() {
+    run_async(async {
+        let env = TestEnv::new("rpc_pending_limit");
+        let mock = MockLlm::start(vec![Scenario::SlowText {
+            first: "first ".into(),
+            delay_ms: 400,
+            rest: "done".into(),
+        }])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let mut script = String::new();
+        script.push_str("{\"id\":1,\"type\":\"prompt\",\"message\":\"start\"}\n");
+        for i in 2..=7 {
+            let kind = if i % 2 == 0 { "steer" } else { "follow_up" };
+            script.push_str(&format!(
+                "{{\"id\":{i},\"type\":\"{kind}\",\"message\":\"queued {i}\"}}\n"
+            ));
+        }
+        let (code, stdout, stderr) = env.run_cli(&["--mode", "rpc"], Some(&script)).await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        let responses: Vec<Value> = stdout
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|v| v["type"] == "response")
+            .collect();
+        let overflow = responses
+            .iter()
+            .find(|r| r["id"] == 7)
+            .expect("overflow response");
+        assert_eq!(overflow["success"], false, "{overflow}");
+        assert!(
+            overflow["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("pending limit reached (max 5)")),
+            "{overflow}"
+        );
+        for id in 2..=6 {
+            let response = responses
+                .iter()
+                .find(|r| r["id"] == id)
+                .unwrap_or_else(|| panic!("missing queued response {id}"));
+            assert_eq!(response["success"], true, "{response}");
+        }
+        assert_eq!(mock.requests().len(), 6, "initial + 5 queued turns");
+    });
+}

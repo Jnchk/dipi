@@ -10,6 +10,13 @@ impl AgentSession {
         self.max_pending_prompts.load(Ordering::SeqCst)
     }
 
+    pub(crate) fn queue_full_error(&self) -> String {
+        format!(
+            "queue_full: pending limit reached (max {})",
+            self.max_pending_prompts()
+        )
+    }
+
     pub async fn try_push_steering(&self, prompt: QueuedPrompt) -> Result<(), String> {
         let mut steering = self.steering.lock().await;
         let follow_up = self.follow_up.lock().await;

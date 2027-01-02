@@ -1327,3 +1327,7 @@
 ## 2027-01-02 Session replacement state reset
 
 - Treat `LiveState` and stored system prompts as session-derived state: restore model first, then rebuild resources/system message, and reset live state whenever the active session changes.
+
+## 2027-01-02 Pending queue limit paths
+
+- All production queueing paths go through `try_push_steering`/`try_push_follow_up`; unbounded `push_*` helpers remain test-only conveniences.

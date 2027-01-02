@@ -1287,6 +1287,35 @@ content-length: {}\r\nconnection: close\r\n\r\n{}",
             "permanent HTTP 400 must not be retried even when its message text looks transient"
         );
     }
+
+    #[tokio::test]
+    async fn streaming_submit_enforces_shared_pending_prompt_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let (agent, _) = make_agent(root.path(), false).await;
+        agent.is_streaming.store(true, Ordering::SeqCst);
+        for i in 0..5 {
+            let behavior = if i % 2 == 0 {
+                StreamingBehavior::Steer
+            } else {
+                StreamingBehavior::FollowUp
+            };
+            assert_eq!(
+                agent
+                    .submit(format!("queued {i}"), Vec::new(), Some(behavior))
+                    .await
+                    .unwrap(),
+                "queued"
+            );
+        }
+        assert_eq!(agent.pending_count().await, 5);
+        let err = agent
+            .submit("overflow".into(), Vec::new(), Some(StreamingBehavior::FollowUp))
+            .await
+            .unwrap_err();
+        assert!(err.contains("pending limit reached (max 5)"), "{err}");
+        assert_eq!(agent.pending_count().await, 5);
+        agent.is_streaming.store(false, Ordering::SeqCst);
+    }
 }
 
 #[cfg(test)]

@@ -52,14 +52,24 @@ pub(crate) async fn handle(
             };
             let mut images = images;
             images.extend(extra_images);
-            session
-                .push_steering(dipi_core::agent::QueuedPrompt::new(expanded, images))
-                .await;
-            Ok(response_success(
-                id,
-                "steer",
-                Some(json!({"disposition": "queued"})),
-            ))
+            match session
+                .try_push_steering(dipi_core::agent::QueuedPrompt::new(expanded, images))
+                .await
+            {
+                Ok(()) => Ok(response_success(
+                    id,
+                    "steer",
+                    Some(json!({"disposition": "queued"})),
+                )),
+                Err(e) => Err(err(if e == "queue_full" {
+                    format!(
+                        "queue_full: pending limit reached (max {})",
+                        session.max_pending_prompts()
+                    )
+                } else {
+                    e
+                })),
+            }
         }
         "follow_up" => {
             let Some(message) = as_string(&value, "message") else {
@@ -78,14 +88,24 @@ pub(crate) async fn handle(
             };
             let mut images = images;
             images.extend(extra_images);
-            session
-                .push_follow_up(dipi_core::agent::QueuedPrompt::new(expanded, images))
-                .await;
-            Ok(response_success(
-                id,
-                "follow_up",
-                Some(json!({"disposition": "queued"})),
-            ))
+            match session
+                .try_push_follow_up(dipi_core::agent::QueuedPrompt::new(expanded, images))
+                .await
+            {
+                Ok(()) => Ok(response_success(
+                    id,
+                    "follow_up",
+                    Some(json!({"disposition": "queued"})),
+                )),
+                Err(e) => Err(err(if e == "queue_full" {
+                    format!(
+                        "queue_full: pending limit reached (max {})",
+                        session.max_pending_prompts()
+                    )
+                } else {
+                    e
+                })),
+            }
         }
         "abort" => {
             session.signal_abort();

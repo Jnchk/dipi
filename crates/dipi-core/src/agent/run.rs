@@ -20,11 +20,15 @@ impl AgentSession {
         if self.is_streaming.load(Ordering::SeqCst) {
             return match behavior {
                 Some(StreamingBehavior::Steer) => {
-                    self.push_steering(prompt).await;
+                    self.try_push_steering(prompt)
+                        .await
+                        .map_err(|_| self.queue_full_error())?;
                     Ok("queued".into())
                 }
                 Some(StreamingBehavior::FollowUp) => {
-                    self.push_follow_up(prompt).await;
+                    self.try_push_follow_up(prompt)
+                        .await
+                        .map_err(|_| self.queue_full_error())?;
                     Ok("queued".into())
                 }
                 None => Err(
@@ -167,7 +171,16 @@ impl AgentSession {
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_err()
         {
-            self.push_follow_up(prompt).await;
+            if self.try_push_follow_up(prompt).await.is_err() {
+                let model = self.model.read().await.clone();
+                let err = self.queue_full_error();
+                return PromptRunResult {
+                    messages: Vec::new(),
+                    last_assistant: Some(dipi_ai::types::AssistantMessage::error(&model, err.clone())),
+                    aborted: false,
+                    error: Some(err),
+                };
+            }
             self.wait_until_idle().await;
             return PromptRunResult::default();
         }
