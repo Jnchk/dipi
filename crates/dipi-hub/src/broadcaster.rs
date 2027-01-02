@@ -322,39 +322,44 @@ async fn publisher_task(
         };
         match tokio::time::timeout(wait, input_rx.recv()).await {
             Ok(Some(input)) => {
-                if degraded.load(Ordering::SeqCst) || input.revision <= last_sent {
+                if degraded.load(Ordering::SeqCst) {
+                    // Drop incoming deltas while degraded, but still fall
+                    // through to publisher_tick below so resync is attempted
+                    // even under continuous traffic.
+                } else if input.revision <= last_sent {
                     continue;
-                }
-                let streaming_only =
-                    input.effects.is_empty() && input.ops.iter().all(is_streaming_op);
-                if streaming_only {
-                    merge_publisher_ops(&mut pending_ops, input.ops);
-                    pending_rev = input.revision;
-                    if deadline.is_none() {
-                        deadline = Some(Instant::now() + PUBLISH_INTERVAL);
-                    }
                 } else {
-                    if !pending_ops.is_empty() {
+                    let streaming_only =
+                        input.effects.is_empty() && input.ops.iter().all(is_streaming_op);
+                    if streaming_only {
+                        merge_publisher_ops(&mut pending_ops, input.ops);
+                        pending_rev = input.revision;
+                        if deadline.is_none() {
+                            deadline = Some(Instant::now() + PUBLISH_INTERVAL);
+                        }
+                    } else {
+                        if !pending_ops.is_empty() {
+                            flush_patch(
+                                &out_tx,
+                                &mut last_sent,
+                                &degraded,
+                                pending_rev,
+                                std::mem::take(&mut pending_ops),
+                                Vec::new(),
+                                &session_id,
+                            );
+                            deadline = None;
+                        }
                         flush_patch(
                             &out_tx,
                             &mut last_sent,
                             &degraded,
-                            pending_rev,
-                            std::mem::take(&mut pending_ops),
-                            Vec::new(),
+                            input.revision,
+                            input.ops,
+                            input.effects,
                             &session_id,
                         );
-                        deadline = None;
                     }
-                    flush_patch(
-                        &out_tx,
-                        &mut last_sent,
-                        &degraded,
-                        input.revision,
-                        input.ops,
-                        input.effects,
-                        &session_id,
-                    );
                 }
             }
             Ok(None) => break,
@@ -529,3 +534,60 @@ pub fn release_free_memory() {
 
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 pub fn release_free_memory() {}
+
+#[cfg(test)]
+mod eleventh_resync_tests {
+    use super::*;
+
+    struct TestSink {
+        frames: Mutex<Vec<Value>>,
+        reject_first: AtomicBool,
+    }
+
+    impl ViewSink for TestSink {
+        fn try_send_bulk(&self, frame: Value) -> bool {
+            if self.reject_first.swap(false, Ordering::SeqCst) {
+                return false;
+            }
+            self.frames.lock().unwrap().push(frame);
+            true
+        }
+        fn is_closed(&self) -> bool {
+            false
+        }
+    }
+
+    #[tokio::test]
+    async fn degraded_subscriber_resyncs_under_continuous_traffic() {
+        let broadcaster = Arc::new(EventBroadcaster::new(SessionViewModel::new("s1")));
+        let sink = Arc::new(TestSink {
+            frames: Mutex::new(Vec::new()),
+            reject_first: AtomicBool::new(true),
+        });
+        broadcaster.subscribe(sink.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_emit = stop.clone();
+        let b = broadcaster.clone();
+        let emitter = tokio::spawn(async move {
+            while !stop_emit.load(Ordering::SeqCst) {
+                b.emit(SessionEvent::TurnStart);
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        });
+        let mut resynced = false;
+        for _ in 0..80 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            let frames = sink.frames.lock().unwrap();
+            if frames.iter().any(|f| f["type"] == "snapshot_end") {
+                resynced = true;
+                break;
+            }
+        }
+        stop.store(true, Ordering::SeqCst);
+        let _ = emitter.await;
+        assert!(
+            resynced,
+            "degraded subscriber never resynced while events streamed"
+        );
+    }
+}

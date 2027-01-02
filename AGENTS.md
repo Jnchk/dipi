@@ -1934,3 +1934,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Watch cleanup semantics (2027-01-02 eleventh audit)**: deleting a session must leave already-terminal watch history untouched; only watches owned by the deleted session are cancelled, while watches observing the deleted target stay pending with that target marked `targetClosed`/`target_closed` so normal `onTargetError`/mode aggregation and notices run.
 
 - **Idempotency key normalization (2027-01-02 eleventh audit)**: blank/whitespace `idempotencyKey` values are ignored (treated as absent) and stored trimmed so independent requests never share one empty-key dedup entry.
+
+- **Degraded subscriber resync under traffic (2027-01-02 eleventh audit)**: a degraded broadcaster subscriber must not skip `publisher_tick` when inputs arrive; inputs are dropped/replaced while still falling through to the periodic snapshot resync until successful.

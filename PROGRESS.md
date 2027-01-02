@@ -2776,3 +2776,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: ignore blank idempotency keys
 
 - Request idempotency now ignores empty/whitespace keys and stores trimmed keys, preventing unrelated requests from aliasing one dedup entry; added hub regression and synced docs.
+
+## 2027-01-02 Eleventh audit fix: degraded subscriber resync under continuous traffic
+
+- Publisher task no longer `continue`s past the resync tick when degraded and inputs keep arriving; added timing regression proving resync occurs during continuous events; docs synced.

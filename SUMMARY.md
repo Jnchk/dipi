@@ -2068,3 +2068,7 @@
 ## 2027-01-02 Eleventh audit fix: blank idempotency keys
 
 - Empty/whitespace idempotency keys no longer cause unrelated requests to reuse the first receipt.
+
+## 2027-01-02 Eleventh audit fix: degraded subscriber resync
+
+- Slow/degraded subscribers now resync under constant streaming traffic instead of waiting for a quiet gap.

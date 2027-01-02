@@ -2296,3 +2296,7 @@
 ## 2027-01-02 Treat blank idempotency keys as absent
 
 - Normalize keys with trim/filter before dedup checks and record storage so callers cannot accidentally coalesce requests.
+
+## 2027-01-02 Resync tick runs even while degraded inputs arrive
+
+- Degraded input handling discards the patch but falls through to `publisher_tick`, keeping resync responsive under load.
