@@ -450,3 +450,84 @@ async fn active_timeout_keeps_slot_until_target_settles_and_cleanup_clears_slot(
     drop(hub);
     let _ = std::fs::remove_dir_all(root.path());
 }
+
+#[tokio::test]
+async fn wake_on_resume_false_holds_offline_inbox_as_unread_only() {
+    use crate::store::InboxRecord;
+    let root = tempfile::tempdir().unwrap();
+    let agent_dir = root.path().join("agent");
+    let cwd = root.path().join("project");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let hub = crate::HubBuilder::new()
+        .agent_dir(Some(agent_dir))
+        .policy(SessionControlPolicy {
+            wake_on_resume: Some(false),
+            ..Default::default()
+        })
+        .build()
+        .await
+        .unwrap();
+    let now = now_ms();
+    hub.control_store()
+        .mutate(|state| {
+            state.inbox.push(InboxRecord {
+                inbox_id: "inbox-offline".into(),
+                message_id: "msg-offline".into(),
+                owner_session_id: Some("owner-future".into()),
+                kind: "reply".into(),
+                status: "completed".into(),
+                preview: "offline reply".into(),
+                result_text: "offline reply".into(),
+                unread: true,
+                delivered: false,
+                delivery_status: "pending".into(),
+                notify: NotifyMode::Auto,
+                created_at: now,
+                expires_at: now + 60_000,
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
+    let mut deferred = false;
+    for _ in 0..100 {
+        if hub
+            .control_store()
+            .snapshot()
+            .inbox
+            .iter()
+            .any(|m| m.inbox_id == "inbox-offline" && m.deferred_offline)
+        {
+            deferred = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(deferred, "offline inbox record was not marked deferred");
+    let options = serde_json::json!({"session_id": "owner-future", "no_session": true});
+    hub.create_session(options, cwd.to_string_lossy().into_owned())
+        .await
+        .unwrap();
+    let mut held = false;
+    for _ in 0..100 {
+        let snap = hub.control_store().snapshot();
+        if let Some(msg) = snap.inbox.iter().find(|m| m.inbox_id == "inbox-offline") {
+            if msg.delivery_status == "held" {
+                held = true;
+                assert!(!msg.delivered, "{msg:?}");
+                assert!(msg.unread, "{msg:?}");
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(held, "offline inbox message was not held after resume");
+    let entry = hub.resolve_live("owner-future").await.unwrap().0;
+    let (messages, _) = entry.session.get_messages_and_live_state().await;
+    assert!(
+        messages.is_empty(),
+        "held inbox message must not wake model: {messages:?}"
+    );
+    hub.shutdown();
+}

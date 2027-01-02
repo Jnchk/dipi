@@ -70,6 +70,7 @@ pub(crate) fn create_inbox_record(
         delivery_attempts: 0,
         notify,
         callback_hops,
+        deferred_offline: false,
         created_at: now,
         expires_at: now + policy.inbox_retention_ms() as i64,
     };
@@ -129,8 +130,27 @@ pub(crate) async fn process_inbox_delivery(inner: &Arc<HubInner>) -> Result<(), 
             continue;
         };
         let Some((entry, _)) = inner_hub(inner).resolve_live(&owner_id).await else {
+            if !msg.deferred_offline {
+                inner.store.mutate(|state| {
+                    if let Some(m) = state.inbox.iter_mut().find(|m| m.inbox_id == msg.inbox_id) {
+                        m.deferred_offline = true;
+                    }
+                    Ok(())
+                })?;
+            }
             continue;
         };
+        if msg.deferred_offline && !inner.policy.wake_on_resume() {
+            inner.store.mutate(|state| {
+                if let Some(m) = state.inbox.iter_mut().find(|m| m.inbox_id == msg.inbox_id)
+                    && !m.acked
+                {
+                    m.delivery_status = "held".into();
+                }
+                Ok(())
+            })?;
+            continue;
+        }
         if entry.session.has_inbox_marker(&msg.inbox_id).await {
             inner.store.mutate(|state| {
                 if let Some(m) = state.inbox.iter_mut().find(|m| m.inbox_id == msg.inbox_id) {

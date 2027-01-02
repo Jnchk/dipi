@@ -1541,3 +1541,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **TUI `/compact` feedback (2027-01-02 audit)**: `/compact` uses the session-tagged background RPC path; RPC errors surface as error notifications (`Compaction failed to start: ...`), success as an info notification, stale cross-session results are ignored, and no-session submissions warn.
+
+
+- **wakeOnResume policy (2027-01-02 audit)**: inbox records first attempted while their owner is offline are marked `deferredOffline`; if `sessionControl.wakeOnResume` is false they become `deliveryStatus: "held"` (unread, undelivered, no model wake) when the owner resumes, while live notifications still follow their notify mode.

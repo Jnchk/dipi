@@ -1405,3 +1405,8 @@
 ## 2027-01-02 `/compact` background dispatch
 
 - `/compact` uses `spawn_session_bg("slash_compact", ...)` so the existing session-scoping and result-handling paths apply; an empty active session warns instead of spawning.
+
+
+## 2027-01-02 Inbox offline deferral flag
+
+- Persist `deferred_offline` on `InboxRecord` (set on first delivery attempt while owner is absent); on owner resume with `wake_on_resume()==false`, transition pending offline messages to `delivery_status="held"` without delivering. Unread/ack/read state remains queryable.

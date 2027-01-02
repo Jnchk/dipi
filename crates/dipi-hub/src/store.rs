@@ -178,6 +178,9 @@ pub struct InboxRecord {
     pub delivery_attempts: u32,
     pub notify: NotifyMode,
     pub callback_hops: u32,
+    /// True once delivery was attempted while the owner session was offline.
+    #[serde(default)]
+    pub deferred_offline: bool,
     pub created_at: i64,
     pub expires_at: i64,
 }

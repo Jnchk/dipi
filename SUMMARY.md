@@ -1284,3 +1284,8 @@
 ## 2027-01-02 Audit fix: TUI `/compact` error feedback
 
 - `/compact` failures are surfaced in the notification center instead of being silently discarded.
+
+
+## 2027-01-02 Audit fix: wakeOnResume policy enforcement
+
+- `wakeOnResume:false` now keeps offline inbox notifications held as unread instead of waking the resumed owner session.
