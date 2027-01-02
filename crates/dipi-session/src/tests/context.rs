@@ -80,3 +80,44 @@ fn shared_context_edit_projection_matches_projected_context() {
     assert_eq!(text(&ctx.messages[0]), "edited");
     assert_eq!(text(&direct[0]), "edited");
 }
+
+#[test]
+fn fast_token_estimate_honors_context_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent_dir = dir.path().join("agent");
+    let cwd = dir.path().join("project");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut mgr =
+        SessionManager::create(&cwd, &agent_dir, None, false, Some("fast-edit"), None).unwrap();
+    let big = "x".repeat(4000);
+    let user_entry = mgr
+        .append_message(&AgentMessage::User(UserMessage::text(big.clone())))
+        .unwrap();
+    let before = mgr.estimate_context_tokens_fast();
+    assert!(before > 500, "{before}");
+    mgr.append_raw(
+        "context_edit",
+        serde_json::Map::from_iter([
+            ("targetId".to_string(), serde_json::json!(user_entry.id)),
+            ("replacement".to_string(), serde_json::Value::Null),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(mgr.build_session_context(None).messages.len(), 0);
+    assert_eq!(mgr.estimate_context_tokens_fast(), 0);
+
+    mgr.append_raw(
+        "context_edit",
+        serde_json::Map::from_iter([
+            ("targetId".to_string(), serde_json::json!(user_entry.id)),
+            (
+                "replacement".to_string(),
+                serde_json::json!({"content": "short"}),
+            ),
+        ]),
+    )
+    .unwrap();
+    let after = mgr.estimate_context_tokens_fast();
+    assert!(after > 0 && after < 50, "{after}");
+}

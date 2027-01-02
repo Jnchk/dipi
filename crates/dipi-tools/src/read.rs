@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 const MAX_IMAGE_READ_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_TEXT_LINE_BYTES: usize = DEFAULT_MAX_BYTES + 1;
+const MAX_LINE_LIMIT: usize = 100_000;
 
 fn resolve_path(path: &str, cwd: &std::path::Path) -> PathBuf {
     crate::write::resolve_to_cwd(path, cwd)
@@ -163,7 +164,7 @@ impl crate::Tool for ReadTool {
             _ => 0,
         };
         let limit = match limit_arg {
-            Some(l) if l >= 0.0 => Some(l.floor() as usize),
+            Some(l) if l >= 0.0 => Some((l.floor() as usize).min(MAX_LINE_LIMIT)),
             _ => None,
         };
         let selection_end = limit.map(|l| start_line.saturating_add(l));
@@ -270,12 +271,14 @@ impl crate::Tool for ReadTool {
             text
         } else {
             let user_limited = limit.map(|l| {
-                (start_line + l)
+                start_line
+                    .saturating_add(l)
                     .min(total_file_lines)
                     .saturating_sub(start_line)
             });
             if let Some(ul) = user_limited
-                && start_line + ul < total_file_lines
+                && ul > 0
+                && start_line.saturating_add(ul) < total_file_lines
             {
                 let remaining = total_file_lines - (start_line + ul);
                 let next_offset = start_line + ul + 1;
@@ -429,6 +432,27 @@ mod tests {
         let text = result.content[0].as_text().unwrap();
         assert!(!text.contains("Showing lines"), "{text}");
         assert!(!text.contains("more lines"), "{text}");
+
+        let huge_limit = ReadTool
+            .execute(
+                json!({"path": "lines.txt", "offset": 2, "limit": 1e30}),
+                &ctx,
+                CancelToken::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(huge_limit.content[0].as_text().unwrap(), "two\n");
+        let zero_limit = ReadTool
+            .execute(
+                json!({"path": "lines.txt", "offset": 2, "limit": 0}),
+                &ctx,
+                CancelToken::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(zero_limit.content[0].as_text().unwrap(), "");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -596,6 +596,9 @@ impl AgentSession {
                         .append_queued_prompts(continuation, &mut new_messages, &mut result)
                         .await;
                     if appended {
+                        cancel = dipi_ai::CancelToken::new();
+                        *self.abort_slot.lock().unwrap() = Some(cancel.clone());
+                        run_aborted.store(false, Ordering::SeqCst);
                         result.error = None;
                         keep_running = true;
                         drop(dispatch.take());

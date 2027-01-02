@@ -47,6 +47,13 @@ fn arg_str(args: &Value, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+fn arg_content_str(args: &Value, key: &str) -> Option<String> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+}
+
 fn required_session_id(args: &Value) -> Result<String, String> {
     arg_str(args, "sessionId").ok_or_else(|| "Validation failed: sessionId is required".into())
 }
@@ -488,7 +495,7 @@ impl crate::Tool for SessionTool {
             },
             "session_send" => match required_session_id(&args) {
                 Ok(sid) => {
-                    let Some(message) = arg_str(&args, "message") else {
+                    let Some(message) = arg_content_str(&args, "message") else {
                         return Ok(ToolResult::error("Validation failed: message is required"));
                     };
                     if args.get("images").is_some() && !args["images"].is_null() {
@@ -854,7 +861,7 @@ impl crate::Tool for SessionTool {
             }
             "session_ask" => match required_session_id(&args) {
                 Ok(sid) => {
-                    let Some(message) = arg_str(&args, "message") else {
+                    let Some(message) = arg_content_str(&args, "message") else {
                         return Ok(ToolResult::error("Validation failed: message is required"));
                     };
                     let bridge = CancelBridge::new(cancel);
@@ -934,7 +941,7 @@ fn parse_request_targets(args: &Value) -> Result<Vec<dipi_session_api::RequestTa
     }
     let sid = arg_str(args, "sessionId")
         .ok_or_else(|| "Validation failed: sessionId or requests is required".to_string())?;
-    let message = arg_str(args, "message")
+    let message = arg_content_str(args, "message")
         .ok_or_else(|| "Validation failed: message is required".to_string())?;
     Ok(vec![dipi_session_api::RequestTarget {
         session_id: sid,
@@ -984,5 +991,17 @@ mod tests {
         assert!(result.is_error);
         let text = result.content[0].as_text().unwrap_or("");
         assert!(text.contains("only available in dipi serve"), "{text}");
+    }
+
+    #[test]
+    fn session_message_content_preserves_indentation_and_trailing_newline() {
+        let args = json!({"sessionId": " target ", "message": "  indented\ncode\n"});
+        assert_eq!(arg_str(&args, "sessionId").as_deref(), Some("target"));
+        let content = arg_content_str(&args, "message").unwrap();
+        assert_eq!(content, "  indented\ncode\n");
+        assert!(arg_content_str(&json!({"message": "   "}), "message").is_none());
+        let legacy =
+            parse_request_targets(&json!({"sessionId": "s", "message": "  code\n"})).unwrap();
+        assert_eq!(legacy[0].message, "  code\n");
     }
 }

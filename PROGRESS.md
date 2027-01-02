@@ -2123,3 +2123,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: modified-path normalization preserves Windows roots
 
 - `normalize_modified_path` now recognizes drive (`C:`) and UNC prefixes as absolute roots and clamps `..` without dropping them. Added unit regressions for drive and UNC traversal; docs synced.
+
+
+## 2027-01-02 Audit fix: edit preserves mixed line endings
+
+- `edit` now restores per-line terminators from the original file instead of converting every line to CRLF when any CRLF exists, preserving untouched LF/CR lines in mixed-ending files. Added mixed/CRLF restoration unit regressions; docs synced.

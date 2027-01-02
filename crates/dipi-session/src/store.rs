@@ -11,9 +11,16 @@ pub fn load_raw_entries(path: &Path) -> Result<Vec<Value>, String> {
 }
 
 pub(crate) fn load_raw_entries_limited(path: &Path, max_line: usize) -> Result<Vec<Value>, String> {
+    let invalid = || {
+        format!(
+            "Session file is not a valid dipi session: {}",
+            path.display()
+        )
+    };
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut reader = std::io::BufReader::new(file);
     let mut values = Vec::new();
+    let mut header_seen = false;
     loop {
         let next = dipi_ai::util::read_capped_line(&mut reader, max_line)
             .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -21,31 +28,45 @@ pub(crate) fn load_raw_entries_limited(path: &Path, max_line: usize) -> Result<V
             break;
         };
         if actual_len > max_line {
+            if !header_seen {
+                return Err(invalid());
+            }
             continue;
         }
-        let line = String::from_utf8(bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        let line = match String::from_utf8(bytes) {
+            Ok(line) => line,
+            Err(_) => {
+                if !header_seen {
+                    return Err(invalid());
+                }
+                continue;
+            }
+        };
         let line = line.trim();
         if line.is_empty() {
             continue;
         }
-        match serde_json::from_str::<Value>(line) {
-            Ok(v) => values.push(v),
-            Err(_) => continue,
+        let value = match serde_json::from_str::<Value>(line) {
+            Ok(value) => value,
+            Err(_) => {
+                if !header_seen {
+                    return Err(invalid());
+                }
+                continue;
+            }
+        };
+        if !header_seen {
+            if value.get("type").and_then(|v| v.as_str()) != Some("session")
+                || SessionHeader::from_value(&value).is_none()
+            {
+                return Err(invalid());
+            }
+            header_seen = true;
         }
+        values.push(value);
     }
-    if values.is_empty() {
-        return Err(format!(
-            "Session file is not a valid dipi session: {}",
-            path.display()
-        ));
-    }
-    if values[0].get("type").and_then(|v| v.as_str()) != Some("session")
-        || values[0].get("id").and_then(|v| v.as_str()).is_none()
-    {
-        return Err(format!(
-            "Session file is not a valid dipi session: {}",
-            path.display()
-        ));
+    if !header_seen || values.is_empty() {
+        return Err(invalid());
     }
     Ok(values)
 }
@@ -161,7 +182,7 @@ impl SessionManager {
         if let Some(id) = id {
             assert_valid_session_id(id)?;
         }
-        let cwd = normalize_path(cwd, cwd);
+        let cwd = normalize_session_cwd(cwd);
         let custom = custom_session_dir.map(|p| normalize_path(p, &cwd));
         let session_dir = custom
             .clone()
@@ -242,7 +263,7 @@ impl SessionManager {
         let cwd = if header.cwd.is_empty() {
             std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
         } else {
-            normalize_path(Path::new(&header.cwd), Path::new("."))
+            normalize_session_cwd(Path::new(&header.cwd))
         };
         let custom = custom_session_dir.map(|p| normalize_path(p, &cwd));
         let session_dir = custom
@@ -719,7 +740,7 @@ impl SessionManager {
         }
         let mut values = load_raw_entries(source_path)?;
         migrate_entries_to_current(&mut values);
-        let target_cwd = normalize_path(target_cwd, target_cwd);
+        let target_cwd = normalize_session_cwd(target_cwd);
         let new_session_id = new_id
             .map(|s| s.to_string())
             .unwrap_or_else(new_session_uuid);
@@ -806,5 +827,20 @@ mod line_cap_tests {
         )
         .unwrap();
         assert!(load_raw_entries_limited(&header_path, 120).is_err());
+
+        let malformed_pre_header = dir.path().join("malformed-preheader.jsonl");
+        std::fs::write(&malformed_pre_header, format!("not json\n{header}\n")).unwrap();
+        assert!(load_raw_entries_limited(&malformed_pre_header, 1024).is_err());
+
+        let invalid_utf8_after_header = dir.path().join("invalid-utf8.jsonl");
+        let mut raw = format!("{header}\n").into_bytes();
+        raw.extend_from_slice(b"{\"type\":\"message\",\"pad\":\"");
+        raw.push(0xff);
+        raw.extend_from_slice(b"\"}\n");
+        raw.extend_from_slice(format!("{message}\n").as_bytes());
+        std::fs::write(&invalid_utf8_after_header, raw).unwrap();
+        let loaded = load_raw_entries_limited(&invalid_utf8_after_header, 1024).unwrap();
+        assert_eq!(loaded.len(), 2, "{loaded:?}");
+        assert_eq!(loaded[1]["id"], "e1");
     }
 }

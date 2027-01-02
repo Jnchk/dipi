@@ -384,7 +384,10 @@ impl crate::Tool for GrepTool {
                 let Some((bytes, _actual_len, had_newline)) = next else {
                     break;
                 };
-                let line_text = String::from_utf8_lossy(&bytes).into_owned();
+                let mut line_text = String::from_utf8_lossy(&bytes).into_owned();
+                if line_text.ends_with('\r') {
+                    line_text.pop();
+                }
                 let is_match = re.is_match(&line_text);
                 if is_match {
                     if match_count >= limit {
@@ -1087,6 +1090,45 @@ mod gitignore_nested_tests {
                 !text.contains(ignored),
                 "{ignored} should be ignored: {text}"
             );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod crlf_grep_tests {
+    use super::*;
+    use crate::Tool;
+    use crate::search::GrepTool;
+    use crate::types::ToolContext;
+
+    #[tokio::test]
+    async fn grep_matches_lines_with_crlf_without_stray_cr() {
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-grep-crlf-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("crlf.txt");
+        std::fs::write(&path, "foo\r\nbar\r\n").unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        for pattern in ["foo$", "^bar$"] {
+            let result = GrepTool
+                .execute(
+                    json!({"pattern": pattern, "path": "crlf.txt"}),
+                    &ctx,
+                    CancelToken::new(),
+                    None,
+                )
+                .await
+                .unwrap();
+            let text = result.content[0].as_text().unwrap();
+            assert!(text.contains("crlf.txt:"), "{pattern}: {text}");
+            assert!(!text.contains('\r'), "{pattern}: {text:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

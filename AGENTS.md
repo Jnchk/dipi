@@ -1679,3 +1679,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Windows path normalization roots (2027-01-02 eighth audit)**: `normalize_modified_path` must detect Windows drive (`C:`) and UNC (`//server/share`) roots as absolute and never pop them with `..`.
+
+
+- **Mixed line-ending edit preservation (2027-01-02 eighth audit)**: `edit` must restore each output line using the corresponding original line terminator (mixed CRLF/LF/CR preserved), never globally rewrite endings when any CRLF exists.

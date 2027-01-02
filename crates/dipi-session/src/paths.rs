@@ -10,6 +10,15 @@ pub fn normalize_path(path: &Path, base: &Path) -> PathBuf {
     }
 }
 
+pub fn normalize_session_cwd(cwd: &Path) -> PathBuf {
+    let base = if cwd.is_absolute() {
+        cwd.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    };
+    normalize_path(cwd, &base)
+}
+
 fn normalize_components(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
@@ -55,9 +64,10 @@ pub(crate) fn encode_cwd(cwd: &str) -> String {
 }
 
 pub fn default_session_dir(agent_dir: &Path, cwd: &Path) -> PathBuf {
+    let normalized = normalize_session_cwd(cwd);
     agent_dir
         .join("sessions")
-        .join(encode_cwd(&normalize_path(cwd, cwd).to_string_lossy()))
+        .join(encode_cwd(&normalized.to_string_lossy()))
 }
 
 pub(crate) fn file_timestamp() -> String {
@@ -107,5 +117,22 @@ mod tests {
             normalize_components(Path::new("../../x")),
             PathBuf::from("../../x")
         );
+    }
+}
+
+#[cfg(test)]
+mod relative_cwd_tests {
+    use super::*;
+
+    #[test]
+    fn relative_session_cwd_resolves_against_process_cwd_once() {
+        let current = std::env::current_dir().unwrap();
+        let resolved = normalize_session_cwd(Path::new("relative-session-dir"));
+        assert_eq!(
+            resolved,
+            normalize_path(&current.join("relative-session-dir"), &current)
+        );
+        let encoded = encode_cwd(&resolved.to_string_lossy());
+        assert_eq!(encoded.matches("relative-session-dir").count(), 1);
     }
 }

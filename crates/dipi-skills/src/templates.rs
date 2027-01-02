@@ -101,15 +101,19 @@ pub fn parse_command_args(input: &str) -> Vec<String> {
     while i < chars.len() {
         let c = chars[i];
         if let Some(q) = quote {
-            if c == '\\' && i + 1 < chars.len() && chars[i + 1] == q {
-                current.push(q);
+            if c == '\\' && i + 1 < chars.len() && (chars[i + 1] == q || chars[i + 1] == '\\') {
+                current.push(chars[i + 1]);
                 i += 1;
             } else if c == q {
                 quote = None;
             } else {
                 current.push(c);
             }
-        } else if (c == '"' || c == '\'') && !has_token {
+        } else if c == '\\' && i + 1 < chars.len() {
+            current.push(chars[i + 1]);
+            has_token = true;
+            i += 1;
+        } else if c == '"' || c == '\'' {
             quote = Some(c);
             has_token = true;
         } else if c.is_whitespace() {
@@ -128,7 +132,6 @@ pub fn parse_command_args(input: &str) -> Vec<String> {
     }
     args
 }
-
 /// Substitute `$1`, `$@`, `$ARGUMENTS`, `${N:-default}`, `${@:N}` placeholders.
 pub fn substitute_args(content: &str, args: &[String]) -> String {
     let all_args = args.join(" ");

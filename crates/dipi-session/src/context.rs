@@ -447,6 +447,29 @@ impl SessionManager {
     pub fn estimate_context_tokens_fast(&self) -> u64 {
         let path = self.build_path_refs(None);
         let (context, fresh_start) = self.context_entry_refs_from_path(&path);
+        if context.iter().any(|entry| entry.kind == "context_edit") {
+            let mut edits: HashMap<&str, &SessionEntry> = HashMap::new();
+            for entry in &context {
+                if entry.kind == "context_edit"
+                    && let Some(target) = entry.get_str("targetId")
+                {
+                    edits.insert(target, entry);
+                }
+            }
+            let mut total = 0u64;
+            for (index, entry) in context.iter().enumerate() {
+                if entry.kind == "compaction" && index > 0 {
+                    continue;
+                }
+                let messages = project_entry_messages(entry, edits.get(entry.id.as_str()).copied());
+                for message in messages {
+                    if let Ok(value) = serde_json::to_value(&message) {
+                        total = total.saturating_add(estimate_tokens_message_value(&value));
+                    }
+                }
+            }
+            return total;
+        }
         let last_usage =
             context
                 .iter()

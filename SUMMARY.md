@@ -1544,3 +1544,8 @@
 ## 2027-01-02 Audit fix: modified-path normalization preserves Windows roots
 
 - Windows drive and UNC path roots are preserved during path normalization.
+
+
+## 2027-01-02 Audit fix: edit preserves mixed line endings
+
+- Mixed-ending files keep each line's original terminator across edits.

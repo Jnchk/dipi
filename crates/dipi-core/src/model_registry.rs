@@ -43,6 +43,23 @@ pub struct ModelRegistry {
     pub api_key_errors: BTreeMap<String, String>,
 }
 
+fn insert_header_ci(headers: &mut BTreeMap<String, String>, key: &str, value: String) {
+    headers.retain(|existing, _| !existing.eq_ignore_ascii_case(key));
+    headers.insert(key.to_string(), value);
+}
+
+fn merge_json_headers(existing: &mut Value, fresh: &Value) {
+    let (Some(existing_map), Some(fresh_map)) = (existing.as_object_mut(), fresh.as_object())
+    else {
+        *existing = fresh.clone();
+        return;
+    };
+    for (key, value) in fresh_map {
+        existing_map.retain(|existing_key, _| !existing_key.eq_ignore_ascii_case(key));
+        existing_map.insert(key.clone(), value.clone());
+    }
+}
+
 fn lookup_config_env(name: &str) -> Option<String> {
     if name == "HOME" {
         if let Ok(value) = std::env::var("HOME")
@@ -228,7 +245,7 @@ impl ModelRegistry {
                     };
                     match self.resolve_value_checked(raw) {
                         Ok(resolved) => {
-                            headers.insert(key.clone(), resolved);
+                            insert_header_ci(&mut headers, key, resolved);
                         }
                         Err(error) => self.diagnostics.push(format!(
                             "models.json provider \"{provider}\": header \"{key}\" resolution failed: {error}"
@@ -260,7 +277,7 @@ impl ModelRegistry {
                 if !headers.is_empty() {
                     let mut merged = model.headers.clone().unwrap_or_default();
                     for (k, v) in &headers {
-                        merged.insert(k.clone(), v.clone());
+                        insert_header_ci(&mut merged, k, v.clone());
                     }
                     model.headers = Some(merged);
                 }
@@ -386,7 +403,7 @@ impl ModelRegistry {
                                 }
                                 let resolved = Value::Object(resolved);
                                 if let Some(existing) = base_obj.get_mut("headers") {
-                                    crate::config::deep_merge(existing, &resolved);
+                                    merge_json_headers(existing, &resolved);
                                 } else {
                                     base_obj.insert(k.clone(), resolved);
                                 }
@@ -511,7 +528,7 @@ impl ModelRegistry {
                 };
                 match self.resolve_value_checked(raw) {
                     Ok(resolved) => {
-                        headers.insert(key.clone(), resolved);
+                        insert_header_ci(&mut headers, key, resolved);
                     }
                     Err(error) => self.diagnostics.push(format!(
                         "models.json provider \"{provider}\": model \"{}\" header \"{key}\" resolution failed: {error}",
@@ -672,7 +689,7 @@ impl ModelRegistry {
         let mut headers = BTreeMap::new();
         if let Some(ps) = self.provider_settings.get(provider) {
             for (k, v) in &ps.headers {
-                headers.insert(k.clone(), v.clone());
+                insert_header_ci(&mut headers, k, v.clone());
             }
         }
         headers
@@ -817,7 +834,7 @@ impl ModelRegistry {
         let mut headers = self.provider_headers(&model.provider);
         if let Some(mh) = &model.headers {
             for (k, v) in mh {
-                headers.insert(k.clone(), v.clone());
+                insert_header_ci(&mut headers, k, v.clone());
             }
         }
         if api_key.is_none() && !headers_have_auth(&headers) {
@@ -1413,6 +1430,78 @@ mod provider_base_url_failure_tests {
                 .any(|d| d.contains("baseUrl resolution failed")),
             "{:?}",
             registry.diagnostics
+        );
+    }
+}
+
+#[cfg(test)]
+mod header_case_merge_tests {
+    use super::*;
+
+    #[test]
+    fn model_headers_override_provider_headers_case_insensitively() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent_dir = dir.path().join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::write(
+            agent_dir.join("models.json"),
+            json!({
+                "providers": {
+                    "mock": {
+                        "api": "openai-completions",
+                        "baseUrl": "http://127.0.0.1:1/v1",
+                        "headers": {"authorization": "Bearer provider", "x-provider": "p"},
+                        "models": [{
+                            "id": "m1",
+                            "headers": {"Authorization": "Bearer model"}
+                        }],
+                        "modelOverrides": {
+                            "m1": {
+                                "headers": {"AUTHORIZATION": "Bearer override"}
+                            }
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let registry = ModelRegistry::load(&agent_dir, None);
+        let model = registry.find("mock", "m1").unwrap();
+        let headers = model.headers.as_ref().unwrap();
+        assert_eq!(
+            headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+                .count(),
+            1,
+            "{headers:?}"
+        );
+        assert_eq!(
+            headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+                .map(|(_, v)| v.as_str()),
+            Some("Bearer override")
+        );
+        let resolved = registry.resolve_for_stream(&model).unwrap();
+        assert_eq!(
+            resolved
+                .headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+                .count(),
+            1,
+            "{:?}",
+            resolved.headers
+        );
+        assert_eq!(
+            resolved
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+                .map(|(_, v)| v.as_str()),
+            Some("Bearer override")
         );
     }
 }

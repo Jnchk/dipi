@@ -1667,3 +1667,8 @@
 ## 2027-01-02 Preserve Windows drive/UNC roots in path normalization
 
 - Parse drive/UNC prefixes separately from path segments; `..` clamps at the root and output reattaches the prefix.
+
+
+## 2027-01-02 Per-line ending restoration in edit
+
+- Record original line terminators in order and reapply them between normalized new-content lines; build output via `restore_line_endings` instead of `had_crlf` global replacement.

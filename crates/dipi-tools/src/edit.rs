@@ -4,6 +4,45 @@ use async_trait::async_trait;
 use dipi_ai::{CancelToken, ContentBlock};
 use serde_json::{Value, json};
 
+fn line_endings(text: &str) -> Vec<&'static str> {
+    let bytes = text.as_bytes();
+    let mut endings = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\r' => {
+                if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                    endings.push("\r\n");
+                    i += 2;
+                } else {
+                    endings.push("\r");
+                    i += 1;
+                }
+            }
+            b'\n' => {
+                endings.push("\n");
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    endings
+}
+
+fn restore_line_endings(original: &str, new_normalized: &str) -> String {
+    let endings = line_endings(original);
+    let default = endings.first().copied().unwrap_or("\n");
+    let segments: Vec<&str> = new_normalized.split('\n').collect();
+    let mut out = String::new();
+    for (idx, segment) in segments.iter().enumerate() {
+        out.push_str(segment);
+        if idx + 1 < segments.len() {
+            out.push_str(endings.get(idx).copied().unwrap_or(default));
+        }
+    }
+    out
+}
+
 pub fn normalize_to_lf(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
@@ -486,15 +525,8 @@ impl crate::Tool for EditTool {
         let (bom, text) = split_bom(&raw_str);
         let normalized = normalize_to_lf(text);
         let new_normalized = apply_edits(&normalized, &edits, &path)?;
-        // Preserve CRLF files by converting all line endings back.
-        let had_crlf = text.contains("\r\n");
-        let final_content = if had_crlf {
-            format!("{bom}{}", new_normalized.replace('\n', "\r\n"))
-        } else if text.contains('\r') && !text.contains('\n') {
-            format!("{bom}{}", new_normalized.replace('\n', "\r"))
-        } else {
-            format!("{bom}{new_normalized}")
-        };
+        // Preserve each line's original terminator (including mixed endings).
+        let final_content = format!("{bom}{}", restore_line_endings(text, &new_normalized));
         let (diff, patch, first_changed_line) =
             generate_details(&path, &normalized, &new_normalized);
         if cancel.is_cancelled() {
@@ -673,5 +705,25 @@ mod symlink_tests {
         );
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "new value\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod mixed_line_ending_tests {
+    use super::*;
+
+    #[test]
+    fn mixed_endings_preserve_untouched_line_terminators() {
+        let edits = vec![Edit {
+            old_text: "a".into(),
+            new_text: "A".into(),
+        }];
+        let original = "a\nb\r\nc\r\n";
+        let normalized = normalize_to_lf(original);
+        let result = apply_edits(&normalized, &edits, "mixed.txt").unwrap();
+        let restored = restore_line_endings(original, &result);
+        assert_eq!(restored, "A\nb\r\nc\r\n");
+        let crlf = restore_line_endings("a\r\nb\r\n", "A\nb\n");
+        assert_eq!(crlf, "A\r\nb\r\n");
     }
 }

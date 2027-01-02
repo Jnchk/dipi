@@ -125,13 +125,16 @@ const TAIL_KEEP_BYTES: usize = DEFAULT_MAX_BYTES * 2 + PREVIEW_TAIL_SLACK_BYTES;
 const MAX_LIVE_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
 const LIVE_OUTPUT_LIMIT_MARKER: &[u8] = b"\n[dipi: output truncated at 64 MiB limit]\n";
 
+const RECENT_LINE_CAP: usize = 4096;
+
 #[derive(Default)]
 struct CaptureState {
     tail: Vec<u8>,
     total_bytes: u64,
     newline_count: u64,
-    last_line_bytes: usize,
+    current_line_bytes: usize,
     ends_with_newline: bool,
+    recent_line_lengths: std::collections::VecDeque<usize>,
 }
 
 impl CaptureState {
@@ -143,9 +146,13 @@ impl CaptureState {
         for &b in chunk {
             if b == b'\n' {
                 self.newline_count = self.newline_count.saturating_add(1);
-                self.last_line_bytes = 0;
+                self.recent_line_lengths.push_back(self.current_line_bytes);
+                if self.recent_line_lengths.len() > RECENT_LINE_CAP {
+                    self.recent_line_lengths.pop_front();
+                }
+                self.current_line_bytes = 0;
             } else {
-                self.last_line_bytes = self.last_line_bytes.saturating_add(1);
+                self.current_line_bytes = self.current_line_bytes.saturating_add(1);
             }
         }
         self.ends_with_newline = chunk.last() == Some(&b'\n');
@@ -163,6 +170,32 @@ impl CaptureState {
             self.newline_count as usize
         } else {
             self.newline_count as usize + 1
+        }
+    }
+}
+
+fn line_length_from_end(
+    recent_lengths: &[usize],
+    current_line_bytes: usize,
+    ends_with_newline: bool,
+    lines_after: usize,
+) -> Option<usize> {
+    if ends_with_newline {
+        let len = recent_lengths.len();
+        if lines_after < len {
+            Some(recent_lengths[len - 1 - lines_after])
+        } else {
+            None
+        }
+    } else if lines_after == 0 {
+        Some(current_line_bytes)
+    } else {
+        let len = recent_lengths.len();
+        let idx = lines_after - 1;
+        if idx < len {
+            Some(recent_lengths[len - 1 - idx])
+        } else {
+            None
         }
     }
 }
@@ -580,7 +613,16 @@ impl crate::Tool for BashTool {
             Err(e) => Some(format!("Failed writing bash output file: {e}")),
         };
         emit_capture_update(&sink, on_update.as_ref());
-        let (tail_bytes, total_lines, total_bytes, last_line_bytes, limit_reached, file_error) = {
+        let (
+            tail_bytes,
+            total_lines,
+            total_bytes,
+            recent_lengths,
+            current_line_bytes,
+            ends_with_newline,
+            limit_reached,
+            file_error,
+        ) = {
             let state = sink.lock().unwrap();
             let mut limit_reached = state.limit_reached;
             if file_error.is_some() {
@@ -590,7 +632,14 @@ impl crate::Tool for BashTool {
                 state.capture.tail.clone(),
                 state.capture.total_lines(),
                 state.capture.total_bytes as usize,
-                state.capture.last_line_bytes,
+                state
+                    .capture
+                    .recent_line_lengths
+                    .iter()
+                    .copied()
+                    .collect::<Vec<_>>(),
+                state.capture.current_line_bytes,
+                state.capture.ends_with_newline,
                 limit_reached,
                 file_error,
             )
@@ -631,11 +680,19 @@ impl crate::Tool for BashTool {
                 + 1;
             let end_line = truncation.total_lines;
             if truncation.last_line_partial {
+                let lines_after = truncation.total_lines.saturating_sub(start_line);
+                let partial_line_bytes = line_length_from_end(
+                    &recent_lengths,
+                    current_line_bytes,
+                    ends_with_newline,
+                    lines_after,
+                )
+                .unwrap_or(0);
                 output_text.push_str(&format!(
                     "\n\n[Showing last {} of line {} (line is {}). {}]",
                     format_size(truncation.output_bytes),
                     start_line,
-                    format_size(last_line_bytes),
+                    format_size(partial_line_bytes),
                     full_msg
                 ));
             } else if truncation.truncated_by.as_deref() == Some("lines") {
@@ -1025,5 +1082,34 @@ mod shell_tests {
         let len = std::fs::metadata(full_path).unwrap().len();
         assert!(len >= 17_825_792, "full output truncated: {len}");
         let _ = std::fs::remove_file(full_path);
+    }
+}
+
+#[cfg(test)]
+mod capture_line_length_tests {
+    use super::*;
+
+    #[test]
+    fn partial_line_length_tracks_cut_line_total() {
+        let mut capture = CaptureState::default();
+        capture.push_chunk(&vec![b'x'; 100_000]);
+        capture.push_chunk(b"\nshort\n");
+        assert_eq!(capture.total_lines(), 2);
+        let lengths: Vec<usize> = capture.recent_line_lengths.iter().copied().collect();
+        assert_eq!(
+            line_length_from_end(&lengths, capture.current_line_bytes, true, 0),
+            Some(5)
+        );
+        assert_eq!(
+            line_length_from_end(&lengths, capture.current_line_bytes, true, 1),
+            Some(100_000)
+        );
+        let mut unterminated = CaptureState::default();
+        unterminated.push_chunk(b"long-unterminated-line");
+        let lengths: Vec<usize> = unterminated.recent_line_lengths.iter().copied().collect();
+        assert_eq!(
+            line_length_from_end(&lengths, unterminated.current_line_bytes, false, 0),
+            Some(22)
+        );
     }
 }

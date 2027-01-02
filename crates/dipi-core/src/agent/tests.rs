@@ -2498,3 +2498,125 @@ mod switch_session_model_tests {
         assert_eq!(agent.thinking_level().await, ThinkingLevel::Medium);
     }
 }
+
+#[cfg(test)]
+mod post_loop_continuation_tests {
+    use super::*;
+    use crate::config::RetrySettings;
+    use crate::context::ResourceLoaderOptions;
+    use crate::extensions::NoopExtensionHost;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn queued_prompt_drained_at_post_loop_after_abort_runs_with_fresh_token() {
+        let request_seen = Arc::new(AtomicBool::new(false));
+        let request_seen_server = request_seen.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut first = true;
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let seen = request_seen_server.clone();
+                let is_first = first;
+                first = false;
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = socket.read(&mut buf).await;
+                    seen.store(true, Ordering::SeqCst);
+                    if is_first {
+                        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                        return;
+                    }
+                    let body = concat!(
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"queued answer\"},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: [DONE]\n\n"
+                    );
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        let cwd = root.path().join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, Some("test-key".into())));
+        let model: Model = serde_json::from_value(json!({
+            "id": "mock-model",
+            "name": "Mock",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": format!("http://{addr}/v1")
+        }))
+        .unwrap();
+        let session = SessionManager::create(&cwd, &agent_dir, None, false, None, None).unwrap();
+        let resources = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: cwd.clone(),
+            agent_dir: agent_dir.clone(),
+            ..Default::default()
+        });
+        let agent = AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir,
+                cwd,
+                session_dir: None,
+                no_session: true,
+            },
+            settings: Settings {
+                retry: Some(RetrySettings {
+                    enabled: Some(false),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            registry,
+            resources,
+            session,
+            model,
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::default(),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+            no_mcp: false,
+        })
+        .await;
+        let runner = agent.clone();
+        let prompt_task =
+            tokio::spawn(async move { runner.prompt("initial".into(), Vec::new()).await });
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !request_seen.load(Ordering::SeqCst) || !agent.is_streaming() {
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let dispatch_guard = agent.dispatch_lock.lock().await;
+        agent.signal_abort();
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        agent
+            .push_steering(QueuedPrompt::new("queued after abort".into(), Vec::new()))
+            .await;
+        drop(dispatch_guard);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(3), prompt_task)
+            .await
+            .expect("continuation should settle")
+            .unwrap();
+        assert_eq!(agent.pending_count().await, 0);
+        let joined = result
+            .messages
+            .iter()
+            .map(|m| serde_json::to_string(m).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined.contains("queued after abort"), "{joined}");
+        assert!(joined.contains("queued answer"), "{joined}");
+    }
+}
