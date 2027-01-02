@@ -793,7 +793,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod grep_eof_tests {
     use super::*;
@@ -859,7 +858,6 @@ mod grep_eof_tests {
     }
 }
 
-
 #[cfg(test)]
 mod list_limit_tests {
     use super::*;
@@ -900,12 +898,7 @@ mod list_limit_tests {
             find.details
         );
         let ls = LsTool
-            .execute(
-                json!({"limit": 1e30}),
-                &ctx,
-                CancelToken::new(),
-                None,
-            )
+            .execute(json!({"limit": 1e30}), &ctx, CancelToken::new(), None)
             .await
             .unwrap();
         assert_eq!(

@@ -329,7 +329,6 @@ pub async fn setup(args: &CliArgs, cwd: PathBuf) -> Result<SetupOutput, String> 
     })
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,8 +340,8 @@ mod tests {
         let cwd = root.path().join("project");
         std::fs::create_dir_all(&agent_dir).unwrap();
         std::fs::create_dir_all(&cwd).unwrap();
-        let session = SessionManager::create(&cwd, &agent_dir, None, true, Some("abc123"), None)
-            .unwrap();
+        let session =
+            SessionManager::create(&cwd, &agent_dir, None, true, Some("abc123"), None).unwrap();
         let expected = session.session_file.clone().unwrap();
         let sessions_dir = agent_dir.join("sessions");
         #[cfg(unix)]

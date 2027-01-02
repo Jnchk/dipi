@@ -342,7 +342,10 @@ mod concurrency_tests {
             .unwrap();
         let watch_id = watch.watch_id.expect("persisted watch id");
         let (entry, _) = hub.resolve_live(&target).await.unwrap();
-        entry.session.error_seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        entry
+            .session
+            .error_seq
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         crate::engine::evaluate_watch(&hub.inner, &watch_id)
             .await
             .unwrap();
@@ -350,7 +353,9 @@ mod concurrency_tests {
         let notices: Vec<_> = snapshot
             .inbox
             .iter()
-            .filter(|m| m.kind == "watch_notice" && m.watch_id.as_deref() == Some(watch_id.as_str()))
+            .filter(|m| {
+                m.kind == "watch_notice" && m.watch_id.as_deref() == Some(watch_id.as_str())
+            })
             .collect();
         assert_eq!(notices.len(), 1, "{notices:?}");
         assert_eq!(notices[0].delivery_status, "none");

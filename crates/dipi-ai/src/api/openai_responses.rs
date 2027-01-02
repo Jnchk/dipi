@@ -821,7 +821,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod stop_reason_tests {
     use super::*;
@@ -841,17 +840,47 @@ mod stop_reason_tests {
     #[test]
     fn incomplete_content_filter_and_failed_map_to_error_with_message() {
         let mut message = AssistantMessage::empty(&model("http://127.0.0.1:1"));
-        apply_stop_reason(&mut message, Some("incomplete"), false, Some("content_filter"), None);
+        apply_stop_reason(
+            &mut message,
+            Some("incomplete"),
+            false,
+            Some("content_filter"),
+            None,
+        );
         assert_eq!(message.stop_reason, StopReason::Error);
-        assert!(message.error_message.as_deref().unwrap().contains("content filter"));
+        assert!(
+            message
+                .error_message
+                .as_deref()
+                .unwrap()
+                .contains("content filter")
+        );
 
         let mut message = AssistantMessage::empty(&model("http://127.0.0.1:1"));
-        apply_stop_reason(&mut message, Some("failed"), false, None, Some("upstream failed"));
+        apply_stop_reason(
+            &mut message,
+            Some("failed"),
+            false,
+            None,
+            Some("upstream failed"),
+        );
         assert_eq!(message.stop_reason, StopReason::Error);
-        assert!(message.error_message.as_deref().unwrap().contains("upstream failed"));
+        assert!(
+            message
+                .error_message
+                .as_deref()
+                .unwrap()
+                .contains("upstream failed")
+        );
 
         let mut message = AssistantMessage::empty(&model("http://127.0.0.1:1"));
-        apply_stop_reason(&mut message, Some("incomplete"), false, Some("max_output_tokens"), None);
+        apply_stop_reason(
+            &mut message,
+            Some("incomplete"),
+            false,
+            Some("max_output_tokens"),
+            None,
+        );
         assert_eq!(message.stop_reason, StopReason::Length);
     }
 
@@ -888,7 +917,12 @@ mod stop_reason_tests {
         req.thinking_level = crate::types::ThinkingLevel::Off;
         let message = stream(req, EventSink::new(None)).await.unwrap();
         assert_eq!(message.stop_reason, StopReason::Error);
-        assert!(message.error_message.as_deref().is_some_and(|m| m.contains("content filter")));
+        assert!(
+            message
+                .error_message
+                .as_deref()
+                .is_some_and(|m| m.contains("content filter"))
+        );
     }
 
     #[tokio::test]
@@ -919,6 +953,11 @@ mod stop_reason_tests {
         req.thinking_level = crate::types::ThinkingLevel::Off;
         let message = stream(req, EventSink::new(None)).await.unwrap();
         assert_eq!(message.stop_reason, StopReason::Error);
-        assert!(message.error_message.as_deref().is_some_and(|m| m.contains("content filter")));
+        assert!(
+            message
+                .error_message
+                .as_deref()
+                .is_some_and(|m| m.contains("content filter"))
+        );
     }
 }

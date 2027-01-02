@@ -176,7 +176,10 @@ impl AgentSession {
                 let err = self.queue_full_error();
                 return PromptRunResult {
                     messages: Vec::new(),
-                    last_assistant: Some(dipi_ai::types::AssistantMessage::error(&model, err.clone())),
+                    last_assistant: Some(dipi_ai::types::AssistantMessage::error(
+                        &model,
+                        err.clone(),
+                    )),
                     aborted: false,
                     error: Some(err),
                 };

@@ -23,8 +23,7 @@ pub(crate) fn load_raw_entries_limited(path: &Path, max_line: usize) -> Result<V
         if actual_len > max_line {
             continue;
         }
-        let line = String::from_utf8(bytes)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let line = String::from_utf8(bytes).map_err(|e| format!("{}: {e}", path.display()))?;
         let line = line.trim();
         if line.is_empty() {
             continue;
@@ -765,7 +764,6 @@ impl SessionManager {
     }
 }
 
-
 #[cfg(test)]
 mod line_cap_tests {
     use super::*;
@@ -777,11 +775,7 @@ mod line_cap_tests {
         let header = json!({"type": "session", "version": 3, "id": "s1", "cwd": "/tmp"});
         let long_line = format!("{{\"type\":\"message\",\"pad\":\"{}\"}}", "x".repeat(200));
         let message = json!({"type": "message", "id": "e1", "message": {"role": "user", "content": "ok", "timestamp": 1}});
-        std::fs::write(
-            &path,
-            format!("{header}\n{long_line}\n{message}\n"),
-        )
-        .unwrap();
+        std::fs::write(&path, format!("{header}\n{long_line}\n{message}\n")).unwrap();
         let loaded = load_raw_entries_limited(&path, 120).unwrap();
         assert_eq!(loaded.len(), 2, "{loaded:?}");
         assert_eq!(loaded[1]["id"], "e1");
@@ -789,7 +783,10 @@ mod line_cap_tests {
         let header_path = dir.path().join("huge-header.jsonl");
         std::fs::write(
             &header_path,
-            format!("{{\"type\":\"session\",\"id\":\"s1\",\"pad\":\"{}\"}}\n", "x".repeat(200)),
+            format!(
+                "{{\"type\":\"session\",\"id\":\"s1\",\"pad\":\"{}\"}}\n",
+                "x".repeat(200)
+            ),
         )
         .unwrap();
         assert!(load_raw_entries_limited(&header_path, 120).is_err());

@@ -159,13 +159,12 @@ pub async fn send_request(
     let status = result.status();
     if !status.is_success() {
         let headers = result.headers().clone();
-        let body = match read_response_text(result, signal, timeout_ms, "Reading error response")
-            .await
-        {
-            Ok(body) => body,
-            Err(err) if err.aborted => return Err(err),
-            Err(_) => String::new(),
-        };
+        let body =
+            match read_response_text(result, signal, timeout_ms, "Reading error response").await {
+                Ok(body) => body,
+                Err(err) if err.aborted => return Err(err),
+                Err(_) => String::new(),
+            };
         let msg = sse::error_body_snippet(&body);
         return Err(ProviderError::status(
             status.as_u16(),
@@ -487,14 +486,14 @@ mod tests {
     #[test]
     fn openai_responses_affinity_headers_respect_compat() {
         use serde_json::json;
-        let mut model = custom_model(
-            "custom",
-            "https://api.openai.com/v1",
-            "openai-responses",
-        );
+        let mut model = custom_model("custom", "https://api.openai.com/v1", "openai-responses");
         let headers = request_headers(&model, Some("s1"), &BTreeMap::new());
         assert!(!headers.keys().any(|k| k.eq_ignore_ascii_case("session-id")));
-        assert!(!headers.keys().any(|k| k.eq_ignore_ascii_case("x-client-request-id")));
+        assert!(
+            !headers
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case("x-client-request-id"))
+        );
 
         model.compat = Some(json!({"sendSessionAffinityHeaders": true}));
         let headers = request_headers(&model, Some("s1"), &BTreeMap::new());
@@ -510,7 +509,11 @@ mod tests {
         }));
         let headers = request_headers(&model, Some("s1"), &BTreeMap::new());
         assert_eq!(headers.get("x-session-id").map(String::as_str), Some("s1"));
-        assert!(!headers.keys().any(|k| k.eq_ignore_ascii_case("x-client-request-id")));
+        assert!(
+            !headers
+                .keys()
+                .any(|k| k.eq_ignore_ascii_case("x-client-request-id"))
+        );
 
         let or = custom_model(
             "custom-router",

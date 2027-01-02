@@ -85,7 +85,6 @@ pub fn assert_valid_session_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

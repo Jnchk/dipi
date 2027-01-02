@@ -744,7 +744,6 @@ fn stdio_close_marks_disconnected_and_manager_shutdown_closes_clients() {
     });
 }
 
-
 #[test]
 fn stdio_close_fails_pending_requests_promptly() {
     run_async(async {

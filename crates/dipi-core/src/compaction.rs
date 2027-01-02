@@ -1015,7 +1015,9 @@ mod budget_tests {
         budgets.insert("medium".to_string(), 12_345u64);
         let prep = CompactionPreparation {
             first_kept_entry_id: Some("e1".into()),
-            messages_to_summarize: vec![AgentMessage::User(dipi_ai::types::UserMessage::text("hello"))],
+            messages_to_summarize: vec![AgentMessage::User(dipi_ai::types::UserMessage::text(
+                "hello",
+            ))],
             tokens_before: 100,
             previous_summary: None,
             read_files: vec![],
@@ -1055,14 +1057,8 @@ mod retry_delay_tests {
         assert_eq!(compaction_retry_delay_ms(1, 100, 5000, None), 100);
         assert_eq!(compaction_retry_delay_ms(2, 100, 5000, None), 200);
         assert_eq!(compaction_retry_delay_ms(3, 100, 250, None), 250);
-        assert_eq!(
-            compaction_retry_delay_ms(1, 100, 5000, Some(2_000)),
-            2_000
-        );
-        assert_eq!(
-            compaction_retry_delay_ms(1, 100, 500, Some(2_000)),
-            500
-        );
+        assert_eq!(compaction_retry_delay_ms(1, 100, 5000, Some(2_000)), 2_000);
+        assert_eq!(compaction_retry_delay_ms(1, 100, 500, Some(2_000)), 500);
         // Never below base delay even when Retry-After is smaller.
         assert_eq!(compaction_retry_delay_ms(2, 100, 5000, Some(10)), 200);
     }

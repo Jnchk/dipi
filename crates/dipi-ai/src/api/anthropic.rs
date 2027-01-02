@@ -610,10 +610,7 @@ pub async fn stream(
                         &sink,
                     );
                 } else if b.get("type").and_then(|v| v.as_str()) == Some("thinking") {
-                    let thinking = b
-                        .get("thinking")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
+                    let thinking = b.get("thinking").and_then(|v| v.as_str()).unwrap_or("");
                     state.on_delta(
                         i as u64,
                         &json!({"type": "thinking_delta", "thinking": thinking}),
@@ -868,7 +865,6 @@ mod tests {
     }
 }
 
-
 #[cfg(test)]
 mod non_streaming_thinking_tests {
     use super::*;
@@ -918,15 +914,18 @@ mod non_streaming_thinking_tests {
         req.api_key = Some("test-key".into());
         req.thinking_level = ThinkingLevel::Medium;
         let message = stream(req, EventSink::new(None)).await.unwrap();
-        assert!(matches!(
-            message.content.first(),
-            Some(ContentBlock::Thinking { thinking, thinking_signature, .. })
-                if thinking == "step by step" && thinking_signature.as_deref() == Some("sig-123")
-        ), "{:?}", message.content);
+        assert!(
+            matches!(
+                message.content.first(),
+                Some(ContentBlock::Thinking { thinking, thinking_signature, .. })
+                    if thinking == "step by step" && thinking_signature.as_deref() == Some("sig-123")
+            ),
+            "{:?}",
+            message.content
+        );
         assert_eq!(message.text(), "final answer");
     }
 }
-
 
 #[cfg(test)]
 mod thinking_budget_tests {

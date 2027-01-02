@@ -316,7 +316,6 @@ async fn request_result_uses_matching_origin_summary_not_latest_run() {
     drop(hub);
 }
 
-
 #[test]
 fn any_and_quorum_all_cancelled_finalize_as_cancelled_with_result_and_inbox() {
     let policy = SessionControlPolicy::default();
@@ -325,10 +324,9 @@ fn any_and_quorum_all_cancelled_finalize_as_cancelled_with_result_and_inbox() {
         ("quorum", Some(2), vec!["r1", "r2"]),
     ] {
         let mut state = StoreState::default();
-        state.groups.insert(
-            "g".into(),
-            group("g", mode, quorum, &ids),
-        );
+        state
+            .groups
+            .insert("g".into(), group("g", mode, quorum, &ids));
         for id in &ids {
             state
                 .requests
@@ -344,7 +342,6 @@ fn any_and_quorum_all_cancelled_finalize_as_cancelled_with_result_and_inbox() {
         assert_eq!(state.inbox.len(), 1, "{mode}");
     }
 }
-
 
 #[tokio::test]
 async fn active_timeout_keeps_slot_until_target_settles_and_cleanup_clears_slot() {

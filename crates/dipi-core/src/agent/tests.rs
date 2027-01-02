@@ -259,9 +259,7 @@ mod switch_session_tests {
                 .messages
                 .iter()
                 .find_map(|m| match m {
-                    AgentMessage::System(sys) => {
-                        Some(crate::messages::system_message_text(sys))
-                    }
+                    AgentMessage::System(sys) => Some(crate::messages::system_message_text(sys)),
                     _ => None,
                 })
                 .unwrap_or_default()
@@ -1257,7 +1255,8 @@ mod audit_regression_tests {
                 let mut buf = [0u8; 2048];
                 let _ = socket.read(&mut buf).await;
                 requests_server.fetch_add(1, Ordering::SeqCst);
-                let body = r#"{"error":{"message":"model temporarily unavailable for this project"}}"#;
+                let body =
+                    r#"{"error":{"message":"model temporarily unavailable for this project"}}"#;
                 let response = format!(
                     "HTTP/1.1 400 Bad Request
 content-type: application/json
@@ -1277,7 +1276,10 @@ content-length: {}\r\nconnection: close\r\n\r\n{}",
         let result = agent.prompt("hello".into(), Vec::new()).await;
         server.abort();
         assert!(
-            result.error.as_deref().is_some_and(|e| e.contains("temporarily unavailable")),
+            result
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("temporarily unavailable")),
             "{:?}",
             result.error
         );
@@ -1309,7 +1311,11 @@ content-length: {}\r\nconnection: close\r\n\r\n{}",
         }
         assert_eq!(agent.pending_count().await, 5);
         let err = agent
-            .submit("overflow".into(), Vec::new(), Some(StreamingBehavior::FollowUp))
+            .submit(
+                "overflow".into(),
+                Vec::new(),
+                Some(StreamingBehavior::FollowUp),
+            )
             .await
             .unwrap_err();
         assert!(err.contains("pending limit reached (max 5)"), "{err}");
