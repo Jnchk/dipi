@@ -2816,3 +2816,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: suppress timed-out queued remote requests
 
 - RemoteSession's writer now skips frames whose pending request id was removed (timeout/cancel) before serialization/write; added backend regression and synced docs.
+
+## 2027-01-02 Eleventh audit fix: bound view-model patch application and overflow
+
+- Append/tool ops no longer allocate placeholder blocks up to an arbitrary `content_index`; version/id/sequence arithmetic uses saturating increments; added malformed-patch regression and synced docs.

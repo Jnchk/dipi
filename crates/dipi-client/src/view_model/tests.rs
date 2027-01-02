@@ -335,3 +335,64 @@ fn message_to_view_item_preserves_user_client_op_id_from_source() {
         } if id == "op-123"
     ));
 }
+
+#[test]
+fn eleventh_patch_bounds_and_saturation() {
+    use super::*;
+    let mut view = SessionViewModel::new("s");
+    let item = ViewItem {
+        id: "m:1".into(),
+        version: u64::MAX,
+        kind: ViewItemKind::Assistant {
+            blocks: vec![ContentBlock::text("a")],
+            stop_reason: dipi_ai::types::StopReason::Stop,
+            error_message: None,
+            streaming: false,
+            tokens: 0,
+        },
+    };
+    view.items.push(item);
+    let patch = SessionPatch {
+        protocol_version: VIEW_PROTOCOL_VERSION,
+        session_id: "s".into(),
+        base_revision: 0,
+        revision: 1,
+        ops: vec![
+            ViewOp::AppendText {
+                item_id: "m:1".into(),
+                content_index: 1_000_000,
+                text: "far".into(),
+            },
+            ViewOp::AppendThinking {
+                item_id: "m:1".into(),
+                content_index: 2_000_000,
+                text: "far".into(),
+            },
+            ViewOp::AppendToolArgs {
+                item_id: "m:1".into(),
+                content_index: 3_000_000,
+                delta: "far".into(),
+            },
+        ],
+        effects: vec![],
+    };
+    view.apply_patch(&patch).unwrap();
+    let item = view.item("m:1").unwrap();
+    assert_eq!(item.version, u64::MAX);
+    assert!(matches!(&item.kind, ViewItemKind::Assistant { blocks, .. } if blocks.len() == 1));
+
+    let snapshot = SessionSnapshot {
+        protocol_version: VIEW_PROTOCOL_VERSION,
+        session_id: "s".into(),
+        revision: 1,
+        items: vec![ViewItem {
+            id: format!("m:{}", u64::MAX),
+            version: 1,
+            kind: ViewItemKind::Info { text: "x".into() },
+        }],
+        meta: ViewMeta::default(),
+    };
+    let mut loaded = SessionViewModel::from_snapshot(snapshot).unwrap();
+    let id = loaded.alloc_id();
+    assert!(id.starts_with("m:"));
+}

@@ -42,14 +42,18 @@ impl SessionViewModel {
                 text,
             } => {
                 if let Some(item) = self.item_mut(item_id) {
-                    item.version += 1;
+                    item.version = item.version.saturating_add(1);
                     if let ViewItemKind::Assistant { blocks, .. } = &mut item.kind {
-                        while blocks.len() <= *content_index {
+                        if *content_index == blocks.len() {
                             blocks.push(ContentBlock::text(""));
                         }
-                        match &mut blocks[*content_index] {
-                            ContentBlock::Text { text: existing, .. } => existing.push_str(text),
-                            other => *other = ContentBlock::text(text.clone()),
+                        if let Some(block) = blocks.get_mut(*content_index) {
+                            match block {
+                                ContentBlock::Text { text: existing, .. } => {
+                                    existing.push_str(text)
+                                }
+                                other => *other = ContentBlock::text(text.clone()),
+                            }
                         }
                     }
                 }
@@ -63,14 +67,16 @@ impl SessionViewModel {
                 text,
             } => {
                 if let Some(item) = self.item_mut(item_id) {
-                    item.version += 1;
+                    item.version = item.version.saturating_add(1);
                     if let ViewItemKind::Assistant { blocks, .. } = &mut item.kind {
-                        while blocks.len() <= *content_index {
+                        if *content_index == blocks.len() {
                             blocks.push(ContentBlock::thinking(""));
                         }
-                        match &mut blocks[*content_index] {
-                            ContentBlock::Thinking { thinking, .. } => thinking.push_str(text),
-                            other => *other = ContentBlock::thinking(text.clone()),
+                        if let Some(block) = blocks.get_mut(*content_index) {
+                            match block {
+                                ContentBlock::Thinking { thinking, .. } => thinking.push_str(text),
+                                other => *other = ContentBlock::thinking(text.clone()),
+                            }
                         }
                     }
                 }
@@ -85,34 +91,36 @@ impl SessionViewModel {
                 name,
             } => {
                 if let Some(item) = self.item_mut(item_id) {
-                    item.version += 1;
+                    item.version = item.version.saturating_add(1);
                     if let ViewItemKind::Assistant { blocks, .. } = &mut item.kind {
-                        while blocks.len() <= *content_index {
+                        if *content_index == blocks.len() {
                             blocks.push(ContentBlock::tool_call("", "", Value::Null));
                         }
-                        match &mut blocks[*content_index] {
-                            ContentBlock::ToolCall {
-                                id: existing_id,
-                                name: existing_name,
-                                arguments,
-                                ..
-                            } => {
-                                if !id.is_empty() {
-                                    *existing_id = id.clone();
+                        if let Some(block) = blocks.get_mut(*content_index) {
+                            match block {
+                                ContentBlock::ToolCall {
+                                    id: existing_id,
+                                    name: existing_name,
+                                    arguments,
+                                    ..
+                                } => {
+                                    if !id.is_empty() {
+                                        *existing_id = id.clone();
+                                    }
+                                    if !name.is_empty() {
+                                        *existing_name = name.clone();
+                                    }
+                                    if !arguments.is_string() {
+                                        *arguments = Value::String(String::new());
+                                    }
                                 }
-                                if !name.is_empty() {
-                                    *existing_name = name.clone();
+                                other => {
+                                    *other = ContentBlock::tool_call(
+                                        id.clone(),
+                                        name.clone(),
+                                        Value::String(String::new()),
+                                    )
                                 }
-                                if !arguments.is_string() {
-                                    *arguments = Value::String(String::new());
-                                }
-                            }
-                            other => {
-                                *other = ContentBlock::tool_call(
-                                    id.clone(),
-                                    name.clone(),
-                                    Value::String(String::new()),
-                                )
                             }
                         }
                     }
@@ -127,27 +135,32 @@ impl SessionViewModel {
                 delta,
             } => {
                 if let Some(item) = self.item_mut(item_id) {
-                    item.version += 1;
+                    item.version = item.version.saturating_add(1);
                     if let ViewItemKind::Assistant { blocks, .. } = &mut item.kind {
-                        while blocks.len() <= *content_index {
+                        if *content_index == blocks.len() {
                             blocks.push(ContentBlock::tool_call(
                                 "",
                                 "",
                                 Value::String(String::new()),
                             ));
                         }
-                        match &mut blocks[*content_index] {
-                            ContentBlock::ToolCall { arguments, .. } => {
-                                let mut current = match &*arguments {
-                                    Value::String(s) => s.clone(),
-                                    other => other.to_string(),
-                                };
-                                current.push_str(delta);
-                                *arguments = Value::String(current);
-                            }
-                            other => {
-                                *other =
-                                    ContentBlock::tool_call("", "", Value::String(delta.clone()))
+                        if let Some(block) = blocks.get_mut(*content_index) {
+                            match block {
+                                ContentBlock::ToolCall { arguments, .. } => {
+                                    let mut current = match &*arguments {
+                                        Value::String(s) => s.clone(),
+                                        other => other.to_string(),
+                                    };
+                                    current.push_str(delta);
+                                    *arguments = Value::String(current);
+                                }
+                                other => {
+                                    *other = ContentBlock::tool_call(
+                                        "",
+                                        "",
+                                        Value::String(delta.clone()),
+                                    )
+                                }
                             }
                         }
                     }
@@ -162,7 +175,7 @@ impl SessionViewModel {
                 streaming,
             } => {
                 if let Some(item) = self.item_mut(item_id) {
-                    item.version += 1;
+                    item.version = item.version.saturating_add(1);
                     if let ViewItemKind::Assistant {
                         tokens: t,
                         streaming: s,
@@ -179,7 +192,7 @@ impl SessionViewModel {
             }
             ViewOp::SetToolOutput { item_id, output } => {
                 if let Some(item) = self.item_mut(item_id) {
-                    item.version += 1;
+                    item.version = item.version.saturating_add(1);
                     if let ViewItemKind::Tool { output: o, .. } = &mut item.kind {
                         *o = output.clone();
                     }
@@ -190,7 +203,7 @@ impl SessionViewModel {
             }
             ViewOp::AppendToolOutput { item_id, delta } => {
                 if let Some(item) = self.item_mut(item_id) {
-                    item.version += 1;
+                    item.version = item.version.saturating_add(1);
                     if let ViewItemKind::Tool { output, .. } = &mut item.kind {
                         output.push_str(delta);
                     }
@@ -206,7 +219,7 @@ impl SessionViewModel {
                 duration_ms,
             } => {
                 if let Some(item) = self.item_mut(item_id) {
-                    item.version += 1;
+                    item.version = item.version.saturating_add(1);
                     if let ViewItemKind::Tool {
                         status: s,
                         output: o,
@@ -254,7 +267,7 @@ impl SessionViewModel {
             .items
             .iter()
             .find(|i| i.id == id)
-            .map(|i| i.version + 1)
+            .map(|i| i.version.saturating_add(1))
             .unwrap_or(1);
         ViewItem { id, version, kind }
     }

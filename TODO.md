@@ -199,3 +199,4 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 eleventh audit fix completed: cwd rollback on persist failure.
 - 2027-01-02 eleventh audit fix completed: queue push/settlement race.
 - 2027-01-02 eleventh audit fix completed: suppress timed-out queued remote requests.
+- 2027-01-02 eleventh audit fix completed: view-model patch bounds/saturation.

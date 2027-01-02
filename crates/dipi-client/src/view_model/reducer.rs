@@ -247,7 +247,7 @@ impl SessionViewModel {
                         && (*existing_text != text || *image_count != images)
                     {
                         let mut updated = item.clone();
-                        updated.version += 1;
+                        updated.version = updated.version.saturating_add(1);
                         updated.kind = ViewItemKind::User {
                             text,
                             image_count: images,
@@ -533,7 +533,7 @@ impl SessionViewModel {
         let text = r.content_text();
         let id = format!("tool:{}", r.tool_call_id);
         if let Some(existing) = self.items.iter_mut().find(|i| i.id == id) {
-            existing.version += 1;
+            existing.version = existing.version.saturating_add(1);
             if let ViewItemKind::Tool { status, output, .. } = &mut existing.kind {
                 *status = tool_result_status(r.is_error, &text).to_string();
                 *output = text;

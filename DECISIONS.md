@@ -2336,3 +2336,7 @@
 ## 2027-01-02 Gate outgoing frames on pending state
 
 - Writer checks pending map membership just before serializing each frame, preventing late side effects after local timeout.
+
+## 2027-01-02 Bound content indices and saturate counters
+
+- Only exact-append indices create blocks; larger indices are ignored; all client view-model increments saturate.

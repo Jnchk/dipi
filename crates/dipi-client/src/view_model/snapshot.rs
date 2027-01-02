@@ -29,7 +29,7 @@ impl SessionViewModel {
                 view.items.push(item);
             }
         }
-        view.next_seq = messages.len() as u64 + 1;
+        view.next_seq = (messages.len() as u64).saturating_add(1);
         if let Some(assistant) = &live.assistant {
             let id = view.alloc_id();
             view.items.push(ViewItem {
@@ -86,7 +86,7 @@ impl SessionViewModel {
 
     pub(crate) fn alloc_id(&mut self) -> String {
         let id = format!("m:{}", self.next_seq);
-        self.next_seq += 1;
+        self.next_seq = self.next_seq.saturating_add(1);
         id
     }
 
@@ -117,7 +117,7 @@ impl SessionViewModel {
             .filter_map(|n| n.parse::<u64>().ok())
             .max()
             .unwrap_or(0);
-        view.next_seq = max_seq + 1;
+        view.next_seq = max_seq.saturating_add(1);
         view.active_assistant = snapshot
             .items
             .iter()
@@ -163,7 +163,7 @@ impl SessionViewModel {
                 items.push(item);
             }
         }
-        self.next_seq = messages.len() as u64 + 1;
+        self.next_seq = (messages.len() as u64).saturating_add(1);
         self.active_assistant = None;
         self.last_tool_preview.clear();
         self.items = items;

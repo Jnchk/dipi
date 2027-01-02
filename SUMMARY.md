@@ -2108,3 +2108,7 @@
 ## 2027-01-02 Eleventh audit fix: timed-out request suppression
 
 - Queued client requests that already timed out are no longer sent to the server later.
+
+## 2027-01-02 Eleventh audit fix: view-model patch bounds
+
+- Malformed remote patches cannot trigger unbounded allocation or integer overflow panics.

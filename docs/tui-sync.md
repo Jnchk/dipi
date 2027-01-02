@@ -87,3 +87,5 @@ the bottom from persisted error state.
   are ignored when the user has switched to another session before they arrive.
 
 A degraded subscriber drops incoming patches while still running its periodic snapshot resync on every tick; continuous streaming traffic cannot starve resync.
+
+Apply patch append/tool ops only onto an existing block or a new block at exactly the current length; malformed far-out indices are ignored without allocation. Version and sequence counters saturate.
