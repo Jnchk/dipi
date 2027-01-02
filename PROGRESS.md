@@ -2073,3 +2073,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: bound MCP HTTP SSE requests with an overall timeout
 
 - MCP HTTP SSE consumption now runs under an overall `timeout_ms` deadline in addition to per-chunk idle timeout; keepalive traffic without a matching response id returns `RpcFailure::Timeout` within bounded time. Added a mock keepalive SSE regression asserting prompt timeout; docs synced.
+
+
+## 2027-01-02 Audit fix: MCP HTTP client refuses redirects
+
+- MCP HTTP clients now disable redirect following; a 3xx response fails as a non-success status error instead of replaying headers/body to another host. Added a two-listener regression proving a 307 never reaches the target; docs synced.

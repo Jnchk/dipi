@@ -1494,3 +1494,8 @@
 ## 2027-01-02 Audit fix: bound MCP HTTP SSE requests with an overall timeout
 
 - MCP SSE requests now honor a total timeout so periodic keepalive comments can no longer hang calls indefinitely.
+
+
+## 2027-01-02 Audit fix: MCP HTTP client refuses redirects
+
+- MCP HTTP requests no longer follow redirects, preventing custom auth headers and request bodies from being sent to another host.

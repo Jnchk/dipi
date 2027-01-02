@@ -1617,3 +1617,8 @@
 ## 2027-01-02 Overall MCP SSE request timeout
 
 - Wrap `consume_sse` for MCP HTTP responses in `tokio::time::timeout(timeout_ms)`, recording `RpcFailure::Timeout` on expiry instead of relying only on per-chunk idle timeouts.
+
+
+## 2027-01-02 No redirects for MCP HTTP
+
+- Build the MCP HTTP reqwest client with `Policy::none()`, matching provider redirect safety.

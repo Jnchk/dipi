@@ -1649,3 +1649,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **MCP SSE overall timeout (2027-01-02 eighth audit)**: MCP HTTP SSE requests must be bounded by an overall `timeout_ms` deadline (in addition to the idle timeout) so periodic keepalive comments cannot hang a request; timeouts return `RpcFailure::Timeout`.
+
+
+- **MCP HTTP redirect refusal (2027-01-02 eighth audit)**: the MCP HTTP client must be built with `redirect::Policy::none()` so 3xx responses fail as transport errors and custom auth headers/bodies are never replayed to another host.

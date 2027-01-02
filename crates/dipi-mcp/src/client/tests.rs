@@ -308,3 +308,63 @@ mod sse_timeout_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod redirect_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn mcp_http_client_does_not_follow_redirects() {
+        dipi_ai::install_crypto_provider();
+        let target_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = target_listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_server = hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = target_listener.accept().await {
+                hits_server.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 512];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                    .await;
+            }
+        });
+        let source_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let source_addr = source_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = source_listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let response = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{target_addr}/mcp\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let client = McpClient {
+            name: "redirect".into(),
+            transport: Transport::Http(HttpTransport {
+                client: reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .unwrap(),
+                url: format!("http://{source_addr}/mcp"),
+                headers: Vec::new(),
+                session_id: Arc::new(StdMutex::new(None)),
+                protocol_version: Arc::new(StdMutex::new(LATEST_PROTOCOL_VERSION.to_string())),
+            }),
+            next_id: AtomicU64::new(1),
+            timeout_ms: 1000,
+            info: ServerInfo::default(),
+        };
+        let _ = client.call_tool("x", json!({})).await.unwrap_err();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "redirect target was contacted"
+        );
+    }
+}
