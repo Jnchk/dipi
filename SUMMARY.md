@@ -1444,3 +1444,8 @@
 ## 2027-01-02 Seventh whole-repository audit verification
 
 - All 20 audit findings were fixed in focused commits with unit and functional regressions; docs synced per fix and final verification passed (fmt, clippy zero warnings, full offline workspace tests, legacy brand check, Windows GNU check, static musl release), the binary was atomically deployed to `~/.me/bin/dipi` (`--version` 0.1.0, static-pie musl), and all commits were pushed to origin/master.
+
+
+## 2027-01-02 Eighth whole-repository audit planned
+
+- Planned 19 findings across core run/session state, provider error classification/redaction, model registry config resolution, skills parsing/prompt expansion, search gitignore traversal, MCP HTTP timeout/redirect safety, hub session selection, control-store GC retention, and TUI paste/view/compaction state: system-prompt timestamp no-op comparison, startup-failure queue draining, overflow/retry duplicate event emission, session-switch model reset, exact/unique live session lookup, skipped failed provider baseUrl, bounded MCP SSE timeout, MCP redirect refusal, JSON-safe secret redaction, escaped skill XML attributes, `$0` template arg handling, correct YAML escape decoding, nested gitignore matching/pruning, empty-paste no-op, oversized-paste draining, finished-at group retention, cleared TUI session metadata, cleared optimistic state on compaction rebuild, and permanent-status error precedence; to be fixed one per commit with regression tests, docs sync, full verification, deployment, and push.
