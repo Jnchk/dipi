@@ -2488,3 +2488,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: reject /resume 0 and /delete 0
 
 - Numeric session indexes now require a positive 1-based value; zero emits an error notification and sends no RPC. Added a slash-command regression for both commands; docs synced.
+
+
+## 2027-01-02 Audit fix: autocomplete replaces the whole token
+
+- Mid-token autocomplete acceptance now splices through the token end and avoids double separators; added file and slash completion regressions; docs synced.

@@ -1920,3 +1920,56 @@ fn zero_session_index_is_rejected_for_resume_and_delete() {
         app.notifications
     );
 }
+
+#[test]
+fn accept_autocomplete_replaces_whole_token_from_cursor_middle() {
+    use dipi_client::presentation::command_list::{AutocompleteItem, AutocompleteKind};
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (client, _server) = tokio::io::duplex(64);
+    let remote = {
+        let _guard = rt.enter();
+        dipi_client::backend::RemoteSession::from_stream(client)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = TuiApp::new(
+        SessionBackend::Remote(remote),
+        PathBuf::from("/tmp"),
+        dir.path().to_path_buf(),
+    );
+    app.editor.set_text("@src/main.rs");
+    app.editor.col = 5;
+    app.set_autocomplete(
+        AutocompleteKind::File,
+        0,
+        "src/",
+        vec![AutocompleteItem {
+            value: "src/main.rs".into(),
+            label: "main.rs".into(),
+            description: "src/main.rs".into(),
+            is_dir: false,
+        }],
+    );
+    app.accept_autocomplete();
+    assert_eq!(app.editor.text(), "src/main.rs ");
+    assert_eq!(app.editor.col, "src/main.rs ".chars().count());
+
+    app.editor.set_text("/command arg");
+    app.editor.col = 4;
+    app.set_autocomplete(
+        AutocompleteKind::Slash,
+        0,
+        "com",
+        vec![AutocompleteItem {
+            value: "command".into(),
+            label: "command".into(),
+            description: String::new(),
+            is_dir: false,
+        }],
+    );
+    app.accept_autocomplete();
+    assert_eq!(app.editor.text(), "/command arg");
+    assert_eq!(app.editor.col, "/command ".chars().count());
+}

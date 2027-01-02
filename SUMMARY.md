@@ -1814,3 +1814,8 @@
 ## 2027-01-02 Audit fix: zero session index is invalid
 
 - `/resume 0` and `/delete 0` no longer act on the first session.
+
+
+## 2027-01-02 Audit fix: autocomplete handles mid-token cursor
+
+- Accepting file or slash completion with the cursor inside a token no longer leaves duplicated suffix text.

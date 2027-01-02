@@ -88,8 +88,11 @@ impl TuiApp {
         let kind = self.autocomplete_kind;
         let start = self.autocomplete_start;
         let row = self.editor.row;
-        let line = &mut self.editor.lines[row];
-        let col = self.editor.col.min(line.len());
+        if row >= self.editor.lines.len() {
+            self.clear_autocomplete();
+            return;
+        }
+        let col = self.editor.col.min(self.editor.lines[row].len());
         if start <= col {
             let replacement = if kind == AutocompleteKind::Slash {
                 format!("/{} ", item.value)
@@ -98,9 +101,22 @@ impl TuiApp {
             } else {
                 format!("{} ", item.value)
             };
+            let mut token_end = col;
+            while token_end < self.editor.lines[row].len()
+                && !self.editor.lines[row][token_end].is_whitespace()
+            {
+                token_end += 1;
+            }
+            let mut splice_end = token_end;
+            if replacement.ends_with(' ')
+                && splice_end < self.editor.lines[row].len()
+                && self.editor.lines[row][splice_end].is_whitespace()
+            {
+                splice_end += 1;
+            }
             let replacement_chars: Vec<char> = replacement.chars().collect();
             let new_col = start + replacement_chars.len();
-            line.splice(start..col, replacement_chars);
+            self.editor.lines[row].splice(start..splice_end, replacement_chars);
             self.editor.col = new_col;
         }
         self.clear_autocomplete();

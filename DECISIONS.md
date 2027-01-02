@@ -2027,3 +2027,8 @@
 ## 2027-01-02 Reject zero indexes in resume/delete
 
 - Use `checked_sub(1)` for numeric `/resume` and `/delete` arguments and notify an error on `None`, never spawning an RPC for index 0.
+
+
+## 2027-01-02 Replace full token on autocomplete acceptance
+
+- Extend the splice end past the cursor to the end of the whitespace-delimited token and consume one following space when the completion inserts a trailing space.

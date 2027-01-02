@@ -1826,3 +1826,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Delete modal hit columns (2027-01-02 ninth audit)**: store delete-confirmation button hit ranges as absolute terminal columns by adding `main_x` to modal-relative columns, matching pending prompt cancel hits and mouse coordinates.
 
 - **Zero session index rejection (2027-01-02 ninth audit)**: `/resume 0` and `/delete 0` are invalid 1-based indexes; use `checked_sub(1)` and report `Invalid session number: 0` instead of resolving to the first session.
+
+- **Autocomplete mid-token splice (2027-01-02 ninth audit)**: accepting a completion must replace the entire current token from `autocomplete_start` through the next whitespace (consuming one existing separator space when the replacement ends in a space), not only up to the cursor, so suffix characters are not duplicated.
