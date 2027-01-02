@@ -136,6 +136,11 @@ pub fn parse_session_info(path: &Path) -> Option<SessionInfo> {
     parse_session_info_limited(path, MAX_SESSION_LINE_BYTES)
 }
 
+/// List session JSONL files under `dir` recursively with symlink and depth guards.
+pub fn list_session_files(dir: &Path) -> Vec<PathBuf> {
+    list_jsonl_files(dir, true)
+}
+
 pub fn list_sessions_in_dir(dir: &Path) -> Vec<SessionInfo> {
     let mut out = Vec::new();
     for path in list_jsonl_files(dir, true) {

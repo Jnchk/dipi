@@ -1319,3 +1319,7 @@
 ## 2027-01-02 Session line cap
 
 - Share `MAX_SESSION_LINE_BYTES` between catalog scanning and session loading; oversized header lines produce an invalid-session error while later oversized lines are skipped like malformed JSON lines.
+
+## 2027-01-02 Shared session file listing
+
+- Expose `dipi_session::list_session_files` from the catalog walker and use it in hub runtime lookup, avoiding duplicate traversal code that followed directory symlinks.

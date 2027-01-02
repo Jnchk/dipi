@@ -1504,3 +1504,4 @@ changes in this repository unless the user explicitly overrides them.
 - **Find/ls limit bounds (2027-01-02 audit)**: model-supplied `find`/`ls` `limit` values are clamped to 10,000 so top-K heaps stay bounded like `grep`.
 - **Path normalization roots (2027-01-02 audit)**: `normalize_path`/`normalize_components` clamp `..` at absolute roots/prefixes (never pop `/` into a relative path) and preserve leading `..` for relative paths.
 - **Session JSONL line cap (2027-01-02 audit)**: `SessionManager::open`/`load_raw_entries` stream JSONL with the same 32 MiB `read_capped_line` cap as catalog scanning, skipping oversized non-header lines and rejecting an oversized header.
+- **Session-id scans (2027-01-02 audit)**: runtime `find_session_by_id` uses `dipi_session::list_session_files` (symlink-skipping, depth-limited catalog traversal), never an ad-hoc unbounded recursive directory walk.

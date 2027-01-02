@@ -1765,3 +1765,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: session loader line cap
 
 - `load_raw_entries` now streams JSONL through `read_capped_line` with the 32 MiB line cap, skipping oversized lines after the header and rejecting oversized headers instead of buffering unbounded lines. Added a capped-loader regression; docs synced.
+
+## 2027-01-02 Audit fix: symlink-safe session-id scan
+
+- Runtime session-id lookup now reuses the session catalog's symlink-skipping, depth-limited JSONL file walker instead of following symlink directories recursively. Added a symlink-loop lookup regression; docs synced.

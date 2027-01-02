@@ -52,17 +52,11 @@ fn find_session_by_id(
 ) -> Option<PathBuf> {
     // Exact ID lookup among session files in the current/default storage and all agent sessions.
     let candidates = resolve_session_path(id, agent_dir, custom_session_dir, cwd);
-    if let Some(path) = candidates {
-        if let Some(info) = dipi_session::parse_session_info(&path)
-            && info.id == id
-        {
-            return Some(path);
-        }
-        if let Some(info) = dipi_session::parse_session_info(&path)
-            && info.id.starts_with(id)
-        {
-            return Some(path);
-        }
+    if let Some(path) = candidates
+        && let Some(info) = dipi_session::parse_session_info(&path)
+        && (info.id == id || info.id.starts_with(id))
+    {
+        return Some(path);
     }
     let dirs = if let Some(custom) = custom_session_dir {
         vec![custom.to_path_buf()]
@@ -70,7 +64,7 @@ fn find_session_by_id(
         vec![agent_dir.join("sessions")]
     };
     for dir in dirs {
-        for path in list_files_recursive(&dir) {
+        for path in dipi_session::list_session_files(&dir) {
             if let Some(info) = dipi_session::parse_session_info(&path)
                 && info.id == id
             {
@@ -79,22 +73,6 @@ fn find_session_by_id(
         }
     }
     None
-}
-
-fn list_files_recursive(dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return out;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            out.extend(list_files_recursive(&path));
-        } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-            out.push(path);
-        }
-    }
-    out
 }
 
 fn thinking_from_session(session: &SessionManager) -> Option<ThinkingLevel> {
@@ -349,4 +327,27 @@ pub async fn setup(args: &CliArgs, cwd: PathBuf) -> Result<SetupOutput, String> 
         session: agent,
         diagnostics,
     })
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_session_by_id_ignores_symlink_loops_and_finds_nested_sessions() {
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let session = SessionManager::create(&cwd, &agent_dir, None, true, Some("abc123"), None)
+            .unwrap();
+        let expected = session.session_file.clone().unwrap();
+        let sessions_dir = agent_dir.join("sessions");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&sessions_dir, sessions_dir.join("loop")).unwrap();
+        let found = find_session_by_id(&agent_dir, None, &cwd, "abc123").expect("session path");
+        assert_eq!(found, expected);
+    }
 }
