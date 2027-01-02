@@ -439,6 +439,7 @@ pub struct SummarizationError {
     pub message: String,
     pub retryable: bool,
     pub retry_after_ms: Option<u64>,
+    pub cancelled: bool,
 }
 
 impl SummarizationError {
@@ -447,6 +448,16 @@ impl SummarizationError {
             message: message.into(),
             retryable,
             retry_after_ms,
+            cancelled: false,
+        }
+    }
+
+    pub fn cancelled(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            retryable: false,
+            retry_after_ms: None,
+            cancelled: true,
         }
     }
 }
@@ -547,7 +558,7 @@ pub async fn generate_summary(
             ));
         }
         StopReason::Aborted => {
-            return Err(SummarizationError::new("Compaction cancelled", false, None));
+            return Err(SummarizationError::cancelled("Compaction cancelled"));
         }
         _ => {}
     }

@@ -154,6 +154,7 @@ impl AgentSession {
             let session = self.session.lock().await;
             prepare_compaction(&session, &self.settings, &model, force_if_empty)
         };
+        let mut cancelled = false;
         let result = match preparation {
             None => Err("Compaction failed: Nothing to compact (session too small)".to_string()),
             Some(prep) => {
@@ -208,10 +209,8 @@ impl AgentSession {
                             futures_util::future::select(sleep, cancel_wait).await,
                             futures_util::future::Either::Right((_, _))
                         ) {
-                            break Err(crate::compaction::SummarizationError::new(
+                            break Err(crate::compaction::SummarizationError::cancelled(
                                 "Compaction cancelled",
-                                false,
-                                None,
                             ));
                         }
                         self.emit(SessionEvent::SummarizationRetryAttemptStart {
@@ -237,7 +236,10 @@ impl AgentSession {
                             finalize_compaction(&mut session, &prep, outcome)
                         }
                     }
-                    Err(e) => Err(e.message),
+                    Err(e) => {
+                        cancelled = e.cancelled;
+                        Err(e.message)
+                    }
                 }
             }
         };
@@ -252,14 +254,14 @@ impl AgentSession {
             Err(err) => self.emit(SessionEvent::CompactionEnd {
                 reason: reason.to_string(),
                 result: None,
-                aborted: err.contains("cancelled"),
+                aborted: cancelled,
                 will_retry: false,
                 error_message: Some(err.clone()),
             }),
         }
         match &result {
             Ok(_) => {}
-            Err(err) if err.contains("cancelled") => {
+            Err(_) if cancelled => {
                 self.abort_seq.fetch_add(1, Ordering::SeqCst);
             }
             Err(_) => {

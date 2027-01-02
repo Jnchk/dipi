@@ -1559,3 +1559,8 @@
 ## 2027-01-02 Audit fix: model changes persist and emit clamped thinking levels
 
 - Model switches that clamp thinking now persist and emit the clamped level.
+
+
+## 2027-01-02 Audit fix: compaction cancellation uses structured errors
+
+- Provider errors that mention "cancelled" no longer mark compaction as user-aborted.

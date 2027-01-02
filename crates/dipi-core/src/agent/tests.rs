@@ -2707,3 +2707,109 @@ mod model_thinking_persist_tests {
         assert_eq!(context, "off", "{context}");
     }
 }
+
+#[cfg(test)]
+mod compaction_cancel_classification_tests {
+    use super::*;
+    use crate::config::RetrySettings;
+    use crate::context::ResourceLoaderOptions;
+    use crate::extensions::NoopExtensionHost;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn provider_error_mentioning_cancelled_is_not_classified_as_abort() {
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        let cwd = root.path().join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let settings = Settings {
+            retry: Some(RetrySettings {
+                enabled: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, Some("test-key".into())));
+        let model = ModelRegistry::load(&agent_dir, Some("test-key".into()))
+            .find("openai", "gpt-5.1")
+            .unwrap();
+        let mut session =
+            SessionManager::create(&cwd, &agent_dir, None, false, None, None).unwrap();
+        session
+            .append_message(&AgentMessage::User(dipi_ai::types::UserMessage::text(
+                "conversation to compact",
+            )))
+            .unwrap();
+        let resources = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: cwd.clone(),
+            agent_dir: agent_dir.clone(),
+            ..Default::default()
+        });
+        let agent = AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir,
+                cwd,
+                session_dir: None,
+                no_session: false,
+            },
+            settings,
+            registry,
+            resources,
+            session,
+            model,
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::default(),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+            no_mcp: false,
+        })
+        .await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let body = r#"{"error":{"message":"operation cancelled by upstream policy"}}"#;
+            let response = format!(
+                "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let mut test_model = agent.model().await;
+        test_model.provider = "mock".into();
+        test_model.id = "mock-model".into();
+        test_model.api = "openai-completions".into();
+        test_model.base_url = format!("http://{addr}");
+        *agent.model.write().await = test_model;
+
+        let events = Arc::new(StdMutex::new(Vec::new()));
+        let events_cb = events.clone();
+        agent.set_events(EventBus::callback(Arc::new(move |event| {
+            events_cb.lock().unwrap().push(event.to_json());
+        })));
+        let err = agent
+            .run_compaction_internal("manual", None, true)
+            .await
+            .unwrap_err();
+        assert!(err.contains("cancelled by upstream"), "{err}");
+        assert_eq!(agent.abort_seq.load(Ordering::SeqCst), 0);
+        assert_eq!(agent.error_seq.load(Ordering::SeqCst), 1);
+        let events = events.lock().unwrap().clone();
+        let end = events
+            .iter()
+            .find(|event| event["type"] == "compaction_end")
+            .expect("compaction_end event");
+        assert_eq!(end["aborted"], false, "{end}");
+    }
+}

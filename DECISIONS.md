@@ -1682,3 +1682,8 @@
 ## 2027-01-02 Persist clamped thinking with model selection
 
 - Shared `apply_model_selection` persists model+thinking changes, updates memory, and emits ThinkingLevelChanged when clamping alters the level.
+
+
+## 2027-01-02 Classify compaction cancellation structurally
+
+- Add `SummarizationError.cancelled` with a `cancelled()` constructor; `CompactionEnd.aborted` and abort/error sequence counters read that flag instead of scanning message text.

@@ -1688,3 +1688,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Persisted/emitted clamped thinking on model change (2027-01-02 eighth audit)**: `set_model`/`cycle_model` that clamp the thinking level must append `thinking_level_change` alongside `model_change` and emit `SessionEvent::ThinkingLevelChanged` when the level changes.
+
+
+- **Structured compaction cancellation (2027-01-02 eighth audit)**: compaction abort classification must use the structured `SummarizationError.cancelled` flag (set for StopReason::Aborted and cancel-interrupted retry waits), never a case-sensitive substring match on the error message; provider errors merely mentioning "cancelled" remain normal errors.

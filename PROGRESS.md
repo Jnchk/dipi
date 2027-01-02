@@ -2138,3 +2138,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: model changes persist and emit clamped thinking levels
 
 - Extracted `apply_model_selection` used by `set_model`/`cycle_model`: when clamping changes thinking level, a `thinking_level_change` entry is appended and `ThinkingLevelChanged` emitted, keeping reopens and multi-switch sequences consistent. Added a regression across reasoning/non-reasoning models; docs synced.
+
+
+## 2027-01-02 Audit fix: compaction cancellation uses structured errors
+
+- Added `SummarizationError.cancelled` (set by Aborted stop reason and cancelled retry sleeps) and used it for `CompactionEnd.aborted` and abort/error sequence accounting instead of `err.contains("cancelled")`. Added a regression where a provider 400 error contains "cancelled" and verifies aborted=false/error_seq increment; docs synced.
