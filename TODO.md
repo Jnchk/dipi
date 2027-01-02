@@ -205,3 +205,4 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 eleventh audit fix completed: TUI rendered metadata/style preservation.
 - 2027-01-02 eleventh audit fix completed: plain CSI-u Enter parsing.
 - 2027-01-02 eleventh audit follow-up fix completed: shutdown response drained before cancellation.
+- 2027-01-02 eleventh audit correction completed: CSI-u plain Enter no-modifier condition.

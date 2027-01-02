@@ -2132,3 +2132,7 @@
 ## 2027-01-02 Eleventh audit follow-up: shutdown response delivery
 
 - Shutdown RPC responses are flushed before hub shutdown cancels the connection.
+
+## 2027-01-02 Eleventh audit correction: CSI-u plain Enter
+
+- Plain `13u`/`57414u` map to Enter; modifier-bearing non-Ctrl sequences remain unrecognized as before.

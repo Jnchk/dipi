@@ -2360,3 +2360,7 @@
 ## 2027-01-02 Flush shutdown response before connection cancellation
 
 - Send shutdown response, wait for outbox drain (bounded 1s), then cancel hub/connections so graceful shutdown is observable by callers.
+
+## 2027-01-02 Preserve CSI-u compatibility for explicit modifiers
+
+- Only no-modifier Enter CSI-u sequences map to Enter; `13;1u` stays unrecognized per existing key matrix tests.

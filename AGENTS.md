@@ -1963,6 +1963,6 @@ changes in this repository unless the user explicitly overrides them.
 
 - **Rendered line metadata/style preservation (2027-01-02 eleventh audit)**: prepending transcript prefixes must shift every `RenderedLine.links` column span by the prefix display width; search highlighting must preserve `copy_skip`, `source`, and other copy metadata; sidebar filter row must use an ANSI style constant (never emit literal `38;5;215`).
 
-- **CSI-u Enter parsing (2027-01-02 eleventh audit)**: plain CSI-u/kitty Enter (`13u`, `13;1u`, `57414u`) maps to Enter; Ctrl+Enter requires an explicit modifier field with Ctrl (`13;5u`); Shift+Enter remains `13;2u`.
+- **CSI-u Enter parsing (2027-01-02 eleventh audit)**: plain CSI-u/kitty Enter (`13u`, `57414u`, with no modifier field) maps to Enter; Ctrl+Enter requires an explicit modifier field with Ctrl (`13;5u`); Shift+Enter remains `13;2u`.
 
 - **Shutdown response drain (2027-01-02 eleventh audit follow-up)**: the `shutdown` RPC must flush its response (`OutQueue::wait_drained` bounded) before `hub.shutdown()` cancels connection bridges.

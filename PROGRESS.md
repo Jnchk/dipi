@@ -2840,3 +2840,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit follow-up: flush shutdown response before cancelling connection
 
 - The RPC `shutdown` handler now waits for its response frame to drain before cancelling the hub/connection shutdown bridge, so clients reliably receive the shutdown response before EOF; run pending integration tests after this fix.
+
+## 2027-01-02 Eleventh audit correction: CSI-u plain Enter requires no modifier field
+
+- Existing parser compatibility expects explicit modifier sequences like `13;1u` to remain unrecognized; only no-modifier `13u`/`57414u` map to Enter, while Ctrl+Enter still requires an explicit Ctrl modifier.

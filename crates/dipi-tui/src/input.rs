@@ -244,7 +244,7 @@ fn is_plain_enter_csi(seq: &str) -> bool {
     if !matches!(code, 13 | 57414) {
         return false;
     }
-    matches!(fields.get(1), None | Some(&"1"))
+    fields.get(1).is_none()
 }
 
 pub(crate) fn parse_modified_arrow(seq: &str) -> Option<Key> {
@@ -377,7 +377,7 @@ mod eleventh_csi_enter_tests {
         assert!(is_ctrl_enter_csi("57414;5u"));
         assert!(matches!(parse_csi_sequence("13u"), Some(Key::Enter)));
         assert!(matches!(parse_csi_sequence("57414u"), Some(Key::Enter)));
-        assert!(matches!(parse_csi_sequence("13;1u"), Some(Key::Enter)));
+        assert!(parse_csi_sequence("13;1u").is_none());
         assert!(matches!(parse_csi_sequence("13;5u"), Some(Key::CtrlEnter)));
     }
 }
