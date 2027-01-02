@@ -171,3 +171,5 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 tenth audit cleanup: clippy warnings resolved for audit edits.
 - 2027-01-02 tenth audit fix completed: deterministic question-option hit test.
 - 2027-01-02 tenth audit cleanup: serve startup cleanup non-Unix warning.
+
+- 2027-01-02 tenth whole-repository audit remediation completed (20 planned + 4 addendum + ask quota + deterministic hit test): focused commits with regressions, docs sync, full verification, static-musl deployment, and push.

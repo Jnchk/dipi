@@ -2227,3 +2227,8 @@
 ## 2027-01-02 Count session_ask toward pending-request quota
 
 - Inside the ControlStore transaction that records the ephemeral ask request, Agent requesters are checked against `max_pending_requests_per_session` over non-terminal requests; User RPCs remain unrestricted.
+
+
+## 2027-01-02 Tenth audit verification
+
+- Full verification matrix and static-musl deployment completed; all planned/addendum and follow-up findings are addressed with regression coverage and synchronized documentation.

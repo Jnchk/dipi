@@ -2676,3 +2676,9 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit cleanup: Windows startup cleanup warning
 
 - Marked the cleanup socket path as used on non-Unix targets so Windows GNU checks stay warning-free while preserving Unix socket removal.
+
+## 2027-01-02 Tenth whole-repository audit verification
+
+- All 20 planned findings + 4 addendum findings + 2 follow-up findings (session_ask pending quota, deterministic question-hit regression) are fixed in focused commits with unit/functional/integration regressions and synced docs: user prompt headers/clientOpId reconciliation; `/clear` view isolation; serve existing-parent permissions; exact-first `/model`; delete-fallback inheritance; stale hub leases; target id verification; idempotent replay mode; relative live rename; JSON-valid redaction; per-model thinking clamp; early retry-loop abort status; sanitized MCP command metadata; MCP dual transport rejection; embedded idle steer/follow_up rejection; multi-prompt print/JSON failure status; grep byte-boundary notice; case-insensitive `/ws` Bearer; iterative session trees; WsStream task cancellation; workspace-name rollback; HTTP startup cleanup; MCP stdio EOF ordering; ask quota; deterministic hit test; plus clippy/non-Unix warning cleanups.
+- Verification passed: `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --offline -- -D warnings`; `cargo test --workspace --offline` (including integration/PTY/performance/doc tests); `bash scripts/check_legacy_brand.sh`; `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu --offline`; `cargo build --release --target x86_64-pc-windows-gnu --offline`; `cargo build --release --target x86_64-unknown-linux-musl --offline`.
+- Deployed the static musl binary atomically to `~/.me/bin/dipi` and verified `dipi --version` reports `0.1.0` (static-pie ELF); commits pushed to origin master.
