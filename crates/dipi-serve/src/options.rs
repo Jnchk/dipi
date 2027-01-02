@@ -70,7 +70,13 @@ pub(crate) fn parse_serve_options(args: &[String]) -> Result<ServeOptions, Strin
             "--socket" => opts.socket = PathBuf::from(next_value("--socket")?),
             "--http" | "--listen" => opts.http = Some(next_value("--http")?),
             "--token" => opts.token = Some(next_value("--token")?),
-            "--agent-dir" => opts.agent_dir = Some(PathBuf::from(next_value("--agent-dir")?)),
+            "--agent-dir" => {
+                let value = next_value("--agent-dir")?;
+                if value.trim().is_empty() {
+                    return Err("--agent-dir requires a non-empty path".into());
+                }
+                opts.agent_dir = Some(PathBuf::from(value));
+            }
             "--verbose" => opts.verbose = true,
             "--help" | "-h" => opts.help = true,
             other => return Err(format!("Unknown serve option: {other}")),
@@ -78,4 +84,16 @@ pub(crate) fn parse_serve_options(args: &[String]) -> Result<ServeOptions, Strin
         i += 1;
     }
     Ok(opts)
+}
+
+#[cfg(test)]
+mod eleventh_option_tests {
+    use super::*;
+
+    #[test]
+    fn empty_agent_dir_option_is_rejected() {
+        let args = vec!["--agent-dir".to_string(), String::new()];
+        let err = parse_serve_options(&args).err().unwrap();
+        assert!(err.contains("non-empty"), "{err}");
+    }
 }

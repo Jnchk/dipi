@@ -143,3 +143,5 @@ settle, releases the store lock, and exits normally.
 WebSocket upgrades preserve any frame bytes that arrive in the same read as the HTTP request/response headers: the server chains buffered `body_prefix` bytes ahead of the socket read half and the client feeds handshake leftover bytes through a prefixed stream.
 
 Incoming serve frames are strict: HTTP headers over 64 KiB are rejected, duplicate headers combine (`Cookie` with `; `, others with `, `) except duplicate `Content-Length` which errors, and invalid UTF-8 in local IPC frames returns a parse error while invalid UTF-8 WebSocket text frames close with code 1007.
+
+Serve resolves its effective agent directory once (`--agent-dir` > `DIPI_AGENT_DIR` > `~/.dipi`) for hub storage, `settings.json` policy, and debug logs; an empty `--agent-dir` is rejected, and `init_client.cwd` resolves relative paths against the server process cwd once.

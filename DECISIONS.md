@@ -2316,3 +2316,7 @@
 ## 2027-01-02 Reject invalid UTF-8 and bound/merge HTTP headers
 
 - Parse local/WS frames with `from_utf8`, close WS text violations with 1007, enforce post-terminator header size, and merge duplicate headers except Content-Length.
+
+## 2027-01-02 Resolve serve agent dir before subsystems
+
+- One shared helper feeds hub/config/debug-log paths, and init_client uses `normalize_path` with the process cwd to prevent self-relative duplication.

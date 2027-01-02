@@ -2088,3 +2088,7 @@
 ## 2027-01-02 Eleventh audit fix: incoming request validation
 
 - Serve HTTP headers are strictly bounded and duplicate-safe, and invalid UTF-8 frames are rejected rather than silently corrupted.
+
+## 2027-01-02 Eleventh audit fix: serve directory resolution
+
+- `DIPI_AGENT_DIR` consistently drives serve logging/policy/storage, empty `--agent-dir` is rejected, and relative remote init cwd no longer duplicates segments.

@@ -1944,3 +1944,5 @@ changes in this repository unless the user explicitly overrides them.
 - **WebSocket handshake leftover bytes (2027-01-02 eleventh audit)**: both serve's HTTP request reader and the remote client handshake must preserve bytes read after the header terminator and feed them into the WebSocket frame reader (server chains `body_prefix`; client wraps leftover in a prefixed stream).
 
 - **Serve incoming frame validation (2027-01-02 eleventh audit)**: HTTP header block limit is strictly 64 KiB including when terminator is present; duplicate headers combine (`; ` for Cookie, `, ` otherwise) while duplicate Content-Length is rejected; local IPC and WebSocket text frames must reject invalid UTF-8 (local parse error, WS close 1007) instead of lossy decoding.
+
+- **Serve directory resolution (2027-01-02 eleventh audit)**: serve resolves the effective agent directory once (`--agent-dir` non-empty, else `DIPI_AGENT_DIR`, else default) and uses it for hub, settings/policy, and debug logs; `--agent-dir ""` is rejected; `init_client` normalizes relative cwd against the server current directory exactly once.

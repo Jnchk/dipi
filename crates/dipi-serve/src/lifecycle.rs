@@ -226,6 +226,14 @@ fn cleanup_failed_serve_startup(hub: &Arc<Hub>, socket: &Path) {
     let _ = socket;
 }
 
+pub(crate) fn resolve_serve_agent_dir(explicit: Option<&Path>) -> PathBuf {
+    explicit
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .or_else(|| dipi_core::config::env_path("DIPI_AGENT_DIR"))
+        .unwrap_or_else(dipi_core::config::default_agent_dir)
+}
+
 pub async fn run_serve(args: &[String]) -> i32 {
     if args.first().map(String::as_str) == Some("status") {
         return serve_status(&args[1..]).await;
@@ -244,10 +252,8 @@ pub async fn run_serve(args: &[String]) -> i32 {
         println!("{}", serve_help());
         return 0;
     }
-    let debug_agent_dir = opts
-        .agent_dir
-        .clone()
-        .unwrap_or_else(dipi_core::config::default_agent_dir);
+    let effective_agent_dir = resolve_serve_agent_dir(opts.agent_dir.as_deref());
+    let debug_agent_dir = effective_agent_dir.clone();
     dipi_client::debug_log::init_global(Some(&debug_agent_dir), opts.verbose);
     dipi_client::debug_log::log_event(
         "serve",
@@ -281,10 +287,7 @@ pub async fn run_serve(args: &[String]) -> i32 {
         dipi_client::debug_log::log_event("session_control", event, fields);
     }));
     let cwd_for_policy = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let policy_agent_dir = opts
-        .agent_dir
-        .clone()
-        .unwrap_or_else(dipi_core::config::default_agent_dir);
+    let policy_agent_dir = effective_agent_dir.clone();
     let (serve_settings, _) =
         dipi_core::config::load_settings(&policy_agent_dir, &cwd_for_policy, true);
     let policy = serve_settings
@@ -294,7 +297,7 @@ pub async fn run_serve(args: &[String]) -> i32 {
         .and_then(|v| serde_json::from_value::<dipi_hub::SessionControlPolicy>(v).ok())
         .unwrap_or_default();
     let hub = match HubBuilder::new()
-        .agent_dir(opts.agent_dir.clone())
+        .agent_dir(Some(effective_agent_dir.clone()))
         .policy(policy)
         .build()
         .await
@@ -481,5 +484,16 @@ mod eleventh_shutdown_tests {
         hub.release_store_lock();
         drop(hub);
         let _ = std::fs::remove_dir_all(root.path());
+    }
+}
+
+#[cfg(test)]
+mod eleventh_agent_dir_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_serve_agent_dir_is_used() {
+        let dir = Path::new("/tmp/dipi-explicit-agent");
+        assert_eq!(resolve_serve_agent_dir(Some(dir)), dir);
     }
 }

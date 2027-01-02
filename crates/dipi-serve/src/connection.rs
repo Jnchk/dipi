@@ -367,10 +367,11 @@ impl ConnHandler {
                     .unwrap_or("")
                     .trim()
                     .to_string();
+                let process_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
                 let cwd_path = if cwd.is_empty() {
-                    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+                    dipi_core::config::normalize_path(&process_cwd, &process_cwd)
                 } else {
-                    PathBuf::from(cwd)
+                    dipi_core::config::normalize_path(Path::new(&cwd), &process_cwd)
                 };
                 {
                     let mut state = self.state.lock().unwrap();
@@ -777,6 +778,52 @@ mod eleventh_local_utf8_tests {
             value["error"].as_str().unwrap().contains("UTF-8"),
             "{value}"
         );
+        drop(client);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), task).await;
+        hub.shutdown();
+        hub.release_store_lock();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
+    }
+}
+
+#[cfg(test)]
+mod eleventh_init_cwd_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn init_client_normalizes_relative_cwd_once() {
+        let root = tempfile::tempdir().unwrap();
+        let hub = Hub::new(dipi_hub::HubConfig {
+            default_agent_dir: Some(root.path().join("agent")),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let (mut client, server) = tokio::io::duplex(4096);
+        let hub_server = hub.clone();
+        let task = tokio::spawn(async move { run_local_connection(server, hub_server).await });
+        client
+            .write_all(b"{\"type\":\"init_client\",\"options\":{},\"cwd\":\"work/proj\"}\n")
+            .await
+            .unwrap();
+        let mut reader = BufReader::new(&mut client);
+        let mut line = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let value: Value = serde_json::from_str(line.trim()).unwrap();
+        let returned = value["data"]["cwd"].as_str().unwrap();
+        let expected = dipi_core::config::normalize_path(
+            Path::new("work/proj"),
+            &std::env::current_dir().unwrap(),
+        );
+        assert_eq!(PathBuf::from(returned), expected);
+        assert!(!returned.ends_with("work/proj/work/proj"), "{returned}");
         drop(client);
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), task).await;
         hub.shutdown();

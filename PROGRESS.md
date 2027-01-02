@@ -2796,3 +2796,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: strict HTTP/WebSocket/local incoming validation
 
 - Enforced strict 64 KiB HTTP header cap, merged duplicate headers safely (reject duplicate Content-Length), rejected invalid UTF-8 in local IPC frames (parse error) and WebSocket text frames (1007 close) instead of lossy replacement; added serve regressions and synced docs.
+
+## 2027-01-02 Eleventh audit fix: unify serve agent directory and init cwd resolution
+
+- Serve now resolves the effective agent dir (explicit/env/default) once for hub, policy settings, and debug logging, rejects empty `--agent-dir`, and normalizes relative `init_client` cwd against server cwd once; added regressions and synced docs.
