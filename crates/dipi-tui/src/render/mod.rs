@@ -548,7 +548,12 @@ impl TuiApp {
                 };
                 put_main(&mut frame, row, rendered);
                 for (hit_start, hit_end, idx) in hits {
-                    delete_confirm_hit_rows.push((row + 1, hit_start, hit_end, idx));
+                    delete_confirm_hit_rows.push((
+                        row + 1,
+                        main_x + hit_start,
+                        main_x + hit_end,
+                        idx,
+                    ));
                 }
             }
         } else if let Some(modal) = &self.question_modal {

@@ -2017,3 +2017,8 @@
 ## 2027-01-02 Saturate Retry-After millisecond conversion
 
 - Use `saturating_mul(1000)` in `header_retry_after`; downstream retry delay still clamps to the configured maximum.
+
+
+## 2027-01-02 Offset delete confirmation hits by main pane x
+
+- Add `main_x` when recording `delete_confirm_hit_rows` so visible Cancel/Delete buttons match click columns with a visible sidebar.

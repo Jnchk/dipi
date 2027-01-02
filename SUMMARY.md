@@ -1804,3 +1804,8 @@
 ## 2027-01-02 Audit fix: large Retry-After values cannot overflow
 
 - Huge provider `Retry-After` headers clamp safely instead of panicking or wrapping the delay.
+
+
+## 2027-01-02 Audit fix: delete modal clicks hit the right buttons
+
+- With a sidebar visible, clicking Cancel no longer misses or triggers Delete.

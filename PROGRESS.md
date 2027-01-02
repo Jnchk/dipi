@@ -2478,3 +2478,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: Retry-After overflow safety
 
 - `header_retry_after` now saturates seconds-to-milliseconds conversion. Added a unit test with an overflowing header value and normal value; docs synced.
+
+
+## 2027-01-02 Audit fix: delete confirmation hit columns include main_x
+
+- Delete modal button hit ranges now include the main-pane x offset; clicking visible Cancel cancels instead of falling outside/mis-hitting Delete. Added a render-and-click regression with sidebar visible; docs synced.

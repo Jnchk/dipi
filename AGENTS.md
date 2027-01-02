@@ -1822,3 +1822,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Null provider error fields (2027-01-02 ninth audit)**: OpenAI-compatible, Google, and OpenAI Responses stream handlers must ignore present `"error": null` fields and proceed with successful chunks/terminal events.
 
 - **Retry-After overflow safety (2027-01-02 ninth audit)**: `header_retry_after` converts seconds to milliseconds with saturating multiplication so huge provider headers cannot panic or wrap.
+
+- **Delete modal hit columns (2027-01-02 ninth audit)**: store delete-confirmation button hit ranges as absolute terminal columns by adding `main_x` to modal-relative columns, matching pending prompt cancel hits and mouse coordinates.

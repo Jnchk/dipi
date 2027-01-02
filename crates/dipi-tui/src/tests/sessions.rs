@@ -1820,3 +1820,48 @@ fn failed_prompt_restores_drained_attachments() {
     assert!(app.prompt_draft_backups.is_empty());
     assert!(app.editor.text() == "hello");
 }
+
+#[test]
+fn delete_confirm_modal_hit_columns_are_main_pane_absolute() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (client, _server) = tokio::io::duplex(64);
+    let remote = {
+        let _guard = rt.enter();
+        dipi_client::backend::RemoteSession::from_stream(client)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = TuiApp::new(
+        SessionBackend::Remote(remote),
+        PathBuf::from("/tmp"),
+        dir.path().to_path_buf(),
+    );
+    app.current_session_id = "s1".into();
+    app.layout_prefs.sidebar_width = Some(24);
+    app.delete_confirm_modal = Some(DeleteConfirmModal {
+        path: PathBuf::from("/tmp/sessions/example.jsonl"),
+        label: "My session".into(),
+        selected: 0,
+    });
+    let mut out = String::new();
+    app.render(&mut out);
+    let (row, start, end, _idx) = app
+        .delete_confirm_hit_rows
+        .iter()
+        .copied()
+        .find(|(_, _, _, idx)| *idx == 0)
+        .expect("cancel hit");
+    let line = strip_ansi_sequences(&app.prev_frame[row - 1]);
+    let byte = line.find("[ Cancel ]").expect("visible cancel button");
+    let visible_col = display_width(&line[..byte]) + 1;
+    assert_eq!(
+        (start, end),
+        (visible_col, visible_col + display_width("[ Cancel ]") - 1),
+        "hit row {row} line {line:?}"
+    );
+    app.handle_click(visible_col, row);
+    assert!(app.delete_confirm_modal.is_none());
+    assert!(app.pending_delete_session.is_none());
+}
