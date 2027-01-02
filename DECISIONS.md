@@ -1219,3 +1219,7 @@
 ## 2027-01-02 Control lock publication
 
 - Publish `control.lock` by writing/syncing a temp file containing the PID and then hard-linking it into place; `AlreadyExists` is the only contention result, preventing two serve processes from both reclaiming an empty lock.
+
+## 2027-01-02 Branched session file publication
+
+- Treat branching like `new_session`: persist the header/file before committing in-memory state; do not defer file creation until the first conversation message.

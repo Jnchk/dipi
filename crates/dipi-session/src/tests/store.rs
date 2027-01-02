@@ -275,6 +275,29 @@ fn failed_new_session_and_branch_leave_manager_unchanged() {
     assert_eq!(mgr.entries.len(), old_entries);
 }
 
+#[test]
+fn branched_session_file_exists_even_without_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent_dir = dir.path().join("agent");
+    let cwd = dir.path().join("project");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut mgr =
+        SessionManager::create(&cwd, &agent_dir, None, true, Some("branch-source"), None).unwrap();
+    mgr.append_message(&AgentMessage::System(
+        dipi_ai::types::SystemMessage::with_text("rules"),
+    ))
+    .unwrap();
+    let leaf = mgr.get_leaf_id().unwrap().to_string();
+    let new_path = mgr
+        .create_branched_session(&leaf, Some("empty-branch"))
+        .unwrap();
+    assert!(new_path.exists(), "branched session file was not created");
+    let reopened = SessionManager::open(&new_path, &agent_dir, None, false).unwrap();
+    assert_eq!(reopened.session_id, "empty-branch");
+    assert_eq!(reopened.entries.len(), 1);
+}
+
 #[cfg(unix)]
 #[test]
 fn session_dir_and_files_are_owner_private() {

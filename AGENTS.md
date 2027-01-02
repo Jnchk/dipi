@@ -1467,3 +1467,5 @@ changes in this repository unless the user explicitly overrides them.
 - `RemoteSession` request timeouts must cover the outgoing queue send as well as the response wait; timed-out requests must clean up their pending entry.
 
 - `ControlStore` lock acquisition must publish the PID atomically (temp file + hard link); concurrent openers must observe exactly one writer.
+
+- `create_branched_session` must persist the new session file immediately whenever persistence is enabled; shared session-open must never receive a not-yet-created branch path.

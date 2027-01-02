@@ -654,11 +654,7 @@ impl SessionManager {
         };
         let entries: Vec<SessionEntry> =
             path.iter().filter(|e| e.kind != "label").cloned().collect();
-        let has_conversation = entries.iter().any(|e| {
-            e.kind == "message" && matches!(entry_message_role(e), Some("user" | "assistant"))
-        });
-        let persisted = self.persist && has_conversation;
-        if persisted {
+        if self.persist {
             Self::write_session_file(&new_file, &header, &entries)?;
         }
         // Commit in-memory state only after the new file is persisted.
@@ -667,7 +663,7 @@ impl SessionManager {
         self.session_file = Some(new_file.clone());
         self.entries = entries;
         self.leaf_id = self.entries.last().map(|e| e.id.clone());
-        self.flushed = persisted;
+        self.flushed = self.persist;
         self.migrated = false;
         self.reset_pruned_state();
         Ok(new_file)

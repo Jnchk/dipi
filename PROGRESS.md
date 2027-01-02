@@ -1658,3 +1658,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: atomic control store lock
 
 - `ControlStore` now writes the PID into a private temp file and publishes the lock with an atomic hard link, so a concurrent reader can never observe an empty lock as stale. Added a concurrent-open regression.
+
+## 2027-01-02 Audit fix: branched session files created immediately
+
+- `create_branched_session` now always writes the new session file (header + copied entries) when persistence is enabled, including conversation-less branches, so fork/clone never return a nonexistent path. Added a store regression.

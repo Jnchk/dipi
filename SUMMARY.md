@@ -1094,3 +1094,7 @@
 ## 2027-01-02 Audit fix: atomic control store lock
 
 - Control store lock acquisition is atomic with the PID already present.
+
+## 2027-01-02 Audit fix: branched session files created immediately
+
+- Fork/clone paths always exist immediately, even for empty or system-only prefixes.
