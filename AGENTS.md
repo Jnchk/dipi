@@ -1802,3 +1802,5 @@ changes in this repository unless the user explicitly overrides them.
 - **JSON container redaction (2027-01-02 ninth audit)**: `redact_json_fields` must replace the entire balanced `{...}`/`[...]` value of a sensitive key (string/escape aware) with `"<redacted>"` so nested object/array secrets do not leak and JSON stays valid.
 
 - **Debug log privacy and home expansion (2027-01-02 ninth audit)**: debug log files are opened with Unix `0600` (and newly created parent dirs `0700`), and `~`/`~\` expansion uses HOME then USERPROFILE then HOMEDRIVE+HOMEPATH like the shared home resolver.
+
+- **TUI optimistic prompt reconciliation with attachments (2027-01-02 ninth audit)**: optimistic user entries must be tracked by the exact prompt message text sent (including pending text-file `<file>` blocks) and removed by their indexed op id when the authoritative view item arrives, so attachment prompts are not shown twice.

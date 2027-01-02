@@ -252,10 +252,7 @@ impl TuiApp {
     fn remove_optimistic_entry(&mut self, op_id: &str, text: &str) {
         if let Some(idx) = self.optimistic_entry_indices.remove(op_id)
             && idx < self.entries.len()
-            && matches!(
-                &self.entries[idx],
-                Entry::User { text: entry_text, .. } if entry_text == text
-            )
+            && matches!(&self.entries[idx], Entry::User { .. })
         {
             self.remove_entry_and_reindex(idx);
             return;

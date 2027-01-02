@@ -1967,3 +1967,8 @@
 ## 2027-01-02 Owner-private debug logs and complete home expansion
 
 - Open debug log files with mode 0600 and reset permissions on Unix, create new parent directories with `ensure_private_dir`, and resolve home via HOME/USERPROFILE/HOMEDRIVE+HOMEPATH with `expand_tilde_with_home`.
+
+
+## 2027-01-02 Reconcile optimistic TUI prompts using sent message text
+
+- Store the full sent message as the optimistic pending match key when text attachments are present (raw editor text remains the optimistic display), and remove indexed optimistic entries by op id rather than rechecking display text.

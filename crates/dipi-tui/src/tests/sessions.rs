@@ -1723,3 +1723,47 @@ fn unread_cursor_rebaselines_downward_after_compaction() {
     ));
     assert!(unread.contains("id:b"));
 }
+
+#[test]
+fn optimistic_prompt_with_text_attachment_reconciles() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (client, _server) = tokio::io::duplex(64);
+    let remote = {
+        let _guard = rt.enter();
+        dipi_client::backend::RemoteSession::from_stream(client)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = TuiApp::new(
+        SessionBackend::Remote(remote),
+        PathBuf::from("/tmp"),
+        dir.path().to_path_buf(),
+    );
+    app.current_session_id = "s1".into();
+    let (tx, _rx) = mpsc::unbounded_channel::<crate::events::TuiMsg>();
+    app.out_tx = Some(tx);
+    app.pending_text_files.push(PendingTextFile {
+        name: "notes.txt".into(),
+        content: "secret\n".into(),
+        size: 7,
+        truncated: false,
+    });
+    {
+        let _guard = rt.enter();
+        app.spawn_prompt("hello".into(), PromptDelivery::Normal);
+    }
+    assert_eq!(app.entries.len(), 1);
+    assert!(matches!(
+        &app.entries[0],
+        Entry::User { text, .. } if text == "hello"
+    ));
+    assert_eq!(app.optimistic_pending.len(), 1);
+    let authoritative = "<file name=\"notes.txt\">\nsecret\n\n</file>\nhello";
+    assert_eq!(app.optimistic_pending[0].1, authoritative);
+    assert!(app.reconcile_optimistic_user(authoritative));
+    assert!(app.entries.is_empty());
+    assert!(app.optimistic_pending.is_empty());
+    assert!(app.optimistic_entry_indices.is_empty());
+}

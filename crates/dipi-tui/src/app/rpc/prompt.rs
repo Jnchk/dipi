@@ -65,6 +65,7 @@ impl TuiApp {
         let pending_files = std::mem::take(&mut self.pending_text_files);
         let mut message = format_pending_text_files(&pending_files);
         message.push_str(&text);
+        let optimistic_match_text = (!pending_files.is_empty()).then(|| message.clone());
         let image_count = self.pending_images.len();
         let images: Vec<Value> = self
             .pending_images
@@ -90,7 +91,10 @@ impl TuiApp {
                     text: text.clone(),
                     image_count,
                 });
-                self.optimistic_pending.push((op_id.clone(), text.clone()));
+                self.optimistic_pending.push((
+                    op_id.clone(),
+                    optimistic_match_text.unwrap_or_else(|| text.clone()),
+                ));
                 self.optimistic_entry_indices
                     .insert(op_id.clone(), entry_index);
                 if let Some(obj) = payload.as_object_mut() {

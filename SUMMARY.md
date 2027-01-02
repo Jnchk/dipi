@@ -1754,3 +1754,8 @@
 ## 2027-01-02 Audit fix: debug logs are private and expand home paths
 
 - Debug log files are owner-private, and `~` paths expand correctly on Windows without HOME.
+
+
+## 2027-01-02 Audit fix: attachment prompts reconcile optimistically
+
+- TUI no longer shows duplicate user prompts after sending pending text-file attachments.

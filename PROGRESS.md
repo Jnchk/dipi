@@ -2428,3 +2428,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: debug log permissions and home expansion
 
 - Debug log files now use owner-private 0600 permissions (new parent dirs 0700) and `~/`/`~\` expand through the shared HOME/USERPROFILE/HOMEDRIVE+HOMEPATH resolver. Extended debug-log tests for permissions and Windows-style home lookup; docs synced.
+
+
+## 2027-01-02 Audit fix: reconcile TUI optimistic prompts with attachments
+
+- Optimistic prompt pending keys now use the full sent message when text files are attached, and indexed removal trusts the op-id index. Added a spawn/reconciliation regression with a pending text file; docs synced.
