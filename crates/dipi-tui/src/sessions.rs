@@ -117,8 +117,10 @@ pub(crate) fn observe_session_unread(
         {
             changed = true;
         }
-        let seen_count = previous.map_or(session.message_count, |p| p.max(session.message_count));
-        seen_counts.insert(key.clone(), seen_count);
+        // Rebaseline downward when a session is compacted/rewritten so the
+        // in-memory cursor matches the persisted seenMessages rebaseline in
+        // `sync_tui_state_with_sessions`.
+        seen_counts.insert(key.clone(), session.message_count);
         seen_streaming.insert(key.clone(), session.streaming);
         if is_current && unread.remove(&key) {
             changed = true;

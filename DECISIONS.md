@@ -1702,3 +1702,8 @@
 ## 2027-01-02 Always mark editor copy prefix end
 
 - Render sets `copy_prefix_ends[row] = main_x + 3` unconditionally for editor rows; `copy_content_ends` still only applies when content width is positive.
+
+
+## 2027-01-02 Rebaseline in-memory unread cursor downward
+
+- Replace `p.max(session.message_count)` with the observed `session.message_count` in `observe_session_unread`, matching `sync_tui_state_with_sessions` compaction rebaseline behavior.

@@ -1579,3 +1579,8 @@
 ## 2027-01-02 Audit fix: copying an empty editor row yields empty text
 
 - Empty prompt editor rows no longer copy the `> ` decoration prefix.
+
+
+## 2027-01-02 Audit fix: in-memory unread cursor rebaselines after compaction
+
+- Compacted sessions can become unread again on subsequent new messages within the TUI session.

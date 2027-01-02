@@ -1669,3 +1669,57 @@ fn compaction_rebuild_clears_optimistic_prompt_state() {
     assert_eq!(app.entries.len(), 1);
     assert!(matches!(app.entries[0], Entry::CompactionSummary { .. }));
 }
+
+#[test]
+fn unread_cursor_rebaselines_downward_after_compaction() {
+    let make = |id: &str, message_count: usize| SessionChoice {
+        path: PathBuf::from(format!("/tmp/sessions/{id}.jsonl")),
+        id: id.into(),
+        cwd: "/tmp".into(),
+        name: None,
+        workspace_name: None,
+        message_count,
+        first_message: "hello".into(),
+        created: String::new(),
+        streaming: false,
+    };
+    let mut unread = HashSet::new();
+    let mut seen_counts = HashMap::new();
+    let mut seen_streaming = HashMap::new();
+    let initial = vec![make("a", 1), make("b", 10)];
+    assert!(!observe_session_unread(
+        &initial,
+        "a",
+        "",
+        &mut unread,
+        &mut seen_counts,
+        &mut seen_streaming
+    ));
+    assert_eq!(seen_counts["id:b"], 10);
+
+    // Compaction rewrites b with fewer entries; cursor must drop and must not
+    // mark the session unread by itself.
+    let compacted = vec![make("a", 1), make("b", 2)];
+    assert!(!observe_session_unread(
+        &compacted,
+        "a",
+        "",
+        &mut unread,
+        &mut seen_counts,
+        &mut seen_streaming
+    ));
+    assert_eq!(seen_counts["id:b"], 2);
+    assert!(!unread.contains("id:b"));
+
+    // A later new message above the rebaselined cursor marks it unread again.
+    let grown = vec![make("a", 1), make("b", 3)];
+    assert!(observe_session_unread(
+        &grown,
+        "a",
+        "",
+        &mut unread,
+        &mut seen_counts,
+        &mut seen_streaming
+    ));
+    assert!(unread.contains("id:b"));
+}

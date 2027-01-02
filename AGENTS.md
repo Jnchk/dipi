@@ -1700,3 +1700,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Empty editor row copy prefix (2027-01-02 eighth audit)**: editor render metadata must set `copy_prefix_ends` for every editor row, including empty content width, so copying a full empty editor row excludes the `> `/two-space prompt prefix and yields empty text.
+
+
+- **In-memory unread cursor rebaseline (2027-01-02 eighth audit)**: `observe_session_unread` must rebaseline `seen_counts` downward to the current message count when a session is compacted/rewritten (matching persisted `seenMessages`), so subsequent messages above the new count mark the non-current session unread again.

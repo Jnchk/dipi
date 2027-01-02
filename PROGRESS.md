@@ -2158,3 +2158,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: copying an empty editor row yields empty text
 
 - Editor row rendering now always records the copy prefix boundary even when the visible content width is zero, so selecting/copying an empty input row excludes `> `/`  `. Added a render-and-extract regression; docs synced.
+
+
+## 2027-01-02 Audit fix: in-memory unread cursor rebaselines after compaction
+
+- `observe_session_unread` now drops its seen cursor to the current message count when entries disappear, so later messages above the compacted count mark a non-current session unread. Added a compaction/growth regression; docs synced.
