@@ -1769,3 +1769,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: symlink-safe session-id scan
 
 - Runtime session-id lookup now reuses the session catalog's symlink-skipping, depth-limited JSONL file walker instead of following symlink directories recursively. Added a symlink-loop lookup regression; docs synced.
+
+## 2027-01-02 Audit fix: session replacement derived/live state isolation
+
+- `switch_session` now restores the session's saved model/thinking before resource reload refreshes the stored system prompt, and session replacement (`new_session`, `switch_session`, `fork`, `clone_session`) clears stale live assistant/tools/question/compaction state (restoring only the opened session's persisted compaction status). Added a core session-switch/new-session regression; docs synced.

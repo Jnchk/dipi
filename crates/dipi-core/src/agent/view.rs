@@ -347,8 +347,11 @@ impl AgentSession {
         // discard queued prompts before replacing the session, otherwise old
         // streaming events/messages can leak into the brand-new session.
         self.discard_queue_and_abort().await;
-        let mut session = self.session.lock().await;
-        session.new_session(None, None)?;
+        {
+            let mut session = self.session.lock().await;
+            session.new_session(None, None)?;
+        }
+        self.reset_live_state(None);
         Ok(())
     }
 
@@ -366,15 +369,12 @@ impl AgentSession {
         )?;
         let context = opened.build_session_context(None);
         let new_cwd = opened.cwd.clone();
-        let mut session = self.session.lock().await;
-        *session = opened;
-        drop(session);
+        let compaction = {
+            let mut session = self.session.lock().await;
+            *session = opened;
+            latest_persisted_compaction(&session)
+        };
         *self.cwd.write().await = new_cwd.clone();
-        {
-            let mut resources = self.resources.lock().await;
-            resources.options.cwd = new_cwd;
-        }
-        self.reload_resources().await;
         if let Some((provider, model_id)) = context.model
             && let Some(model) = self.registry.find(&provider, &model_id)
         {
@@ -382,35 +382,51 @@ impl AgentSession {
             let level = ThinkingLevel::parse(&context.thinking_level).unwrap_or(ThinkingLevel::Off);
             *self.thinking_level.write().await = model.clamp_thinking(level);
         }
+        self.reset_live_state(compaction);
+        {
+            let mut resources = self.resources.lock().await;
+            resources.options.cwd = new_cwd;
+        }
+        self.reload_resources().await;
         Ok(())
     }
 
     pub async fn fork(&self, entry_id: &str) -> Result<(String, PathBuf), String> {
         self.discard_queue_and_abort().await;
-        let mut session = self.session.lock().await;
-        let entries = session.get_entries();
-        let text = entries
-            .iter()
-            .find(|e| e.id == entry_id)
-            .and_then(|e| e.message())
-            .map(|m| match m {
-                AgentMessage::User(u) => u.content.text(),
-                AgentMessage::Assistant(a) => a.text(),
-                _ => String::new(),
-            })
-            .unwrap_or_default();
-        let path = session.create_branched_session(entry_id, None)?;
+        let (text, path, compaction) = {
+            let mut session = self.session.lock().await;
+            let entries = session.get_entries();
+            let text = entries
+                .iter()
+                .find(|e| e.id == entry_id)
+                .and_then(|e| e.message())
+                .map(|m| match m {
+                    AgentMessage::User(u) => u.content.text(),
+                    AgentMessage::Assistant(a) => a.text(),
+                    _ => String::new(),
+                })
+                .unwrap_or_default();
+            let path = session.create_branched_session(entry_id, None)?;
+            let compaction = latest_persisted_compaction(&session);
+            (text, path, compaction)
+        };
+        self.reset_live_state(compaction);
         Ok((text, path))
     }
 
     pub async fn clone_session(&self) -> Result<PathBuf, String> {
         self.discard_queue_and_abort().await;
-        let mut session = self.session.lock().await;
-        let leaf = session
-            .get_leaf_id()
-            .map(|s| s.to_string())
-            .ok_or_else(|| "Cannot clone session: no current entry selected".to_string())?;
-        let path = session.create_branched_session(&leaf, None)?;
+        let (path, compaction) = {
+            let mut session = self.session.lock().await;
+            let leaf = session
+                .get_leaf_id()
+                .map(|s| s.to_string())
+                .ok_or_else(|| "Cannot clone session: no current entry selected".to_string())?;
+            let path = session.create_branched_session(&leaf, None)?;
+            let compaction = latest_persisted_compaction(&session);
+            (path, compaction)
+        };
+        self.reset_live_state(compaction);
         Ok(path)
     }
 

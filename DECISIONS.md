@@ -1323,3 +1323,7 @@
 ## 2027-01-02 Shared session file listing
 
 - Expose `dipi_session::list_session_files` from the catalog walker and use it in hub runtime lookup, avoiding duplicate traversal code that followed directory symlinks.
+
+## 2027-01-02 Session replacement state reset
+
+- Treat `LiveState` and stored system prompts as session-derived state: restore model first, then rebuild resources/system message, and reset live state whenever the active session changes.

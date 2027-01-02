@@ -154,6 +154,21 @@ impl AgentSession {
         summaries.remove(pos).map(|(_, summary)| summary)
     }
 
+    pub(crate) fn reset_live_state(&self, compaction: Option<CompactionStatus>) {
+        if let Ok(mut live) = self.live.lock() {
+            *live = LiveState {
+                compaction,
+                ..Default::default()
+            };
+        }
+        if let Ok(mut pending) = self.pending_question.lock() {
+            *pending = None;
+        }
+        if let Ok(mut origin) = self.active_origin.lock() {
+            *origin = None;
+        }
+    }
+
     pub fn set_session_control(&self, control: Option<Arc<dyn dipi_session_api::SessionControl>>) {
         *self.session_control.lock().unwrap() = control;
     }

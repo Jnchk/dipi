@@ -169,6 +169,119 @@ mod switch_session_tests {
                 .any(|file| file.content.contains("PROJECT A RULES"))
         );
     }
+
+    #[tokio::test]
+    async fn switch_and_new_session_restore_model_prompt_and_clear_live_state() {
+        use dipi_ai::types::SystemMessage;
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        let cwd_a = root.path().join("project-a");
+        let cwd_b = root.path().join("project-b");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd_a).unwrap();
+        std::fs::create_dir_all(&cwd_b).unwrap();
+        let session_a = SessionManager::create(&cwd_a, &agent_dir, None, true, None, None).unwrap();
+        let mut session_b =
+            SessionManager::create(&cwd_b, &agent_dir, None, true, None, None).unwrap();
+        session_b
+            .append_message(&AgentMessage::System(SystemMessage::with_text(
+                "OLD SYSTEM PROMPT",
+            )))
+            .unwrap();
+        session_b.append_model_change("openai", "gpt-5.1").unwrap();
+        let path_b = session_b.session_file.clone().unwrap();
+        let settings = Settings {
+            retry: Some(RetrySettings {
+                enabled: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, Some("test-key".into())));
+        let old_model: Model = serde_json::from_value(json!({
+            "id": "mock-model",
+            "name": "Mock",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": "http://127.0.0.1:1/v1"
+        }))
+        .unwrap();
+        let resources = ResourceLoader::new(crate::context::ResourceLoaderOptions {
+            cwd: cwd_a.clone(),
+            agent_dir: agent_dir.clone(),
+            ..Default::default()
+        });
+        let agent = AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir: agent_dir.clone(),
+                cwd: cwd_a.clone(),
+                session_dir: None,
+                no_session: false,
+            },
+            settings,
+            registry,
+            resources,
+            session: session_a,
+            model: old_model.clone(),
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::default(),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+        })
+        .await;
+        {
+            let mut live = agent.live.lock().unwrap();
+            live.compaction = Some(CompactionStatus {
+                id: "old".into(),
+                reason: "manual".into(),
+                status: "done".into(),
+                ..Default::default()
+            });
+            live.assistant = Some(AssistantMessage::empty(&old_model));
+            live.tools.push(LiveToolState {
+                tool_call_id: "t1".into(),
+                tool_name: "bash".into(),
+                status: "running".into(),
+                ..Default::default()
+            });
+        }
+        agent.switch_session(&path_b).await.unwrap();
+        assert_eq!(agent.model().await.id, "gpt-5.1");
+        let system_text = {
+            let session = agent.session.lock().await;
+            session
+                .build_session_context(None)
+                .messages
+                .iter()
+                .find_map(|m| match m {
+                    AgentMessage::System(sys) => {
+                        Some(crate::messages::system_message_text(sys))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default()
+        };
+        assert!(system_text.contains("GPT-5.1"), "{system_text}");
+        assert!(!system_text.contains("Mock"), "{system_text}");
+        let live = agent.live.lock().unwrap().clone();
+        assert!(live.compaction.is_none());
+        assert!(live.assistant.is_none());
+        assert!(live.tools.is_empty());
+
+        agent.live.lock().unwrap().compaction = Some(CompactionStatus {
+            id: "old2".into(),
+            reason: "manual".into(),
+            status: "done".into(),
+            ..Default::default()
+        });
+        agent.new_session().await.unwrap();
+        assert!(agent.live.lock().unwrap().compaction.is_none());
+    }
 }
 
 #[cfg(all(test, unix))]
