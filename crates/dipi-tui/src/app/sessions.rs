@@ -300,13 +300,7 @@ impl TuiApp {
 }
 
 impl TuiApp {
-    pub(crate) fn start_new_session(&mut self, cwd: Option<String>) {
-        let tag = self.new_bg_tag("slash_new", None);
-        let Some(tx) = self.out_tx.clone() else {
-            self.bg_context.remove(&tag);
-            return;
-        };
-        let backend = self.backend.clone();
+    pub(crate) fn new_session_request_args(&self, cwd: Option<String>) -> Value {
         let cwd = cwd.or_else(|| {
             if self.workspace_cwd.trim().is_empty() {
                 None
@@ -330,14 +324,25 @@ impl TuiApp {
         if !self.current_thinking.trim().is_empty() {
             init_options.insert("thinking".into(), json!(self.current_thinking));
         }
+        let mut args = json!({});
+        if let Some(cwd) = cwd.filter(|c| !c.trim().is_empty()) {
+            args["cwd"] = json!(cwd);
+        }
+        if !init_options.is_empty() {
+            args["options"] = Value::Object(init_options);
+        }
+        args
+    }
+
+    pub(crate) fn start_new_session(&mut self, cwd: Option<String>) {
+        let tag = self.new_bg_tag("slash_new", None);
+        let Some(tx) = self.out_tx.clone() else {
+            self.bg_context.remove(&tag);
+            return;
+        };
+        let backend = self.backend.clone();
+        let args = self.new_session_request_args(cwd);
         tokio::spawn(async move {
-            let mut args = json!({});
-            if let Some(cwd) = cwd.filter(|c| !c.trim().is_empty()) {
-                args["cwd"] = json!(cwd);
-            }
-            if !init_options.is_empty() {
-                args["options"] = Value::Object(init_options);
-            }
             let result = async {
                 let data = backend.request("session_create", args).await?;
                 let sid = data

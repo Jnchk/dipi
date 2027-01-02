@@ -1908,3 +1908,7 @@
 ## 2027-01-02 Audit fix: /model prefers exact identifier matches
 
 - `/model gpt-5.1` selects the exact model id instead of the first substring match.
+
+## 2027-01-02 Audit fix: delete-current fallback inherits session settings
+
+- Deleting the only current session now starts the fallback session with the current model, thinking level, and working directory.

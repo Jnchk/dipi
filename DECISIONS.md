@@ -2127,3 +2127,8 @@
 ## 2027-01-02 Exact-first TUI model query
 
 - `/model` query matching evaluates exact provider/id, id, and name matches first, then id substrings, then name/combined substrings, matching the server registry's priority.
+
+
+## 2027-01-02 Inherit current settings when delete starts fresh session
+
+- Build `session_create` args through one TUI helper (`new_session_request_args`) used by both `/new` and the delete-current fallback, preserving active model/thinking and current workspace cwd.

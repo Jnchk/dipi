@@ -217,6 +217,7 @@ pub(crate) async fn run_delete_current_session_flow(
     path: String,
     was_streaming: bool,
     current_id: String,
+    new_session_args: Value,
 ) -> Result<Value, String> {
     if was_streaming && !current_id.is_empty() {
         let _ = backend
@@ -243,7 +244,7 @@ pub(crate) async fn run_delete_current_session_flow(
         )
         .await?;
     } else {
-        let _ = create_and_subscribe(&backend, json!({})).await?;
+        let _ = create_and_subscribe(&backend, new_session_args).await?;
     }
     backend
         .request(
@@ -483,12 +484,14 @@ pub async fn run_tui(
                 let streaming = app.streaming;
                 let path_for_flow = path_str.clone();
                 let current_id = app.current_session_id.clone();
+                let new_session_args = app.new_session_request_args(None);
                 tokio::spawn(async move {
                     let result = run_delete_current_session_flow(
                         backend,
                         path_for_flow,
                         streaming,
                         current_id,
+                        new_session_args,
                     )
                     .await;
                     let _ = tx2.send(TuiMsg::Rpc { tag, result });

@@ -2431,3 +2431,101 @@ fn model_lookup_prefers_exact_id_over_earlier_substring_match() {
         assert_eq!(frame["provider"], "openai");
     });
 }
+
+#[test]
+fn new_session_request_args_inherit_current_model_thinking_and_cwd() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (client, _server) = tokio::io::duplex(64);
+    let remote = {
+        let _guard = rt.enter();
+        dipi_client::backend::RemoteSession::from_stream(client)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = TuiApp::new(
+        SessionBackend::Remote(remote),
+        PathBuf::from("/tmp"),
+        dir.path().to_path_buf(),
+    );
+    app.workspace_cwd = "/work/current".into();
+    app.current_thinking = "high".into();
+    app.view.meta.model = Some(json!({
+        "provider": "openai",
+        "id": "gpt-5.1",
+        "name": "GPT-5.1"
+    }));
+    let args = app.new_session_request_args(None);
+    assert_eq!(args["cwd"], "/work/current");
+    assert_eq!(args["options"]["provider"], "openai");
+    assert_eq!(args["options"]["model"], "gpt-5.1");
+    assert_eq!(args["options"]["thinking"], "high");
+    let override_args = app.new_session_request_args(Some("/elsewhere".into()));
+    assert_eq!(override_args["cwd"], "/elsewhere");
+}
+
+#[test]
+fn delete_current_fallback_session_inherits_request_args() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let (client, server) = tokio::io::duplex(8192);
+        let backend =
+            SessionBackend::Remote(dipi_client::backend::RemoteSession::from_stream(client));
+        let server_task = tokio::spawn(async move {
+            let (read_half, mut write_half) = tokio::io::split(server);
+            let mut reader = tokio::io::BufReader::new(read_half);
+            let mut frames = Vec::new();
+            for idx in 0..4 {
+                let mut line = String::new();
+                tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line)
+                    .await
+                    .unwrap();
+                let frame: Value = serde_json::from_str(line.trim()).unwrap();
+                frames.push(frame.clone());
+                let data = match idx {
+                    0 => json!({"sessions": []}),
+                    1 => json!({"sessionId": "new-sid", "state": {"sessionId": "new-sid"}}),
+                    _ => json!({}),
+                };
+                let response = json!({
+                    "type": "response",
+                    "id": frame["id"],
+                    "success": true,
+                    "data": data
+                });
+                tokio::io::AsyncWriteExt::write_all(
+                    &mut write_half,
+                    format!("{}\n", response).as_bytes(),
+                )
+                .await
+                .unwrap();
+            }
+            frames
+        });
+        let new_session_args = json!({
+            "cwd": "/work/current",
+            "options": {"provider": "openai", "model": "gpt-5.1", "thinking": "high"}
+        });
+        crate::runtime::run_delete_current_session_flow(
+            backend,
+            "/sessions/old.jsonl".into(),
+            false,
+            "old-sid".into(),
+            new_session_args,
+        )
+        .await
+        .unwrap();
+        let frames = server_task.await.unwrap();
+        assert_eq!(frames[1]["type"], "session_create");
+        assert_eq!(frames[1]["cwd"], "/work/current");
+        assert_eq!(frames[1]["options"]["provider"], "openai");
+        assert_eq!(frames[1]["options"]["model"], "gpt-5.1");
+        assert_eq!(frames[1]["options"]["thinking"], "high");
+        assert_eq!(frames[2]["type"], "session_view_subscribe");
+        assert_eq!(frames[3]["type"], "session_delete");
+    });
+}

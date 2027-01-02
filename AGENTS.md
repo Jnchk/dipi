@@ -1862,3 +1862,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Serve parent directory permissions (2027-01-02 tenth audit)**: creating/missing socket or HTTP token parent directories uses owner-private 0700; existing parent directories such as `/tmp` or a user home must never be chmod-ed. Socket/token files remain 0600.
 
 - **TUI `/model` exact-first matching (2027-01-02 tenth audit)**: `/model <query>` must prefer exact provider/id, id, or display-name matches before substring matches.
+
+- **Delete-current fallback inheritance (2027-01-02 tenth audit)**: when `/delete` confirmation deletes the only/current session and creates a fresh one, `session_create` must inherit the active model/thinking level and current workspace cwd like `/new`.

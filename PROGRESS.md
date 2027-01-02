@@ -2584,3 +2584,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: /model prefers exact identifier matches
 
 - TUI `/model <query>` now checks exact provider/id, id, and display-name matches before substring/name search, so `gpt-5.1` no longer selects an earlier `gpt-5.1-codex` entry. Added RPC request capture regression; docs synced.
+
+## 2027-01-02 Audit fix: delete-current fallback inherits session settings
+
+- TUI `/new` request payload construction is shared with the delete-current fallback flow, so deleting the only session now creates the fresh session with the current model/thinking and workspace cwd instead of launch defaults. Added request-builder and mocked delete-flow regressions; docs synced.
