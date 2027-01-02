@@ -617,3 +617,43 @@ async fn busy_compacting_inbox_delivery_retries_instead_of_failing() {
     assert!(delivered, "retried inbox message was not delivered later");
     hub.shutdown();
 }
+
+#[test]
+fn inbox_prompt_uses_bounded_preview_and_read_hint_when_truncated() {
+    use crate::store::InboxRecord;
+    let base = InboxRecord {
+        inbox_id: "inbox-large".into(),
+        owner_session_id: Some("owner".into()),
+        kind: "group_reply".into(),
+        group_id: Some("group-1".into()),
+        from_session_id: Some("target-1".into()),
+        status: "completed".into(),
+        preview: "short preview".into(),
+        result_text: "x".repeat(200_000),
+        truncated: true,
+        notify: NotifyMode::Auto,
+        ..Default::default()
+    };
+    let prompt = super::inbox::inbox_prompt(&base);
+    assert!(prompt.text.contains("short preview"), "{}", prompt.text);
+    assert!(
+        prompt.text.contains("session_inbox_read") && prompt.text.contains("inbox-large"),
+        "{}",
+        prompt.text
+    );
+    assert!(
+        prompt.text.len() < 1000,
+        "prompt too large: {}",
+        prompt.text.len()
+    );
+
+    let small = InboxRecord {
+        preview: "small result".into(),
+        result_text: "small result".into(),
+        truncated: false,
+        ..base
+    };
+    let prompt = super::inbox::inbox_prompt(&small);
+    assert!(prompt.text.contains("small result"), "{}", prompt.text);
+    assert!(!prompt.text.contains("session_inbox_read"));
+}

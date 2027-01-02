@@ -1864,3 +1864,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: retryable inbox delivery contention
 
 - Inbox delivery now treats `queue_full`, `busy_compacting`, `busy_streaming`, and `already_streaming` as transient delivery contention (`pending_delivery` with retry attempts) instead of permanently marking the record `delivery_failed`; non-transient errors still fail. Added a retry-classification unit test and a hub regression that holds an owner compacting (steer notice retries), then clears compaction and observes delivery; docs synced.
+
+
+## 2027-01-02 Audit fix: bounded inbox injection preview
+
+- Inbox prompt injection now uses the bounded `preview` instead of the full stored result text; truncated messages append an instruction to call `session_inbox_read` with the inbox id for the stored result. Added an inbox prompt unit test and an end-to-end serve regression with a large request result verifying the owner wake prompt stays bounded and includes the read hint; docs synced.

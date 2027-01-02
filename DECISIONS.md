@@ -1415,3 +1415,8 @@
 ## 2027-01-02 Inbox retry classification
 
 - Classify only transient contention strings (`queue_full`, `busy_compacting`, `busy_streaming`, `already_streaming`) as retryable; any other delivery error goes to `delivery_failed`.
+
+
+## 2027-01-02 Bounded inbox wake prompt
+
+- `inbox_prompt` always uses `InboxRecord.preview`; when `truncated` is set it adds an explicit `session_inbox_read` pointer with `inboxId`, keeping auto-injected user messages bounded by `maxInlineResultBytes`.

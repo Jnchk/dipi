@@ -1547,3 +1547,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Inbox retry classification (2027-01-02 audit)**: inbox delivery retries (bounded, status `pending_delivery`) for `queue_full`/`busy_compacting`/`busy_streaming`/`already_streaming`; other errors become `delivery_failed`.
+
+
+- **Bounded inbox injection (2027-01-02 audit)**: auto-delivered inbox prompts must inject only the bounded `preview` (never the full stored result) and, when truncated, include a `session_inbox_read` hint with the inbox id.

@@ -245,7 +245,15 @@ pub(crate) fn inbox_prompt(msg: &InboxRecord) -> QueuedPrompt {
         ),
         _ => format!("[dipi inbox {}] Session notification", msg.inbox_id),
     };
-    let text = format!("{header}\n\n{}", msg.result_text);
+    let body = if msg.truncated {
+        format!(
+            "{}\n\n[Message truncated; use session_inbox_read with inboxId \"{}\" to view the stored result]",
+            msg.preview, msg.inbox_id
+        )
+    } else {
+        msg.preview.clone()
+    };
+    let text = format!("{header}\n\n{body}");
     let mut origin =
         PromptOrigin::new(msg.from_session_id.clone().unwrap_or_else(|| "dipi".into()));
     origin.callback_hops = msg.callback_hops;

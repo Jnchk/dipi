@@ -5195,3 +5195,115 @@ fn deleting_live_session_discards_queued_prompts_before_abort() {
         let _ = child.start_kill();
     });
 }
+
+#[test]
+fn inbox_injection_uses_bounded_preview_and_read_hint_end_to_end() {
+    run_async(async {
+        let env = TestEnv::new("inbox_injection_preview");
+        let mock_a = MockLlm::start(vec![Scenario::text("owner ack")]).await;
+        let long_answer = format!("LONG_START {} LONG_END", "x".repeat(600));
+        let mock_b = MockLlm::start(vec![Scenario::text(&long_answer)]).await;
+        write_multi_mock_models(&env, &[("mock-a", &mock_a.addr), ("mock-b", &mock_b.addr)]);
+        env.write_settings(json!({
+            "defaultProvider": "mock-a",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "sessionControl": {
+                "maxInlineResultBytes": 64,
+                "maxStoredResultBytes": 256
+            }
+        }));
+        let socket = env.root.join("inbox-injection.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_client::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let _ = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({"type": "init_client", "options": {}, "cwd": env.cwd.to_string_lossy()}),
+        )
+        .await;
+        let create_a = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-a", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid_a = create_a["data"]["sessionId"].as_str().unwrap().to_string();
+        let create_b = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-b", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid_b = create_b["data"]["sessionId"].as_str().unwrap().to_string();
+        let req = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({
+                "type": "session_request",
+                "sessionId": sid_b,
+                "message": "return long result",
+                "ownerSessionId": sid_a,
+                "notify": "auto",
+                "timeoutMs": 5000
+            }),
+        )
+        .await;
+        assert_eq!(req["success"], true, "{req}");
+        let group_id = req["data"]["groupId"].as_str().unwrap().to_string();
+        let mut woken_body = None;
+        for _ in 0..200 {
+            let requests = mock_a.requests();
+            if let Some((_, body)) = requests.first() {
+                woken_body = Some(body.clone());
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        let woken_body = woken_body.expect("owner session was not woken for inbox delivery");
+        let text = woken_body.to_string();
+        assert!(
+            text.contains("session_inbox_read"),
+            "missing inbox read hint: {text}"
+        );
+        assert!(
+            !text.contains("LONG_END"),
+            "full stored result leaked into injected prompt: {text}"
+        );
+        for _ in 0..100 {
+            let inbox = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                200,
+                json!({"type": "session_inbox_list", "ownerSessionId": sid_a}),
+            )
+            .await;
+            if let Some(msg) = inbox["data"]["messages"]
+                .as_array()
+                .and_then(|a| a.iter().find(|m| m["groupId"] == group_id.as_str()))
+            {
+                assert_eq!(msg["truncated"], true, "{inbox}");
+                if msg["delivered"] == true {
+                    break;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}

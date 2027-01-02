@@ -1294,3 +1294,8 @@
 ## 2027-01-02 Audit fix: retryable inbox delivery contention
 
 - Busy/queue-full inbox delivery failures retry as `pending_delivery` instead of failing permanently.
+
+
+## 2027-01-02 Audit fix: bounded inbox injection preview
+
+- Large inbox notifications inject only the bounded preview plus a `session_inbox_read` hint instead of the full stored result.
