@@ -1984,3 +1984,7 @@
 ## 2027-01-02 Audit fix: MCP stdio EOF marks closed before draining pending
 
 - MCP stdio requests issued around server EOF now fail immediately with Closed instead of hanging until timeout.
+
+## 2027-01-02 Audit fix: session_ask enforces pending request quota
+
+- Agent `session_ask` calls now count against the per-session pending request limit and fail with `request_limit` when exhausted.

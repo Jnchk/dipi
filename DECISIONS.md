@@ -2222,3 +2222,8 @@
 ## 2027-01-02 Serialize stdio pending insertion with EOF teardown
 
 - Reader teardown sets `closed` then drains pending under the pending lock; `request_value` checks `closed` while holding the pending lock immediately before inserting the oneshot sender, preventing post-EOF stranded requests.
+
+
+## 2027-01-02 Count session_ask toward pending-request quota
+
+- Inside the ControlStore transaction that records the ephemeral ask request, Agent requesters are checked against `max_pending_requests_per_session` over non-terminal requests; User RPCs remain unrestricted.

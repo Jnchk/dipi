@@ -407,6 +407,25 @@ impl Hub {
         }
         // Persist durable record as active before dispatch.
         self.inner.store.mutate(|store| {
+            if let Requester::Agent { session_id, .. } = req {
+                let pending = store
+                    .requests
+                    .values()
+                    .filter(|r| {
+                        r.requester_session_id.as_deref() == Some(session_id.as_str())
+                            && !r.is_terminal()
+                    })
+                    .count();
+                if pending >= self.inner.policy.max_pending_requests_per_session() {
+                    return Err(ControlError::new(
+                        "request_limit",
+                        format!(
+                            "Pending request limit reached (max {})",
+                            self.inner.policy.max_pending_requests_per_session()
+                        ),
+                    ));
+                }
+            }
             let seq = crate::store::ControlStore::next_seq(store);
             let request = RequestRecord {
                 request_id: request_id.clone(),

@@ -2660,3 +2660,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: MCP stdio EOF marks closed before draining pending
 
 - The MCP stdio reader now marks `closed` before draining pending requests while holding the pending lock, and request insertion re-checks `closed` under that lock before inserting; this closes the EOF race where a new request could insert after drain and wait until timeout. Added stdio EOF regression; docs synced.
+
+## 2027-01-02 Audit fix: session_ask enforces pending request quota
+
+- `Hub::control_ask` now applies the Agent `maxPendingRequestsPerSession` quota inside its durable-store mutation before inserting the ephemeral active request (matching `session_request`), so synchronous asks cannot bypass the pending-request limit. Added hub quota regression; docs synced.

@@ -849,3 +849,81 @@ mod prompt_source_header_tests {
         let _ = std::fs::remove_dir_all(root.path());
     }
 }
+
+#[cfg(test)]
+mod ask_quota_tests {
+    use super::*;
+    use dipi_session_api::{OutgoingMessage, SessionControlPolicy, TargetSpec};
+
+    #[tokio::test]
+    async fn agent_ask_enforces_pending_request_quota() {
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        let cwd = root.path().join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let hub = crate::HubBuilder::new()
+            .agent_dir(Some(agent_dir))
+            .policy(SessionControlPolicy {
+                max_pending_requests_per_session: Some(1),
+                ..Default::default()
+            })
+            .build()
+            .await
+            .unwrap();
+        let create = |cwd: &std::path::Path| {
+            let hub = hub.clone();
+            let cwd = cwd.to_string_lossy().into_owned();
+            async move {
+                let (_, state, _) = hub
+                    .create_session(serde_json::json!({}), cwd)
+                    .await
+                    .unwrap();
+                state["sessionId"].as_str().unwrap().to_string()
+            }
+        };
+        let caller = create(&cwd).await;
+        let target = create(&cwd).await;
+        let now = crate::store::now_ms();
+        hub.control_store()
+            .mutate(|state| {
+                state.requests.insert(
+                    "active-r".into(),
+                    crate::store::RequestRecord {
+                        request_id: "active-r".into(),
+                        group_id: "g".into(),
+                        requester_session_id: Some(caller.clone()),
+                        target_session_id: target.clone(),
+                        status: "active".into(),
+                        created_at: now,
+                        deadline: now + 60_000,
+                        ..Default::default()
+                    },
+                );
+                Ok(())
+            })
+            .unwrap();
+        let err = hub
+            .ask(
+                &Requester::agent(caller),
+                &TargetSpec {
+                    session_id: target,
+                    since_revision: None,
+                    since_message_count: None,
+                },
+                OutgoingMessage {
+                    message: "quota question".into(),
+                    images: Vec::new(),
+                    client_op_id: None,
+                },
+                Some(1000),
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "request_limit", "{err:?}");
+        hub.shutdown();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
+    }
+}
