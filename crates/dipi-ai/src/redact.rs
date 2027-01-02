@@ -89,6 +89,43 @@ fn redact_json_fields(input: &str) -> String {
         for c in &chars[after_key..j] {
             out.push(*c);
         }
+        if matches!(chars.get(j), Some('{' | '[')) {
+            let mut depth = 0i32;
+            let mut in_string = false;
+            let mut escaped = false;
+            let mut k = j;
+            while k < chars.len() {
+                let c = chars[k];
+                if in_string {
+                    if escaped {
+                        escaped = false;
+                    } else if c == '\\' {
+                        escaped = true;
+                    } else if c == '"' {
+                        in_string = false;
+                    }
+                } else {
+                    match c {
+                        '"' => in_string = true,
+                        '{' | '[' => depth += 1,
+                        '}' | ']' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                k += 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                k += 1;
+            }
+            out.push('"');
+            out.push_str(REDACTED);
+            out.push('"');
+            i = if depth == 0 { k } else { chars.len() };
+            continue;
+        }
         if chars.get(j) == Some(&'"')
             && let Some((_value, after_value)) = parse_quoted(&chars, j)
         {
@@ -373,5 +410,21 @@ mod tests {
         assert_eq!(parsed["token"], "<redacted>");
         assert_eq!(parsed["apiKey"], "<redacted>");
         assert_eq!(parsed["ok"], true);
+
+        for container in [
+            r#"{"token":[1,2],"ok":true}"#,
+            r#"{"data":{"a":1,"b":"secret"},"ok":true}"#,
+        ] {
+            let out = redact_sensitive(container);
+            let parsed: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
+            assert_eq!(parsed["ok"], true, "{out}");
+            assert_eq!(
+                parsed.get("token").or_else(|| parsed.get("data")),
+                Some(&serde_json::Value::String("<redacted>".into())),
+                "{out}"
+            );
+            assert!(!out.contains("secret"), "{out}");
+            assert!(!out.contains(":1") && !out.contains(":2"), "{out}");
+        }
     }
 }

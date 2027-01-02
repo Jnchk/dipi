@@ -2418,3 +2418,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: MCP config !command sees resolved env
 
 - MCP config `!command` resolution now applies the resolved env map to the helper process so it can reference earlier env entries. Added integration assertion for `!printf "$TOKEN"`; docs synced.
+
+
+## 2027-01-02 Audit fix: redact nested JSON container secrets
+
+- JSON redaction now consumes whole balanced object/array values under sensitive keys instead of stopping at the first comma/bracket, keeping redacted JSON valid and leak-free. Added array/object container regressions; docs synced.

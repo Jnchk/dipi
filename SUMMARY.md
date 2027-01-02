@@ -1744,3 +1744,8 @@
 ## 2027-01-02 Audit fix: MCP !command helpers see config env
 
 - Command-based MCP config values can read resolved env-map variables.
+
+
+## 2027-01-02 Audit fix: nested JSON secrets redact completely
+
+- Sensitive object/array values are replaced whole with `"<redacted>"` and remain valid JSON.

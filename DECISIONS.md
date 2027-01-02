@@ -1957,3 +1957,8 @@
 ## 2027-01-02 Pass resolved env to MCP `!command` config helpers
 
 - Apply all entries of the `env` map to the `shell_command` before `.output()` in `resolve_config_value`, matching `$VAR` lookup behavior.
+
+
+## 2027-01-02 Redact whole JSON object/array sensitive values
+
+- Scan balanced braces/brackets (ignoring delimiters inside JSON strings and escapes) for sensitive-key container values and replace the full span with a quoted `<redacted>`.
