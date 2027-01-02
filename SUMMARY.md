@@ -1459,3 +1459,8 @@
 ## 2027-01-02 Audit fix: startup failure settlement drains pending queues
 
 - Startup failures now use the shared settlement path, draining pending steering/follow-up prompts instead of stranding them for a later run.
+
+
+## 2027-01-02 Audit fix: retry/overflow recovery emit single failed events
+
+- Failed overflow compaction and retry aborts now emit one assistant error message and one AutoRetryEnd instead of duplicating events/transcript entries.

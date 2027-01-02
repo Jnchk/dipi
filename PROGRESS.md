@@ -2036,3 +2036,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: startup failure settlement drains pending queues
 
 - Moved system-message and initial-prompt startup checks into the labeled run loop so failures emit the error assistant/TurnEnd and fall through to the shared settlement path rather than an early return. Settlement now drains pending steering/follow-up queues under `dispatch_lock`; changed handling retries system-message creation when needed, and added a regression proving a pending prompt is drained and `AgentSettled` is emitted after a persistence startup failure; docs synced.
+
+
+## 2027-01-02 Audit fix: retry and overflow recovery emit single error events
+
+- `run_assistant_with_retries` now tracks whether the current failed assistant's MessageStart/MessageEnd events were already emitted/closed. Failed overflow compaction returns the failed error assistant with `finished=true` instead of leaving outer persistence to emit a second MessageStart/MessageEnd, and session abort/`abort_retry` during retry backoff both complete the already-emitted failed assistant with one AutoRetryEnd (clearing `retried_attempt` to prevent outer duplicate AutoRetryEnd). Added mock-HTTP regressions for overflow-compaction failure event counts and retry abort event counts; docs synced.

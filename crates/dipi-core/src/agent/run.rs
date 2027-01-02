@@ -961,10 +961,17 @@ impl AgentSession {
         let mut retried_attempt: Option<u32> = None;
         loop {
             if cancel.is_cancelled() {
+                if let Some(attempt) = retried_attempt.take() {
+                    self.emit(SessionEvent::AutoRetryEnd {
+                        success: false,
+                        attempt,
+                        final_error: Some("Request was aborted".into()),
+                    });
+                }
                 return (
                     None,
                     AttemptOutcome {
-                        retried_attempt,
+                        retried_attempt: None,
                         started: false,
                         finished: false,
                     },
@@ -1008,6 +1015,7 @@ impl AgentSession {
                 signal: cancel.clone(),
             };
             let (mut assistant, started) = self.stream_attempt(request, cancel).await;
+            let mut message_closed = false;
             if assistant.stop_reason == StopReason::Error
                 && assistant
                     .error_message
@@ -1023,14 +1031,17 @@ impl AgentSession {
                 && is_context_overflow(assistant.error_message.as_deref().unwrap_or(""))
             {
                 overflow_attempted = true;
-                if !started {
-                    self.emit(SessionEvent::MessageStart {
+                if !message_closed {
+                    if !started {
+                        self.emit(SessionEvent::MessageStart {
+                            message: AgentMessage::Assistant(assistant.clone()),
+                        });
+                    }
+                    self.emit(SessionEvent::MessageEnd {
                         message: AgentMessage::Assistant(assistant.clone()),
                     });
+                    message_closed = true;
                 }
-                self.emit(SessionEvent::MessageEnd {
-                    message: AgentMessage::Assistant(assistant.clone()),
-                });
                 let compaction = self.run_compaction_internal("overflow", None, false).await;
                 if compaction.is_ok() {
                     continue;
@@ -1059,14 +1070,16 @@ impl AgentSession {
                             .min(max_delay.max(base_delay)),
                     );
                     // End the failed message event before retrying.
-                    if !started {
-                        self.emit(SessionEvent::MessageStart {
+                    if !message_closed {
+                        if !started {
+                            self.emit(SessionEvent::MessageStart {
+                                message: AgentMessage::Assistant(assistant.clone()),
+                            });
+                        }
+                        self.emit(SessionEvent::MessageEnd {
                             message: AgentMessage::Assistant(assistant.clone()),
                         });
                     }
-                    self.emit(SessionEvent::MessageEnd {
-                        message: AgentMessage::Assistant(assistant.clone()),
-                    });
                     self.emit(SessionEvent::AgentEnd {
                         messages: new_messages.to_vec(),
                         will_retry: true,
@@ -1103,21 +1116,14 @@ impl AgentSession {
                         *self.abort_retry_slot.lock().unwrap() = None;
                         if cancel.is_cancelled() {
                             run_aborted.store(true, Ordering::SeqCst);
-                            let aborted = AssistantMessage::aborted(&model);
-                            return (
-                                Some(aborted),
-                                AttemptOutcome {
-                                    retried_attempt,
-                                    started: false,
-                                    finished: false,
-                                },
-                            );
                         }
-                        // abort retry: return the error
+                        // Both session abort and abort_retry complete the
+                        // already-emitted failed assistant without emitting a
+                        // duplicate message.
                         return (
                             Some(assistant),
                             AttemptOutcome {
-                                retried_attempt,
+                                retried_attempt: None,
                                 started,
                                 finished: true,
                             },
@@ -1145,7 +1151,7 @@ impl AgentSession {
                 AttemptOutcome {
                     retried_attempt,
                     started,
-                    finished: false,
+                    finished: message_closed,
                 },
             );
         }

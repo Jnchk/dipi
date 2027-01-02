@@ -1634,3 +1634,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Startup-failure queue draining (2027-01-02 eighth audit)**: run startup failures (`ensure_system_message`/initial prompt append) must flow through the normal settlement path under `dispatch_lock` (emit the error assistant/TurnEnd, then drain pending queues and continue or settle) instead of returning early with queued prompts stranded.
+
+
+- **Single terminal assistant event per failed attempt (2027-01-02 eighth audit)**: overflow recovery and retry-abort paths must emit each failed assistant's MessageStart/MessageEnd once and each AutoRetryEnd once; aborting a retry completes the already-emitted error assistant with `finished=true` rather than emitting a duplicate aborted message.

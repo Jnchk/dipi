@@ -1582,3 +1582,8 @@
 ## 2027-01-02 Startup failure settlement drains queues
 
 - Fold startup checks into the run loop so failures emit the error assistant and fall through to shared settlement; pending steering/follow-up prompts are drained under the dispatch lock and retried or the run settles cleanly.
+
+
+## 2027-01-02 Single failed-attempt assistant events
+
+- Track whether the current attempt's assistant message events were already opened/closed (`message_closed`); overflow compaction and retry paths reuse that state, and retry abort paths return the original failed assistant with the outcome marked finished and no pending retry notification so outer error handling never emits duplicates.

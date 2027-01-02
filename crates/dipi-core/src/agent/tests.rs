@@ -2221,3 +2221,200 @@ mod no_mcp_reload_tests {
         assert!(!marker.exists(), "switch must not spawn MCP with --no-mcp");
     }
 }
+
+#[cfg(test)]
+mod retry_event_tests {
+    use super::*;
+    use crate::config::{RetryProviderSettings, RetrySettings};
+    use crate::context::ResourceLoaderOptions;
+    use crate::extensions::NoopExtensionHost;
+
+    async fn make_agent_with_config(
+        root: &std::path::Path,
+        base_url: String,
+        retry: RetrySettings,
+        events: Arc<StdMutex<Vec<SessionEvent>>>,
+    ) -> Arc<AgentSession> {
+        let agent_dir = root.join("agent");
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let settings = Settings {
+            retry: Some(retry),
+            ..Default::default()
+        };
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, Some("test-key".into())));
+        let model: Model = serde_json::from_value(json!({
+            "id": "mock-model",
+            "name": "Mock",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": base_url
+        }))
+        .unwrap();
+        let session = SessionManager::create(&cwd, &agent_dir, None, false, None, None).unwrap();
+        let resources = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: cwd.clone(),
+            agent_dir: agent_dir.clone(),
+            ..Default::default()
+        });
+        AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir,
+                cwd,
+                session_dir: None,
+                no_session: true,
+            },
+            settings,
+            registry,
+            resources,
+            session,
+            model,
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::callback(Arc::new(move |event| {
+                events.lock().unwrap().push(event);
+            })),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+            no_mcp: false,
+        })
+        .await
+    }
+
+    fn counts(events: &[SessionEvent]) -> (usize, usize, usize, usize) {
+        let mut assistant_starts = 0usize;
+        let mut assistant_ends = 0usize;
+        let mut retry_ends = 0usize;
+        let mut turn_ends = 0usize;
+        for event in events {
+            match event {
+                SessionEvent::MessageStart {
+                    message: AgentMessage::Assistant(_),
+                } => assistant_starts += 1,
+                SessionEvent::MessageEnd {
+                    message: AgentMessage::Assistant(_),
+                } => assistant_ends += 1,
+                SessionEvent::AutoRetryEnd { .. } => retry_ends += 1,
+                SessionEvent::TurnEnd { .. } => turn_ends += 1,
+                _ => {}
+            }
+        }
+        (assistant_starts, assistant_ends, retry_ends, turn_ends)
+    }
+
+    #[tokio::test]
+    async fn failed_overflow_compaction_emits_failed_assistant_once() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let body =
+                r#"{"error":{"message":"context length exceeded","type":"invalid_request_error"}}"#;
+            let response = format!(
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+            let _ = socket.flush().await;
+        });
+        let root = tempfile::tempdir().unwrap();
+        let events = Arc::new(StdMutex::new(Vec::new()));
+        let agent = make_agent_with_config(
+            root.path(),
+            format!("http://{addr}/v1"),
+            RetrySettings {
+                enabled: Some(false),
+                ..Default::default()
+            },
+            events.clone(),
+        )
+        .await;
+        let result = agent.prompt("hello".into(), Vec::new()).await;
+        assert!(result.error.is_some());
+        let captured = events.lock().unwrap().clone();
+        let (starts, ends, _, turn_ends) = counts(&captured);
+        assert_eq!(starts, 1, "{captured:?}");
+        assert_eq!(ends, 1, "{captured:?}");
+        assert_eq!(turn_ends, 1, "{captured:?}");
+    }
+
+    #[tokio::test]
+    async fn abort_retry_emits_single_failure_and_single_auto_retry_end() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let body = r#"{"error":{"message":"temporary overload","type":"server_error"}}"#;
+            let response = format!(
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+            let _ = socket.flush().await;
+        });
+        let root = tempfile::tempdir().unwrap();
+        let events = Arc::new(StdMutex::new(Vec::new()));
+        let agent = make_agent_with_config(
+            root.path(),
+            format!("http://{addr}/v1"),
+            RetrySettings {
+                enabled: Some(true),
+                max_retries: Some(2),
+                base_delay_ms: Some(5_000),
+                max_agent_delay_ms: Some(60_000),
+                provider: Some(RetryProviderSettings::default()),
+            },
+            events.clone(),
+        )
+        .await;
+        let runner = agent.clone();
+        let task = tokio::spawn(async move { runner.prompt("hello".into(), Vec::new()).await });
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            let retry_started = events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|event| matches!(event, SessionEvent::AutoRetryStart { .. }));
+            if retry_started {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "retry never started: {:?}",
+                events.lock().unwrap()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        agent.abort_retry();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), task)
+            .await
+            .expect("aborted retry should finish promptly")
+            .unwrap();
+        assert!(result.error.is_some());
+        let captured = events.lock().unwrap().clone();
+        let (starts, ends, retry_ends, turn_ends) = counts(&captured);
+        assert_eq!(starts, 1, "{captured:?}");
+        assert_eq!(ends, 1, "{captured:?}");
+        assert_eq!(retry_ends, 1, "{captured:?}");
+        assert_eq!(turn_ends, 1, "{captured:?}");
+        let auto_retry_ends = captured
+            .iter()
+            .filter(|event| matches!(event, SessionEvent::AutoRetryEnd { .. }))
+            .count();
+        assert_eq!(auto_retry_ends, 1, "{captured:?}");
+    }
+}
