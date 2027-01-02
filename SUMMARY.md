@@ -1162,3 +1162,7 @@
 ## 2027-01-02 Audit fix: OpenAI Responses stop reason mapping
 
 - OpenAI Responses streaming final responses and non-streaming JSON fallback now map failed/incomplete content-filter/refusal/safety outcomes to `StopReason::Error` with a non-empty error message while preserving `max_output_tokens` as `Length`. Added unit and mock HTTP functional regressions; docs synced.
+
+## 2027-01-02 Audit fix: Anthropic non-streaming thinking blocks
+
+- Anthropic non-streaming JSON fallback now feeds `thinking` text and `signature` into the state deltas, preserving thinking blocks instead of emitting empty ones. Added a mock HTTP functional regression; docs synced.

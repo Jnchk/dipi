@@ -609,6 +609,23 @@ pub async fn stream(
                         &json!({"type": "text_delta", "text": text}),
                         &sink,
                     );
+                } else if b.get("type").and_then(|v| v.as_str()) == Some("thinking") {
+                    let thinking = b
+                        .get("thinking")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    state.on_delta(
+                        i as u64,
+                        &json!({"type": "thinking_delta", "thinking": thinking}),
+                        &sink,
+                    );
+                    if let Some(signature) = b.get("signature").and_then(|v| v.as_str()) {
+                        state.on_delta(
+                            i as u64,
+                            &json!({"type": "signature_delta", "signature": signature}),
+                            &sink,
+                        );
+                    }
                 } else if b.get("type").and_then(|v| v.as_str()) == Some("tool_use") {
                     let input = b.get("input").cloned().unwrap_or_else(|| json!({}));
                     let text = serde_json::to_string(&input).unwrap_or_default();
@@ -848,5 +865,64 @@ mod tests {
             "{:?}",
             message.error_message
         );
+    }
+}
+
+
+#[cfg(test)]
+mod non_streaming_thinking_tests {
+    use super::*;
+    use crate::types::{Model, ThinkingLevel};
+
+    #[tokio::test]
+    async fn non_streaming_fallback_preserves_thinking_and_signature() {
+        crate::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = json!({
+            "content": [
+                {"type": "thinking", "thinking": "step by step", "signature": "sig-123"},
+                {"type": "text", "text": "final answer"}
+            ],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 10, "output_tokens": 5}
+        })
+        .to_string();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, response.as_bytes()).await;
+        });
+        let model: Model = serde_json::from_value(json!({
+            "id": "test",
+            "name": "Test",
+            "api": "anthropic-messages",
+            "provider": "mock",
+            "baseUrl": format!("http://{addr}"),
+            "reasoning": true
+        }))
+        .unwrap();
+        let mut req = StreamRequest::new(
+            model,
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.api_key = Some("test-key".into());
+        req.thinking_level = ThinkingLevel::Medium;
+        let message = stream(req, EventSink::new(None)).await.unwrap();
+        assert!(matches!(
+            message.content.first(),
+            Some(ContentBlock::Thinking { thinking, thinking_signature, .. })
+                if thinking == "step by step" && thinking_signature.as_deref() == Some("sig-123")
+        ), "{:?}", message.content);
+        assert_eq!(message.text(), "final answer");
     }
 }

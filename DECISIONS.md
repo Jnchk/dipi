@@ -1283,3 +1283,7 @@
 ## 2027-01-02 OpenAI Responses stop mapping
 
 - Share `map_stop_reason`/`apply_stop_reason` across streaming and non-streaming Responses paths so incomplete/failed status, block reasons, and provider error text produce the same typed stop reason and message.
+
+## 2027-01-02 Anthropic non-streaming thinking
+
+- Reuse the existing `thinking_delta`/`signature_delta` handlers for non-streaming Anthropic JSON content blocks so both transport paths produce identical thinking content.
