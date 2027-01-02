@@ -1299,3 +1299,7 @@
 ## 2027-01-02 Error-body abort propagation
 
 - Retain the aborted error from `read_response_text` on non-success responses; only timeout/read failures fall back to an empty error snippet while preserving the HTTP status classification.
+
+## 2027-01-02 Fuzzy edit overlap detection
+
+- Reuse the overlapping match counter for normalized fuzzy content; non-overlapping `str::matches` could accept ambiguous edits.

@@ -162,14 +162,14 @@ fn find_edit_match(chars: &[char], content: &str, old: &str) -> EditMatch {
     if fuzzy_old.is_empty() {
         return EditMatch::NotFound;
     }
-    let count = fuzzy_content.matches(&fuzzy_old).count();
+    let (count, first_byte) = find_overlapping_matches(&fuzzy_content, &fuzzy_old);
     if count > 1 {
         return EditMatch::Duplicate(count);
     }
     if count == 0 {
         return EditMatch::NotFound;
     }
-    let byte = fuzzy_content.find(&fuzzy_old).unwrap_or(0);
+    let byte = first_byte.unwrap_or(0);
     let out_start = fuzzy_content[..byte].chars().count();
     let out_len = fuzzy_old.chars().count();
     let Some(&input_start) = map.get(out_start) else {
@@ -535,6 +535,18 @@ mod tests {
             result,
             "line1 \"changed\"\nline2 trailing   \nline3 keep\u{2014}dash\n"
         );
+    }
+
+    #[test]
+    fn fuzzy_edit_rejects_overlapping_duplicate_matches() {
+        // Normalized content is `a"a"a`; `a"a` occurs at offsets 0 and 2.
+        let content = "a\"a\u{201d}a\n";
+        let edits = vec![Edit {
+            old_text: "a\u{201c}a".into(),
+            new_text: "X".into(),
+        }];
+        let err = apply_edits(content, &edits, "file.txt").unwrap_err();
+        assert!(err.contains("2 occurrences"), "{err}");
     }
 
     #[test]

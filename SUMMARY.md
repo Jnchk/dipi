@@ -1178,3 +1178,7 @@
 ## 2027-01-02 Audit fix: abort during HTTP error body read
 
 - Non-success provider response body reads now propagate cancellation as `ProviderError::aborted()` instead of falling back to an HTTP status error that could be retried. Added a stalled-500-body cancellation regression; docs synced.
+
+## 2027-01-02 Audit fix: overlapping fuzzy edit matches
+
+- Fuzzy `edit` matching now uses overlapping occurrence counting like exact matching, rejecting ambiguous smart-quote/whitespace-normalized matches. Added a fuzzy overlap regression; docs synced.
