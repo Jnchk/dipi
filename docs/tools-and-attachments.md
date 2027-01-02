@@ -78,3 +78,5 @@ questions persist in `LiveState` across reload/attach via the
 `edit` preserves each original newline's terminator (CRLF, LF, or CR) even across insertions/deletions in mixed-ending files; newly inserted newlines inherit the preceding/default terminator.
 
 `edit` rejects files over 16 MiB before reading, checks cancellation between expensive stages, and caps `diff`/`patch` details at 50 KiB with explicit truncation markers.
+
+`grep`/`find` apply nested `.gitignore` files and ancestor `.gitignore` files only up to the nearest `.git` repository root (no repository: search root only), never walking to filesystem root or home.

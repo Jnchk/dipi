@@ -121,7 +121,21 @@ impl GitIgnoreMatcher {
     }
 
     fn is_ignored(&self, root: &Path, path: &Path, is_dir: bool) -> bool {
-        let mut dirs: Vec<PathBuf> = root.ancestors().map(Path::to_path_buf).collect();
+        let git_root = root
+            .ancestors()
+            .find(|dir| dir.join(".git").exists())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| root.to_path_buf());
+        let mut dirs = Vec::new();
+        let mut current = Some(root.to_path_buf());
+        while let Some(dir) = current {
+            let stop = dir == git_root;
+            dirs.push(dir.clone());
+            if stop {
+                break;
+            }
+            current = dir.parent().map(Path::to_path_buf);
+        }
         dirs.reverse();
         if let Some(parent) = path.parent()
             && let Ok(rel_parent) = parent.strip_prefix(root)
@@ -1276,5 +1290,44 @@ mod grep_byte_boundary_tests {
         let details = result.details.unwrap();
         assert_eq!(details["truncation"]["truncated"], true, "{details}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod gitignore_boundary_tests {
+    use super::*;
+    use crate::{Tool, types::ToolContext};
+
+    #[tokio::test]
+    async fn parent_gitignore_applies_only_inside_git_repo() {
+        let base = std::env::temp_dir().join(format!(
+            "dipi-gitignore-boundary-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let outer = base.join("outer");
+        let inner = outer.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(outer.join(".gitignore"), "*.txt\n").unwrap();
+        std::fs::write(inner.join("visible.txt"), "needle").unwrap();
+        let ctx = ToolContext {
+            cwd: inner.clone(),
+            ..Default::default()
+        };
+        let result = FindTool
+            .execute(json!({"pattern": "*.txt"}), &ctx, CancelToken::new(), None)
+            .await
+            .unwrap();
+        let text = result.content[0].as_text().unwrap();
+        assert!(text.contains("visible.txt"), "{text}");
+
+        std::fs::create_dir_all(outer.join(".git")).unwrap();
+        let result = FindTool
+            .execute(json!({"pattern": "*.txt"}), &ctx, CancelToken::new(), None)
+            .await
+            .unwrap();
+        let text = result.content[0].as_text().unwrap();
+        assert!(!text.contains("visible.txt"), "{text}");
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

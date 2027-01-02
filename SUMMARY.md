@@ -2040,3 +2040,7 @@
 ## 2027-01-02 Eleventh audit fix: edit resource bounds
 
 - Oversized edits fail cleanly, cancellation is honored, and diff/patch details stay bounded with explicit markers.
+
+## 2027-01-02 Eleventh audit fix: gitignore root boundary
+
+- Grep/find no longer inherit unrelated `.gitignore` files above the repository or search root.

@@ -1920,3 +1920,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Mixed line endings through edit mutations (2027-01-02 eleventh audit)**: `edit` must track per-newline original terminators through edits so deleting/inserting lines preserves untouched lines' CRLF/LF/CR endings and new lines inherit the neighboring/default terminator.
 
 - **Edit resource bounds (2027-01-02 eleventh audit)**: `edit` must reject files larger than 16 MiB before reading, honor cancellation around read/normalize/apply/diff/write stages, bound `diff`/`patch` details to 50 KiB with an explicit truncation marker, and avoid overflowing diff DP size checks.
+
+- **Gitignore traversal boundary (2027-01-02 eleventh audit)**: `grep`/`find` load ancestor `.gitignore` files only up to the nearest `.git` repository root; without a repo root, only the search root's own `.gitignore` applies (never `/`, `$HOME`, or unrelated ancestors).

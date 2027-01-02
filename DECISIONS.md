@@ -2268,3 +2268,7 @@
 ## 2027-01-02 Bound edit inputs and details
 
 - A hard 16 MiB read cap prevents multi-hundred-MB edit allocations; 50 KiB detail caps keep persisted tool results small while marking truncation.
+
+## 2027-01-02 Stop gitignore ancestors at repo root
+
+- Ancestor traversal climbs from the search root only to the nearest `.git` marker; non-repository searches apply only the root `.gitignore`, preserving nested ignore behavior without global leakage.

@@ -2748,3 +2748,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: bound edit file/diff work and cancellation
 
 - Edit now enforces a 16 MiB file-size cap before reading, honors cancellation across stages, bounds diff/patch details to 50 KiB with truncation markers, and uses overflow-safe diff size checks; added bounds/cancel regressions and synced docs.
+
+## 2027-01-02 Eleventh audit fix: bound gitignore ancestor lookup
+
+- Gitignore matching now stops ancestor `.gitignore` loading at the nearest `.git` repository root (or search root when no repo exists), preventing `/`, `$HOME`, or unrelated parent ignore rules from hiding workspace files; added boundary regression and synced docs.
