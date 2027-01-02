@@ -75,6 +75,7 @@ impl TuiApp {
         self.selection = None;
         self.clear_search();
         if identity_changed {
+            self.rename_target = None;
             self.context_usage = ContextUsage::default();
             self.active_skills.clear();
             self.active_mcp.clear();

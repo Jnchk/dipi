@@ -420,15 +420,13 @@ impl TuiApp {
                     } else if Path::new(arg).is_file() {
                         Some(PathBuf::from(arg))
                     } else {
-                        self.sidebar_sessions
-                            .iter()
-                            .chain(self.session_choices.iter())
-                            .find(|s| {
-                                s.id == arg
-                                    || (!arg.is_empty() && s.id.starts_with(arg))
-                                    || s.path.to_string_lossy() == arg
-                            })
-                            .map(|s| s.path.clone())
+                        match self.resolve_delete_target(arg) {
+                            Ok(target) => target,
+                            Err(err) => {
+                                self.notify_action(err, "error");
+                                return;
+                            }
+                        }
                     };
                     match target {
                         Some(path) => {
@@ -470,6 +468,31 @@ impl TuiApp {
                 );
             }
             _ => {}
+        }
+    }
+
+    pub(crate) fn resolve_delete_target(&self, arg: &str) -> Result<Option<PathBuf>, String> {
+        if arg.is_empty() {
+            return Ok(None);
+        }
+        let all = || {
+            self.sidebar_sessions
+                .iter()
+                .chain(self.session_choices.iter())
+        };
+        if let Some(exact) = all().find(|s| s.id == arg || s.path.to_string_lossy() == arg) {
+            return Ok(Some(exact.path.clone()));
+        }
+        let mut matches: Vec<PathBuf> = Vec::new();
+        for s in all() {
+            if s.id.starts_with(arg) && !matches.contains(&s.path) {
+                matches.push(s.path.clone());
+            }
+        }
+        match matches.len() {
+            0 => Ok(None),
+            1 => Ok(Some(matches.remove(0))),
+            _ => Err(format!("Ambiguous session prefix: {arg}")),
         }
     }
 

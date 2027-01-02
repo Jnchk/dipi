@@ -335,6 +335,7 @@ impl TuiApp {
     }
 
     pub(crate) fn start_new_session(&mut self, cwd: Option<String>) {
+        self.rename_target = None;
         let tag = self.new_bg_tag("slash_new", None);
         let Some(tx) = self.out_tx.clone() else {
             self.bg_context.remove(&tag);
@@ -371,6 +372,7 @@ impl TuiApp {
 
 impl TuiApp {
     pub(crate) fn start_switch_session(&mut self, query: Value) {
+        self.rename_target = None;
         let tag = self.new_bg_tag("slash_switch", None);
         let Some(tx) = self.out_tx.clone() else {
             self.bg_context.remove(&tag);

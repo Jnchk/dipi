@@ -2824,3 +2824,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: validate empty images and binary NULs before truncation
 
 - Attachment loading rejects empty images and reads images bounded to 10 MiB; text attachment/workspace reads check NULs on the extra byte before truncating; added client regressions and synced docs.
+
+## 2027-01-02 Eleventh audit fix: TUI session targeting safety
+
+- `/delete` prefix resolution now rejects ambiguous matches and prefers exact IDs/paths; rename_target clears on new/switch/snapshot identity change; added TUI regression and synced docs.

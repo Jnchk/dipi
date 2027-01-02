@@ -2344,3 +2344,7 @@
 ## 2027-01-02 Check attachment content before truncation
 
 - Bounded readers include the overflow byte for NUL inspection and reject empty image payloads before base64 encoding.
+
+## 2027-01-02 Resolve delete targets exact-first and clear rename context
+
+- Ambiguous prefixes error before spawning deletion; session identity/switch operations reset rename_target.

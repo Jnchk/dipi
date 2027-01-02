@@ -43,3 +43,5 @@
   and automatically switches to the most recently active other session (or starts a
   fresh empty session if none remain); `/delete <n|id|path>` keeps deleting an explicit
   saved session directly.
+
+`/delete <query>` prefers exact session id/path matches and reports an error for ambiguous prefixes. Sidebar rename targets are cleared whenever a new/switch session starts or a snapshot changes session identity.

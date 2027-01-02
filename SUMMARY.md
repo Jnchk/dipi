@@ -2116,3 +2116,7 @@
 ## 2027-01-02 Eleventh audit fix: attachment validation
 
 - Empty images fail at attach time, image reads stay bounded, and trailing NUL binary files are rejected instead of silently truncated.
+
+## 2027-01-02 Eleventh audit fix: TUI delete/rename targeting
+
+- Ambiguous delete prefixes no longer delete an arbitrary session, and stale rename targets cannot survive session switches.

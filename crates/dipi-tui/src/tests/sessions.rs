@@ -2529,3 +2529,62 @@ fn delete_current_fallback_session_inherits_request_args() {
         assert_eq!(frames[3]["type"], "session_delete");
     });
 }
+
+#[test]
+fn eleventh_delete_target_ambiguity_and_stale_rename_clear() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (client, _server) = tokio::io::duplex(64);
+    let remote = {
+        let _guard = rt.enter();
+        dipi_client::backend::RemoteSession::from_stream(client)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = TuiApp::new(
+        SessionBackend::Remote(remote),
+        PathBuf::from("/tmp"),
+        dir.path().to_path_buf(),
+    );
+    let make = |id: &str, path: &str| SessionChoice {
+        path: PathBuf::from(path),
+        id: id.into(),
+        cwd: "/tmp".into(),
+        name: Some(id.into()),
+        workspace_name: None,
+        message_count: 1,
+        first_message: String::new(),
+        created: String::new(),
+        streaming: false,
+    };
+    app.sidebar_sessions = vec![
+        make("abc123", "/tmp/abc123.jsonl"),
+        make("abc999", "/tmp/abc999.jsonl"),
+    ];
+    let err = app.resolve_delete_target("abc").unwrap_err();
+    assert!(err.contains("Ambiguous"), "{err}");
+    assert_eq!(
+        app.resolve_delete_target("abc123").unwrap(),
+        Some(PathBuf::from("/tmp/abc123.jsonl"))
+    );
+    assert_eq!(app.resolve_delete_target("missing"), Ok(None));
+
+    app.rename_target = Some(PathBuf::from("/tmp/abc123.jsonl"));
+    app.start_new_session(None);
+    assert!(app.rename_target.is_none());
+
+    app.rename_target = Some(PathBuf::from("/tmp/abc999.jsonl"));
+    let snapshot = dipi_client::view_model::SessionSnapshot {
+        protocol_version: dipi_client::view_model::VIEW_PROTOCOL_VERSION,
+        session_id: "new-session".into(),
+        revision: 1,
+        items: Vec::new(),
+        meta: dipi_client::view_model::ViewMeta {
+            session_id: "new-session".into(),
+            ..Default::default()
+        },
+    };
+    app.apply_view_snapshot(snapshot);
+    assert!(app.rename_target.is_none());
+}
