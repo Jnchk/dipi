@@ -140,10 +140,12 @@ pub fn validate_server(name: &str, raw: &Value) -> Result<McpServerConfig, Strin
         return Err(format!("server \"{name}\": enabled must be a boolean"));
     }
     if let Some(timeout) = obj.get("timeout")
-        && !timeout.as_f64().is_some_and(|t| t > 0.0)
+        && !timeout
+            .as_f64()
+            .is_some_and(|t| t > 0.0 && t.is_finite() && t * 1000.0 <= u64::MAX as f64)
     {
         return Err(format!(
-            "server \"{name}\": timeout must be a positive number of seconds"
+            "server \"{name}\": timeout must be a positive finite number of seconds"
         ));
     }
     let has_url = obj.get("url").and_then(|v| v.as_str()).is_some();
@@ -466,15 +468,24 @@ pub fn resolve_servers(
             if failed {
                 continue;
             }
-            let cwd_resolved = config.cwd.as_ref().and_then(|c| {
-                let resolved = resolve_config_value(c, &env)?;
-                let raw = dipi_ai::util::expand_tilde(Path::new(&resolved));
-                if raw.is_absolute() {
-                    Some(raw)
-                } else {
-                    Some(cwd.join(raw))
+            let cwd_resolved = if let Some(cwd_raw) = &config.cwd {
+                match resolve_config_value(cwd_raw, &env) {
+                    Some(resolved) => {
+                        let raw = dipi_ai::util::expand_tilde(Path::new(&resolved));
+                        Some(if raw.is_absolute() {
+                            raw
+                        } else {
+                            cwd.join(raw)
+                        })
+                    }
+                    None => {
+                        diagnostics.push(format!("server \"{name}\": failed to resolve cwd"));
+                        continue;
+                    }
                 }
-            });
+            } else {
+                None
+            };
             ResolvedTransport::Stdio {
                 command: resolved_command,
                 args,
@@ -569,6 +580,63 @@ mod tests {
             Some("direct")
         );
         assert!(!loaded.servers["srv"].tool_exposure.contains_key("tool"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod resolution_tests {
+    use super::*;
+
+    #[test]
+    fn invalid_timeouts_are_rejected() {
+        for timeout in [
+            serde_json::json!(0),
+            serde_json::json!(-1),
+            serde_json::json!(1e300),
+        ] {
+            let raw = serde_json::json!({
+                "command": "echo",
+                "timeout": timeout
+            });
+            assert!(validate_server("srv", &raw).is_err(), "accepted {timeout}");
+        }
+        let raw = serde_json::json!({"command": "echo", "timeout": 5});
+        let cfg = validate_server("srv", &raw).unwrap();
+        assert_eq!(cfg.timeout, Some(5.0));
+    }
+
+    #[test]
+    fn unresolved_cwd_skips_server_with_diagnostic() {
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-mcp-cwd-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let agent_dir = dir.join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::write(
+            agent_dir.join("mcp.json"),
+            serde_json::json!({
+                "mcpServers": {
+                    "srv": {
+                        "command": "echo",
+                        "cwd": "$DIPI_MCP_CWD_UNDEFINED_TEST"
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let loaded = load_mcp_config(&agent_dir, &dir, false);
+        let (servers, diagnostics) = resolve_servers(&loaded, &dir, &BTreeMap::new());
+        assert!(servers.is_empty(), "unexpected servers: {servers:?}");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|d| d.contains("srv") && d.contains("failed to resolve cwd")),
+            "{diagnostics:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

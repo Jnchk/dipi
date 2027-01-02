@@ -1889,3 +1889,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: oversized client request frame handling
 
 - The client writer task now serializes outgoing frames as requests; frames over `MAX_WIRE_FRAME_BYTES` fail locally by completing the pending request with a clear `Frame too large after serialization` error and writing nothing to the wire, instead of sending a mislabeled `response` frame that produced a misleading server error. Added a duplex-stream regression verifying immediate error, pending cleanup, and no bytes written; docs synced.
+
+
+## 2027-01-02 Audit fix: MCP cwd resolution and timeout validation
+
+- MCP server configuration now rejects non-positive/non-finite/overflowing timeout values and, when a configured `cwd` cannot resolve `$VAR`/`!command`, skips that server with a diagnostic instead of launching it in the default workspace directory. Added MCP config regressions for timeout bounds and unresolved cwd; docs synced.

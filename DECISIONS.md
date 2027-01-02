@@ -1440,3 +1440,8 @@
 ## 2027-01-02 Local reject for oversized client frames
 
 - Client serialization returns `Result<String, String>`; the writer fails the matching pending request by id and continues, keeping server wire frames always valid requests.
+
+
+## 2027-01-02 Fail-closed MCP config resolution
+
+- Treat unresolvable server `cwd` like failed command/args/url resolution: emit `failed to resolve cwd` and skip the server. Validate timeout as positive finite and convertible to milliseconds without u64 overflow.

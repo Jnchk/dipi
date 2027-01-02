@@ -1562,3 +1562,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Oversized client frame handling (2027-01-02 audit)**: client requests exceeding `MAX_WIRE_FRAME_BYTES` must fail the pending call locally with `Frame too large after serialization ...` and write no frame; never replace a request with a `response` frame.
+
+
+- **MCP config resolution (2027-01-02 audit)**: MCP server `cwd` resolution failures skip the server with a diagnostic (never fall back to the workspace cwd); server `timeout` must be positive finite and fit `u64` milliseconds.

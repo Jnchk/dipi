@@ -1319,3 +1319,8 @@
 ## 2027-01-02 Audit fix: oversized client request frame handling
 
 - Oversized client requests fail locally with a clear error and never send malformed frames.
+
+
+## 2027-01-02 Audit fix: MCP cwd resolution and timeout validation
+
+- MCP configs with unresolvable `cwd` references are skipped with a diagnostic, and invalid/non-finite timeouts are rejected.
