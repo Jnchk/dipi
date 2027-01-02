@@ -76,11 +76,23 @@ pub(crate) async fn handle(
             ))
         }
         "set_workspace_name" => {
-            let name = value
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty() && *s != "-");
+            let Some(raw) = value.get("name") else {
+                return Err(err(
+                    "set_workspace_name requires name (string, null, or \"-\")".into(),
+                ));
+            };
+            let name = match raw {
+                Value::Null => None,
+                Value::String(s) => {
+                    let trimmed = s.trim();
+                    (trimmed != "-" && !trimmed.is_empty()).then_some(trimmed)
+                }
+                _ => {
+                    return Err(err(
+                        "set_workspace_name name must be a string or null".into()
+                    ));
+                }
+            };
             match session.set_workspace_name(name).await {
                 Ok(name) => Ok(response_success(
                     id,

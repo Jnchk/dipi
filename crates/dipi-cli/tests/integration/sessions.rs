@@ -978,6 +978,33 @@ fn workspace_name_rpc_state_list_and_persistence() {
         let state = uds_rpc(&mut reader, &mut writer, 10, json!({"type": "get_state"})).await;
         assert_eq!(state["data"]["workspaceName"], "backend", "{state}");
 
+        // Missing or non-string name is invalid and must not clear the label.
+        let missing_name = uds_rpc(
+            &mut reader,
+            &mut writer,
+            20,
+            json!({"type": "set_workspace_name"}),
+        )
+        .await;
+        assert_eq!(missing_name["success"], false, "{missing_name}");
+        assert!(
+            missing_name["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("requires name"),
+            "{missing_name}"
+        );
+        let bad_name = uds_rpc(
+            &mut reader,
+            &mut writer,
+            21,
+            json!({"type": "set_workspace_name", "name": 123}),
+        )
+        .await;
+        assert_eq!(bad_name["success"], false, "{bad_name}");
+        let state = uds_rpc(&mut reader, &mut writer, 22, json!({"type": "get_state"})).await;
+        assert_eq!(state["data"]["workspaceName"], "backend", "{state}");
+
         // Clearing removes the header field (and the sidebar suffix).
         let cleared = uds_rpc(
             &mut reader,

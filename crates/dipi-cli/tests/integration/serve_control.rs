@@ -5307,3 +5307,80 @@ fn inbox_injection_uses_bounded_preview_and_read_hint_end_to_end() {
         let _ = child.start_kill();
     });
 }
+
+#[test]
+fn workspace_name_rpc_requires_explicit_name_and_preserves_label() {
+    run_async(async {
+        let env = TestEnv::new("workspace_name_validation");
+        let mock = MockLlm::start(vec![Scenario::text("unused")]).await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let socket = env.root.join("workspace-name.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_client::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let create = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid = create["data"]["sessionId"].as_str().unwrap().to_string();
+        let set = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({"type": "session_set_workspace_name", "sessionId": sid, "name": "backend"}),
+        )
+        .await;
+        assert_eq!(set["success"], true, "{set}");
+        let missing = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({"type": "session_set_workspace_name", "sessionId": sid}),
+        )
+        .await;
+        assert_eq!(missing["success"], false, "{missing}");
+        assert!(
+            missing["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("requires name"),
+            "{missing}"
+        );
+        let bad = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({"type": "session_set_workspace_name", "sessionId": sid, "name": 5}),
+        )
+        .await;
+        assert_eq!(bad["success"], false, "{bad}");
+        let inspect = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({"type": "session_inspect", "sessionId": sid}),
+        )
+        .await;
+        assert_eq!(inspect["data"]["workspaceName"], "backend", "{inspect}");
+        let cleared = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            6,
+            json!({"type": "session_set_workspace_name", "sessionId": sid, "name": null}),
+        )
+        .await;
+        assert_eq!(cleared["success"], true, "{cleared}");
+        assert!(cleared["data"]["workspaceName"].is_null(), "{cleared}");
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}

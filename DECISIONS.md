@@ -1420,3 +1420,8 @@
 ## 2027-01-02 Bounded inbox wake prompt
 
 - `inbox_prompt` always uses `InboxRecord.preview`; when `truncated` is set it adds an explicit `session_inbox_read` pointer with `inboxId`, keeping auto-injected user messages bounded by `maxInlineResultBytes`.
+
+
+## 2027-01-02 Explicit workspace name clearing
+
+- Clearing `workspaceName` requires an explicit `name: null`, `""`, or `"-"`; omitting `name` or sending a non-string is a validation error so accidental clears fail loudly.

@@ -1869,3 +1869,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: bounded inbox injection preview
 
 - Inbox prompt injection now uses the bounded `preview` instead of the full stored result text; truncated messages append an instruction to call `session_inbox_read` with the inbox id for the stored result. Added an inbox prompt unit test and an end-to-end serve regression with a large request result verifying the owner wake prompt stays bounded and includes the read hint; docs synced.
+
+
+## 2027-01-02 Audit fix: workspace-name RPC validation
+
+- `session_set_workspace_name` (hub and embedded RPC) now requires an explicit `name` field: string values set/trim (empty or `-` clears), `null` clears, and missing/non-string values return `invalid_argument` without clearing the existing label. Added embedded and serve integration regressions; docs synced.

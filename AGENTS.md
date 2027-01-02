@@ -1550,3 +1550,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Bounded inbox injection (2027-01-02 audit)**: auto-delivered inbox prompts must inject only the bounded `preview` (never the full stored result) and, when truncated, include a `session_inbox_read` hint with the inbox id.
+
+
+- **Workspace-name RPC validation (2027-01-02 audit)**: `session_set_workspace_name` requires `name`; string (empty/`-` clears), or `null` clears; missing/non-string returns `invalid_argument` and leaves the header label unchanged.

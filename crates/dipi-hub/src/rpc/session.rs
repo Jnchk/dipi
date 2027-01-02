@@ -433,8 +433,26 @@ pub(crate) async fn handle(
                     }
                 }
                 "session_set_workspace_name" => {
-                    let raw = value.get("name").and_then(Value::as_str).map(str::trim);
-                    let name = raw.filter(|s| !s.is_empty() && *s != "-");
+                    let Some(raw) = value.get("name") else {
+                        return err(
+                            "invalid_argument",
+                            "session_set_workspace_name requires name (string, null, or \"-\")"
+                                .into(),
+                        );
+                    };
+                    let name = match raw {
+                        Value::Null => None,
+                        Value::String(s) => {
+                            let trimmed = s.trim();
+                            (trimmed != "-" && !trimmed.is_empty()).then_some(trimmed)
+                        }
+                        _ => {
+                            return err(
+                                "invalid_argument",
+                                "session_set_workspace_name name must be a string or null".into(),
+                            );
+                        }
+                    };
                     match entry.session.set_workspace_name(name).await {
                         Ok(name) => response_success(
                             id,
