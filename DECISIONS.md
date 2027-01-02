@@ -1607,3 +1607,8 @@
 ## 2027-01-02 Skip failed provider baseUrl resolution
 
 - Provider-level `baseUrl` resolution failure yields `None` (diagnostic only), matching model-level/override behavior so built-ins keep catalog URLs and new models use the default endpoint.
+
+
+## 2027-01-02 Eighth audit addendum 2 decisions
+
+- Clamp read limits/use saturating offsets and handle zero limit; preserve per-line endings in mixed-ending edits; strip one trailing CR before grep matching; resolve relative session cwd against process cwd once; keep original message content while validating non-empty; align session loader line skipping with catalog header rules; track cut-line total length for bash partial diagnostics; parse quoted segments inside template tokens and escapes; apply context edits in fast token estimation; require provider terminal SSE markers; install fresh cancel tokens for post-loop continuation; merge headers case-insensitively; persist/emit clamped thinking alongside model changes; carry structured compaction cancellation; reserve reasoning control keys; pad/omit cells for wide chars under overlays; always set editor copy content bounds including empty rows; rebaseline in-memory seen counts downward after compaction.
