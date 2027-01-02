@@ -496,13 +496,18 @@ impl RemoteSession {
             pending: self.pending.clone(),
             id,
         };
-        if self.tx.send(Value::Object(frame)).await.is_err() {
-            drop(guard);
-            return Err("dipi serve connection closed".to_string());
-        }
-        let response = match timeout {
-            Some(duration) => match tokio::time::timeout(duration, receiver).await {
-                Ok(response) => response,
+        let exchange = async {
+            self.tx
+                .send(Value::Object(frame))
+                .await
+                .map_err(|_| "dipi serve connection closed".to_string())?;
+            receiver
+                .await
+                .map_err(|_| "dipi serve connection closed".to_string())?
+        };
+        let result = match timeout {
+            Some(duration) => match tokio::time::timeout(duration, exchange).await {
+                Ok(result) => result,
                 Err(_) => {
                     drop(guard);
                     return Err(format!(
@@ -511,10 +516,10 @@ impl RemoteSession {
                     ));
                 }
             },
-            None => receiver.await,
+            None => exchange.await,
         };
         drop(guard);
-        response.map_err(|_| "dipi serve connection closed".to_string())?
+        result
     }
 }
 
@@ -1095,6 +1100,35 @@ mod tests {
                 "timed-out request must be removed from pending map"
             );
             server_task.abort();
+        });
+    }
+
+    #[test]
+    fn request_timeout_covers_blocked_outgoing_queue() {
+        block_on(async {
+            let (client, _server) = tokio::io::duplex(16);
+            let session = RemoteSession::from_stream(client);
+            let filler = Value::String("x".repeat(4096));
+            for _ in 0..1024 {
+                if session.tx.try_send(filler.clone()).is_err() {
+                    break;
+                }
+            }
+            assert!(
+                session.tx.try_send(filler).is_err(),
+                "outgoing queue should be full"
+            );
+            let started = Instant::now();
+            let err = tokio::time::timeout(
+                Duration::from_secs(2),
+                session.request_with_timeout("slow", json!({}), Some(Duration::from_millis(60))),
+            )
+            .await
+            .expect("request must honor timeout while queue is blocked")
+            .unwrap_err();
+            assert!(err.contains("timed out"), "{err}");
+            assert!(started.elapsed() < Duration::from_secs(1));
+            assert!(session.pending.lock().unwrap().is_empty());
         });
     }
 

@@ -1086,3 +1086,7 @@
 ## 2027-01-02 Audit fix: deduplicate wait targets
 
 - `session_wait` counts each target session at most once so quorum cannot be satisfied by duplicates.
+
+## 2027-01-02 Audit fix: RemoteSession timeout covers enqueue
+
+- Remote requests time out even when the outgoing queue is full.

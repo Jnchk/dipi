@@ -1463,3 +1463,5 @@ changes in this repository unless the user explicitly overrides them.
 - Bash tail previews / `truncate_tail` must stay linear (use `VecDeque::push_front` or reverse once), never quadratic front insertion.
 
 - `session_wait` must deduplicate targets by session id before quorum parsing, evaluation, and aggregation (same as watch/request duplicate handling).
+
+- `RemoteSession` request timeouts must cover the outgoing queue send as well as the response wait; timed-out requests must clean up their pending entry.

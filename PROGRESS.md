@@ -1650,3 +1650,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: deduplicate wait targets
 
 - `session_wait` deduplicates target session ids before quorum validation, evaluation, and aggregation, matching watch/request behaviour. Added a hub concurrency/protocol regression.
+
+## 2027-01-02 Audit fix: RemoteSession timeout covers enqueue
+
+- `RemoteSession::request_with_timeout` now applies its deadline to both enqueueing onto the bounded outgoing queue and waiting for the response; a full queue no longer hangs past the timeout. Added a blocked-queue regression.

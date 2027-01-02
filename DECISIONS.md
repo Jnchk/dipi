@@ -1211,3 +1211,7 @@
 ## 2027-01-02 Wait target deduplication
 
 - `control_wait` deduplicates targets by session id before parsing quorum and evaluating conditions; duplicate quorum targets now return `invalid_argument` when the requested quorum exceeds the unique target count.
+
+## 2027-01-02 Remote request deadline scope
+
+- The per-request timeout wraps the whole send+response exchange, including `tx.send`, so slow/full outgoing queues fail within the requested deadline.
