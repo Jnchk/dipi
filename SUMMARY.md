@@ -2076,3 +2076,7 @@
 ## 2027-01-02 Eleventh audit fix: inbox ack/delivery race
 
 - Acknowledging an inbox item during delivery no longer gets overwritten by the delivery task.
+
+## 2027-01-02 Eleventh audit fix: serve shutdown coverage
+
+- Serve stops accepting HTTP connections, cancels active connections, and handles Ctrl+C/SIGINT through the same graceful shutdown path.

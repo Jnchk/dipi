@@ -2304,3 +2304,7 @@
 ## 2027-01-02 Guard inbox transitions by current ack state
 
 - Centralize delivered marking with acked/status guard and guard retry/held mutations so delivery cannot resurrect acked notifications.
+
+## 2027-01-02 Cancel listeners and connections on hub shutdown
+
+- A shared shutdown token drives HTTP accept termination and local/WS connection cancellation bridges; signal registrations fan into one shutdown future.

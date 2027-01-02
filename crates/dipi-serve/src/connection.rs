@@ -577,12 +577,27 @@ pub(crate) async fn route_connection_value(
     }
 }
 
+pub(crate) fn link_shutdown(
+    shutdown: &CancelToken,
+    cancel: &CancelToken,
+) -> tokio::task::JoinHandle<()> {
+    let shutdown = shutdown.clone();
+    let cancel = cancel.clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = shutdown.cancelled() => cancel.cancel(),
+            _ = cancel.cancelled() => {}
+        }
+    })
+}
+
 pub(crate) async fn run_local_connection<S>(stream: S, hub: Arc<Hub>)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let (read_half, mut write_half) = tokio::io::split(stream);
     let cancel = CancelToken::new();
+    let shutdown_bridge = link_shutdown(&hub.inner.shutdown, &cancel);
     let (out, mut high_rx, mut bulk_rx) = OutQueue::new(cancel.clone());
     let writer_out = out.clone();
     let writer_cancel = cancel.clone();
@@ -697,6 +712,7 @@ where
     {
         writer.abort();
     }
+    shutdown_bridge.abort();
 }
 
 #[cfg(test)]

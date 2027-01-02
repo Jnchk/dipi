@@ -132,3 +132,5 @@ Deleting a session cancels only watches it owns; terminal watch history is never
 Empty or whitespace-only `idempotencyKey` values are ignored rather than sharing a global dedup entry; non-empty keys are trimmed.
 
 Inbox delivery re-checks the unacked/pending state right before enqueueing, and delivered/held/retry status updates only apply to still-unacked pending records so a concurrent `session_inbox_ack` is never overwritten.
+
+Shutdown (SIGTERM/SIGINT/Ctrl+C or RPC `shutdown`) stops HTTP accept, cancels active local/WebSocket connection loops, clears/aborts live sessions, removes the socket, and releases the store lock before returning.

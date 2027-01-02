@@ -2784,3 +2784,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: make inbox delivery ack-race safe
 
 - Delivery rechecks pending/unacked immediately before enqueue and success/retry/held mutations guard on unacked pending state, preventing a concurrent ack from being overwritten to delivered/pending_delivery; added unit regression and synced docs.
+
+## 2027-01-02 Eleventh audit fix: complete serve shutdown coverage
+
+- HTTP accept loop now selects hub shutdown, active local/WebSocket connections are cancelled through a shutdown bridge, and SIGINT (Unix) / Ctrl+C (non-Unix) join SIGTERM in the orderly shutdown path; added accept-loop regression and synced docs.

@@ -183,6 +183,38 @@ pub(crate) async fn shutdown_hub_sessions(hub: &Arc<Hub>) {
     }
 }
 
+async fn http_accept_loop(
+    listener: TcpListener,
+    hub: Arc<Hub>,
+    token: String,
+    auth: Arc<AuthState>,
+) {
+    let shutdown = hub.inner.shutdown.clone();
+    let limiter = Arc::new(Semaphore::new(MAX_HTTP_CONNECTIONS));
+    loop {
+        let accepted = tokio::select! {
+            _ = shutdown.cancelled() => break,
+            accepted = listener.accept() => accepted,
+        };
+        match accepted {
+            Ok((stream, _peer)) => {
+                let Ok(permit) = limiter.clone().try_acquire_owned() else {
+                    drop(stream);
+                    continue;
+                };
+                let hub = hub.clone();
+                let token = token.clone();
+                let auth = auth.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    handle_http_connection(stream, hub, token, auth).await;
+                });
+            }
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
+        }
+    }
+}
+
 fn cleanup_failed_serve_startup(hub: &Arc<Hub>, socket: &Path) {
     hub.shutdown();
     hub.release_store_lock();
@@ -327,27 +359,7 @@ pub async fn run_serve(args: &[String]) -> i32 {
         let hub_http = hub.clone();
         let token_http = token.clone();
         let auth_http: Arc<AuthState> = Arc::new(AuthState::new());
-        let http_limiter = Arc::new(Semaphore::new(MAX_HTTP_CONNECTIONS));
-        tokio::spawn(async move {
-            loop {
-                match listener.accept().await {
-                    Ok((stream, _peer)) => {
-                        let Ok(permit) = http_limiter.clone().try_acquire_owned() else {
-                            drop(stream);
-                            continue;
-                        };
-                        let hub = hub_http.clone();
-                        let token = token_http.clone();
-                        let auth = auth_http.clone();
-                        tokio::spawn(async move {
-                            let _permit = permit;
-                            handle_http_connection(stream, hub, token, auth).await;
-                        });
-                    }
-                    Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
-                }
-            }
-        });
+        tokio::spawn(http_accept_loop(listener, hub_http, token_http, auth_http));
         Some(token)
     } else {
         None
@@ -375,33 +387,42 @@ pub async fn run_serve(args: &[String]) -> i32 {
         }
     });
 
-    #[cfg(unix)]
-    let mut sigterm =
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
     let shutdown_token = hub.inner.shutdown.clone();
     let local_limiter = Arc::new(Semaphore::new(MAX_LOCAL_CONNECTIONS));
-    loop {
+    let signal_shutdown = async {
         #[cfg(unix)]
-        let accept = {
-            if let Some(sigterm) = sigterm.as_mut() {
-                tokio::select! {
-                    accepted = local_listener.accept() => Some(accepted),
-                    _ = sigterm.recv() => None,
-                    _ = shutdown_token.cancelled() => None,
+        {
+            let mut sigterm =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+            let mut sigint =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok();
+            match (sigterm.as_mut(), sigint.as_mut()) {
+                (Some(term), Some(int)) => {
+                    tokio::select! {
+                        _ = term.recv() => {}
+                        _ = int.recv() => {}
+                    }
                 }
-            } else {
-                tokio::select! {
-                    accepted = local_listener.accept() => Some(accepted),
-                    _ = shutdown_token.cancelled() => None,
+                (Some(term), None) => {
+                    let _ = term.recv().await;
                 }
+                (None, Some(int)) => {
+                    let _ = int.recv().await;
+                }
+                (None, None) => std::future::pending::<()>().await,
             }
-        };
+        }
         #[cfg(not(unix))]
-        let accept = {
-            tokio::select! {
-                accepted = local_listener.accept() => Some(accepted),
-                _ = shutdown_token.cancelled() => None,
-            }
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    };
+    tokio::pin!(signal_shutdown);
+    loop {
+        let accept = tokio::select! {
+            accepted = local_listener.accept() => Some(accepted),
+            _ = &mut signal_shutdown => None,
+            _ = shutdown_token.cancelled() => None,
         };
         let Some(accepted) = accept else {
             shutdown_hub_sessions(&hub).await;
@@ -429,5 +450,36 @@ pub async fn run_serve(args: &[String]) -> i32 {
             }
             Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
         }
+    }
+}
+
+#[cfg(test)]
+mod eleventh_shutdown_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn http_accept_loop_stops_on_hub_shutdown() {
+        let root = tempfile::tempdir().unwrap();
+        let hub = Hub::new(dipi_hub::HubConfig {
+            default_agent_dir: Some(root.path().join("agent")),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let task = tokio::spawn(http_accept_loop(
+            listener,
+            hub.clone(),
+            "token".into(),
+            Arc::new(AuthState::new()),
+        ));
+        hub.shutdown();
+        tokio::time::timeout(std::time::Duration::from_secs(1), task)
+            .await
+            .expect("http accept loop must stop on shutdown")
+            .unwrap();
+        hub.release_store_lock();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
     }
 }

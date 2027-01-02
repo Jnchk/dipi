@@ -9,6 +9,7 @@ pub(crate) async fn run_ws_connection(
 ) {
     let write_half = Arc::new(tokio::sync::Mutex::new(write_half));
     let cancel = CancelToken::new();
+    let shutdown_bridge = crate::link_shutdown(&hub.inner.shutdown, &cancel);
     let (out, mut high_rx, mut bulk_rx) = OutQueue::new(cancel.clone());
     let writer_out = out.clone();
     let writer_write = write_half.clone();
@@ -191,4 +192,5 @@ pub(crate) async fn run_ws_connection(
     {
         writer.abort();
     }
+    shutdown_bridge.abort();
 }
