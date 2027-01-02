@@ -2133,3 +2133,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: truncated SSE streams fail instead of succeeding partially
 
 - `consume_sse` now reports whether a callback stopped consumption; Anthropic requires `message_stop`, Responses requires a terminal response event, Google requires `finishReason` (stopping once seen), and OpenAI completions require `[DONE]` or `finish_reason`. Premature EOF returns retryable `unexpected EOF before terminal SSE event`. Added a truncated completions mock-HTTP regression; docs synced.
+
+
+## 2027-01-02 Audit fix: model changes persist and emit clamped thinking levels
+
+- Extracted `apply_model_selection` used by `set_model`/`cycle_model`: when clamping changes thinking level, a `thinking_level_change` entry is appended and `ThinkingLevelChanged` emitted, keeping reopens and multi-switch sequences consistent. Added a regression across reasoning/non-reasoning models; docs synced.

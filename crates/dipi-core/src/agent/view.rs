@@ -14,17 +14,31 @@ impl AgentSession {
         }
     }
 
+    async fn apply_model_selection(&self, model: &Model) -> Result<ThinkingLevel, String> {
+        let previous = *self.thinking_level.read().await;
+        let clamped = model.clamp_thinking(previous);
+        {
+            let mut session = self.session.lock().await;
+            session.append_model_change(&model.provider, &model.id)?;
+            if clamped != previous {
+                session.append_thinking_level_change(clamped.as_str())?;
+            }
+        }
+        *self.model.write().await = model.clone();
+        *self.thinking_level.write().await = clamped;
+        if clamped != previous {
+            self.emit(SessionEvent::ThinkingLevelChanged {
+                level: clamped.as_str().to_string(),
+            });
+        }
+        Ok(clamped)
+    }
+
     pub async fn set_model(&self, provider: &str, model_id: &str) -> Result<Model, String> {
         let Some(model) = self.registry.find(provider, model_id) else {
             return Err(format!("Model not found: {provider}/{model_id}"));
         };
-        let clamped = model.clamp_thinking(*self.thinking_level.read().await);
-        {
-            let mut session = self.session.lock().await;
-            session.append_model_change(provider, model_id)?;
-        }
-        *self.model.write().await = model.clone();
-        *self.thinking_level.write().await = clamped;
+        self.apply_model_selection(&model).await?;
         self.refresh_system_message().await?;
         self.emit(SessionEvent::ModelChanged {
             model: model.clone(),
@@ -43,13 +57,7 @@ impl AgentSession {
             .position(|m| m.provider == current.provider && m.id == current.id)
             .unwrap_or(0);
         let next = models[(idx + 1) % models.len()].clone();
-        let thinking = next.clamp_thinking(*self.thinking_level.read().await);
-        {
-            let mut session = self.session.lock().await;
-            session.append_model_change(&next.provider, &next.id)?;
-        }
-        *self.model.write().await = next.clone();
-        *self.thinking_level.write().await = thinking;
+        let thinking = self.apply_model_selection(&next).await?;
         self.refresh_system_message().await?;
         self.emit(SessionEvent::ModelChanged {
             model: next.clone(),

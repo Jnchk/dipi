@@ -2620,3 +2620,90 @@ mod post_loop_continuation_tests {
         assert!(joined.contains("queued answer"), "{joined}");
     }
 }
+
+#[cfg(test)]
+mod model_thinking_persist_tests {
+    use super::*;
+    use crate::config::RetrySettings;
+    use crate::context::ResourceLoaderOptions;
+    use crate::extensions::NoopExtensionHost;
+
+    async fn make_agent(root: &std::path::Path) -> Arc<AgentSession> {
+        let agent_dir = root.join("agent");
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let registry = ModelRegistry::load(&agent_dir, Some("test-key".into()));
+        let model = registry.find("openai", "gpt-5.1").unwrap();
+        let session = SessionManager::create(&cwd, &agent_dir, None, false, None, None).unwrap();
+        let resources = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: cwd.clone(),
+            agent_dir: agent_dir.clone(),
+            ..Default::default()
+        });
+        AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir,
+                cwd,
+                session_dir: None,
+                no_session: true,
+            },
+            settings: Settings {
+                retry: Some(RetrySettings {
+                    enabled: Some(false),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            registry: Arc::new(registry),
+            resources,
+            session,
+            model,
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::default(),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+            no_mcp: false,
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn model_change_clamping_thinking_persists_and_emits_level() {
+        let root = tempfile::tempdir().unwrap();
+        let agent = make_agent(root.path()).await;
+        let events = Arc::new(StdMutex::new(Vec::new()));
+        let events_cb = events.clone();
+        agent.set_events(EventBus::callback(Arc::new(move |event| {
+            events_cb.lock().unwrap().push(event.to_json());
+        })));
+        agent.set_thinking_level(ThinkingLevel::High).await.unwrap();
+        agent.set_model("openai", "gpt-4o").await.unwrap();
+        assert_eq!(agent.thinking_level().await, ThinkingLevel::Off);
+        let context = {
+            let session = agent.session.lock().await;
+            session.build_session_context(None).thinking_level
+        };
+        assert_eq!(context, "off", "clamped thinking level was not persisted");
+        let captured = events.lock().unwrap().clone();
+        assert!(
+            captured
+                .iter()
+                .any(|event| event["type"] == "thinking_level_changed" && event["level"] == "off"),
+            "{captured:?}"
+        );
+        // Switching back to a reasoning model must not revive the old High level.
+        agent.set_model("openai", "gpt-5.1").await.unwrap();
+        assert_eq!(agent.thinking_level().await, ThinkingLevel::Off);
+        let context = {
+            let session = agent.session.lock().await;
+            session.build_session_context(None).thinking_level
+        };
+        assert_eq!(context, "off", "{context}");
+    }
+}

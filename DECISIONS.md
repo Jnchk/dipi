@@ -1677,3 +1677,8 @@
 ## 2027-01-02 Require terminal SSE markers
 
 - Change `consume_sse` to return `SseFlow`; provider stream functions check for terminal flow/finish markers and return retryable transport errors on premature EOF.
+
+
+## 2027-01-02 Persist clamped thinking with model selection
+
+- Shared `apply_model_selection` persists model+thinking changes, updates memory, and emits ThinkingLevelChanged when clamping alters the level.

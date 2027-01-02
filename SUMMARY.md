@@ -1554,3 +1554,8 @@
 ## 2027-01-02 Audit fix: truncated SSE streams fail instead of succeeding partially
 
 - Provider streams that end before their terminal marker fail as retryable transport errors instead of persisting partial responses.
+
+
+## 2027-01-02 Audit fix: model changes persist and emit clamped thinking levels
+
+- Model switches that clamp thinking now persist and emit the clamped level.

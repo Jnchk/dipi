@@ -1685,3 +1685,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Truncated SSE stream rejection (2027-01-02 eighth audit)**: `consume_sse` returns whether a callback stopped the stream; providers must reject clean EOF without their terminal marker (`message_stop` Anthropic, `response.completed`/`incomplete`/`failed` Responses, `[DONE]` or non-null finish_reason completions, finishReason Google) as a retryable `unexpected EOF before terminal SSE event` error.
+
+
+- **Persisted/emitted clamped thinking on model change (2027-01-02 eighth audit)**: `set_model`/`cycle_model` that clamp the thinking level must append `thinking_level_change` alongside `model_change` and emit `SessionEvent::ThinkingLevelChanged` when the level changes.
