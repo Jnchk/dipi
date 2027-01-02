@@ -1369,3 +1369,8 @@
 ## 2027-01-02 Audit fix: provider and compaction errors are redacted before persistence/emission
 
 - Provider and compaction error text is passed through secret redaction before assistant messages, events, retry metadata, and session/compaction JSONL persistence.
+
+
+## 2027-01-02 Audit fix: bash environment handles non-UTF-8 variables
+
+- Bash tool child environments use OS strings throughout, preventing panics and preserving non-UTF-8 process variables while still injecting session metadata.

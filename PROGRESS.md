@@ -1942,3 +1942,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: provider and compaction errors are redacted before persistence/emission
 
 - `stream_model` redacts every provider error message before creating `AssistantMessage`, registry resolution errors in the run loop/compaction start are redacted, and compaction summarization failures redact the response error text before `SummarizationError`, `CompactionEnd`, and `compaction_result` persistence. Added an API mock-HTTP redaction test plus a core agent integration test that runs a provider 401 carrying an API key and verifies neither emitted/persisted assistant text nor session JSONL contains the secret; docs synced.
+
+
+## 2027-01-02 Audit fix: bash environment handles non-UTF-8 variables
+
+- `bash` now builds its child environment from `std::env::vars_os()` via `build_command_env`, removing managed `DIPI_*` keys by `OsStr` and inserting session metadata as `OsString`, so non-UTF-8 process variables no longer panic or get lossily rewritten. Added a unit regression with a non-UTF-8 value and a functional bash command test for injected metadata; docs synced.

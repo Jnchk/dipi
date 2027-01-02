@@ -293,6 +293,46 @@ async fn finish_reader_tasks(mut tasks: Vec<tokio::task::JoinHandle<()>>) {
     }
 }
 
+fn build_command_env<I>(vars: I, ctx: &ToolContext) -> Vec<(std::ffi::OsString, std::ffi::OsString)>
+where
+    I: IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+{
+    use std::ffi::OsString;
+    const MANAGED_KEYS: [&str; 5] = [
+        "DIPI_SESSION_ID",
+        "DIPI_SESSION_FILE",
+        "DIPI_PROVIDER",
+        "DIPI_MODEL",
+        "DIPI_REASONING_LEVEL",
+    ];
+    let mut env_map: std::collections::HashMap<OsString, OsString> = vars.into_iter().collect();
+    for key in MANAGED_KEYS {
+        env_map.remove(std::ffi::OsStr::new(key));
+    }
+    if let Some(id) = &ctx.session_id {
+        env_map.insert(OsString::from("DIPI_SESSION_ID"), OsString::from(id));
+    }
+    if let Some(file) = &ctx.session_file {
+        env_map.insert(
+            OsString::from("DIPI_SESSION_FILE"),
+            OsString::from(file.as_os_str()),
+        );
+    }
+    if let Some(provider) = &ctx.provider {
+        env_map.insert(OsString::from("DIPI_PROVIDER"), OsString::from(provider));
+    }
+    if let Some(model) = &ctx.model {
+        env_map.insert(OsString::from("DIPI_MODEL"), OsString::from(model));
+    }
+    if let Some(level) = &ctx.thinking_level {
+        env_map.insert(
+            OsString::from("DIPI_REASONING_LEVEL"),
+            OsString::from(level),
+        );
+    }
+    env_map.into_iter().collect()
+}
+
 pub struct BashTool;
 
 #[async_trait]
@@ -409,35 +449,9 @@ impl crate::Tool for BashTool {
         {
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
-        // Environment with session metadata.
-        let mut env_map: std::collections::HashMap<String, String> = std::env::vars().collect();
-        for key in [
-            "DIPI_SESSION_ID",
-            "DIPI_SESSION_FILE",
-            "DIPI_PROVIDER",
-            "DIPI_MODEL",
-            "DIPI_REASONING_LEVEL",
-        ] {
-            env_map.remove(key);
-        }
-        if let Some(id) = &ctx.session_id {
-            env_map.insert("DIPI_SESSION_ID".into(), id.clone());
-        }
-        if let Some(file) = &ctx.session_file {
-            env_map.insert(
-                "DIPI_SESSION_FILE".into(),
-                file.to_string_lossy().into_owned(),
-            );
-        }
-        if let Some(provider) = &ctx.provider {
-            env_map.insert("DIPI_PROVIDER".into(), provider.clone());
-        }
-        if let Some(model) = &ctx.model {
-            env_map.insert("DIPI_MODEL".into(), model.clone());
-        }
-        if let Some(level) = &ctx.thinking_level {
-            env_map.insert("DIPI_REASONING_LEVEL".into(), level.clone());
-        }
+        // Environment with session metadata. Use vars_os so non-UTF-8
+        // process environments never panic or get lossily rewritten.
+        let env_map = build_command_env(std::env::vars_os(), ctx);
         cmd.env_clear();
         cmd.envs(env_map);
 
@@ -796,6 +810,68 @@ impl crate::Tool for PowerShellTool {
 #[cfg(test)]
 mod shell_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn command_env_preserves_non_utf8_values_and_sets_session_metadata() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+        let raw = OsString::from_vec(vec![b'v', b'a', b'l', 0xff, 0xfe]);
+        let ctx = ToolContext {
+            session_id: Some("s1".into()),
+            provider: Some("p".into()),
+            model: Some("m".into()),
+            thinking_level: Some("high".into()),
+            ..Default::default()
+        };
+        let vars = vec![
+            (OsString::from("NON_UTF8_VALUE"), raw.clone()),
+            (OsString::from("DIPI_MODEL"), OsString::from("old")),
+        ];
+        let env: std::collections::HashMap<OsString, OsString> =
+            build_command_env(vars, &ctx).into_iter().collect();
+        assert_eq!(env.get(&OsString::from("NON_UTF8_VALUE")), Some(&raw));
+        assert_eq!(
+            env.get(&OsString::from("DIPI_MODEL")),
+            Some(&OsString::from("m"))
+        );
+        assert_eq!(
+            env.get(&OsString::from("DIPI_SESSION_ID")),
+            Some(&OsString::from("s1"))
+        );
+        assert_eq!(
+            env.get(&OsString::from("DIPI_PROVIDER")),
+            Some(&OsString::from("p"))
+        );
+        assert_eq!(
+            env.get(&OsString::from("DIPI_REASONING_LEVEL")),
+            Some(&OsString::from("high"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bash_emits_session_environment_metadata() {
+        let dir = std::env::temp_dir();
+        let ctx = ToolContext {
+            cwd: dir,
+            session_id: Some("sid-42".into()),
+            model: Some("mock-model".into()),
+            thinking_level: Some("medium".into()),
+            ..Default::default()
+        };
+        let result = crate::Tool::execute(
+            &BashTool,
+            json!({"command": "printf '%s|%s|%s' \"$DIPI_SESSION_ID\" \"$DIPI_MODEL\" \"$DIPI_REASONING_LEVEL\""}),
+            &ctx,
+            dipi_ai::CancelToken::new(),
+            None,
+        )
+        .await
+        .expect("tool result");
+        let text = result.content[0].as_text().unwrap_or("");
+        assert_eq!(text, "sid-42|mock-model|medium");
+    }
 
     #[cfg(unix)]
     #[test]

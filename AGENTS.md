@@ -1586,3 +1586,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Error redaction boundary (2027-01-02 audit)**: provider stream errors, registry resolution errors, and compaction summarization errors must pass through `dipi_ai::redact::redact_sensitive` before becoming `AssistantMessage.error_message`, events, retry metadata, or persisted session/compaction records.
+
+
+- **Bash environment safety (2027-01-02 audit)**: build bash child environments from `std::env::vars_os()` using `OsString` keys/values; never call `std::env::vars()` in tool execution paths where non-UTF-8 environment values could panic.

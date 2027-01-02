@@ -1491,3 +1491,8 @@
 ## 2027-01-02 Redact provider/compaction errors at the boundary
 
 - Redact provider error messages in `stream_model`, registry-resolution failures in agent/compaction paths, and summarization error messages in `generate_summary` so no secret reaches emitted events or persisted session/compaction records.
+
+
+## 2027-01-02 OS-string bash environment
+
+- Build bash child env maps from `vars_os()` and pass `OsString` keys/values to `Command::envs`; managed `DIPI_*` keys are removed via `OsStr` and session override values are inserted as OS strings.
