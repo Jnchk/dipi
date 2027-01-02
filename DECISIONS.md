@@ -1343,3 +1343,7 @@
 ## 2027-01-02 Reply action policy
 
 - Treat `reply` as a first-class policy action alongside send/request/watch/wait/inbox so policy denial happens uniformly at control entry.
+
+## 2027-01-02 Request slot clear semantics
+
+- Rename/interpret the finalize flag strictly as `clear_slot`: active timeout keeps it false until the terminal-slot pass at settle; target-cleanup fails closed and clears it true.

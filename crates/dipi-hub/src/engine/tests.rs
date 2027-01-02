@@ -344,3 +344,112 @@ fn any_and_quorum_all_cancelled_finalize_as_cancelled_with_result_and_inbox() {
         assert_eq!(state.inbox.len(), 1, "{mode}");
     }
 }
+
+
+#[tokio::test]
+async fn active_timeout_keeps_slot_until_target_settles_and_cleanup_clears_slot() {
+    let root = tempfile::tempdir().unwrap();
+    let agent_dir = root.path().join("agent");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    let hub = crate::HubBuilder::new()
+        .agent_dir(Some(agent_dir))
+        .build()
+        .await
+        .unwrap();
+    let (entry, state, _) = hub
+        .create_session(json!({}), root.path().to_string_lossy().into_owned())
+        .await
+        .unwrap();
+    let sid = state["sessionId"].as_str().unwrap().to_string();
+    entry
+        .session
+        .is_streaming
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let now = now_ms();
+    hub.control_store()
+        .mutate(|store| {
+            store.requests.insert(
+                "req-timeout".into(),
+                RequestRecord {
+                    request_id: "req-timeout".into(),
+                    group_id: "g-timeout".into(),
+                    target_session_id: sid.clone(),
+                    status: "active".into(),
+                    slot_active: true,
+                    created_at: now - 1_000,
+                    deadline: now - 1,
+                    ..Default::default()
+                },
+            );
+            store.groups.insert(
+                "g-timeout".into(),
+                GroupRecord {
+                    group_id: "g-timeout".into(),
+                    mode: "all".into(),
+                    request_ids: vec!["req-timeout".into()],
+                    status: "pending".into(),
+                    created_at: now - 1_000,
+                    deadline: now - 1,
+                    ..Default::default()
+                },
+            );
+            Ok(())
+        })
+        .unwrap();
+    process_requests(&hub.inner).await.unwrap();
+    let snap = hub.control_store().snapshot();
+    assert_eq!(snap.requests["req-timeout"].status, "timed_out");
+    assert!(
+        snap.requests["req-timeout"].slot_active,
+        "active timeout must keep the target slot while the target is still streaming"
+    );
+    entry
+        .session
+        .is_streaming
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    process_requests(&hub.inner).await.unwrap();
+    let snap = hub.control_store().snapshot();
+    assert!(!snap.requests["req-timeout"].slot_active);
+
+    hub.control_store()
+        .mutate(|store| {
+            store.requests.insert(
+                "req-cleanup".into(),
+                RequestRecord {
+                    request_id: "req-cleanup".into(),
+                    group_id: "g-cleanup".into(),
+                    target_session_id: "deleted-session".into(),
+                    target_session_file: Some("deleted.jsonl".into()),
+                    status: "active".into(),
+                    slot_active: true,
+                    created_at: now,
+                    deadline: now + 10_000,
+                    ..Default::default()
+                },
+            );
+            store.groups.insert(
+                "g-cleanup".into(),
+                GroupRecord {
+                    group_id: "g-cleanup".into(),
+                    mode: "all".into(),
+                    request_ids: vec!["req-cleanup".into()],
+                    status: "pending".into(),
+                    created_at: now,
+                    deadline: now + 10_000,
+                    ..Default::default()
+                },
+            );
+            Ok(())
+        })
+        .unwrap();
+    cleanup_session_control(hub.inner.as_ref(), "", Some("deleted.jsonl")).await;
+    let snap = hub.control_store().snapshot();
+    assert_eq!(snap.requests["req-cleanup"].status, "closed");
+    assert!(
+        !snap.requests["req-cleanup"].slot_active,
+        "deleted-target cleanup must clear the target slot"
+    );
+    hub.shutdown();
+    drop(hub);
+    let _ = std::fs::remove_dir_all(root.path());
+}

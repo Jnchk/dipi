@@ -20,7 +20,8 @@ pub(crate) async fn process_requests(inner: &Arc<HubInner>) -> Result<(), Contro
                 if req.is_terminal() {
                     continue;
                 }
-                let keep_slot = req.slot_active;
+                // Active requests keep their target slot until the target
+                // settles; queued requests have no slot to clear.
                 finalize_request_in_state(
                     state,
                     &inner.policy,
@@ -31,7 +32,7 @@ pub(crate) async fn process_requests(inner: &Arc<HubInner>) -> Result<(), Contro
                     false,
                     Some("timeout".into()),
                     None,
-                    keep_slot,
+                    false,
                     false,
                 );
             }

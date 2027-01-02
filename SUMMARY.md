@@ -1222,3 +1222,7 @@
 ## 2027-01-02 Audit fix: session_reply policy check
 
 - `session_reply` now checks `policy_action_allowed("reply")` before processing so disabled session control and action allowlists deny agent replies. Added hub policy regressions; docs synced.
+
+## 2027-01-02 Audit fix: active request slot retention
+
+- Timeout finalization no longer passes `clear_slot=true` for active requests (they hold the target slot until settle), and deleted-target cleanup now explicitly clears the slot. Added hub engine regressions for timeout retention/settle clearing and cleanup clearing; docs synced.

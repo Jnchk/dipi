@@ -67,11 +67,6 @@ pub(crate) async fn cleanup_session_control(
             .map(|r| r.request_id.clone())
             .collect();
         for id in target_ids {
-            let slot = state
-                .requests
-                .get(&id)
-                .map(|r| r.slot_active)
-                .unwrap_or(false);
             finalize_request_in_state(
                 state,
                 &inner.policy,
@@ -82,7 +77,7 @@ pub(crate) async fn cleanup_session_control(
                 false,
                 Some("target_closed".into()),
                 None,
-                !slot,
+                true,
                 true,
             );
         }
