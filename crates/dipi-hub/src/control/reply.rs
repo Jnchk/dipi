@@ -11,6 +11,7 @@ impl Hub {
                 "Users cannot submit session_reply for a target session",
             ));
         };
+        self.policy_action_allowed(req, "reply")?;
         let request_id = submission.request_id.trim();
         if request_id.is_empty() {
             return Err(ControlError::invalid_argument("requestId is required"));

@@ -198,6 +198,72 @@ mod concurrency_tests {
     }
 
     #[tokio::test]
+    async fn session_reply_enforces_session_control_policy() {
+        let (hub, root) = test_hub(SessionControlPolicy {
+            enabled: Some(false),
+            ..Default::default()
+        })
+        .await;
+        let caller = create_live(&hub, root.path()).await;
+        let err = hub
+            .reply(
+                &Requester::agent(caller.clone()),
+                ReplySubmission {
+                    request_id: "missing".into(),
+                    result: json!({"ok": true}),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "forbidden", "{err:?}");
+        hub.shutdown();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
+
+        let (hub, root) = test_hub(SessionControlPolicy {
+            allowed_actions: vec!["request".into()],
+            ..Default::default()
+        })
+        .await;
+        let caller = create_live(&hub, root.path()).await;
+        let err = hub
+            .reply(
+                &Requester::agent(caller.clone()),
+                ReplySubmission {
+                    request_id: "missing".into(),
+                    result: json!({"ok": true}),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "forbidden", "{err:?}");
+        hub.shutdown();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
+
+        let (hub, root) = test_hub(SessionControlPolicy {
+            allowed_actions: vec!["reply".into()],
+            ..Default::default()
+        })
+        .await;
+        let caller = create_live(&hub, root.path()).await;
+        let err = hub
+            .reply(
+                &Requester::agent(caller),
+                ReplySubmission {
+                    request_id: "missing".into(),
+                    result: json!({"ok": true}),
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "request_not_found", "{err:?}");
+        hub.shutdown();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
+    }
+
+    #[tokio::test]
     async fn cancelling_sole_request_finalizes_group_with_result_inbox() {
         let (hub, root) = test_hub(SessionControlPolicy::default()).await;
         let target = create_live(&hub, root.path()).await;

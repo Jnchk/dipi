@@ -1339,3 +1339,7 @@
 ## 2027-01-02 All-cancelled group status
 
 - Check all-cancelled before mode-specific aggregation so any/all/quorum groups report `cancelled` with a complete group result, result text, and inbox notification.
+
+## 2027-01-02 Reply action policy
+
+- Treat `reply` as a first-class policy action alongside send/request/watch/wait/inbox so policy denial happens uniformly at control entry.

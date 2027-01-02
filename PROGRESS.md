@@ -1785,3 +1785,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: cancelled request group aggregation
 
 - Request cancellation now always re-aggregates the group instead of bypassing `result`/inbox generation, and all-cancelled groups finalize as `cancelled` in any/all/quorum modes. Added aggregation and hub control regressions; docs synced.
+
+## 2027-01-02 Audit fix: session_reply policy check
+
+- `session_reply` now checks `policy_action_allowed("reply")` before processing so disabled session control and action allowlists deny agent replies. Added hub policy regressions; docs synced.
