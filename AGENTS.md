@@ -1832,3 +1832,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Editor undo granularity (2027-01-02 ninth audit)**: autocomplete acceptance must record one undo snapshot before splicing and Tab (`  `) must insert via a single `insert_str` snapshot, so each user action undoes in one step.
 
 - **Autocomplete overlay hit testing (2027-01-02 ninth audit)**: autocomplete overlay clicks only count when x is inside the main content columns (`x > main_x && x <= main_x + main_w`), so sidebar/right-panel clicks on the same row are not captured.
+
+- **Pane-safe modal/fold hit testing (2027-01-02 ninth audit)**: question modal option clicks must be inside the modal box columns; sidebar/right-panel clicks must return after pane handling and never fall through to transcript fold hit maps (which also require main-content x).

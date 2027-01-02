@@ -2068,3 +2068,65 @@ fn autocomplete_overlay_clicks_outside_main_pane_do_not_accept() {
     assert_eq!(app.editor.text(), "/help ");
     assert!(app.autocomplete_items.is_empty());
 }
+
+#[test]
+fn modal_and_fold_hits_ignore_clicks_outside_main_pane() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (client, _server) = tokio::io::duplex(64);
+    let remote = {
+        let _guard = rt.enter();
+        dipi_client::backend::RemoteSession::from_stream(client)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = TuiApp::new(
+        SessionBackend::Remote(remote),
+        PathBuf::from("/tmp"),
+        dir.path().to_path_buf(),
+    );
+    app.current_session_id = "s1".into();
+    app.layout_prefs.sidebar_width = Some(20);
+    app.question_modal = Some(QuestionModal {
+        question_id: "q1".into(),
+        question: "Choose?".into(),
+        options: vec!["A".into(), "B".into()],
+        selected: 0,
+        input_mode: false,
+        input: String::new(),
+    });
+    app.render(&mut String::new());
+    let (row, idx) = app
+        .question_hit_rows
+        .iter()
+        .next()
+        .map(|(row, idx)| (*row, *idx))
+        .expect("question option hit");
+    app.handle_click(1, row);
+    assert!(app.pending_question_answer.is_none());
+    assert!(app.question_modal.is_some());
+    let (cols, _) = terminal_size();
+    let (_, main_w) = app.layout_widths(cols.max(20));
+    let main_x = 20 + 1;
+    app.handle_click(main_x + 2, row);
+    let answer = app
+        .pending_question_answer
+        .as_ref()
+        .expect("question answer queued");
+    assert_eq!(answer.question_id, "q1");
+    assert_eq!(
+        answer.answer.as_deref(),
+        Some(app.question_modal.as_ref().unwrap().options[idx].as_str())
+    );
+
+    app.question_modal = None;
+    app.question_hit_rows.clear();
+    app.pending_question_answer = None;
+    app.fold_hit_rows.insert(row, 99);
+    app.handle_click(1, row);
+    assert!(!app.fold_overrides.contains_key(&99));
+    app.handle_click(main_x + 2, row);
+    assert_eq!(app.fold_overrides.get(&99), Some(&true));
+    let _ = main_w;
+}

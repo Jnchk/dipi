@@ -2,6 +2,11 @@ use super::*;
 
 impl TuiApp {
     pub(crate) fn handle_click(&mut self, x: usize, y: usize) {
+        let (cols, _) = terminal_size();
+        let cols = cols.max(20);
+        let (sidebar_w, main_w) = self.layout_widths(cols);
+        let main_x = if sidebar_w > 0 { sidebar_w + 1 } else { 0 };
+        let in_main = x > main_x && x <= main_x + main_w;
         if self.delete_confirm_modal.is_some() {
             if let Some((_, _, _, idx)) = self
                 .delete_confirm_hit_rows
@@ -18,7 +23,10 @@ impl TuiApp {
             return;
         }
         if self.question_modal.is_some() {
-            if let Some(idx) = self.question_hit_rows.get(&y).copied()
+            let box_w = main_w.saturating_sub(2).clamp(20, 78);
+            let in_question_box = x >= main_x + 2 && x <= main_x + box_w + 1;
+            if in_question_box
+                && let Some(idx) = self.question_hit_rows.get(&y).copied()
                 && let Some(modal) = self.question_modal.as_mut()
             {
                 if idx < modal.options.len() {
@@ -47,14 +55,7 @@ impl TuiApp {
             self.status_message = "Jumped to latest output".into();
             return;
         }
-        let (cols, _) = terminal_size();
-        let cols = cols.max(20);
-        let (sidebar_w, main_w) = self.layout_widths(cols);
-        let main_x = if sidebar_w > 0 { sidebar_w + 1 } else { 0 };
-        if x > main_x
-            && x <= main_x + main_w
-            && let Some(idx) = self.autocomplete_hit_rows.get(&y).copied()
-        {
+        if in_main && let Some(idx) = self.autocomplete_hit_rows.get(&y).copied() {
             if idx < self.autocomplete_items.len() {
                 self.autocomplete_selected = idx;
                 self.accept_autocomplete();
@@ -77,6 +78,10 @@ impl TuiApp {
                 self.pending_action = Some(SidebarAction::SwitchSession(path));
                 return;
             }
+            return;
+        }
+        if !in_main {
+            return;
         }
         if let Some(block_id) = self.fold_hit_rows.get(&y).copied() {
             let current = self

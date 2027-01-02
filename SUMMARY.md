@@ -1829,3 +1829,8 @@
 ## 2027-01-02 Audit fix: autocomplete overlay clicks respect panes
 
 - Clicking a sidebar row aligned with the autocomplete popup no longer inserts a completion.
+
+
+## 2027-01-02 Audit fix: sidebar/modal clicks cannot toggle transcript or answer questions
+
+- Clicks outside main-pane controls no longer hit fold rows or question options.

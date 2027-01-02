@@ -2503,3 +2503,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: autocomplete overlay ignores out-of-pane clicks
 
 - Autocomplete click hit testing now requires the main-pane x range, preventing sidebar rows under the overlay from accepting completions. Added render/click regression; docs synced.
+
+
+## 2027-01-02 Audit fix: modal and fold hits are pane-safe
+
+- Question modal options now require the modal box column range, sidebar clicks no longer fall through to transcript folds, and right-panel/border clicks cannot toggle folds. Added combined render/click regression; docs synced.

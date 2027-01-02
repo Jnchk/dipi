@@ -2042,3 +2042,8 @@
 ## 2027-01-02 Restrict autocomplete overlay clicks to main content
 
 - Check main-content column bounds before handling `autocomplete_hit_rows`; out-of-pane clicks fall through to sidebar/right panel handling.
+
+
+## 2027-01-02 Restrict modal and fold hits to their panes
+
+- Gate question option hits to the centered modal box x-range, return after any sidebar click even without a session hit, and require main-content x before fold/prompt fold toggles.
