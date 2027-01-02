@@ -1982,3 +1982,8 @@
 ## 2027-01-02 Save TUI state with unique private atomic writes
 
 - Replace the fixed `.json.tmp` write/rename with `ensure_private_dir` for newly created parents and `dipi_ai::util::write_private_file_atomic` (unique temp, fsync, rename, 0600).
+
+
+## 2027-01-02 Require proper markdown closing fences in TUI
+
+- Track `(fence_char, fence_len)` while rendering; close only on same char with count >= opening length and empty trailing content, otherwise render the line as code content.

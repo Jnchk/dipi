@@ -303,3 +303,24 @@ fn raw_selection_copy_returns_original_markdown_and_normal_copy_strips_code_deco
     assert!(raw.contains("let x = 1;"), "{raw}");
     assert!(!raw.contains("╰─"), "{raw}");
 }
+
+#[test]
+fn fenced_code_closes_only_on_matching_long_enough_fence() {
+    let md = "````markdown\n```rust\nfn x() {}\n```\n````\nafter";
+    let lines = render_markdown_lines(md, 50, "");
+    let texts: Vec<String> = lines.iter().map(|line| line.plain_text()).collect();
+    let joined = texts.join("\n");
+    assert!(joined.contains("fn x() {}"), "{joined}");
+    assert!(joined.contains("```rust"), "{joined}");
+    assert!(joined.contains("after"), "{joined}");
+    assert_eq!(
+        texts.iter().filter(|t| t.contains("╰─ markdown ─")).count(),
+        1,
+        "{joined}"
+    );
+    assert_eq!(
+        texts.iter().filter(|t| t.contains("╰─ end code ─")).count(),
+        1,
+        "{joined}"
+    );
+}

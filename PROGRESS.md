@@ -2443,3 +2443,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: TUI state uses unique private atomic saves
 
 - `save_tui_state_to` now writes via `write_private_file_atomic` (0600) and creates missing parent dirs 0700. Added concurrent multi-thread writer regression checking valid load, no temp leftovers, and private permissions; docs synced.
+
+
+## 2027-01-02 Audit fix: TUI markdown fence closing rules
+
+- TUI markdown now requires closing fences to use the opening marker char, a length at least as long as the opener, and only trailing whitespace, keeping inner shorter/info fences as code. Added nested-fence regression; docs synced.

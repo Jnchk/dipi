@@ -799,7 +799,7 @@ pub(crate) fn render_markdown_lines_with_source(
 ) -> Vec<RenderedLine> {
     let sanitized = sanitize_control_chars(text);
     let mut out = Vec::new();
-    let mut code_fence: Option<char> = None;
+    let mut code_fence: Option<(char, usize)> = None;
     let lines: Vec<&str> = sanitized.split('\n').collect();
     let mut idx = 0usize;
     while idx < lines.len() {
@@ -816,8 +816,9 @@ pub(crate) fn render_markdown_lines_with_source(
             None
         };
         if let Some(fc) = fence_char {
+            let marker_len = leading.chars().take_while(|c| *c == fc).count();
             if code_fence.is_none() {
-                let info = leading.trim_start_matches(fc).trim();
+                let info = leading[marker_len..].trim();
                 let label: String = info
                     .split_whitespace()
                     .next()
@@ -831,15 +832,18 @@ pub(crate) fn render_markdown_lines_with_source(
                 } else {
                     label
                 };
-                code_fence = Some(fc);
+                code_fence = Some((fc, marker_len));
                 out.push(RenderedLine::plain(format!("  ╰─ {label} ─"), GRAY).with_copy_skip());
                 idx += 1;
-            } else if code_fence == Some(fc) {
+            } else if code_fence.is_some_and(|(open_fc, open_len)| {
+                open_fc == fc && marker_len >= open_len && leading[marker_len..].trim().is_empty()
+            }) {
                 code_fence = None;
                 out.push(RenderedLine::plain("  ╰─ end code ─", GRAY).with_copy_skip());
                 idx += 1;
             } else {
-                // Mismatched fence inside a code block is rendered as source.
+                // Mismatched fence or non-closing fence line inside a code
+                // block is rendered as source.
                 let inner_width = width.saturating_sub(4).max(4);
                 for (wrapped_idx, wrapped) in wrap_text(raw, inner_width).into_iter().enumerate() {
                     let mut line = RenderedLine::plain(

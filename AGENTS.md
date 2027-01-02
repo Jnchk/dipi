@@ -1808,3 +1808,5 @@ changes in this repository unless the user explicitly overrides them.
 - **TUI failed prompt attachment restoration (2027-01-02 ninth audit)**: when a background prompt RPC fails (normal, steer, or queue), restore its drained pending images/text files to the current draft (merging before any newly added attachments) and restore the raw editor text when empty; drop backups on success/stale results.
 
 - **TUI state atomic private saves (2027-01-02 ninth audit)**: `tui-state.json` writes must use unique same-directory temp files with fsync/rename (`write_private_file_atomic`, 0600) and create a missing state directory owner-private (0700), so concurrent TUI instances cannot corrupt or clobber a shared fixed `.tmp`.
+
+- **TUI markdown code fence closing (2027-01-02 ninth audit)**: renderer code fences track opening marker char and length; closing requires the same char, at least the opening length, and only whitespace after, so inner shorter/info-bearing fences stay code content.

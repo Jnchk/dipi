@@ -1769,3 +1769,8 @@
 ## 2027-01-02 Audit fix: TUI state saves are atomic and private
 
 - Concurrent TUI instances can no longer race a fixed temp file or create world-readable state; no leftover temp files remain.
+
+
+## 2027-01-02 Audit fix: TUI markdown fences close correctly
+
+- Shorter or info-bearing fence lines inside a code block no longer prematurely end it.
