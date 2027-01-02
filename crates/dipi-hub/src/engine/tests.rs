@@ -512,13 +512,13 @@ async fn wake_on_resume_false_holds_offline_inbox_as_unread_only() {
     let mut held = false;
     for _ in 0..100 {
         let snap = hub.control_store().snapshot();
-        if let Some(msg) = snap.inbox.iter().find(|m| m.inbox_id == "inbox-offline") {
-            if msg.delivery_status == "held" {
-                held = true;
-                assert!(!msg.delivered, "{msg:?}");
-                assert!(msg.unread, "{msg:?}");
-                break;
-            }
+        if let Some(msg) = snap.inbox.iter().find(|m| m.inbox_id == "inbox-offline")
+            && msg.delivery_status == "held"
+        {
+            held = true;
+            assert!(!msg.delivered, "{msg:?}");
+            assert!(msg.unread, "{msg:?}");
+            break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
@@ -588,13 +588,13 @@ async fn busy_compacting_inbox_delivery_retries_instead_of_failing() {
     let mut retried = false;
     for _ in 0..100 {
         let snap = hub.control_store().snapshot();
-        if let Some(msg) = snap.inbox.iter().find(|m| m.inbox_id == "inbox-busy") {
-            if msg.delivery_status == "pending_delivery" {
-                retried = true;
-                assert!(!msg.delivered, "{msg:?}");
-                assert!(msg.delivery_attempts >= 1, "{msg:?}");
-                break;
-            }
+        if let Some(msg) = snap.inbox.iter().find(|m| m.inbox_id == "inbox-busy")
+            && msg.delivery_status == "pending_delivery"
+        {
+            retried = true;
+            assert!(!msg.delivered, "{msg:?}");
+            assert!(msg.delivery_attempts >= 1, "{msg:?}");
+            break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
@@ -606,11 +606,12 @@ async fn busy_compacting_inbox_delivery_retries_instead_of_failing() {
     let mut delivered = false;
     for _ in 0..100 {
         let snap = hub.control_store().snapshot();
-        if let Some(msg) = snap.inbox.iter().find(|m| m.inbox_id == "inbox-busy") {
-            if msg.delivered && msg.delivery_status == "delivered" {
-                delivered = true;
-                break;
-            }
+        if let Some(msg) = snap.inbox.iter().find(|m| m.inbox_id == "inbox-busy")
+            && msg.delivered
+            && msg.delivery_status == "delivered"
+        {
+            delivered = true;
+            break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
