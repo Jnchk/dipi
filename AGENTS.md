@@ -1904,3 +1904,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Ask pending-request quota (2027-01-02 tenth audit)**: `Hub::control_ask` must enforce the Agent `maxPendingRequestsPerSession` quota transactionally before inserting its ephemeral active request, matching `control_request`.
 
 - **Deterministic hit-test regression (2027-01-02 tenth audit)**: tests reading question hit rows must select a specific option index rather than arbitrary `HashMap` iteration order.
+
+- **README and docs layout (2027-01-02)**: keep `README.md` concise (overview, build, quick start, minimal configuration). Put detailed behavior, interfaces, TUI, serve, and operational documentation in topic-named files under `docs/` (for example `docs/configuration.md`, `docs/tui-layout.md`, `docs/serve-protocol.md`). Avoid turning the README into a long documentation index.

@@ -2004,3 +2004,7 @@
 ## 2027-01-02 Tenth whole-repository audit verification
 
 - All 26 distinct tenth-audit findings (20 planned + 4 addendum + ask pending quota + deterministic hit test) were fixed in focused commits with regression tests and synced docs. Verification passed (fmt, clippy `-D warnings`, full offline workspace tests, legacy brand check, Windows GNU all-targets check and release build, static musl release); the binary was atomically deployed to `~/.me/bin/dipi` (`0.1.0`, static-pie) and commits were pushed to origin/master.
+
+## 2027-01-02 README split into topic docs
+
+- README now stays short (overview, build, quick start, minimal configuration) while detailed documentation lives in clearly named topic files under `docs/`.

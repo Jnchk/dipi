@@ -2232,3 +2232,7 @@
 ## 2027-01-02 Tenth audit verification
 
 - Full verification matrix and static-musl deployment completed; all planned/addendum and follow-up findings are addressed with regression coverage and synchronized documentation.
+
+## 2027-01-02 Topic-based documentation layout
+
+- Keep `README.md` as a concise entry point (overview, build, quick start, minimal configuration) and move detailed behavior into subject-named files under `docs/` so documentation is discoverable by filename without a long link index in the README. Existing design documents remain alongside the new reference docs.
