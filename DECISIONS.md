@@ -1356,3 +1356,7 @@
 ## 2027-01-02 Fifth audit verification
 
 - Verified all 20 audit remediation commits with fmt, clippy `-D warnings`, full offline workspace tests, legacy brand check, Windows GNU all-targets check, static musl release build, atomic deployment to `~/.me/bin/dipi`, and push to origin/master.
+
+## 2027-01-02 Sixth whole-repository audit scope
+
+- Audit focuses on cross-layer consistency gaps left after the first five passes: server-owned session selection options versus remote TUI startup, destructive-session queue ordering, registry-vs-provider auth acceptance, config reference resolution in model/auth/MCP entries, provider request parameter precedence, TUI session-scoped async results and optimistic prompt reconciliation, inbox wake/busy/truncation policy, derived system/view state on model changes, token resolver parity, and client frame-limit error handling. One commit per finding with unit/functional tests and synced docs.

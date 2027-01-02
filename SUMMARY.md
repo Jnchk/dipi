@@ -1235,3 +1235,7 @@
 ## 2027-01-02 Fifth whole-repository audit verification
 
 - All 20 audit findings were fixed in focused commits with unit and functional regressions; docs were synced per fix and final verification passed (fmt, clippy zero warnings, full workspace tests 457 passed, legacy brand check, Windows GNU check, static musl release), the binary was atomically deployed to `~/.me/bin/dipi` (`--version` 0.1.0), and all commits were pushed to origin/master.
+
+## 2027-01-02 Sixth whole-repository audit plan
+
+- Full-repository audit scheduled 2027-01-02; 17 findings planned covering TUI remote startup selection and async session isolation, live session deletion queue ordering, provider header-only auth and request-parameter correctness, model/auth/MCP config resolution, TUI prompt reconciliation and `/compact` feedback, inbox resume/busy/truncation policy, workspace-name validation, derived model prompt/view updates, remote token resolution, and oversized client frame handling. Each finding will be fixed in its own commit with tests and documentation sync.
