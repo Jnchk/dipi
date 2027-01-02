@@ -1709,3 +1709,8 @@
 ## 2027-01-02 Audit fix: read and ls scans are cancellable
 
 - Long `read`/`ls` scans stop promptly on abort instead of running to completion.
+
+
+## 2027-01-02 Audit fix: session tool array IDs are trimmed
+
+- Watch/wait/request arrays accept padded session IDs consistently with scalar `sessionId`.

@@ -1922,3 +1922,8 @@
 ## 2027-01-02 Check cancellation inside read and ls scans
 
 - Load `cancel.is_cancelled()` each loop iteration in `ReadTool` line scanning and `LsTool` directory iteration, returning `Operation aborted` promptly.
+
+
+## 2027-01-02 Trim session tool array target IDs
+
+- Trim string/object entries in `parse_targets` and `parse_request_targets`, rejecting blank string targets; message content remains untrimmed.

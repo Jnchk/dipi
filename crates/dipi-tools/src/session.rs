@@ -68,6 +68,10 @@ fn parse_targets(args: &Value) -> Result<Vec<TargetSpec>, String> {
     let mut out = Vec::new();
     for item in array {
         if let Some(sid) = item.as_str() {
+            let sid = sid.trim();
+            if sid.is_empty() {
+                return Err("Validation failed: target sessionId is required".into());
+            }
             out.push(TargetSpec {
                 session_id: sid.to_string(),
                 since_revision: None,
@@ -77,7 +81,8 @@ fn parse_targets(args: &Value) -> Result<Vec<TargetSpec>, String> {
             let sid = item
                 .get("sessionId")
                 .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
                 .ok_or_else(|| "Validation failed: target sessionId is required".to_string())?;
             out.push(TargetSpec {
                 session_id: sid.to_string(),
@@ -925,7 +930,8 @@ fn parse_request_targets(args: &Value) -> Result<Vec<dipi_session_api::RequestTa
             let sid = item
                 .get("sessionId")
                 .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
                 .ok_or_else(|| "Validation failed: each request requires sessionId".to_string())?;
             let message = item
                 .get("message")
@@ -1003,5 +1009,19 @@ mod tests {
         let legacy =
             parse_request_targets(&json!({"sessionId": "s", "message": "  code\n"})).unwrap();
         assert_eq!(legacy[0].message, "  code\n");
+
+        let targets = parse_targets(&json!({
+            "targets": [" target ", {"sessionId": " target2 "}]
+        }))
+        .unwrap();
+        assert_eq!(targets[0].session_id, "target");
+        assert_eq!(targets[1].session_id, "target2");
+        let requests = parse_request_targets(&json!({
+            "requests": [{"sessionId": " target3 ", "message": "hi"}]
+        }))
+        .unwrap();
+        assert_eq!(requests[0].session_id, "target3");
+        assert_eq!(requests[0].message, "hi");
+        assert!(parse_targets(&json!({"targets": ["   "]})).is_err());
     }
 }

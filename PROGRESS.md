@@ -2383,3 +2383,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: read and ls honor mid-scan cancellation
 
 - Added per-line cancellation checks in `read` and per-entry checks in `ls`; multi-thread regressions cancel a large line scan and directory iteration and assert `Operation aborted`. Docs synced.
+
+
+## 2027-01-02 Audit fix: trim session tool array target IDs
+
+- Array targets and request entries now trim session IDs and reject blank string targets consistently with scalar IDs. Added unit regressions; docs synced.

@@ -1784,3 +1784,5 @@ changes in this repository unless the user explicitly overrides them.
 - **File tools reject non-regular files (2027-01-02 ninth audit)**: `read`, `edit`, and explicit-file `grep` must require `metadata.is_file()` after path resolution so FIFOs, char devices, and sockets fail with a clear error instead of blocking or looping.
 
 - **File tool scan cancellation (2027-01-02 ninth audit)**: `read` must check the cancel token on every scanned line and `ls` on every directory entry so long scans abort promptly with `Operation aborted`.
+
+- **Session tool target trimming (2027-01-02 ninth audit)**: array-form `targets` strings/objects and `requests[]` session IDs in `dipi-tools/src/session.rs` must be trimmed and blank-rejected like scalar `sessionId` arguments.
