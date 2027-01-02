@@ -1339,3 +1339,8 @@
 ## 2027-01-02 Audit fix: redaction preserves JSON escapes and covers opaque secrets
 
 - Secret redaction preserves escaped JSON text and redacts digit-free opaque runs plus Google/client-secret keys without corrupting JSONL.
+
+
+## 2027-01-02 Audit fix: provider HTTP client refuses redirects
+
+- Shared provider HTTP requests no longer follow redirects, preventing custom auth headers and request bodies from leaking to cross-host targets.

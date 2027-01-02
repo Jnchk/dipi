@@ -1912,3 +1912,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: redaction preserves JSON escapes and covers opaque secrets
 
 - `redact_sensitive` now preserves raw JSON string spans for non-sensitive keys/values (so escaped quotes, newlines, and backslashes survive and JSONL logs stay valid), redacts the raw key span only when replacing sensitive values, includes `x-goog-api-key`/`client_secret`/`secret` in both JSON and line scanners, and redacts every >=32-char opaque token run without the previous digit/`sk-`/`http` exemptions. Added unit tests for escape-preserving JSON and digit-free/header secrets plus a debug-log JSONL round-trip assertion; docs synced.
+
+
+## 2027-01-02 Audit fix: provider HTTP client refuses redirects
+
+- The shared provider reqwest client is built with `redirect::Policy::none()`, so a 3xx from a provider/proxy is returned as an error instead of forwarding prompts and custom auth headers (`x-api-key`, `x-goog-api-key`, `api-key`) to another host. Added a local two-listener regression proving a 307 never reaches the redirect target; docs synced.

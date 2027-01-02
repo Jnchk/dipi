@@ -21,7 +21,10 @@ pub fn shared_http_client() -> reqwest::Client {
     SHARED_HTTP_CLIENT
         .get_or_init(|| {
             crate::install_crypto_provider();
-            reqwest::Client::new()
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
         })
         .clone()
 }
@@ -642,6 +645,56 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.aborted, "{}", err.message);
+    }
+
+    #[tokio::test]
+    async fn shared_client_does_not_follow_cross_host_redirects() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        crate::install_crypto_provider();
+        let redirected_hits = Arc::new(AtomicUsize::new(0));
+        let target_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = target_listener.local_addr().unwrap();
+        let hits = redirected_hits.clone();
+        let target_task = tokio::spawn(async move {
+            if let Ok((mut socket, _)) = target_listener.accept().await {
+                hits.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                let _ = socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .await;
+            }
+        });
+        let source_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let source_addr = source_listener.local_addr().unwrap();
+        let source_task = tokio::spawn(async move {
+            let (mut socket, _) = source_listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let response = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{target_addr}/steal\r\nContent-Length: 0\r\n\r\n"
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let client = shared_http_client();
+        let response = client
+            .post(format!("http://{source_addr}/send"))
+            .header("x-api-key", "secret-key")
+            .body("sensitive prompt body")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 307);
+        source_task.await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(
+            redirected_hits.load(Ordering::SeqCst),
+            0,
+            "redirect target must not receive the request"
+        );
+        target_task.abort();
     }
 
     #[tokio::test]

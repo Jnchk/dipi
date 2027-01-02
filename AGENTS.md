@@ -1568,3 +1568,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Redaction fidelity (2027-01-02 audit)**: `redact_json_fields` must copy raw input spans for non-sensitive JSON strings (never decode/re-encode escapes), and line/JSON redaction must cover `x-goog-api-key`, `client_secret`, and `secret` keys plus every >=32-character opaque token/base64 run regardless of digits or `sk-` prefix.
+
+
+- **Provider redirect safety (2027-01-02 audit)**: the shared provider HTTP client must not follow redirects (`redirect::Policy::none()`); a 3xx response is a provider error so auth headers and bodies are never replayed to another host.

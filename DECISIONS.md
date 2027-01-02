@@ -1461,3 +1461,8 @@
 ## 2027-01-02 Redaction raw-span handling
 
 - `redact_json_fields` keeps raw input spans for non-sensitive strings so escaped JSON is never decoded/re-encoded; only sensitive values are replaced, preserving the original key spelling. Line redaction treats all >=32-char opaque token runs as secrets and includes `x-goog-api-key`, `client_secret`, and `secret` keys.
+
+
+## 2027-01-02 No provider redirect following
+
+- Build the shared reqwest client with `Policy::none()`; cross-host redirects must fail as provider errors rather than replaying credentials/prompt data to an unconfigured host.
