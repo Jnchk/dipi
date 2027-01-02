@@ -1502,3 +1502,4 @@ changes in this repository unless the user explicitly overrides them.
 - **Edit overlap uniqueness (2027-01-02 audit)**: both exact and fuzzy `edit` match counting must count overlapping occurrences (advancing one character after each hit) so ambiguous matches are rejected.
 - **Grep EOF line accounting (2027-01-02 audit)**: `grep` scans only actual lines; EOF (including empty files and files ending with `\n`) must not synthesize a phantom trailing empty line that matches `^$`/empty patterns.
 - **Find/ls limit bounds (2027-01-02 audit)**: model-supplied `find`/`ls` `limit` values are clamped to 10,000 so top-K heaps stay bounded like `grep`.
+- **Path normalization roots (2027-01-02 audit)**: `normalize_path`/`normalize_components` clamp `..` at absolute roots/prefixes (never pop `/` into a relative path) and preserve leading `..` for relative paths.

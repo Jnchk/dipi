@@ -1757,3 +1757,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: clamp find/ls limits
 
 - `find` and `ls` now clamp model-supplied `limit` arguments to 10,000 before building their top-K heaps, preventing unbounded directory materialization. Added a >10,000-entry functional regression; docs synced.
+
+## 2027-01-02 Audit fix: absolute-root path normalization
+
+- Path normalization no longer pops above `/` (so `/../../etc/passwd` stays `/etc/passwd` instead of becoming relative `etc/passwd`) and preserves relative leading `..` segments. Added normalization unit regressions; docs synced.

@@ -11,14 +11,18 @@ pub fn normalize_path(path: &Path, base: &Path) -> PathBuf {
 }
 
 fn normalize_components(path: &Path) -> PathBuf {
+    use std::path::Component;
     let mut out = PathBuf::new();
     for comp in path.components() {
-        use std::path::Component;
         match comp {
             Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                Some(Component::RootDir) | Some(Component::Prefix(_)) => {}
+                _ => out.push(comp.as_os_str()),
+            },
             other => out.push(other.as_os_str()),
         }
     }
@@ -79,4 +83,30 @@ pub fn assert_valid_session_id(id: &str) -> Result<(), String> {
         return Err("Session id must be non-empty, contain only alphanumeric characters, '-', '_', and '.', and start and end with an alphanumeric character".into());
     }
     Ok(())
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalization_clamps_above_absolute_root_and_preserves_relative_parents() {
+        assert_eq!(
+            normalize_path(Path::new("/../../etc/passwd"), Path::new("/tmp")),
+            PathBuf::from("/etc/passwd")
+        );
+        assert_eq!(
+            normalize_path(Path::new("/a/../../b"), Path::new("/tmp")),
+            PathBuf::from("/b")
+        );
+        assert_eq!(
+            normalize_path(Path::new("../x"), Path::new("/base/project")),
+            PathBuf::from("/base/x")
+        );
+        assert_eq!(
+            normalize_components(Path::new("../../x")),
+            PathBuf::from("../../x")
+        );
+    }
 }

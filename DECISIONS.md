@@ -1311,3 +1311,7 @@
 ## 2027-01-02 Find/ls limit clamp
 
 - Share a 10,000 cap for model-supplied `find`/`ls` limits; defaults remain 1000/500 and results still truncate at 50KB.
+
+## 2027-01-02 Path normalization root clamp
+
+- For `ParentDir`, pop only a preceding normal component; ignore above `RootDir`/`Prefix` and retain `..` when no normal component exists.
