@@ -5122,3 +5122,76 @@ fn remote_session_create_honors_explicit_selection_options() {
         let _ = child.start_kill();
     });
 }
+
+#[test]
+fn deleting_live_session_discards_queued_prompts_before_abort() {
+    run_async(async {
+        let env = TestEnv::new("delete_discards_queue");
+        let mock = MockLlm::start(vec![
+            Scenario::SlowHeaders {
+                ms: 500,
+                text: "slow reply".to_string(),
+            },
+            Scenario::text("queued prompt must not run"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let socket = env.root.join("delete-queue.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_client::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let create = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid = create["data"]["sessionId"].as_str().unwrap().to_string();
+        let send = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({"type": "session_send", "sessionId": sid, "message": "slow prompt", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(send["success"], true, "{send}");
+        for _ in 0..100 {
+            if !mock.requests().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let queued = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({"type": "session_send", "sessionId": sid, "message": "queued while streaming", "mode": "follow_up"}),
+        )
+        .await;
+        assert_eq!(queued["success"], true, "{queued}");
+        let delete = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({"type": "session_delete", "sessionId": sid}),
+        )
+        .await;
+        assert_eq!(delete["success"], true, "{delete}");
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(
+            mock.requests().len(),
+            1,
+            "queued prompt ran during session deletion: {:?}",
+            mock.requests()
+        );
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}

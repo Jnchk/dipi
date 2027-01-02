@@ -1814,3 +1814,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: remote TUI startup session selection
 
 - Serve `session_create` now honors explicit request `options` for `session`, `continue_session`, `resume`, `fork`, `session_id`, `no_session`, and `name` (matching embedded CLI startup semantics) while still ignoring connection launch defaults on fresh/new-session requests; the remote TUI attach path therefore opens/continues/forks/ephemeral/names sessions as requested, and subscribe-failure cleanup no longer deletes an explicitly selected existing session. Added client cleanup unit coverage and a real-serve integration regression covering open, continue, fork, session-id, no-session, name, and launch-default isolation; docs synced.
+
+
+## 2027-01-02 Audit fix: live session deletion discards queued prompts before abort
+
+- Deleting a live session now clears its pending steering/follow-up queues before aborting (and again after), so abort continuation cannot run prompts from the session being deleted. Added a real-serve integration regression that queues a follow-up while a slow turn streams, deletes the session, and verifies the provider receives no second request; docs synced.

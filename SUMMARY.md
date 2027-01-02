@@ -1244,3 +1244,8 @@
 ## 2027-01-02 Audit fix: remote TUI startup session selection
 
 - `session_create` keeps explicit request selection options (`--session`, `-c/-r`, `--fork`, `--session-id`, `--no-session`, `--name`) and drops inherited launch selection on fresh sessions, so remote TUI startup and subsequent new-session actions behave like embedded CLI startup.
+
+
+## 2027-01-02 Audit fix: live session deletion discards queued prompts before abort
+
+- Deleting a live session clears queued prompts before aborting so discarded session work never starts.

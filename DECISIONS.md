@@ -1365,3 +1365,8 @@
 ## 2027-01-02 Explicit session selection in session_create
 
 - Connection launch options describe defaults for new sessions, so selection fields (`session`, `continue_session`, `resume`, `fork`, `session_id`, `no_session`, `name`) are cleared unless present in the request's own `options`. Attached TUI startup sends its full launch args as request options and thus preserves embedded setup selection semantics; subscribe-failure cleanup deletes only sessions that cannot have pre-existed.
+
+
+## 2027-01-02 Delete cleanup ordering
+
+- Use the same discard-before-abort ordering as session replacement for live deletion: clear queues, abort, then clear again, because abort continuation drains queued prompts into a fresh turn.

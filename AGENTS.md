@@ -1517,3 +1517,6 @@ changes in this repository unless the user explicitly overrides them.
 ## 2027-01-02 Audit fix: remote TUI startup session selection
 
 - Serve `session_create` merges request `options` over connection launch options, then clears session-selection fields (`session`, `continue_session`, `resume`, `fork`, `session_id`, `no_session`, `name`) that were not present in the request's own `options` object. Explicit request selection fields keep embedded startup semantics (open/continue/resume/fork/session-id/no-session/name); plain fresh `session_create` calls never inherit launch selection. Remote TUI subscribe-failure cleanup deletes only sessions that cannot pre-exist (not explicit session/continue/resume/session-id selections).
+
+
+- **Live session deletion queue ordering (2027-01-02 audit)**: `session_delete` clears the live session's steering/follow-up queues before aborting and clears again afterward, so queued prompts from a deleted session never start via abort continuation.

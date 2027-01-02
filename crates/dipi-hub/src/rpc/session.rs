@@ -279,6 +279,9 @@ pub(crate) async fn handle(
                     Ok(file) => file,
                     Err(e) => return err("invalid_argument", e),
                 };
+                // Discard pending prompts before aborting so abort continuation
+                // cannot execute prompts from the session being deleted.
+                let _ = entry.session.clear_queue().await;
                 let _ = entry.session.abort().await;
                 let _ = entry.session.clear_queue().await;
                 if !file.is_empty() {
