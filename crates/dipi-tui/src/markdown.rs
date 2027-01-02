@@ -126,6 +126,11 @@ impl RenderedLine {
         if text.is_empty() {
             return;
         }
+        let shift = display_width(text);
+        for link in &mut self.links {
+            link.start_col = link.start_col.saturating_add(shift);
+            link.end_col = link.end_col.saturating_add(shift);
+        }
         if let Some(first) = self.segments.first_mut()
             && first.1 == style
         {
@@ -181,8 +186,8 @@ impl RenderedLine {
             links: self.links.clone(),
             copy_prefix_width: self.copy_prefix_width,
             copy_join_previous: self.copy_join_previous,
-            copy_skip: false,
-            source: None,
+            copy_skip: self.copy_skip,
+            source: self.source,
             activity_indicator: self.activity_indicator,
             dynamic_spinner: self.dynamic_spinner,
         }

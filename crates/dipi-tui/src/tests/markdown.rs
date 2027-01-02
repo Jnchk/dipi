@@ -324,3 +324,35 @@ fn fenced_code_closes_only_on_matching_long_enough_fence() {
         "{joined}"
     );
 }
+
+#[test]
+fn eleventh_link_spans_shift_with_prefix_and_search_keeps_metadata() {
+    let mut lines = render_markdown_lines("[OpenAI](https://openai.com)", 80, GREEN);
+    let line = lines.iter_mut().find(|l| !l.links.is_empty()).unwrap();
+    let before_start = line.links[0].start_col;
+    let before_end = line.links[0].end_col;
+    line.prepend("● ", "");
+    assert_eq!(line.links[0].start_col, before_start + 2);
+    assert_eq!(line.links[0].end_col, before_end + 2);
+
+    let line = RenderedLine {
+        segments: vec![("hello".into(), "".into())],
+        links: Vec::new(),
+        copy_prefix_width: 2,
+        copy_join_previous: true,
+        copy_skip: true,
+        source: Some(crate::markdown::LineSource {
+            entry: 3,
+            block: 1,
+            line_start: 10,
+            line_end: 15,
+        }),
+        activity_indicator: false,
+        dynamic_spinner: false,
+    };
+    let highlighted = line.with_search_highlights(&[(0, 2, false)]);
+    assert!(highlighted.copy_skip);
+    assert!(highlighted.copy_join_previous);
+    assert_eq!(highlighted.copy_prefix_width, 2);
+    assert_eq!(highlighted.source, line.source);
+}

@@ -2828,3 +2828,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: TUI session targeting safety
 
 - `/delete` prefix resolution now rejects ambiguous matches and prefers exact IDs/paths; rename_target clears on new/switch/snapshot identity change; added TUI regression and synced docs.
+
+## 2027-01-02 Eleventh audit fix: preserve TUI rendered-line metadata and filter styling
+
+- Prepend now shifts OSC 8 link spans, search highlight wrapping preserves copy/source metadata, and sidebar filter uses LIGHT_ORANGE ANSI style; added TUI regressions and synced docs.

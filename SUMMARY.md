@@ -2120,3 +2120,7 @@
 ## 2027-01-02 Eleventh audit fix: TUI delete/rename targeting
 
 - Ambiguous delete prefixes no longer delete an arbitrary session, and stale rename targets cannot survive session switches.
+
+## 2027-01-02 Eleventh audit fix: TUI rendered metadata/style
+
+- OSC 8 links stay aligned after prefixes, search rows keep copy semantics, and the sidebar filter no longer shows a literal color code.

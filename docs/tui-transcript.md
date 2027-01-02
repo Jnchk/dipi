@@ -144,3 +144,5 @@ ANSI boundary. Raw ESC/OSC/CSI from content is never executed (only renderer SGR
 validated OSC 8 links are emitted); editor input drops control characters and
 notification text is sanitized. Selection copy decodes control pictures back to the
 original control bytes, preserving original content.
+
+Prefixing a rendered line shifts its OSC 8 link column spans by the prefix display width, and search highlighting preserves copy metadata (`copy_skip`, raw `source`, prefixes/join flags). The sidebar filter row uses the light-orange ANSI style rather than literal style text.

@@ -2588,3 +2588,32 @@ fn eleventh_delete_target_ambiguity_and_stale_rename_clear() {
     app.apply_view_snapshot(snapshot);
     assert!(app.rename_target.is_none());
 }
+
+#[test]
+fn eleventh_sidebar_filter_row_uses_ansi_style() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (client, _server) = tokio::io::duplex(64);
+    let remote = {
+        let _guard = rt.enter();
+        dipi_client::backend::RemoteSession::from_stream(client)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = TuiApp::new(
+        SessionBackend::Remote(remote),
+        PathBuf::from("/tmp"),
+        dir.path().to_path_buf(),
+    );
+    app.sidebar_filter = "foo".into();
+    let (lines, _, _) = app.build_sidebar_lines(28, 10);
+    assert!(lines[0].contains("\x1b[38;5;215m"), "{:?}", lines[0]);
+    assert!(
+        !lines[0].contains(" \x1b[38;5;215m38;5;215"),
+        "{:?}",
+        lines[0]
+    );
+    let stripped = crate::selection::strip_ansi_sequences(&lines[0]);
+    assert!(!stripped.contains("38;5;215"), "{stripped:?}");
+}

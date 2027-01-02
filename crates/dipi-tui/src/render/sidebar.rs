@@ -7,10 +7,10 @@ use crate::sessions::{
     sidebar_session_hit_rows,
 };
 use crate::theme::{
-    ACTIVITY_TRAIL_STYLES, BOLD, CYAN, DIM, RESET, REVERSE, SIDEBAR_CURRENT_HOVER_STYLE,
-    SIDEBAR_FLAG_GAP, SIDEBAR_HOVER_STYLE, SIDEBAR_RIGHT_PADDING, SIDEBAR_SESSION_ITEM_HEIGHT,
-    SIDEBAR_SESSIONS_TOP, SIDEBAR_SPINNER_TICK_FRAMES, SIDEBAR_UNREAD_HOVER_STYLE,
-    STREAMING_SPINNER_FRAMES,
+    ACTIVITY_TRAIL_STYLES, BOLD, CYAN, DIM, LIGHT_ORANGE, RESET, REVERSE,
+    SIDEBAR_CURRENT_HOVER_STYLE, SIDEBAR_FLAG_GAP, SIDEBAR_HOVER_STYLE, SIDEBAR_RIGHT_PADDING,
+    SIDEBAR_SESSION_ITEM_HEIGHT, SIDEBAR_SESSIONS_TOP, SIDEBAR_SPINNER_TICK_FRAMES,
+    SIDEBAR_UNREAD_HOVER_STYLE, STREAMING_SPINNER_FRAMES,
 };
 use dipi_client::presentation::session_text::display_width;
 use dipi_client::presentation::session_text::truncate_chars;
@@ -401,7 +401,7 @@ impl TuiApp {
                         self.sidebar_sessions.len()
                     )
                 };
-                sidebar_lines[0] = fixed_style("38;5;215", &filter_text, sidebar_w);
+                sidebar_lines[0] = fixed_style(LIGHT_ORANGE, &filter_text, sidebar_w);
             }
             let shown_sessions = if session_count == 0 {
                 usize::from(sessions_avail > 0)

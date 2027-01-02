@@ -2348,3 +2348,7 @@
 ## 2027-01-02 Resolve delete targets exact-first and clear rename context
 
 - Ambiguous prefixes error before spawning deletion; session identity/switch operations reset rename_target.
+
+## 2027-01-02 Preserve RenderedLine metadata across presentation transforms
+
+- Prepend updates link columns; search highlight copies all copy/source flags; style constants are always full ANSI sequences.

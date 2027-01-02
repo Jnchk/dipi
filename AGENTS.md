@@ -1960,3 +1960,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Attachment binary/empty validation (2027-01-02 eleventh audit)**: image attachments must reject zero-byte files and read at most 10 MiB via a bounded reader; NUL binary detection must occur on the full bounded read before truncating text content (both `/attach` and workspace `read_file`).
 
 - **TUI session target safety (2027-01-02 eleventh audit)**: `/delete <prefix>` must resolve exact id/path first and reject ambiguous prefixes instead of deleting an arbitrary match; `rename_target` must be cleared on new/switch/snapshot identity changes so stale sidebar rename targets cannot rename a previous session.
+
+- **Rendered line metadata/style preservation (2027-01-02 eleventh audit)**: prepending transcript prefixes must shift every `RenderedLine.links` column span by the prefix display width; search highlighting must preserve `copy_skip`, `source`, and other copy metadata; sidebar filter row must use an ANSI style constant (never emit literal `38;5;215`).
