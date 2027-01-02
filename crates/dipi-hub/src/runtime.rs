@@ -343,9 +343,11 @@ mod tests {
         let session =
             SessionManager::create(&cwd, &agent_dir, None, true, Some("abc123"), None).unwrap();
         let expected = session.session_file.clone().unwrap();
-        let sessions_dir = agent_dir.join("sessions");
         #[cfg(unix)]
-        std::os::unix::fs::symlink(&sessions_dir, sessions_dir.join("loop")).unwrap();
+        {
+            let sessions_dir = agent_dir.join("sessions");
+            std::os::unix::fs::symlink(&sessions_dir, sessions_dir.join("loop")).unwrap();
+        }
         let found = find_session_by_id(&agent_dir, None, &cwd, "abc123").expect("session path");
         assert_eq!(found, expected);
     }
