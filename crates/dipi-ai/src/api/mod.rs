@@ -322,6 +322,9 @@ pub fn request_headers(
             }
             "openai-responses" | "azure-openai-responses" => {
                 let openrouter = is_openrouter_target(model);
+                let send = model
+                    .compat_bool("sendSessionAffinityHeaders")
+                    .unwrap_or(openrouter);
                 let format = model
                     .compat_str("sessionAffinityFormat")
                     .unwrap_or_else(|| {
@@ -331,13 +334,15 @@ pub fn request_headers(
                             "openai".into()
                         }
                     });
-                if format == "openrouter" {
-                    merge_case_insensitive(&mut headers, "x-session-id", sid);
-                } else {
-                    if format == "openai" {
-                        merge_case_insensitive(&mut headers, "session-id", sid);
+                if send {
+                    if format == "openrouter" {
+                        merge_case_insensitive(&mut headers, "x-session-id", sid);
+                    } else {
+                        if format == "openai" {
+                            merge_case_insensitive(&mut headers, "session-id", sid);
+                        }
+                        merge_case_insensitive(&mut headers, "x-client-request-id", sid);
                     }
-                    merge_case_insensitive(&mut headers, "x-client-request-id", sid);
                 }
             }
             "anthropic-messages" => {
@@ -473,6 +478,43 @@ mod tests {
             headers.get("HTTP-Referer").map(String::as_str),
             Some("https://github.com/Jnchk/dipi")
         );
+    }
+
+    #[test]
+    fn openai_responses_affinity_headers_respect_compat() {
+        use serde_json::json;
+        let mut model = custom_model(
+            "custom",
+            "https://api.openai.com/v1",
+            "openai-responses",
+        );
+        let headers = request_headers(&model, Some("s1"), &BTreeMap::new());
+        assert!(!headers.keys().any(|k| k.eq_ignore_ascii_case("session-id")));
+        assert!(!headers.keys().any(|k| k.eq_ignore_ascii_case("x-client-request-id")));
+
+        model.compat = Some(json!({"sendSessionAffinityHeaders": true}));
+        let headers = request_headers(&model, Some("s1"), &BTreeMap::new());
+        assert_eq!(headers.get("session-id").map(String::as_str), Some("s1"));
+        assert_eq!(
+            headers.get("x-client-request-id").map(String::as_str),
+            Some("s1")
+        );
+
+        model.compat = Some(json!({
+            "sendSessionAffinityHeaders": true,
+            "sessionAffinityFormat": "openrouter"
+        }));
+        let headers = request_headers(&model, Some("s1"), &BTreeMap::new());
+        assert_eq!(headers.get("x-session-id").map(String::as_str), Some("s1"));
+        assert!(!headers.keys().any(|k| k.eq_ignore_ascii_case("x-client-request-id")));
+
+        let or = custom_model(
+            "custom-router",
+            "https://openrouter.ai/api/v1",
+            "openai-responses",
+        );
+        let headers = request_headers(&or, Some("s2"), &BTreeMap::new());
+        assert_eq!(headers.get("x-session-id").map(String::as_str), Some("s2"));
     }
 
     #[test]

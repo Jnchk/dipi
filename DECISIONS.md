@@ -1291,3 +1291,7 @@
 ## 2027-01-02 Thinking budget clamping
 
 - Pass configured thinking budgets into compaction summary requests; Anthropic computes `budget_tokens` clamped to `min(requested, max_tokens-1)` (minimum 1024) and disables thinking when `max_tokens <= 1024`, keeping `max_tokens` within `model.max_tokens`.
+
+## 2027-01-02 Responses session affinity
+
+- Align OpenAI Responses affinity header behavior with OpenAI-compatible requests: OpenRouter sends `x-session-id`, explicit compat enables `session-id`/`x-client-request-id`, and non-OpenRouter defaults send none.

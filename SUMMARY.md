@@ -1170,3 +1170,7 @@
 ## 2027-01-02 Audit fix: thinking budget propagation and clamping
 
 - Compaction summarization now receives `settings.thinkingBudgets()` instead of empty defaults, and Anthropic default budgets match the documented values while clamping thinking budget below the model-clamped max_tokens without exceeding the model cap. Added Anthropic budget unit tests and a mock HTTP compaction budget forwarding regression; docs synced.
+
+## 2027-01-02 Audit fix: Responses session affinity compat
+
+- OpenAI Responses header assembly now applies `compat.sendSessionAffinityHeaders` and `compat.sessionAffinityFormat` (defaulting to OpenRouter-only affinity) instead of always sending session headers. Added header unit regressions; docs synced.
