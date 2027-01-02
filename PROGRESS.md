@@ -1638,3 +1638,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: overlapping duplicate edit matches
 
 - `edit` now detects overlapping occurrences of `oldText` (e.g. `aa` in `aaa`) as ambiguous and rejects the edit without touching the file. Added a tool regression.
+
+## 2027-01-02 Audit fix: clamp grep context and limit
+
+- `grep` now clamps `context` to 100 lines and `limit` to 10,000 matches so model-supplied arguments cannot force unbounded buffering or traversal. Added a functional clamp regression.

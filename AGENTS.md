@@ -1457,3 +1457,5 @@ changes in this repository unless the user explicitly overrides them.
 - Provider refusal, content-filter, and safety finish reasons must map to `StopReason::Error` with a non-empty `error_message`; provider streaming tests must assert the message.
 
 - `edit` uniqueness checks must count overlapping occurrences; `oldText` must identify exactly one region even when matches overlap.
+
+- `grep` must clamp model-supplied `context` (100 lines) and `limit` (10,000 matches) values before buffering or scanning.

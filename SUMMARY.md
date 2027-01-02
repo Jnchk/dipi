@@ -1074,3 +1074,7 @@
 ## 2027-01-02 Audit fix: overlapping duplicate edit matches
 
 - `edit` rejects overlapping ambiguous matches instead of editing the first occurrence.
+
+## 2027-01-02 Audit fix: clamp grep context and limit
+
+- `grep` bounds `context` and `limit` arguments.

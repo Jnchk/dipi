@@ -171,16 +171,19 @@ impl crate::Tool for GrepTool {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         let glob = args.get("glob").and_then(|v| v.as_str());
+        const MAX_CONTEXT_LINES: usize = 100;
+        const MAX_LIMIT: usize = 10_000;
         let context = args
             .get("context")
             .and_then(|v| v.as_f64())
             .filter(|n| *n > 0.0)
-            .map(|n| n.floor() as usize)
+            .map(|n| (n.floor() as usize).min(MAX_CONTEXT_LINES))
             .unwrap_or(0);
         let limit = args
             .get("limit")
             .and_then(|v| v.as_f64())
             .map(|n| (n.floor().max(1.0)) as usize)
+            .map(|n| n.min(MAX_LIMIT))
             .unwrap_or(100);
         let cwd = if ctx.cwd.as_os_str().is_empty() {
             std::env::current_dir().unwrap_or_else(|_| ".".into())
@@ -755,6 +758,44 @@ mod tests {
         let text = result.content[0].as_text().unwrap();
         assert!(text.contains("large.txt:199999: needle here"), "{text}");
         assert!(text.contains("plain line"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn grep_clamps_context_and_limit_arguments() {
+        let dir = temp_dir("clamp");
+        let mut content = String::new();
+        for i in 1..=250 {
+            if i == 250 {
+                content.push_str("needle here\n");
+            } else {
+                content.push_str(&format!("line {i}\n"));
+            }
+        }
+        let path = dir.join("clamp.txt");
+        std::fs::write(&path, content).unwrap();
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let result = GrepTool
+            .execute(
+                json!({
+                    "pattern": "needle",
+                    "path": "clamp.txt",
+                    "context": 1e12,
+                    "limit": 1e12
+                }),
+                &ctx,
+                CancelToken::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        let text = result.content[0].as_text().unwrap();
+        assert!(text.contains("clamp.txt-150- line 150"), "{text}");
+        assert!(!text.contains("clamp.txt-149- "), "{text}");
+        assert!(!text.contains("clamp.txt-1- "), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

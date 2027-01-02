@@ -1199,3 +1199,7 @@
 ## 2027-01-02 Overlapping edit uniqueness
 
 - Exact edit uniqueness counts occurrences allowing overlaps (advancing one character after each match), matching the intent that `oldText` must identify exactly one region.
+
+## 2027-01-02 Grep argument bounds
+
+- `grep` clamps model-supplied `context` (max 100 lines) and `limit` (max 10,000) instead of trusting arbitrary numeric values.
