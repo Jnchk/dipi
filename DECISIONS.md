@@ -2404,3 +2404,7 @@
 ## 2027-01-02 Fail malformed Content-Length explicitly
 
 - Missing Content-Length still means zero for bodyless requests, but a present header that does not parse as `usize` is an error so callers cannot silently ignore malformed request framing.
+
+## 2027-01-02 Count terminator in HTTP header cap
+
+- Enforce the 64 KiB header block cap against total bytes including the terminating CRLFCRLF so the boundary is unambiguous and exact.

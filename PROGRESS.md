@@ -2909,3 +2909,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Twelfth audit fix: reject malformed HTTP Content-Length
 
 - Serve HTTP body reading now rejects present-but-non-numeric/negative `Content-Length` headers instead of defaulting to zero, so malformed login/WS request bodies return a 400 rather than being silently treated as empty; added serve regression and synced docs.
+
+## 2027-01-02 Twelfth audit fix: include terminator in HTTP header cap
+
+- Serve HTTP request header limit now counts the terminating `\r\n\r\n` bytes (`pos + 4 <= 64 KiB`), so a header block stopping just before the terminator can no longer exceed the documented 64 KiB cap; added exact-boundary regression and synced docs.

@@ -95,7 +95,7 @@ pub(crate) async fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequ
         }
         buf.extend_from_slice(&tmp[..n]);
         if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            if pos > 64 * 1024 {
+            if pos + 4 > 64 * 1024 {
                 return Err("HTTP headers too large".into());
             }
             break pos;
@@ -551,6 +551,22 @@ mod eleventh_request_validation_tests {
             .unwrap();
         let err = server.await.unwrap().unwrap_err();
         assert!(err.contains("Content-Length"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn header_block_including_terminator_obeys_exact_cap() {
+        let mut raw = b"GET /ws HTTP/1.1\r\nHost: x\r\nX: ".to_vec();
+        let padding = 64 * 1024 - raw.len() - 4;
+        raw.extend(std::iter::repeat_n(b'a', padding));
+        raw.extend_from_slice(b"\r\n\r\n");
+        assert_eq!(raw.len(), 64 * 1024);
+        assert!(request(raw).await.is_ok());
+
+        let mut over = b"GET /ws HTTP/1.1\r\nHost: x\r\nX: ".to_vec();
+        over.extend(std::iter::repeat_n(b'a', padding + 1));
+        over.extend_from_slice(b"\r\n\r\n");
+        let err = request(over).await.err().unwrap();
+        assert!(err.contains("HTTP headers too large"), "{err}");
     }
 
     #[tokio::test]

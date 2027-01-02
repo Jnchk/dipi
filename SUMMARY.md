@@ -2158,3 +2158,5 @@
 - 2027-01-02 twelfth audit fix completed: wait/ask RPC cancellation propagates and cleans up ephemeral asks.
 
 - 2027-01-02 twelfth audit fix completed: serve rejects malformed Content-Length headers.
+
+- 2027-01-02 twelfth audit fix completed: HTTP header cap includes CRLFCRLF terminator.
