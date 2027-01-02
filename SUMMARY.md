@@ -1329,3 +1329,8 @@
 ## 2027-01-02 Sixth whole-repository audit verification
 
 - All 17 audit findings were fixed in focused commits with unit and functional regressions; docs were synced per fix and final verification passed (fmt, clippy zero warnings, full offline workspace tests, legacy brand check, Windows GNU check, static musl release), the binary was atomically deployed to `~/.me/bin/dipi` (`--version` 0.1.0), and all commits were pushed to origin/master.
+
+
+## 2027-01-02 Seventh whole-repository audit plan
+
+- Planned 20 findings covering secret redaction and provider HTTP/SSE safety, Anthropic header auth, provider/compaction error redaction, bash environment handling, symlink-safe file writes, session header ID validation, pruned-session rewrite safety, session ID resolution, duplicate live-session open safety, server-owned config roots, canonical validation for live metadata mutations, compaction start races, stranded pending prompts, `--no-mcp` propagation, empty compaction summaries, TUI footer terminal-safety, and MCP stdio write cancellation. Each finding will be fixed in a focused commit with unit/functional regressions and synced docs, then full verification, deployment, and push.

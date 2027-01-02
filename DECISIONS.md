@@ -1450,3 +1450,9 @@
 ## 2027-01-02 Sixth audit verification
 
 - Verified all 17 audit remediation commits with fmt, clippy `-D warnings`, full offline workspace tests, legacy brand check, Windows GNU all-targets check, static musl release build, atomic deployment to `~/.me/bin/dipi`, and push to origin/master.
+
+
+## 2027-01-02 Seventh whole-repository audit scope
+
+- Repository hardening audit pass covering provider transport/streaming/redaction, agent compaction/queue coordination, tool file/env safety, session storage/projection/resolution, hub/serve live-session and option boundaries, MCP stdio transport, and TUI footer sanitization.
+- Chosen fixes: redaction must preserve JSON escapes and redact all >=32-char opaque runs plus Google/client-secret keys; provider HTTP must not follow cross-host redirects; non-SSE bodies are bounded; provider SSE errors carry explicit retryability and stop consumption; Anthropic header-only bearer auth derives `x-api-key` without the bearer prefix; provider/compaction errors are redacted before persistence/emission; bash builds env from `vars_os`; write/edit follow symlink targets; session header IDs must be valid; pruned-history rewrites fail closed instead of truncating; migration flag clears only after successful rewrite; session resolution prefers exact IDs and falls through non-session direct files; live-entry creation reuses existing entries and only rewrites changed system prompts; serve ignores client config/root overrides and validates live metadata mutations; compaction start coordinates flags/tokens; settlement never strands queued prompts; `no_mcp` persists across reloads; empty compaction summaries fail; TUI footer sanitizes cwd/model/context; MCP stdio writes honor timeout/cancel and close kills before taking stdin.
