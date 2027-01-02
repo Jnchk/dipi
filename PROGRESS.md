@@ -2368,3 +2368,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: preserve UNC share roots in path normalization
 
 - `normalize_modified_path` now protects the `//server/share` root from `..` popping and updated the regression expectation plus deeper traversal cases; docs synced.
+
+
+## 2027-01-02 Audit fix: escape XML attributes in prompt file/context markup
+
+- Centralized `escape_xml` in `dipi_ai::util`, reused by skills, and escaped CLI `@file` and TUI pending text-file `<file name>` attributes and project-context paths. Added unit regressions for helper, file markup, project context, and TUI pending-file markup; docs synced.

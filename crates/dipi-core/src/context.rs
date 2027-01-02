@@ -254,7 +254,7 @@ pub fn render_project_context(files: &[ContextFile]) -> String {
     for file in files {
         lines.push(format!(
             "<project_instructions path=\"{}\">\n{}\n</project_instructions>",
-            file.path.to_string_lossy(),
+            dipi_ai::util::escape_xml(&file.path.to_string_lossy()),
             file.content
         ));
     }
@@ -460,6 +460,19 @@ pub fn make_system_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_context_escapes_path_attributes() {
+        let rendered = render_project_context(&[ContextFile {
+            path: PathBuf::from(r#"C:\tmp\a&b<"c>.md"#),
+            content: "body".into(),
+        }]);
+        assert!(
+            rendered.contains("<project_instructions path=\"C:\\tmp\\a&amp;b&lt;&quot;c&gt;.md\">"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("a&b<\""), "{rendered}");
+    }
 
     #[test]
     fn context_files_system_prompt_and_skills() {

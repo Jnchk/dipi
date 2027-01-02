@@ -1694,3 +1694,8 @@
 ## 2027-01-02 Audit fix: UNC normalization keeps share roots
 
 - Paths above a UNC share clamp at `//server/share` instead of popping the share name.
+
+
+## 2027-01-02 Audit fix: prompt XML attributes are escaped
+
+- File/context paths and names containing XML special characters no longer corrupt generated prompt markup.

@@ -1,12 +1,6 @@
 use super::*;
 
-pub fn escape_xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-}
+pub use dipi_ai::util::escape_xml;
 
 /// Format available skills for the system prompt.
 pub fn format_skills_for_prompt(skills: &[Skill], file_read_tool: &str) -> String {

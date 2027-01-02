@@ -48,6 +48,7 @@ pub fn process_file_args(
         if meta.len() == 0 {
             continue;
         }
+        let escaped_path = dipi_ai::util::escape_xml(&path.display().to_string());
         match crate::presentation::attachments::load_attachment(&path)
             .map_err(|e| format!("Could not read file {}: {e}", path.display()))?
         {
@@ -56,15 +57,13 @@ pub fn process_file_args(
                     data: image.data,
                     mime_type: image.mime_type,
                 });
-                text.push_str(&format!("<file name=\"{}\"></file>\n", path.display()));
+                text.push_str(&format!("<file name=\"{escaped_path}\"></file>\n"));
             }
             LoadedAttachment::Text(file) => {
                 let content = file.content;
                 let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
                 text.push_str(&format!(
-                    "<file name=\"{}\">\n{}\n</file>\n",
-                    path.display(),
-                    content
+                    "<file name=\"{escaped_path}\">\n{content}\n</file>\n"
                 ));
             }
         }
@@ -186,5 +185,18 @@ mod output_failure_tests {
     fn print_output_write_failure_is_propagated() {
         let mut writer = FailingWriter;
         assert!(write_print_output_to(&mut writer, "hello").is_err());
+    }
+
+    #[test]
+    fn file_markup_escapes_xml_attribute_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a&b.md");
+        std::fs::write(&path, "content").unwrap();
+        let (text, images) =
+            process_file_args(&[path.to_string_lossy().into_owned()], dir.path()).unwrap();
+        assert!(images.is_empty());
+        assert!(text.contains("<file name=\""), "{text}");
+        assert!(text.contains("a&amp;b.md"), "{text}");
+        assert!(!text.contains("a&b.md"), "{text}");
     }
 }

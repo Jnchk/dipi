@@ -1,6 +1,15 @@
 //! Shared OS path and shell helpers used across crates.
 use std::path::{Path, PathBuf};
 
+/// Escape XML attribute/text special characters (`&`, `<`, `>`, `"`, `'`).
+pub fn escape_xml(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
 pub fn home_dir() -> Option<PathBuf> {
     if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(home));
@@ -393,6 +402,16 @@ pub fn prune_temp_outputs(dir: &Path, prefix: &str, keep_newest: usize) {
     let remove_count = files.len().saturating_sub(keep_newest);
     for (_, path) in files.into_iter().take(remove_count) {
         let _ = std::fs::remove_file(path);
+    }
+}
+
+#[cfg(test)]
+mod escape_xml_tests {
+    use super::escape_xml;
+
+    #[test]
+    fn escapes_all_xml_special_characters() {
+        assert_eq!(escape_xml("a&b<c>\"d'"), "a&amp;b&lt;c&gt;&quot;d&apos;");
     }
 }
 

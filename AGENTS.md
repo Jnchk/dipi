@@ -1778,3 +1778,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Empty directory env overrides (2027-01-02 ninth audit)**: empty `DIPI_AGENT_DIR`/`DIPI_SESSION_DIR` values are treated as unset through the shared `dipi_core::config::env_path` helper in CLI, hub runtime, hub launch dirs, and doctor so they never resolve to the current directory.
 
 - **UNC root normalization (2027-01-02 ninth audit)**: `normalize_modified_path` must preserve the first two UNC components (`//server/share`) as the protected root so `..` never pops the share name.
+
+- **Prompt XML attribute escaping (2027-01-02 ninth audit)**: use shared `dipi_ai::util::escape_xml` for all generated XML attributes in prompt markup (`@file` tags, TUI pending text-file tags, project-context paths, skill tags) so paths/names with special characters cannot break markup.

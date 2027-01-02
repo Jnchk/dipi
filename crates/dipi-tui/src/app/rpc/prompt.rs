@@ -62,13 +62,8 @@ impl TuiApp {
             self.dirty = true;
             return;
         }
-        let mut message = String::new();
-        for file in self.pending_text_files.drain(..) {
-            message.push_str(&format!(
-                "<file name=\"{}\">\n{}\n</file>\n",
-                file.name, file.content
-            ));
-        }
+        let pending_files = std::mem::take(&mut self.pending_text_files);
+        let mut message = format_pending_text_files(&pending_files);
         message.push_str(&text);
         let image_count = self.pending_images.len();
         let images: Vec<Value> = self
@@ -177,5 +172,41 @@ impl TuiApp {
         });
         self.status_message = "Submitting answer …".into();
         self.dirty = true;
+    }
+}
+
+fn format_pending_text_files(
+    files: &[dipi_client::presentation::attachments::PendingTextFile],
+) -> String {
+    let mut message = String::new();
+    for file in files {
+        message.push_str(&format!(
+            "<file name=\"{}\">\n{}\n</file>\n",
+            dipi_ai::util::escape_xml(&file.name),
+            file.content
+        ));
+    }
+    message
+}
+
+#[cfg(test)]
+mod attachment_markup_tests {
+    use super::format_pending_text_files;
+    use dipi_client::presentation::attachments::PendingTextFile;
+
+    #[test]
+    fn pending_text_file_names_are_xml_escaped() {
+        let files = [PendingTextFile {
+            name: "a&b\"<c>.txt".into(),
+            content: "body".into(),
+            size: 4,
+            truncated: false,
+        }];
+        let markup = format_pending_text_files(&files);
+        assert!(
+            markup.contains("<file name=\"a&amp;b&quot;&lt;c&gt;.txt\">"),
+            "{markup}"
+        );
+        assert!(!markup.contains("a&b\"<c>"), "{markup}");
     }
 }

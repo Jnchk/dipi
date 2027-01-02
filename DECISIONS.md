@@ -1907,3 +1907,8 @@
 ## 2027-01-02 Protect UNC share roots in path normalization
 
 - Track the first up-to-two UNC path components as `protected_unc_root`; `..` only pops components above that root, clamping `//server/share/../x` to `//server/share/x`.
+
+
+## 2027-01-02 Share XML escaping across prompt markup
+
+- Move `escape_xml` into `dipi_ai::util` (re-exported by `dipi-skills`) and apply it to `@file` and TUI pending-file `<file name>` attributes plus `project_instructions path` attributes.
