@@ -2448,3 +2448,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: TUI markdown fence closing rules
 
 - TUI markdown now requires closing fences to use the opening marker char, a length at least as long as the opener, and only trailing whitespace, keeping inner shorter/info fences as code. Added nested-fence regression; docs synced.
+
+
+## 2027-01-02 Audit fix: abort immediately after submit is not lost
+
+- Fresh run cancel tokens are now installed under `dispatch_lock` before spawning the run loop, preventing an abort in the scheduling window from being ignored. Added a deterministic current-thread test with a stalled provider that expects `abort()` to settle before the model request; docs synced.

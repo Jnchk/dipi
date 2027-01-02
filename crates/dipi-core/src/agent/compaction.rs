@@ -60,10 +60,11 @@ impl AgentSession {
             self.notify_idle();
             return;
         }
+        let cancel = self.install_run_cancel_token();
         let clone = self.clone();
         drop(_dispatch);
         tokio::spawn(async move {
-            clone.run_loop_with_prompts(prompts).await;
+            clone.run_loop_with_prompts(prompts, cancel).await;
         });
     }
 

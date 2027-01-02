@@ -2993,3 +2993,85 @@ mod compaction_cancel_classification_tests {
         assert_eq!(end["aborted"], false, "{end}");
     }
 }
+
+#[cfg(test)]
+mod immediate_abort_tests {
+    use super::*;
+    use crate::config::RetrySettings;
+    use crate::context::ResourceLoaderOptions;
+    use crate::extensions::NoopExtensionHost;
+
+    #[tokio::test]
+    async fn abort_immediately_after_submit_cancels_before_model_request() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            use tokio::io::AsyncReadExt;
+            let mut buf = [0u8; 2048];
+            let _ = socket.read(&mut buf).await;
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        });
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        let cwd = root.path().join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let settings = Settings {
+            retry: Some(RetrySettings {
+                enabled: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, Some("test-key".into())));
+        let model: Model = serde_json::from_value(json!({
+            "id": "mock-model",
+            "name": "Mock",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": format!("http://{addr}/v1")
+        }))
+        .unwrap();
+        let session = SessionManager::create(&cwd, &agent_dir, None, false, None, None).unwrap();
+        let resources = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: cwd.clone(),
+            agent_dir: agent_dir.clone(),
+            ..Default::default()
+        });
+        let agent = AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir,
+                cwd,
+                session_dir: None,
+                no_session: true,
+            },
+            settings,
+            registry,
+            resources,
+            session,
+            model,
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::default(),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+            no_mcp: true,
+        })
+        .await;
+        agent
+            .submit("hello".into(), Vec::new(), None)
+            .await
+            .expect("submit should start");
+        tokio::time::timeout(std::time::Duration::from_millis(500), agent.abort())
+            .await
+            .expect("immediate abort must not wait for the model request");
+        assert!(!agent.is_streaming());
+    }
+}

@@ -1774,3 +1774,8 @@
 ## 2027-01-02 Audit fix: TUI markdown fences close correctly
 
 - Shorter or info-bearing fence lines inside a code block no longer prematurely end it.
+
+
+## 2027-01-02 Audit fix: immediate post-submit aborts cancel runs
+
+- Esc/abort issued immediately after prompt acceptance is no longer lost in the spawn window.

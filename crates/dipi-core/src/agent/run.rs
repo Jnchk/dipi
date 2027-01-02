@@ -54,9 +54,10 @@ impl AgentSession {
                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                 .is_ok()
             {
+                let cancel = self.install_run_cancel_token();
                 let clone = self.clone();
                 tokio::spawn(async move {
-                    clone.run_loop_with_prompt(Some(prompt)).await;
+                    clone.run_loop_with_prompt(Some(prompt), Some(cancel)).await;
                 });
                 return Ok("started".into());
             }
@@ -102,9 +103,10 @@ impl AgentSession {
                 {
                     return Err("already_streaming".into());
                 }
+                let cancel = self.install_run_cancel_token();
                 let clone = self.clone();
                 tokio::spawn(async move {
-                    clone.run_loop_with_prompt(Some(prompt)).await;
+                    clone.run_loop_with_prompt(Some(prompt), Some(cancel)).await;
                 });
                 Ok(PromptSendOutcome::Started)
             }
@@ -128,9 +130,10 @@ impl AgentSession {
         {
             return Err("busy_streaming".into());
         }
+        let cancel = self.install_run_cancel_token();
         let clone = self.clone();
         tokio::spawn(async move {
-            clone.run_loop_with_prompt(Some(prompt)).await;
+            clone.run_loop_with_prompt(Some(prompt), Some(cancel)).await;
         });
         Ok(())
     }
@@ -159,6 +162,7 @@ impl AgentSession {
         let mut images = images;
         images.extend(extra_images);
         let prompt = QueuedPrompt::new(text, images);
+        let run_cancel;
         loop {
             let dispatch = self.dispatch_lock.lock().await;
             if self.is_compacting.load(Ordering::SeqCst) {
@@ -176,6 +180,7 @@ impl AgentSession {
                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                 .is_ok()
             {
+                run_cancel = self.install_run_cancel_token();
                 drop(dispatch);
                 break;
             }
@@ -196,7 +201,8 @@ impl AgentSession {
             self.wait_until_idle().await;
             return PromptRunResult::default();
         }
-        self.run_loop_with_prompt(Some(prompt)).await
+        self.run_loop_with_prompt(Some(prompt), Some(run_cancel))
+            .await
     }
 
     /// Signal cancellation to the active run/compaction/bash tool without
@@ -274,19 +280,30 @@ impl AgentSession {
         let _ = self.clear_queue().await;
     }
 
+    /// Install a fresh cancel token for a run while the caller still holds the
+    /// dispatch lock so an abort arriving immediately after acceptance is not lost.
+    pub(crate) fn install_run_cancel_token(&self) -> dipi_ai::CancelToken {
+        let cancel = dipi_ai::CancelToken::new();
+        *self.abort_slot.lock().unwrap() = Some(cancel.clone());
+        cancel
+    }
+
     pub(crate) async fn run_loop_with_prompt(
         &self,
         initial_prompt: Option<QueuedPrompt>,
+        cancel: Option<dipi_ai::CancelToken>,
     ) -> PromptRunResult {
-        self.run_loop_with_prompts(initial_prompt.into_iter().collect())
+        let cancel = cancel.unwrap_or_else(|| self.install_run_cancel_token());
+        self.run_loop_with_prompts(initial_prompt.into_iter().collect(), cancel)
             .await
     }
 
     pub(crate) async fn run_loop_with_prompts(
         &self,
         initial_prompts: Vec<QueuedPrompt>,
+        cancel: dipi_ai::CancelToken,
     ) -> PromptRunResult {
-        let mut cancel = dipi_ai::CancelToken::new();
+        let mut cancel = cancel;
         *self.abort_slot.lock().unwrap() = Some(cancel.clone());
         let mut result = PromptRunResult::default();
         let mut new_messages: Vec<AgentMessage> = Vec::new();

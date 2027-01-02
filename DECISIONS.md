@@ -1987,3 +1987,8 @@
 ## 2027-01-02 Require proper markdown closing fences in TUI
 
 - Track `(fence_char, fence_len)` while rendering; close only on same char with count >= opening length and empty trailing content, otherwise render the line as code content.
+
+
+## 2027-01-02 Install run cancel token before spawning
+
+- Add `install_run_cancel_token` and call it under `dispatch_lock` immediately after atomically setting streaming true; pass the token into `run_loop_with_prompt(s)`. Covers submit, send_with_mode, try_start_if_idle, prompt, and compaction continuation.

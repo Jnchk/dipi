@@ -1810,3 +1810,5 @@ changes in this repository unless the user explicitly overrides them.
 - **TUI state atomic private saves (2027-01-02 ninth audit)**: `tui-state.json` writes must use unique same-directory temp files with fsync/rename (`write_private_file_atomic`, 0600) and create a missing state directory owner-private (0700), so concurrent TUI instances cannot corrupt or clobber a shared fixed `.tmp`.
 
 - **TUI markdown code fence closing (2027-01-02 ninth audit)**: renderer code fences track opening marker char and length; closing requires the same char, at least the opening length, and only whitespace after, so inner shorter/info-bearing fences stay code content.
+
+- **Immediate abort after submit (2027-01-02 ninth audit)**: install the run's fresh `CancelToken` in `abort_slot` while holding `dispatch_lock` before spawning/running the loop (submit, send_with_mode, try_start_if_idle, prompt, compaction resume), and pass it into the loop, so aborts right after acceptance cannot be lost.
