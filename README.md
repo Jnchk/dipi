@@ -449,7 +449,11 @@ headers until candidates match; metadata lines are bounded at 32 MiB and directo
 symlinks are never followed during catalog scans. `session_delete`/rename only accept
 valid `.jsonl` session files under session storage in both live and saved branches
 (never arbitrary paths), and destructive ids must match exactly or by an unambiguous
-prefix; empty session queries resolve to no session. `new_session` and fork/branch
+prefix; empty session queries resolve to no session. Session header IDs are validated
+safe identifiers on open and before default HTML export filenames, exact IDs win over
+prefix matches (including explicit `--session-id`), non-session files named like a
+query fall through to ID scanning, pruned-session rewrites fail closed if full disk
+history cannot be reloaded, and migration rewrites retry after failures. `new_session` and fork/branch
 persistence failures roll back without mutating the active in-memory session. New/empty
 sessions persist their header
 immediately, and discovery, `/sessions`, `/resume`, `/delete <id>`, `-c/--continue`,
@@ -1375,11 +1379,14 @@ sequences are normalized in the parser (see the key compatibility matrix).
 ## Logging and secret redaction
 
 Logs, diagnostics, and error messages are redacted via `dipi_ai::redact`:
-`Authorization`/`X-API-Key` headers, `Bearer` tokens, `token=`/`api_key=` query
-values, sensitive JSON fields (`apiKey`, `api_key`, `token`, `access_token`,
-`password`, `client_secret`, `data`), `data:...;base64,` payloads, and long
-(≥32-char) opaque token/base64 runs become `<redacted>` while normal text remains
-readable. MCP log lines, setup diagnostics, remote error frames, CLI/`dipi serve`
+`Authorization`/`X-API-Key`/`X-Goog-Api-Key` headers, `Bearer` tokens,
+`token=`/`api_key=`/`client_secret=` query values, sensitive JSON fields (`apiKey`,
+`api_key`, `token`, `access_token`, `password`, `secret`, `client_secret`, `data`),
+`data:...;base64,` payloads, and varied long (≥32-char) opaque token/base64 runs
+become `<redacted>` while normal text remains readable and JSON string escapes are
+preserved so JSONL logs stay valid. Provider and compaction error text is redacted
+before persistence/emission; provider HTTP requests do not follow redirects and
+non-SSE/error response bodies are size-capped. MCP log lines, setup diagnostics, remote error frames, CLI/`dipi serve`
 stderr diagnostics, and TUI transcript info/notification/status text are sanitized;
 `dipi serve` no longer prints raw HTTP tokens to stdout (use `--token` or the
 `<socket>.token` file).

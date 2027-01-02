@@ -1561,3 +1561,8 @@
 ## 2027-01-02 Bounded MCP stdio writes and close ordering
 
 - Wrap stdio stdin lock acquisition and write/flush in timeout + cancel selection; clean pending entries on failure. In `McpClient::close`, mark closed and SIGTERM the process group before bounded stdin shutdown, then bounded child lock/wait/kill.
+
+
+## 2027-01-02 Seventh audit verification
+
+- Verified all 20 audit remediation commits with fmt, clippy `-D warnings`, full offline workspace tests, legacy brand check, Windows GNU all-targets check, static musl release build, atomic deployment to `~/.me/bin/dipi`, and push to origin/master.

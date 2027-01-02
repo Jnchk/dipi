@@ -1439,3 +1439,8 @@
 ## 2027-01-02 Audit fix: MCP stdio writes honor timeout/cancel and close kills first
 
 - MCP stdio write/flush and stdin-lock waits are timeout/cancel bounded, and `close()` terminates the child before taking the possibly-blocked stdin lock.
+
+
+## 2027-01-02 Seventh whole-repository audit verification
+
+- All 20 audit findings were fixed in focused commits with unit and functional regressions; docs synced per fix and final verification passed (fmt, clippy zero warnings, full offline workspace tests, legacy brand check, Windows GNU check, static musl release), the binary was atomically deployed to `~/.me/bin/dipi` (`--version` 0.1.0, static-pie musl), and all commits were pushed to origin/master.
