@@ -3075,3 +3075,86 @@ mod immediate_abort_tests {
         assert!(!agent.is_streaming());
     }
 }
+
+#[cfg(all(test, unix))]
+mod bash_session_identity_tests {
+    use super::*;
+    use crate::config::RetrySettings;
+    use crate::context::ResourceLoaderOptions;
+    use crate::extensions::NoopExtensionHost;
+
+    #[tokio::test]
+    async fn standalone_bash_result_is_not_appended_after_session_switch() {
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        let cwd = root.path().join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let settings = Settings {
+            retry: Some(RetrySettings {
+                enabled: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, Some("test-key".into())));
+        let model: Model = serde_json::from_value(json!({
+            "id": "mock-model",
+            "name": "Mock",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": "http://127.0.0.1:1/v1"
+        }))
+        .unwrap();
+        let session = SessionManager::create(&cwd, &agent_dir, None, true, None, None).unwrap();
+        let second = SessionManager::create(&cwd, &agent_dir, None, true, None, None).unwrap();
+        let second_path = second.session_file.clone().unwrap();
+        drop(second);
+        let resources = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: cwd.clone(),
+            agent_dir: agent_dir.clone(),
+            ..Default::default()
+        });
+        let agent = AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir,
+                cwd: cwd.clone(),
+                session_dir: None,
+                no_session: false,
+            },
+            settings,
+            registry,
+            resources,
+            session,
+            model,
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::default(),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+            no_mcp: true,
+        })
+        .await;
+        let task_agent = agent.clone();
+        let bash = tokio::spawn(async move {
+            task_agent
+                .run_bash("sleep 0.25; echo OLD_BASH", false, None)
+                .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        agent.switch_session(&second_path).await.unwrap();
+        let _result = bash.await.unwrap();
+        assert!(agent.get_messages().await.iter().all(|message| {
+            !matches!(
+                message,
+                AgentMessage::BashExecution(b) if b.command.contains("OLD_BASH")
+            )
+        }));
+        let second_content = std::fs::read_to_string(&second_path).unwrap();
+        assert!(!second_content.contains("OLD_BASH"), "{second_content}");
+    }
+}

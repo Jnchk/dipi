@@ -1779,3 +1779,8 @@
 ## 2027-01-02 Audit fix: immediate post-submit aborts cancel runs
 
 - Esc/abort issued immediately after prompt acceptance is no longer lost in the spawn window.
+
+
+## 2027-01-02 Audit fix: standalone bash does not leak across sessions
+
+- Bash results started before a session switch are no longer appended to the new session.

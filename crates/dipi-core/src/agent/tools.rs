@@ -386,6 +386,8 @@ impl AgentSession {
             .unwrap()
             .insert(bash_key.clone(), cancel.clone());
         let session = self.session.lock().await;
+        let starting_session_id = session.session_id.clone();
+        let starting_session_file = session.session_file.clone();
         let model = self.model.read().await.clone();
         let thinking = *self.thinking_level.read().await;
         let ctx = ToolContext {
@@ -493,24 +495,30 @@ impl AgentSession {
             .get("fullOutputError")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
-        // Persist BashExecutionMessage into session.
+        // Persist BashExecutionMessage only into the session that started it.
         let mut session = self.session.lock().await;
-        let bash_msg = AgentMessage::BashExecution(BashExecutionMessage {
-            command: command.to_string(),
-            output: output.clone(),
-            exit_code,
-            cancelled,
-            truncated,
-            full_output_path: full_output_path.clone(),
-            full_output_error: full_output_error.clone(),
-            exclude_from_context: if exclude_from_context {
-                Some(true)
-            } else {
-                None
-            },
-            timestamp: now_ms(),
-        });
-        let persist_error = session.append_message(&bash_msg).err();
+        let same_session = session.session_id == starting_session_id
+            && session.session_file == starting_session_file;
+        let persist_error = if same_session {
+            let bash_msg = AgentMessage::BashExecution(BashExecutionMessage {
+                command: command.to_string(),
+                output: output.clone(),
+                exit_code,
+                cancelled,
+                truncated,
+                full_output_path: full_output_path.clone(),
+                full_output_error: full_output_error.clone(),
+                exclude_from_context: if exclude_from_context {
+                    Some(true)
+                } else {
+                    None
+                },
+                timestamp: now_ms(),
+            });
+            session.append_message(&bash_msg).err()
+        } else {
+            None
+        };
         drop(session);
         if let Some(err) = &persist_error {
             self.emit_persistence_error(err).await;

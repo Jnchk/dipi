@@ -2453,3 +2453,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: abort immediately after submit is not lost
 
 - Fresh run cancel tokens are now installed under `dispatch_lock` before spawning the run loop, preventing an abort in the scheduling window from being ignored. Added a deterministic current-thread test with a stalled provider that expects `abort()` to settle before the model request; docs synced.
+
+
+## 2027-01-02 Audit fix: standalone bash output stays with its session
+
+- Standalone/RPC bash now persists its `BashExecutionMessage` only if the active session id/file still matches the captured starting identity. Added an async switch test verifying old command output is absent from the new session; docs synced.
