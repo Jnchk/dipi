@@ -1820,3 +1820,5 @@ changes in this repository unless the user explicitly overrides them.
 - **OpenAI non-streaming block order (2027-01-02 ninth audit)**: the OpenAI-compatible JSON fallback must append `reasoning_content`/`reasoning` thinking before `content` text, matching streaming order.
 
 - **Null provider error fields (2027-01-02 ninth audit)**: OpenAI-compatible, Google, and OpenAI Responses stream handlers must ignore present `"error": null` fields and proceed with successful chunks/terminal events.
+
+- **Retry-After overflow safety (2027-01-02 ninth audit)**: `header_retry_after` converts seconds to milliseconds with saturating multiplication so huge provider headers cannot panic or wrap.

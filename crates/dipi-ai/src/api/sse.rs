@@ -264,7 +264,7 @@ pub fn header_retry_after(headers: &reqwest::header::HeaderMap) -> Option<u64> {
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.trim().parse::<u64>().ok())
-        .map(|s| s * 1000)
+        .map(|s| s.saturating_mul(1000))
 }
 
 #[cfg(test)]
@@ -327,5 +327,23 @@ mod tests {
             err.message
         );
         let _ = server.await;
+    }
+}
+
+#[cfg(test)]
+mod retry_after_tests {
+    use super::*;
+
+    #[test]
+    fn retry_after_large_value_saturates_without_overflow() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            "18446744073709552".parse().unwrap(),
+        );
+        assert_eq!(header_retry_after(&headers), Some(u64::MAX));
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(reqwest::header::RETRY_AFTER, "5".parse().unwrap());
+        assert_eq!(header_retry_after(&headers), Some(5_000));
     }
 }

@@ -2012,3 +2012,8 @@
 ## 2027-01-02 Ignore null provider error fields
 
 - Filter `.get("error")` values with `!v.is_null()` in OpenAI-compatible, Google, and OpenAI Responses streaming paths so `"error": null` never becomes a synthetic provider error.
+
+
+## 2027-01-02 Saturate Retry-After millisecond conversion
+
+- Use `saturating_mul(1000)` in `header_retry_after`; downstream retry delay still clamps to the configured maximum.

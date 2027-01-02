@@ -2473,3 +2473,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: ignore present-but-null provider error fields
 
 - OpenAI-compatible, Google, and OpenAI Responses stream parsing now ignores `"error": null` instead of raising synthetic retryable errors. Added per-provider null-error streaming regressions; docs synced.
+
+
+## 2027-01-02 Audit fix: Retry-After overflow safety
+
+- `header_retry_after` now saturates seconds-to-milliseconds conversion. Added a unit test with an overflowing header value and normal value; docs synced.

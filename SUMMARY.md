@@ -1799,3 +1799,8 @@
 ## 2027-01-02 Audit fix: null provider error fields are ignored
 
 - Successful streams containing `"error": null` are no longer aborted as errors.
+
+
+## 2027-01-02 Audit fix: large Retry-After values cannot overflow
+
+- Huge provider `Retry-After` headers clamp safely instead of panicking or wrapping the delay.
