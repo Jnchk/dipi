@@ -351,7 +351,8 @@ MCP prompts:
 
 Default tools are `read`, `bash`, `edit`, `write`, `cd`, `ask_user`, and `mcp_get_prompt`. Built-in
 output limits: `read` head and `bash` tail 2000 lines or 50KB; `grep` 100 matches or
-50KB (long lines cut at 500 chars); `find` 1000 results or 50KB; `ls` 500 entries or
+50KB (long lines cut at 500 chars; model-supplied `context` is clamped to 100 lines and
+`limit` to 10,000 matches); `find` 1000 results or 50KB; `ls` 500 entries or
 50KB (includes dotfiles, directories end in `/`). Mutating tools (`write`, `edit`, `cd`,
 commands, and side-effecting tools) execute in request order even within one tool-call
 batch, while read-only tools remain parallel. A successful `cd` updates the working directory for later tools in the same batch. `write`/`edit` replace files atomically
@@ -367,7 +368,7 @@ reports offset-continuation hints, supports
 the model supports images; images over 10 MB are rejected before loading). `grep`
 scans files line-by-line with a 1 MB per-line buffer. `write` creates parent
 directories; `edit` supports multiple disjoint replacements, rejects empty,
-non-UTF-8, overlapping, ambiguous, or no-op edits, preserves BOM/CRLF/CR line endings, and fuzzy
+non-UTF-8, overlapping (including overlapping duplicate matches), ambiguous, or no-op edits, preserves BOM/CRLF/CR line endings, and fuzzy
 matching applies only to the matched span without rewriting unrelated file content. `bash`
 uses `shellPath` if it exists else `/bin/bash` then `sh`, prepends
 `shellCommandPrefix` on its own line, provides `DIPI_SESSION_ID`/`DIPI_SESSION_FILE`/
@@ -379,7 +380,8 @@ compaction selection. Bash results carry structured
 `exit_code`, `cancelled`, `timed_out`, and `rendered_output` fields; RPC/session bash
 status consumes those fields instead of parsing output text. stdout/stderr are captured to a private
 temp capture (stdout/stderr pipes drained through a bounded writer with a bounded rolling
-tail for live previews and true line/byte counts), while background children holding the
+tail for live previews and true line/byte counts; live output file writes run
+asynchronously off the pipe-reader task), while background children holding the
 output handles cannot hang the tool after the top-level shell exits; truncated full output
 is the finalized file (capped at 64 MiB with marker) and non-truncated temp files are
 removed/best-effort cleaned on Windows. `grep` supports regex/literal/ignoreCase/
@@ -533,7 +535,8 @@ are intentionally removed rather than kept as a compatibility layer. Embedded
   (`mode:auto|prompt|steer|follow_up`; idle auto starts, streaming auto steers,
   compacting auto waits; steer/follow_up reject idle with `not_streaming`),
   `session_abort` (`scope:all|turn|compaction|bash|retry`; turn and compaction scopes
-  are independent so cancelling compaction leaves a turn running and vice versa),
+  use separate cancel tokens so cancelling compaction leaves a turn running, cancelling a
+  turn stops it even during automatic compaction, and `all` cancels both),
   `session_queue` (`action:clear` returns bounded cleared item objects
   `{id,kind,text,truncated,origin?}`; `action:cancel` takes `kind` and `queueId` —
   `id` is reserved for the RPC envelope — and the tools accept `queueId` or `id`),
@@ -548,15 +551,18 @@ are intentionally removed rather than kept as a compatibility layer. Embedded
 - Cross-session communication: durable asynchronous `session_request` / `session_reply`
   / `session_request_status` / `session_request_cancel` (single or multi-target
   `all`/`any`/`quorum`, per-target FIFO with one active request, automatic capture of the
-  target's final assistant text unless the target calls `session_reply`, group results
-  and replies routed to the requester's persistent inbox and wake rules), asynchronous
+  target's final assistant text from the request's own run unless the target calls
+  `session_reply`, group results and replies routed to the requester's persistent inbox
+  and wake rules; cancelled group members count as non-success and group cancellation is
+  aggregated immediately), asynchronous
   `session_watch` / `session_watch_cancel` / `session_watch_list` (single/multi-target
   conditions `idle`/`settled`/`compaction_done`/`revision_changed`/`question_pending`,
   existing-target baseline, periodic health polling default 2s, `fail_fast` single /
   `continue` multi default, user abort = `targetAborted`; `revision_changed` is satisfied
   when revision exceeds its baseline OR messageCount exceeds its `sinceMessageCount`/
   captured baseline), synchronous multi-target `session_wait` (same condition/aggregation/
-  error semantics; cancellation does not abort targets), synchronous short `session_ask`
+  error semantics; duplicate targets are deduplicated before quorum counting; cancellation
+  does not abort targets), synchronous short `session_ask`
   (target must be live+idle atomically, strict timeout, timeout/cancel cancels only its
   internal request and never aborts the target; internal ask requests are ephemeral and
   crash recovery cancels them instead of re-dispatching), and
@@ -567,9 +573,11 @@ are intentionally removed rather than kept as a compatibility layer. Embedded
   `session_request` ACL checks use the Agent requester identity independently from the
   reply-delivery owner.
 - Durable ControlStore: `<agent_dir>/session-control/` (owner-private dir/file,
-  single-writer lock with stale-owner recovery including dead-process checks on Windows;
-  stale locks are reclaimed by quarantining via rename and the acquired lock guard removes
-  the lock on every early open error, atomic temp+fsync+rename compact JSON writes,
+  single-writer lock published atomically with its PID via temp file + hard link and
+  stale-owner recovery including dead-process checks on Windows; stale locks are
+  reclaimed by quarantining via rename and the acquired lock guard removes the lock on
+  every early open error, atomic temp+fsync+rename compact JSON writes that skip no-op
+  mutations,
   versioned state, corrupt-file quarantine,
   and a backup snapshot fallback that restores the last valid state before starting
   clean). Requests, groups, watches, inbox, outbox/delivery status, and idempotency keys

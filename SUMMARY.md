@@ -1142,3 +1142,7 @@
 ## 2027-01-02 Audit fix: independent turn/compaction abort tokens
 
 - Abort and turn abort now stop a turn that is waiting in automatic compaction.
+
+## 2027-01-02 Audit fixes verification
+
+- All 20 audit findings were fixed in focused commits with unit and functional regressions; README and AGENTS/DECISIONS/PROGRESS/SUMMARY were kept in sync, full workspace tests and clippy passed, Windows GNU check and static musl release succeeded, and the binary was deployed.

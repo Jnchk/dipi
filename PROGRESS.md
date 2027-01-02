@@ -1706,3 +1706,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: independent turn/compaction abort tokens
 
 - Added a dedicated `compaction_abort_slot`; `signal_abort` cancels both turn and compaction tokens, `signal_turn_abort`/`signal_compaction_abort` cancel only their scope. The run loop re-checks the turn token after automatic compaction, so aborts during auto-compaction stop the turn instead of starting the next model request. Added token-scope and streaming auto-compaction abort regressions.
+
+## 2027-01-02 Audit fixes documentation and verification
+
+- Synced README for grep clamping, async bash writes, overlapping edit rejection, abort scope tokens, per-request run capture/group cancellation, wait deduplication, and atomic no-op-eliding ControlStore locks.
+- Verification: `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --offline -- -D warnings` zero warnings; `cargo test --workspace --offline` all suites green (including integration/e2e/PTY); `scripts/check_legacy_brand.sh` clean; Windows GNU `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu --offline` passed; static musl release built and deployed atomically to `~/.me/bin/dipi` (`--version` 0.1.0).
