@@ -357,11 +357,11 @@ pub(crate) fn provider_error_from_value(error: &Value, fallback: &str) -> Provid
                 explicit = Some(retryable);
                 break;
             }
-        } else if let Some(label) = value.as_str() {
-            if let Some(retryable) = retryable_stream_label(label) {
-                explicit = Some(retryable);
-                break;
-            }
+        } else if let Some(label) = value.as_str()
+            && let Some(retryable) = retryable_stream_label(label)
+        {
+            explicit = Some(retryable);
+            break;
         }
     }
     if let Some(retryable) = explicit {

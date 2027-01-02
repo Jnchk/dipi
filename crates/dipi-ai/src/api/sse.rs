@@ -180,10 +180,10 @@ where
                 let line = String::from_utf8_lossy(raw).into_owned();
                 start = next_i;
                 i = next_i;
-                if let Some(event) = state.apply_line(&line)? {
-                    if on_event(event)? == SseFlow::Stop {
-                        return Ok(());
-                    }
+                if let Some(event) = state.apply_line(&line)?
+                    && on_event(event)? == SseFlow::Stop
+                {
+                    return Ok(());
                 }
             } else {
                 i += 1;

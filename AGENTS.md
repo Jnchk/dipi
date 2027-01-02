@@ -1577,3 +1577,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Opaque run variety (2027-01-02 audit)**: redaction treats >=32-char varied token/base64 runs as secrets; uniform single-character runs are not secrets and stay intact for normal truncation.
+
+
+- **Provider SSE termination and classification (2027-01-02 audit)**: SSE callbacks return `SseFlow`; error events must return a classified `ProviderError` immediately (permanent provider error types remain non-retryable) and terminal events (`[DONE]`, `message_stop`, Responses `response.completed`/`incomplete`/`failed`) must stop consumption without waiting for EOF.

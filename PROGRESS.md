@@ -1927,3 +1927,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix follow-up: uniform runs stay readable
 
 - Long runs made of a single repeated character are not opaque secrets, so the redactor keeps them intact (allowing truncation/cleanup paths to report long uniform text as before) while still redacting varied >=32-character token runs. Added a unit assertion; docs synced.
+
+
+## 2027-01-02 Audit fix: provider SSE errors stop streams with explicit retryability
+
+- Added `SseFlow::{Continue,Stop}` to `consume_sse` and a shared `provider_error_from_value` classifier honoring explicit structured `type`/`code`/`status` retryability. Anthropic/OpenAI-compatible/Google/Responses stream error events now return classified errors immediately (permanent invalid/auth errors are non-retryable), terminal `[DONE]`/`message_stop`/`response.completed`/`response.incomplete`/`response.failed` events stop reading without waiting for EOF, and MCP SSE stops via `SseFlow::Stop` instead of cancelling. Added classifier unit tests plus open-connection regressions for Anthropic error events and Responses `response.completed`; docs synced.

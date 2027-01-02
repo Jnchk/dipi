@@ -1476,3 +1476,8 @@
 ## 2027-01-02 Uniform-run exclusion in opaque token redaction
 
 - Only >=32-char runs containing at least two distinct characters are treated as opaque secrets; uniform runs are ordinary repeated text and remain visible to truncation logic.
+
+
+## 2027-01-02 SSE terminal/error control flow
+
+- `consume_sse` callbacks return `SseFlow`; terminal provider events stop reading immediately. Structured provider error objects are classified by explicit `type`/`code`/`status` before falling back to `ProviderError::new`, and MCP HTTP SSE stops on the matching JSON-RPC response.

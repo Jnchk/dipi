@@ -1354,3 +1354,8 @@
 ## 2027-01-02 Audit fix follow-up: uniform runs stay readable
 
 - Secret redaction keeps uniform single-character runs so prompt/instruction truncation continues to work.
+
+
+## 2027-01-02 Audit fix: provider SSE errors stop streams with explicit retryability
+
+- Provider SSE error events stop consumption immediately and preserve structured permanent/retryable classification; terminal stream events end reading without waiting for connection close.
