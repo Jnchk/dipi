@@ -592,6 +592,12 @@ pub async fn stream(
                 truncate(&text, 300)
             ))
         })?;
+        if let Some(err) = value.get("error").filter(|v| !v.is_null()) {
+            return Err(super::provider_error_from_value(
+                err,
+                "OpenAI response error",
+            ));
+        }
         if let Some(message) = value.pointer("/choices/0/message") {
             if let Some(reasoning) = message
                 .get("reasoning_content")
@@ -1085,5 +1091,45 @@ mod null_error_tests {
         req.thinking_level = ThinkingLevel::Off;
         let message = stream(req, EventSink::new(None)).await.unwrap();
         assert_eq!(message.text(), "ok");
+    }
+}
+
+#[cfg(test)]
+mod non_streaming_error_payload_tests {
+    use super::*;
+    use crate::types::{Model, ThinkingLevel};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn http_200_json_error_payload_is_a_provider_error() {
+        crate::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let body = r#"{"error":{"message":"rate limited","type":"rate_limit_error"}}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let model: Model = serde_json::from_value(json!({
+            "id": "test-model",
+            "name": "Test",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": format!("http://{addr}")
+        }))
+        .unwrap();
+        let mut req = StreamRequest::new(model, vec![]);
+        req.api_key = Some("test-key".into());
+        req.thinking_level = ThinkingLevel::Off;
+        let err = stream(req, EventSink::new(None)).await.unwrap_err();
+        assert!(err.retryable, "{err:?}");
+        assert!(err.message.contains("rate limited"), "{err:?}");
     }
 }

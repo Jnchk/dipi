@@ -2240,3 +2240,7 @@
 ## 2027-01-02 Eleventh whole-repository audit planned
 
 - Chose high-impact correctness, secret-handling, data-integrity, protocol, lifecycle, and concurrency findings across every crate for one-problem-per-commit remediation; smaller performance/style observations remain outside the selected report scope.
+
+## 2027-01-02 Reject non-streaming error payloads
+
+- Non-streaming JSON fallbacks share the streaming error contract: HTTP-200 error payloads and Responses failed status return `ProviderError` so `stream_model` applies redaction and retryability propagation.

@@ -2720,3 +2720,7 @@ Manual/PTY smoke tests performed:
   27. TUI session targeting safety (ambiguous /delete prefix, stale rename target);
   28. TUI rendered line metadata/style preservation (sidebar filter style, OSC8 link spans after prefix, search copy metadata);
   29. TUI input parsing (plain CSI-u Enter must be Enter, not Ctrl+Enter).
+
+## 2027-01-02 Eleventh audit fix: reject non-streaming JSON error payloads
+
+- OpenAI-compatible, Anthropic, and Responses non-streaming fallbacks now return structured ProviderErrors for top-level error payloads and Responses `status:"failed"` (previously silently empty success and unredacted/retryability-losing failures); added provider regressions and synced docs.

@@ -47,3 +47,5 @@ Sampling parameters: `samplingParams` defaults are overridden by
 request-level sampling parameters; protocol fields (model, messages/input,
 tools, streaming, token limits, thinking/reasoning/system controls) cannot be
 overridden by sampling parameters on any provider.
+
+Non-streaming JSON fallbacks reject HTTP-200 error payloads (`{"error":...}`) and OpenAI Responses `status:"failed"` as provider errors with structured retryability and redacted messages instead of returning empty successful responses.

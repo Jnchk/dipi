@@ -1906,3 +1906,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Deterministic hit-test regression (2027-01-02 tenth audit)**: tests reading question hit rows must select a specific option index rather than arbitrary `HashMap` iteration order.
 
 - **README and docs layout (2027-01-02)**: keep `README.md` concise (overview, build, quick start, minimal configuration). Put detailed behavior, interfaces, TUI, serve, and operational documentation in topic-named files under `docs/` (for example `docs/configuration.md`, `docs/tui-layout.md`, `docs/serve-protocol.md`). Avoid turning the README into a long documentation index.
+
+- **Non-streaming provider error payloads (2027-01-02 eleventh audit)**: OpenAI-compatible, Anthropic, and OpenAI Responses JSON fallbacks must treat top-level `error` payloads and Responses `status:"failed"` as provider errors (never successful empty responses), preserving structured retry classification and redaction via `ProviderError`.

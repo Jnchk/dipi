@@ -295,23 +295,23 @@ pub async fn stream(
             .get("status")
             .and_then(|v| v.as_str())
             .map(str::to_string);
+        if let Some(err) = resp
+            .get("error")
+            .filter(|v| !v.is_null())
+            .or_else(|| value.get("error").filter(|v| !v.is_null()))
+        {
+            return Err(super::provider_error_from_value(err, "Response failed"));
+        }
+        if status.as_deref() == Some("failed") {
+            return Err(ProviderError::new("Response failed"));
+        }
         let incomplete = resp
             .pointer("/incomplete_details/reason")
             .and_then(|v| v.as_str())
             .map(str::to_string);
-        let provider_error = resp
-            .get("error")
-            .and_then(|e| e.get("message"))
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
         // Reuse the completed-response handler logic.
         handle_response_object(&req, &mut state, &value, &sink);
-        state.finalize(
-            &sink,
-            status.as_deref(),
-            incomplete.as_deref(),
-            provider_error.as_deref(),
-        );
+        state.finalize(&sink, status.as_deref(), incomplete.as_deref(), None);
         return Ok(state.message);
     }
 
@@ -1185,5 +1185,86 @@ mod null_error_tests {
         req.thinking_level = ThinkingLevel::Off;
         let message = stream(req, EventSink::new(None)).await.unwrap();
         assert_eq!(message.text(), "ok");
+    }
+}
+
+#[cfg(test)]
+mod non_streaming_error_payload_tests {
+    use super::*;
+    use crate::types::{LlmMessage, MessageContent, Model, StopReason, ThinkingLevel};
+
+    fn model(base_url: &str) -> Model {
+        serde_json::from_value(json!({
+            "id": "test-model",
+            "name": "Test",
+            "api": "openai-responses",
+            "provider": "mock",
+            "baseUrl": base_url
+        }))
+        .unwrap()
+    }
+
+    async fn one_response(body: &'static str) -> String {
+        crate::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, response.as_bytes()).await;
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn http_200_error_payload_is_rejected() {
+        let base = one_response(
+            r#"{"error":{"message":"invalid request","type":"invalid_request_error"}}"#,
+        )
+        .await;
+        let mut req = StreamRequest::new(
+            model(&base),
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.api_key = Some("test-key".into());
+        req.thinking_level = ThinkingLevel::Off;
+        let err = stream(req, EventSink::new(None)).await.unwrap_err();
+        assert!(!err.retryable, "{err:?}");
+        assert!(err.message.contains("invalid request"), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn failed_status_uses_structured_error_redaction_and_retryability() {
+        let base = one_response(
+            r#"{"status":"failed","error":{"message":"Incorrect API key provided: sk-1234567890abcdef1234567890abcdef","type":"invalid_request_error"}}"#,
+        )
+        .await;
+        let mut req = StreamRequest::new(
+            model(&base),
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.api_key = Some("test-key".into());
+        req.thinking_level = ThinkingLevel::Off;
+        let message = crate::api::stream_model(req, EventSink::new(None)).await;
+        assert_eq!(message.stop_reason, StopReason::Error);
+        let error = message.error_message.clone().unwrap_or_default();
+        assert!(
+            !error.contains("sk-1234567890abcdef1234567890abcdef"),
+            "{error}"
+        );
+        assert!(error.contains("<redacted>"), "{error}");
+        assert!(!message.retryable, "{message:?}");
     }
 }

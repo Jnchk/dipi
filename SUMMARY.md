@@ -2012,3 +2012,7 @@
 ## 2027-01-02 Eleventh whole-repository audit planned
 
 - Audit pass selected 20 planned findings plus 9 addendum findings across AI providers, tools, sessions, hub control engine, serve transport/lifecycle, client protocol/view model, core agent consistency, and TUI input/render; each will be fixed in a focused commit with regression tests and synchronized documentation.
+
+## 2027-01-02 Eleventh audit fix: reject non-streaming JSON error payloads
+
+- Non-streaming JSON error responses are now surfaced as redacted, retry-aware provider errors across OpenAI-compatible, Anthropic, and Responses providers.

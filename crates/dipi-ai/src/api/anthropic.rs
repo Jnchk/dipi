@@ -614,6 +614,12 @@ pub async fn stream(
                 truncate(&text, 300)
             ))
         })?;
+        if let Some(err) = value.get("error").filter(|v| !v.is_null()) {
+            return Err(super::provider_error_from_value(
+                err,
+                "Anthropic response error",
+            ));
+        }
         if let Some(blocks) = value.get("content").and_then(|v| v.as_array()) {
             for (i, b) in blocks.iter().enumerate() {
                 state.on_start(i as u64, b, &sink);
@@ -1154,5 +1160,51 @@ mod sampling_param_tests {
         assert!(body.get("tools").is_none());
         assert_eq!(body["temperature"], 0.2);
         assert_eq!(body["top_k"], 9);
+    }
+}
+
+#[cfg(test)]
+mod non_streaming_error_payload_tests {
+    use super::*;
+    use crate::types::{Model, ThinkingLevel};
+
+    #[tokio::test]
+    async fn http_200_json_error_payload_is_a_provider_error() {
+        crate::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
+            let body =
+                r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, response.as_bytes()).await;
+        });
+        let model: Model = serde_json::from_value(json!({
+            "id": "test",
+            "name": "Test",
+            "api": "anthropic-messages",
+            "provider": "mock",
+            "baseUrl": format!("http://{addr}")
+        }))
+        .unwrap();
+        let mut req = StreamRequest::new(
+            model,
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.api_key = Some("test-key".into());
+        req.thinking_level = ThinkingLevel::Off;
+        let err = stream(req, EventSink::new(None)).await.unwrap_err();
+        assert!(err.retryable, "{err:?}");
+        assert!(err.message.contains("Overloaded"), "{err:?}");
     }
 }
