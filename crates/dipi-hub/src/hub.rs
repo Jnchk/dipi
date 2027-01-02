@@ -91,6 +91,12 @@ impl Drop for LeaseGuard {
     }
 }
 
+impl LeaseGuard {
+    pub fn is_for(&self, entry: &Arc<SessionEntry>) -> bool {
+        Arc::ptr_eq(&self.entry, entry)
+    }
+}
+
 impl std::fmt::Debug for LeaseGuard {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LeaseGuard").finish()
@@ -778,7 +784,14 @@ impl Hub {
         let wanted_ids: HashSet<String> = live_entries.iter().map(|(sid, _)| sid.clone()).collect();
         leases.retain(|sid, _| wanted_ids.contains(sid));
         for (sid, entry) in live_entries {
-            leases.entry(sid).or_insert_with(|| entry.lease());
+            // A live session can be evicted and reopened under the same id; a
+            // stale guard for the old SessionEntry would keep the old entry
+            // pinned while leaving the current entry unleased. Replace any guard
+            // that no longer belongs to the resolved entry.
+            let current = leases.get(&sid).is_some_and(|guard| guard.is_for(&entry));
+            if !current {
+                leases.insert(sid, entry.lease());
+            }
         }
     }
 
@@ -1219,6 +1232,99 @@ mod remove_live_by_file_tests {
             "unrelated live entry with missing file must not be removed"
         );
         drop(entries);
+        hub.shutdown();
+        hub.release_store_lock();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
+    }
+}
+
+#[cfg(test)]
+mod lease_replacement_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn sync_leases_replaces_stale_guard_for_reopened_entry() {
+        let root = tempfile::tempdir().unwrap();
+        let agent = root.path().join("agent");
+        let cwd = root.path().join("cwd");
+        std::fs::create_dir_all(&agent).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let session = dipi_session::SessionManager::create(
+            &cwd,
+            &agent,
+            None,
+            true,
+            Some("lease-session"),
+            None,
+        )
+        .unwrap();
+        let session_path = session.session_file.clone().unwrap();
+        let sid = session.session_id.clone();
+        drop(session);
+        let hub = Hub::new(HubConfig {
+            default_agent_dir: Some(agent.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let (old, state, _) = hub
+            .create_session(
+                json!({"session": session_path.to_string_lossy()}),
+                cwd.to_string_lossy().into_owned(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(state["sessionId"], sid);
+        let watch = hub
+            .watch(
+                &Requester::User,
+                dipi_session_api::WatchRequest {
+                    targets: vec![TargetSpec {
+                        session_id: sid.clone(),
+                        since_revision: None,
+                        since_message_count: None,
+                    }],
+                    mode: AggregateMode::All,
+                    quorum: None,
+                    until: dipi_session_api::WaitUntil::RevisionChanged,
+                    timeout_ms: Some(60_000),
+                    notify: dipi_session_api::NotifyMode::None,
+                    on_target_error: None,
+                    owner_session_id: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(watch.watch_id.is_some());
+        assert_eq!(old.lease_count(), 1);
+
+        // Simulate pruning/reopen of the same session file under the same id.
+        {
+            let mut entries = hub.inner.entries.lock().unwrap();
+            entries.retain(|entry| !Arc::ptr_eq(entry, &old));
+        }
+        let args = CliArgs {
+            session: Some(session_path.to_string_lossy().into_owned()),
+            no_mcp: true,
+            no_skills: true,
+            no_prompt_templates: true,
+            no_context_files: true,
+            ..Default::default()
+        };
+        let (reopened, _, _) = hub.build_entry(args, cwd.clone()).await.unwrap();
+        assert_ne!(Arc::as_ptr(&reopened), Arc::as_ptr(&old));
+        assert_eq!(reopened.lease_count(), 0);
+
+        hub.sync_leases().await;
+        assert_eq!(reopened.lease_count(), 1);
+        assert_eq!(old.lease_count(), 0);
+        assert_eq!(hub.prune_inactive(Duration::ZERO), 0);
+
+        // Clean up watch, stop hub and remove temp files.
+        let _ = hub
+            .watch_cancel(&Requester::User, &watch.watch_id.unwrap())
+            .await;
         hub.shutdown();
         hub.release_store_lock();
         drop(hub);

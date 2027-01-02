@@ -2588,3 +2588,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: delete-current fallback inherits session settings
 
 - TUI `/new` request payload construction is shared with the delete-current fallback flow, so deleting the only session now creates the fresh session with the current model/thinking and workspace cwd instead of launch defaults. Added request-builder and mocked delete-flow regressions; docs synced.
+
+## 2027-01-02 Audit fix: sync_leases replaces stale entry guards
+
+- `Hub::sync_leases` now verifies each stored `LeaseGuard` still belongs to the currently resolved `SessionEntry` (by `Arc` identity) and replaces stale guards left after a session is evicted and reopened under the same id, so the reopened entry stays leased and protected from TTL pruning. Added a hub regression covering watch-pinned reopen; docs synced.

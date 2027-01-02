@@ -2132,3 +2132,8 @@
 ## 2027-01-02 Inherit current settings when delete starts fresh session
 
 - Build `session_create` args through one TUI helper (`new_session_request_args`) used by both `/new` and the delete-current fallback, preserving active model/thinking and current workspace cwd.
+
+
+## 2027-01-02 Lease guards track entry identity
+
+- `LeaseGuard::is_for` compares the guarded entry by `Arc::ptr_eq`; `sync_leases` keeps guards only when they match the resolved entry and otherwise installs a fresh lease.

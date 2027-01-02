@@ -1864,3 +1864,5 @@ changes in this repository unless the user explicitly overrides them.
 - **TUI `/model` exact-first matching (2027-01-02 tenth audit)**: `/model <query>` must prefer exact provider/id, id, or display-name matches before substring matches.
 
 - **Delete-current fallback inheritance (2027-01-02 tenth audit)**: when `/delete` confirmation deletes the only/current session and creates a fresh one, `session_create` must inherit the active model/thinking level and current workspace cwd like `/new`.
+
+- **Lease entry identity (2027-01-02 tenth audit)**: `sync_leases` must keep/replace session lease guards based on the resolved `SessionEntry` identity (not just map key), so an evicted/reopened session under the same id cannot leave a stale guard on the old entry while the new entry is unleased.

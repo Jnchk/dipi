@@ -1912,3 +1912,7 @@
 ## 2027-01-02 Audit fix: delete-current fallback inherits session settings
 
 - Deleting the only current session now starts the fallback session with the current model, thinking level, and working directory.
+
+## 2027-01-02 Audit fix: sync_leases replaces stale entry guards
+
+- Reopening a live session under the same id no longer leaves the lease pinned to the old entry while the new entry can be pruned.
