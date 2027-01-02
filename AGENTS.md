@@ -1628,3 +1628,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **MCP stdio write/close bounds (2027-01-02 audit)**: MCP stdio writes must bound stdin-lock acquisition and write/flush with `timeout_ms` and cancel selection, removing pending entries on failure; `close()` must terminate the child process group before taking the stdin lock and bound the shutdown wait.
+
+
+- **System prompt no-op refresh (2027-01-02 eighth audit)**: `apply_current_system_message` must compare the derived system prompt content (content/sections/tool lists) while ignoring the generated `timestamp`, so unchanged prompts return `false` and never rewrite session JSONL.

@@ -149,6 +149,9 @@ mod system_refresh_tests {
         })
         .await;
         assert!(agent.apply_current_system_message().await.unwrap());
+        // Force a different generated timestamp to prove unchanged content is
+        // still treated as a no-op refresh.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         assert!(!agent.apply_current_system_message().await.unwrap());
     }
 }

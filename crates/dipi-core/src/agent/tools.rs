@@ -1,5 +1,20 @@
 use super::*;
 
+/// Compare serialized system-message values by their derived content while
+/// ignoring the generation timestamp, which changes on every rebuild.
+fn system_message_value_equal(existing: &Value, fresh: &Value) -> bool {
+    if existing == fresh {
+        return true;
+    }
+    let (Some(existing_obj), Some(fresh_obj)) = (existing.as_object(), fresh.as_object()) else {
+        return false;
+    };
+    existing_obj.len() == fresh_obj.len()
+        && existing_obj
+            .iter()
+            .all(|(key, value)| key == "timestamp" || fresh_obj.get(key) == Some(value))
+}
+
 impl AgentSession {
     pub(crate) async fn build_current_system_message(&self) -> Result<SystemMessage, String> {
         let resources = self.resources.lock().await;
@@ -57,13 +72,20 @@ impl AgentSession {
         let mut changed = false;
         for entry in &mut session.entries {
             if entry.kind == "message" && matches!(entry.message(), Some(AgentMessage::System(_))) {
-                if entry.fields.get("message") != Some(&value) {
+                if !entry
+                    .fields
+                    .get("message")
+                    .is_some_and(|existing| system_message_value_equal(existing, &value))
+                {
                     entry.fields.insert("message".into(), value.clone());
                     changed = true;
                 }
             } else if entry.kind == "compaction"
                 && entry.fields.contains_key("systemMessage")
-                && entry.fields.get("systemMessage") != Some(&value)
+                && !entry
+                    .fields
+                    .get("systemMessage")
+                    .is_some_and(|existing| system_message_value_equal(existing, &value))
             {
                 entry.fields.insert("systemMessage".into(), value.clone());
                 changed = true;

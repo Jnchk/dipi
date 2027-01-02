@@ -1572,3 +1572,8 @@
 
 - Repository hardening pass covering agent run settlement/retry events, session replacement model state, system-prompt refresh semantics, model registry resolution, provider error classification/redaction, MCP HTTP transport bounds, skills parsing/prompt rendering, search traversal, control-store retention, and TUI paste/view state.
 - Chosen fixes: compare system prompt content/sections ignoring generated timestamps so no-op refresh never rewrites; drain queued prompts during startup-failure settlement under the dispatch lock; emit each failed/overlapped assistant stream message-end and AutoRetryEnd exactly once; reset model/thinking to defaults when a switched session has no saved change; resolve live `session_open` queries exact-first with ambiguity errors; treat failed provider baseUrl resolution as unset instead of empty; bound MCP SSE requests with an overall timeout and disable redirect following; quote redacted non-string JSON values; XML-escape skill command attributes; treat `$0`/`${0:-...}` as missing args; parse YAML double-quote escapes with a single scanner; match gitignore directory patterns at any depth and prune ignored traversal; ignore empty pastes and drain oversized pastes until the terminator; use group `finished_at` for GC retention; clear stale TUI session file/name fields when view meta omits/clears them; clear optimistic entries when compaction replaces the view; check permanent status/code before retryable type labels in provider errors.
+
+
+## 2027-01-02 System prompt refresh ignores timestamps
+
+- Compare serialized system-message objects without the top-level `timestamp` field; identical derived prompts are a true no-op, while changed content still writes a fresh message with a new timestamp.
