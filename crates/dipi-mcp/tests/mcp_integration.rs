@@ -88,6 +88,10 @@ fn naming_and_config_value_resolution() {
         resolve_config_value("!printf hello", &env).as_deref(),
         Some("hello")
     );
+    assert_eq!(
+        resolve_config_value("!printf '%s' \"$TOKEN\"", &env).as_deref(),
+        Some("abc")
+    );
     // validation
     assert!(dipi_mcp::validate_server("bad name", &json!({"command": "x"})).is_err());
     assert!(dipi_mcp::validate_server("sse", &json!({"url": "http://x", "type": "sse"})).is_err());

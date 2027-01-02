@@ -336,7 +336,11 @@ pub fn load_mcp_config(agent_dir: &Path, cwd: &Path, include_project: bool) -> L
 /// Resolve `$VAR`, `${VAR}`, `$$`, `$!`, and `!command` config values.
 pub fn resolve_config_value(value: &str, env: &BTreeMap<String, String>) -> Option<String> {
     if let Some(command) = value.strip_prefix('!') {
-        let output = dipi_ai::util::shell_command(command).output().ok()?;
+        let mut cmd = dipi_ai::util::shell_command(command);
+        for (key, val) in env {
+            cmd.env(key, val);
+        }
+        let output = cmd.output().ok()?;
         if !output.status.success() {
             return None;
         }

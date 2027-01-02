@@ -1739,3 +1739,8 @@
 ## 2027-01-02 Audit fix: resource_link description is preserved
 
 - MCP resource links no longer drop their description field.
+
+
+## 2027-01-02 Audit fix: MCP !command helpers see config env
+
+- Command-based MCP config values can read resolved env-map variables.

@@ -2413,3 +2413,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: keep MCP resource_link descriptions
 
 - MCP `resource_link` content blocks now include their description (and mime type) in the rendered text. Added a unit regression; docs synced.
+
+
+## 2027-01-02 Audit fix: MCP config !command sees resolved env
+
+- MCP config `!command` resolution now applies the resolved env map to the helper process so it can reference earlier env entries. Added integration assertion for `!printf "$TOKEN"`; docs synced.

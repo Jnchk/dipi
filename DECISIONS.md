@@ -1952,3 +1952,8 @@
 ## 2027-01-02 Preserve MCP resource_link descriptions
 
 - Render `resource_link` blocks as `[Resource <uri> "<name>" (<mime>) - <description>]`, omitting absent mime/description.
+
+
+## 2027-01-02 Pass resolved env to MCP `!command` config helpers
+
+- Apply all entries of the `env` map to the `shell_command` before `.output()` in `resolve_config_value`, matching `$VAR` lookup behavior.

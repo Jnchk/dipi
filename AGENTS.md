@@ -1796,3 +1796,5 @@ changes in this repository unless the user explicitly overrides them.
 - **MCP HTTP response id match (2027-01-02 ninth audit)**: `normalize_batch_response` must require a single JSON-RPC object response id to equal the request id (and reject missing/mismatched ids), matching batch and stdio/SSE validation.
 
 - **MCP resource_link description (2027-01-02 ninth audit)**: `block_to_content` must include the `description` field of `resource_link` blocks in the rendered text instead of computing and discarding it.
+
+- **MCP config command env (2027-01-02 ninth audit)**: `resolve_config_value` `!command` helpers must receive the resolved MCP env map so commands can read previously resolved env values like `$VAR` references do.
