@@ -149,3 +149,33 @@ fn loads_real_machine_skill_directory_read_only() {
         }
     }
 }
+
+#[test]
+fn skill_command_escapes_xml_attributes() {
+    let mut path = std::env::temp_dir();
+    path.push("evil\"<&>.md");
+    let skill = Skill {
+        name: "quote-skill".into(),
+        description: "desc".into(),
+        file_path: path.clone(),
+        disable_model_invocation: false,
+        source: "test".into(),
+        scope: "temporary".into(),
+    };
+    let content = format!("# body{}\n", "");
+    std::fs::write(
+        &path,
+        format!("---\nname: quote-skill\ndescription: desc\n---\n{content}"),
+    )
+    .unwrap();
+    let expanded = expand_skill_command(&[skill], "/quote-skill arg").unwrap();
+    assert!(
+        expanded.contains("<skill name=\"quote-skill\""),
+        "{expanded}"
+    );
+    assert!(expanded.contains("&quot;"), "{expanded}");
+    assert!(expanded.contains("&lt;"), "{expanded}");
+    assert!(expanded.contains("&amp;"), "{expanded}");
+    assert!(!expanded.contains("evil\"<&>.md"), "{expanded}");
+    let _ = std::fs::remove_file(&path);
+}

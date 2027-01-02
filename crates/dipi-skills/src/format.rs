@@ -80,8 +80,8 @@ pub fn expand_skill_command(skills: &[Skill], input: &str) -> Option<String> {
     let content = strip_frontmatter(&raw);
     let mut block = format!(
         "<skill name=\"{}\" location=\"{}\">\n{}\n</skill>",
-        skill.name,
-        skill.file_path.to_string_lossy(),
+        escape_xml(&skill.name),
+        escape_xml(&skill.file_path.to_string_lossy()),
         content
     );
     if !args.is_empty() {

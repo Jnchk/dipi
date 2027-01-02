@@ -2083,3 +2083,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: redaction keeps JSON valid for non-string sensitive values
 
 - `redact_json_fields` now wraps replacements for non-string sensitive values (null/number/bool/etc.) in quotes so redacted JSON remains parseable. Added a regression parsing redacted null/number tokens while preserving unrelated booleans; docs synced.
+
+
+## 2027-01-02 Audit fix: skill command expansion escapes XML attributes
+
+- `expand_skill_command` now escapes the skill name and file path with `escape_xml` before embedding them in `<skill ...>` attributes, preventing path/name quote or markup injection. Added a regression with `"`, `<`, `&` in the path; docs synced.

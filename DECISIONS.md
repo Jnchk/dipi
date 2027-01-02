@@ -1627,3 +1627,8 @@
 ## 2027-01-02 Quote redacted non-string JSON values
 
 - Sensitive JSON keys whose values are not quoted strings are replaced with `"<redacted>"` (including null/number/bool) to preserve valid JSON.
+
+
+## 2027-01-02 Escape skill command XML attributes
+
+- Reuse `escape_xml` for `<skill name=... location=...>` attributes in `expand_skill_command`.

@@ -1655,3 +1655,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **JSON-safe redaction for non-string values (2027-01-02 eighth audit)**: `redact_json_fields` must replace non-string sensitive values (null/number/bool/object/array) with a quoted `"<redacted>"` string so redacted JSON stays parseable.
+
+
+- **Skill command XML escaping (2027-01-02 eighth audit)**: `/skill` expansion must XML-escape the skill name and file path attributes with `escape_xml` so special path/name characters cannot break or inject prompt markup.

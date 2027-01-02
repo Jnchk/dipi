@@ -1504,3 +1504,8 @@
 ## 2027-01-02 Audit fix: redaction keeps JSON valid for non-string sensitive values
 
 - Redacting non-string sensitive JSON fields now emits a quoted placeholder so logs remain valid JSON.
+
+
+## 2027-01-02 Audit fix: skill command expansion escapes XML attributes
+
+- Slash skill expansion XML-escapes skill name/location attributes.
