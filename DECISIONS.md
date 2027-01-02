@@ -1642,3 +1642,8 @@
 ## 2027-01-02 Single-pass YAML escape decoding
 
 - Replace chained string replacements with a character scanner over double-quoted scalars to preserve escape ordering and unknown escapes.
+
+
+## 2027-01-02 Directory-aware gitignore matching
+
+- Replace the flat pattern list with a cached per-directory rule matcher that evaluates ancestor and nested `.gitignore` files in order, handles anchored/dir-only/no-slash rules against path components, and is used in `WalkDir::filter_entry` to prune ignored directories.

@@ -1664,3 +1664,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **YAML double-quoted escape parsing (2027-01-02 eighth audit)**: `parse_yaml_scalar` must decode double-quoted escapes in one left-to-right pass (`\n`, `\t`, `\r`, `\"`, `\\`) so `\\n` yields literal backslash+n instead of a newline.
+
+
+- **Nested gitignore matching and pruning (2027-01-02 eighth audit)**: `grep`/`find` must load `.gitignore` files per directory (including ancestors and nested directories), preserve leading `/` anchoring, match directory patterns at any depth, and prune ignored directories during traversal instead of descending and filtering afterwards.

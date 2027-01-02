@@ -2098,3 +2098,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: YAML double-quoted escape decoding order
 
 - Frontmatter double-quoted scalars now decode escapes with a single left-to-right scanner supporting `\n`, `\t`, `\r`, `\"`, and `\\`, preserving unknown escapes and making `\\n` a literal backslash+n. Added regressions for escaped newline/tab/quotes/backslashes; docs synced.
+
+
+## 2027-01-02 Audit fix: nested gitignore matching and pruning
+
+- Replaced flat `GitIgnore` loading with `GitIgnoreMatcher` caching per-directory `.gitignore` rules, preserving leading `/` anchors, matching directory/component patterns at any depth, applying nested `.gitignore` overrides in order, and pruning ignored directories via `filter_entry` in both `grep` and `find`. Added a regression covering anchored root patterns, nested `target/`/`node_modules` dirs, and a nested `.gitignore`; docs synced.

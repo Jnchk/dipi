@@ -1,13 +1,14 @@
-use crate::glob::path_glob_match;
+use crate::glob::{glob_match, path_glob_match};
 use crate::truncate::{DEFAULT_MAX_BYTES, format_size, truncate_head, truncate_line};
 use crate::types::{ToolContext, ToolResult, UpdateCallback};
 use async_trait::async_trait;
 use dipi_ai::{CancelToken, ContentBlock};
 use regex::RegexBuilder;
 use serde_json::{Value, json};
-use std::collections::{BinaryHeap, VecDeque};
+use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use walkdir::WalkDir;
 
 const MAX_LIST_LIMIT: usize = 10_000;
@@ -25,56 +26,133 @@ fn to_posix(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
 }
 
-struct GitIgnore {
-    patterns: Vec<(bool, String)>,
+#[derive(Debug, Clone)]
+struct GitIgnoreRule {
+    negated: bool,
+    anchored: bool,
+    dir_only: bool,
+    pattern: String,
 }
 
-impl GitIgnore {
-    fn load(root: &Path) -> Self {
-        let mut patterns = Vec::new();
-        let mut dir = Some(root);
-        let mut dirs = Vec::new();
-        while let Some(d) = dir {
-            dirs.push(d.to_path_buf());
-            dir = d.parent();
+#[derive(Default)]
+struct GitIgnoreMatcher {
+    cache: Mutex<HashMap<PathBuf, Arc<Vec<GitIgnoreRule>>>>,
+}
+
+fn parse_gitignore_rules(content: &str) -> Vec<GitIgnoreRule> {
+    let mut rules = Vec::new();
+    for raw in content.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
         }
-        dirs.reverse();
-        for d in dirs {
-            let path = d.join(".gitignore");
-            if let Ok(content) = std::fs::read_to_string(path) {
-                for raw in content.lines() {
-                    let line = raw.trim();
-                    if line.is_empty() || line.starts_with('#') {
-                        continue;
-                    }
-                    let (neg, pat) = match line.strip_prefix('!') {
-                        Some(p) => (true, p.to_string()),
-                        None => (false, line.to_string()),
-                    };
-                    let pat = pat.trim_start_matches('/').to_string();
-                    if !pat.is_empty() {
-                        patterns.push((neg, pat));
-                    }
-                }
+        let (negated, rest) = match line.strip_prefix('!') {
+            Some(rest) => (true, rest),
+            None => (false, line),
+        };
+        let anchored = rest.starts_with('/');
+        let rest = rest.trim_start_matches('/');
+        let dir_only = rest.ends_with('/');
+        let pattern = rest.trim_end_matches('/').to_string();
+        if pattern.is_empty() {
+            continue;
+        }
+        rules.push(GitIgnoreRule {
+            negated,
+            anchored,
+            dir_only,
+            pattern,
+        });
+    }
+    rules
+}
+
+fn gitignore_rule_matches(rule: &GitIgnoreRule, rel: &str, is_dir: bool) -> bool {
+    let components: Vec<&str> = rel.split('/').filter(|c| !c.is_empty()).collect();
+    if components.is_empty() {
+        return false;
+    }
+    if rule.pattern.contains('/') {
+        for idx in 1..=components.len() {
+            let is_last = idx == components.len();
+            if is_last && rule.dir_only && !is_dir {
+                continue;
+            }
+            let prefix = components[..idx].join("/");
+            if glob_match(&rule.pattern, &prefix, false) {
+                return true;
             }
         }
-        Self { patterns }
+        false
+    } else if rule.anchored {
+        if components.len() == 1 && rule.dir_only && !is_dir {
+            return false;
+        }
+        glob_match(&rule.pattern, components[0], false)
+    } else {
+        for (idx, component) in components.iter().enumerate() {
+            let is_last = idx + 1 == components.len();
+            if is_last && rule.dir_only && !is_dir {
+                continue;
+            }
+            if glob_match(&rule.pattern, component, false) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+impl GitIgnoreMatcher {
+    fn rules_for(&self, dir: &Path) -> Arc<Vec<GitIgnoreRule>> {
+        if let Some(rules) = self.cache.lock().unwrap().get(dir).cloned() {
+            return rules;
+        }
+        let rules = Arc::new(
+            std::fs::read_to_string(dir.join(".gitignore"))
+                .map(|content| parse_gitignore_rules(&content))
+                .unwrap_or_default(),
+        );
+        self.cache
+            .lock()
+            .unwrap()
+            .insert(dir.to_path_buf(), rules.clone());
+        rules
     }
 
-    fn is_ignored(&self, rel: &str) -> bool {
+    fn is_ignored(&self, root: &Path, path: &Path, is_dir: bool) -> bool {
+        let mut dirs: Vec<PathBuf> = root.ancestors().map(Path::to_path_buf).collect();
+        dirs.reverse();
+        if let Some(parent) = path.parent()
+            && let Ok(rel_parent) = parent.strip_prefix(root)
+        {
+            let mut current = root.to_path_buf();
+            for component in rel_parent.components() {
+                current.push(component);
+                dirs.push(current.clone());
+            }
+        }
         let mut ignored = false;
-        for (neg, pat) in &self.patterns {
-            let pattern = pat.trim_end_matches('/');
-            let matched = if pat.ends_with('/') {
-                rel == pattern || rel.starts_with(&(pattern.to_string() + "/"))
-            } else if pattern.contains('/') {
-                path_glob_match(pattern, rel, false)
-            } else {
-                let name = rel.rsplit('/').next().unwrap_or(rel);
-                path_glob_match(pattern, name, false)
+        let mut seen = std::collections::HashSet::new();
+        for dir in dirs {
+            if !seen.insert(dir.clone()) {
+                continue;
+            }
+            let rules = self.rules_for(&dir);
+            if rules.is_empty() {
+                continue;
+            }
+            let Ok(rel) = path.strip_prefix(&dir) else {
+                continue;
             };
-            if matched {
-                ignored = !neg;
+            let rel = to_posix(rel);
+            if rel.is_empty() {
+                continue;
+            }
+            for rule in rules.iter() {
+                if gitignore_rule_matches(rule, &rel, is_dir) {
+                    ignored = !rule.negated;
+                }
             }
         }
         ignored
@@ -212,12 +290,26 @@ impl crate::Tool for GrepTool {
         };
         let files: Box<dyn Iterator<Item = PathBuf>> = if is_dir {
             let root = root_for_rel.clone();
-            let gi = GitIgnore::load(&search_path);
+            let matcher = Arc::new(GitIgnoreMatcher::default());
+            let filter_root = root.clone();
+            let filter_matcher = matcher.clone();
             Box::new(
                 WalkDir::new(search_path.clone())
                     .follow_links(false)
                     .into_iter()
-                    .filter_entry(|e| e.file_name().to_string_lossy() != ".git")
+                    .filter_entry(move |entry| {
+                        if entry.file_name().to_string_lossy() == ".git" {
+                            return false;
+                        }
+                        if entry.depth() == 0 {
+                            return true;
+                        }
+                        !filter_matcher.is_ignored(
+                            &filter_root,
+                            entry.path(),
+                            entry.file_type().is_dir(),
+                        )
+                    })
                     .filter_map(move |entry| {
                         let entry = entry.ok()?;
                         if !entry.file_type().is_file() && !entry.file_type().is_symlink() {
@@ -225,13 +317,6 @@ impl crate::Tool for GrepTool {
                         }
                         let path = entry.path();
                         if entry.file_type().is_symlink() && !path.is_file() {
-                            return None;
-                        }
-                        let rel = path
-                            .strip_prefix(&root)
-                            .map(to_posix)
-                            .unwrap_or_else(|_| to_posix(path));
-                        if gi.is_ignored(&rel) {
                             return None;
                         }
                         Some(path.to_path_buf())
@@ -471,26 +556,32 @@ impl crate::Tool for FindTool {
             Box::new(std::iter::once(search_path.clone()))
         } else {
             let root = relative_root.clone();
-            let gi = GitIgnore::load(&relative_root);
+            let matcher = Arc::new(GitIgnoreMatcher::default());
+            let filter_root = root.clone();
+            let filter_matcher = matcher.clone();
             Box::new(
                 WalkDir::new(search_path.clone())
                     .follow_links(false)
                     .into_iter()
-                    .filter_entry(|e| e.file_name().to_string_lossy() != ".git")
+                    .filter_entry(move |entry| {
+                        if entry.file_name().to_string_lossy() == ".git" {
+                            return false;
+                        }
+                        if entry.depth() == 0 {
+                            return true;
+                        }
+                        !filter_matcher.is_ignored(
+                            &filter_root,
+                            entry.path(),
+                            entry.file_type().is_dir(),
+                        )
+                    })
                     .filter_map(move |entry| {
                         let entry = entry.ok()?;
                         if entry.file_type().is_dir() {
                             return None;
                         }
-                        let path = entry.path().to_path_buf();
-                        let rel = path
-                            .strip_prefix(&root)
-                            .map(to_posix)
-                            .unwrap_or_else(|_| to_posix(&path));
-                        if gi.is_ignored(&rel) {
-                            return None;
-                        }
-                        Some(path)
+                        Some(entry.path().to_path_buf())
                     }),
             )
         };
@@ -910,6 +1001,93 @@ mod list_limit_tests {
             "{:?}",
             ls.details
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod gitignore_nested_tests {
+    use super::*;
+    use crate::Tool;
+    use crate::search::{FindTool, GrepTool};
+    use crate::types::ToolContext;
+
+    #[tokio::test]
+    async fn gitignore_matches_nested_dirs_anchors_and_nested_gitignore() {
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-gitignore-nested-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::create_dir_all(dir.join("target")).unwrap();
+        std::fs::create_dir_all(dir.join("crates/pkg/target")).unwrap();
+        std::fs::create_dir_all(dir.join("pkg/node_modules")).unwrap();
+        std::fs::create_dir_all(dir.join("pkg/keep")).unwrap();
+        std::fs::write(dir.join(".gitignore"), "/rootonly\ntarget/\nnode_modules\n").unwrap();
+        std::fs::write(dir.join("pkg/.gitignore"), "secret.txt\n").unwrap();
+        for (rel, content) in [
+            ("rootonly", "needle"),
+            ("sub/rootonly", "needle"),
+            ("sub/rootonly.txt", "needle"),
+            ("target/generated.txt", "needle"),
+            ("crates/pkg/target/generated.txt", "needle"),
+            ("pkg/node_modules/a.txt", "needle"),
+            ("pkg/secret.txt", "needle"),
+            ("pkg/keep/ok.txt", "needle"),
+        ] {
+            std::fs::write(dir.join(rel), content).unwrap();
+        }
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let find = FindTool
+            .execute(
+                json!({"pattern": "*.txt", "limit": 100}),
+                &ctx,
+                CancelToken::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        let text = find.content[0].as_text().unwrap();
+        assert!(text.contains("sub/rootonly"), "{text}");
+        assert!(text.contains("pkg/keep/ok.txt"), "{text}");
+        for ignored in [
+            "target/generated.txt",
+            "crates/pkg/target/generated.txt",
+            "pkg/node_modules/a.txt",
+            "pkg/secret.txt",
+        ] {
+            assert!(
+                !text.contains(ignored),
+                "{ignored} should be ignored: {text}"
+            );
+        }
+        let grep = GrepTool
+            .execute(
+                json!({"pattern": "needle", "limit": 100}),
+                &ctx,
+                CancelToken::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        let text = grep.content[0].as_text().unwrap();
+        assert!(text.contains("sub/rootonly"), "{text}");
+        assert!(text.contains("pkg/keep/ok.txt"), "{text}");
+        for ignored in [
+            "target/generated.txt",
+            "crates/pkg/target/generated.txt",
+            "pkg/node_modules/a.txt",
+            "pkg/secret.txt",
+        ] {
+            assert!(
+                !text.contains(ignored),
+                "{ignored} should be ignored: {text}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

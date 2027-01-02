@@ -1519,3 +1519,8 @@
 ## 2027-01-02 Audit fix: YAML double-quoted escape decoding order
 
 - YAML scalar escape decoding is now single-pass and order-correct.
+
+
+## 2027-01-02 Audit fix: nested gitignore matching and pruning
+
+- Grep/find now honor nested `.gitignore` files, anchored patterns, and directory ignores at any depth while pruning ignored directories.
