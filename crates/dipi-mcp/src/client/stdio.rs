@@ -52,13 +52,12 @@ pub(crate) fn kill_process_group(pid: u32, signal: Signal) {
 
 pub(crate) fn parse_stdio_response(line: &str) -> Option<(u64, Result<Value, RpcFailure>)> {
     let value = serde_json::from_str::<Value>(line).ok()?;
-    if value.get("method").is_some()
-        || (value.get("result").is_none() && value.get("error").is_none())
-    {
+    let error = value.get("error").filter(|e| !e.is_null());
+    if value.get("method").is_some() || (value.get("result").is_none() && error.is_none()) {
         return None;
     }
     let id = value.get("id")?.as_u64()?;
-    let outcome = if let Some(error) = value.get("error") {
+    let outcome = if let Some(error) = error {
         Err(error_from_value(error))
     } else {
         Ok(value.get("result").cloned().unwrap_or(Value::Null))
@@ -192,5 +191,12 @@ mod response_parsing_tests {
         let (id, outcome) = parse_stdio_response(&error).expect("error response");
         assert_eq!(id, 2);
         assert!(matches!(outcome, Err(RpcFailure::Server { .. })));
+        let null_error =
+            json!({"jsonrpc":"2.0","id":3,"result":{"ok":true},"error":null}).to_string();
+        let (id, outcome) = parse_stdio_response(&null_error).expect("null error response");
+        assert_eq!(id, 3);
+        assert_eq!(outcome.unwrap()["ok"], true);
+        let only_null_error = json!({"jsonrpc":"2.0","id":4,"error":null}).to_string();
+        assert!(parse_stdio_response(&only_null_error).is_none());
     }
 }

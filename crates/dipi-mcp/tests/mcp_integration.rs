@@ -404,6 +404,10 @@ async fn handle_conn(
                 json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": "method not found"}})
             }
         };
+        let mut result_value = result_value;
+        if result_value.get("result").is_some() {
+            result_value["error"] = Value::Null;
+        }
         if tool_name == "sse_echo" {
             let data = serde_json::to_string(&result_value).unwrap();
             let body = format!("event: message\ndata: {data}\n\n");

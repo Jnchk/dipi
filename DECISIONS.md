@@ -2384,3 +2384,7 @@
 ## 2027-01-02 Share tilde expansion for skill paths
 
 - Skill path resolution delegates to the shared tilde helper so repeated separators and platform home rules match every other path consumer instead of using a local join.
+
+## 2027-01-02 Treat null JSON-RPC error as absent in MCP
+
+- Shared non-null error checks across stdio and HTTP/SSE keep successful responses accepted when servers serialize `"error": null`, while only `error` without `result` stays ignored as a notification/invalid frame.

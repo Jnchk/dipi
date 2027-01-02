@@ -2889,3 +2889,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Twelfth audit fix: skill path tilde safety
 
 - `dipi-skills::format::resolve_path` now uses the shared `dipi_ai::util::expand_tilde`, keeping `~//...` and mixed-separator tilde paths under the home directory; added path regression and synced docs.
+
+## 2027-01-02 Twelfth audit fix: ignore null JSON-RPC error fields in MCP
+
+- MCP stdio parsing and HTTP JSON/SSE response handling now treat `"error": null` as absent, so successful responses with a null error field are not converted into failures or dropped; added stdio and HTTP/SSE mock regressions and synced docs.

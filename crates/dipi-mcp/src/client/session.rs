@@ -404,11 +404,14 @@ impl McpClient {
                                     && let Ok(v) = serde_json::from_str::<Value>(data)
                                     && v.get("id").and_then(|i| i.as_u64()) == Some(id)
                                 {
-                                    found = Some(if let Some(error) = v.get("error") {
-                                        Err(error_from_value(error))
-                                    } else {
-                                        Ok(v.get("result").cloned().unwrap_or(Value::Null))
-                                    });
+                                    found = Some(
+                                        if let Some(error) = v.get("error").filter(|e| !e.is_null())
+                                        {
+                                            Err(error_from_value(error))
+                                        } else {
+                                            Ok(v.get("result").cloned().unwrap_or(Value::Null))
+                                        },
+                                    );
                                     return Ok(dipi_ai::api::sse::SseFlow::Stop);
                                 }
                                 Ok(dipi_ai::api::sse::SseFlow::Continue)
@@ -494,7 +497,7 @@ impl McpClient {
                         break;
                     }
                 };
-                if let Some(error) = value.get("error") {
+                if let Some(error) = value.get("error").filter(|e| !e.is_null()) {
                     return Err(error_from_value(error));
                 }
                 return Ok(value.get("result").cloned().unwrap_or(Value::Null));

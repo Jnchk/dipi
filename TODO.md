@@ -216,3 +216,5 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 twelfth audit fix completed: Responses streaming refusal block splitting.
 
 - 2027-01-02 twelfth audit fix completed: skill resolve_path `~//` home escape.
+
+- 2027-01-02 twelfth audit fix completed: MCP null error fields.
