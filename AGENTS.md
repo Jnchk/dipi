@@ -1824,3 +1824,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Retry-After overflow safety (2027-01-02 ninth audit)**: `header_retry_after` converts seconds to milliseconds with saturating multiplication so huge provider headers cannot panic or wrap.
 
 - **Delete modal hit columns (2027-01-02 ninth audit)**: store delete-confirmation button hit ranges as absolute terminal columns by adding `main_x` to modal-relative columns, matching pending prompt cancel hits and mouse coordinates.
+
+- **Zero session index rejection (2027-01-02 ninth audit)**: `/resume 0` and `/delete 0` are invalid 1-based indexes; use `checked_sub(1)` and report `Invalid session number: 0` instead of resolving to the first session.

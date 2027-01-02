@@ -318,9 +318,11 @@ impl TuiApp {
                 let target: Option<PathBuf> = if arg.is_empty() {
                     self.session_choices.first().map(|s| s.path.clone())
                 } else if let Ok(num) = arg.parse::<usize>() {
-                    self.session_choices
-                        .get(num.saturating_sub(1))
-                        .map(|s| s.path.clone())
+                    let Some(idx) = num.checked_sub(1) else {
+                        self.notify_action(format!("Invalid session number: {num}"), "error");
+                        return;
+                    };
+                    self.session_choices.get(idx).map(|s| s.path.clone())
                 } else if Path::new(arg).is_file() {
                     Some(PathBuf::from(arg))
                 } else {
@@ -407,9 +409,11 @@ impl TuiApp {
                     self.open_delete_current_confirmation();
                 } else {
                     let target: Option<PathBuf> = if let Ok(num) = arg.parse::<usize>() {
-                        self.session_choices
-                            .get(num.saturating_sub(1))
-                            .map(|s| s.path.clone())
+                        let Some(idx) = num.checked_sub(1) else {
+                            self.notify_action(format!("Invalid session number: {num}"), "error");
+                            return;
+                        };
+                        self.session_choices.get(idx).map(|s| s.path.clone())
                     } else if Path::new(arg).is_file() {
                         Some(PathBuf::from(arg))
                     } else {

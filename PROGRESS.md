@@ -2483,3 +2483,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: delete confirmation hit columns include main_x
 
 - Delete modal button hit ranges now include the main-pane x offset; clicking visible Cancel cancels instead of falling outside/mis-hitting Delete. Added a render-and-click regression with sidebar visible; docs synced.
+
+
+## 2027-01-02 Audit fix: reject /resume 0 and /delete 0
+
+- Numeric session indexes now require a positive 1-based value; zero emits an error notification and sends no RPC. Added a slash-command regression for both commands; docs synced.

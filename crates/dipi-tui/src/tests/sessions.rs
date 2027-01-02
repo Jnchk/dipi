@@ -1865,3 +1865,58 @@ fn delete_confirm_modal_hit_columns_are_main_pane_absolute() {
     assert!(app.delete_confirm_modal.is_none());
     assert!(app.pending_delete_session.is_none());
 }
+
+#[test]
+fn zero_session_index_is_rejected_for_resume_and_delete() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (client, _server) = tokio::io::duplex(64);
+    let remote = {
+        let _guard = rt.enter();
+        dipi_client::backend::RemoteSession::from_stream(client)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = TuiApp::new(
+        SessionBackend::Remote(remote),
+        PathBuf::from("/tmp"),
+        dir.path().to_path_buf(),
+    );
+    app.current_session_id = "s1".into();
+    let (tx, mut rx) = mpsc::unbounded_channel::<crate::events::TuiMsg>();
+    app.out_tx = Some(tx);
+    app.session_choices.push(SessionChoice {
+        path: PathBuf::from("/tmp/sessions/first.jsonl"),
+        id: "first".into(),
+        cwd: "/tmp".into(),
+        name: None,
+        workspace_name: None,
+        message_count: 1,
+        first_message: "hello".into(),
+        created: String::new(),
+        streaming: false,
+    });
+    app.handle_slash_command("/resume 0");
+    assert!(app.current_session_id == "s1");
+    assert!(rx.try_recv().is_err(), "resume 0 must not send RPC");
+    assert!(
+        app.notifications
+            .iter()
+            .any(|n| n.text.contains("Invalid session number: 0")),
+        "{:?}",
+        app.notifications
+    );
+    app.notifications.clear();
+    app.handle_slash_command("/delete 0");
+    assert!(app.delete_confirm_modal.is_none());
+    assert!(app.pending_delete_session.is_none());
+    assert!(rx.try_recv().is_err(), "delete 0 must not send RPC");
+    assert!(
+        app.notifications
+            .iter()
+            .any(|n| n.text.contains("Invalid session number: 0")),
+        "{:?}",
+        app.notifications
+    );
+}

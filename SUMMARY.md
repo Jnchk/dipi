@@ -1809,3 +1809,8 @@
 ## 2027-01-02 Audit fix: delete modal clicks hit the right buttons
 
 - With a sidebar visible, clicking Cancel no longer misses or triggers Delete.
+
+
+## 2027-01-02 Audit fix: zero session index is invalid
+
+- `/resume 0` and `/delete 0` no longer act on the first session.

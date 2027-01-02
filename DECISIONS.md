@@ -2022,3 +2022,8 @@
 ## 2027-01-02 Offset delete confirmation hits by main pane x
 
 - Add `main_x` when recording `delete_confirm_hit_rows` so visible Cancel/Delete buttons match click columns with a visible sidebar.
+
+
+## 2027-01-02 Reject zero indexes in resume/delete
+
+- Use `checked_sub(1)` for numeric `/resume` and `/delete` arguments and notify an error on `None`, never spawning an RPC for index 0.
