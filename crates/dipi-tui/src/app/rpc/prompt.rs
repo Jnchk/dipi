@@ -90,11 +90,14 @@ impl TuiApp {
         if self.out_tx.is_some() {
             let op_id = uuid::Uuid::new_v4().simple().to_string();
             if delivery == PromptDelivery::Normal && has_text {
+                let entry_index = self.entries.len();
                 self.entries.push(Entry::User {
                     text: text.clone(),
                     image_count,
                 });
                 self.optimistic_pending.push((op_id.clone(), text.clone()));
+                self.optimistic_entry_indices
+                    .insert(op_id.clone(), entry_index);
                 if let Some(obj) = payload.as_object_mut() {
                     obj.insert("clientOpId".into(), json!(op_id));
                 }

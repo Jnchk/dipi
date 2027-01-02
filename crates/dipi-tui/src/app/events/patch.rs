@@ -60,6 +60,8 @@ impl TuiApp {
         self.view = view;
         self.entries.clear();
         self.view_entry_indices.clear();
+        self.optimistic_pending.clear();
+        self.optimistic_entry_indices.clear();
         self.compaction_status = None;
         self.current_assistant = None;
         self.fold_overrides.clear();

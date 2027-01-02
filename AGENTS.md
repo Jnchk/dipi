@@ -1535,3 +1535,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **TUI async result session scoping (2027-01-02 audit)**: async attachment loads carry the originating session key and apply only to that session's draft when switched away; `prompt` and `answer_question` background RPC results are session-scoped so stale failures never alter another session's editor, streaming flag, or transcript.
+
+
+- **TUI optimistic prompt reconciliation (2027-01-02 audit)**: optimistic user entries are tracked by op id/index; authoritative view reconciliation or failed prompt removal must remove only the originating optimistic entry (never a text-matched confirmed entry), and snapshots/`/clear` must clear stale optimistic pending/entry state.

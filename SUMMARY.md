@@ -1274,3 +1274,8 @@
 ## 2027-01-02 Audit fix: TUI async result session scoping
 
 - Late attachment loads return to the originating session draft, and stale prompt/question RPC results cannot mutate another session's UI.
+
+
+## 2027-01-02 Audit fix: TUI optimistic prompt reconciliation
+
+- TUI optimistic prompt reconciliation now targets the originating optimistic entry and clears stale state on snapshots/clear, preventing duplicate-text prompts from deleting confirmed messages.

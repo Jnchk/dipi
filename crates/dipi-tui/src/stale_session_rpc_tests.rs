@@ -128,3 +128,141 @@ fn stale_async_attachment_restores_to_originating_session_draft_only() {
     assert_eq!(app.pending_images[0].name, "late.png");
     assert_eq!(app.editor.text(), "old draft");
 }
+
+#[test]
+fn optimistic_prompts_reconcile_repeated_text_without_dropping_confirmed_messages() {
+    use crate::transcript::Entry;
+    use dipi_client::view_model::{
+        SessionPatch, SessionSnapshot, VIEW_PROTOCOL_VERSION, ViewItem, ViewItemKind, ViewMeta,
+        ViewOp,
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (client, _server) = tokio::io::duplex(64);
+    let remote = {
+        let _guard = rt.enter();
+        dipi_client::backend::RemoteSession::from_stream(client)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = TuiApp::new(
+        SessionBackend::Remote(remote),
+        PathBuf::from("/tmp"),
+        dir.path().to_path_buf(),
+    );
+    let snapshot = SessionSnapshot {
+        protocol_version: VIEW_PROTOCOL_VERSION,
+        session_id: "s1".into(),
+        revision: 0,
+        items: vec![ViewItem {
+            id: "m:1".into(),
+            version: 1,
+            kind: ViewItemKind::User {
+                text: "same".into(),
+                image_count: 0,
+            },
+        }],
+        meta: ViewMeta {
+            session_id: "s1".into(),
+            cwd: "/tmp".into(),
+            ..Default::default()
+        },
+    };
+    app.apply_view_snapshot(snapshot);
+    // Two local optimistic entries with identical text are registered in order.
+    for (op, idx) in [("op-1", 1usize), ("op-2", 2usize)] {
+        app.entries.push(Entry::User {
+            text: "same".into(),
+            image_count: 0,
+        });
+        app.optimistic_pending.push((op.into(), "same".into()));
+        app.optimistic_entry_indices.insert(op.into(), idx);
+    }
+    let mut revision = 0u64;
+    for item_id in ["m:2", "m:3"] {
+        revision += 1;
+        app.apply_view_patch(SessionPatch {
+            protocol_version: VIEW_PROTOCOL_VERSION,
+            session_id: "s1".into(),
+            base_revision: revision - 1,
+            revision,
+            ops: vec![ViewOp::Upsert {
+                item: ViewItem {
+                    id: item_id.into(),
+                    version: 1,
+                    kind: ViewItemKind::User {
+                        text: "same".into(),
+                        image_count: 0,
+                    },
+                },
+            }],
+            effects: vec![],
+        });
+    }
+    assert!(app.optimistic_pending.is_empty());
+    assert_eq!(app.entries.len(), 3);
+    assert!(
+        app.entries
+            .iter()
+            .all(|e| matches!(e, Entry::User { text, .. } if text == "same"))
+    );
+    assert_eq!(app.view_entry_indices.len(), 3);
+
+    // A stale optimistic marker without a matching optimistic entry must not
+    // remove a confirmed matching message.
+    app.optimistic_pending.push(("stale".into(), "same".into()));
+    app.apply_view_patch(SessionPatch {
+        protocol_version: VIEW_PROTOCOL_VERSION,
+        session_id: "s1".into(),
+        base_revision: 2,
+        revision: 3,
+        ops: vec![ViewOp::Upsert {
+            item: ViewItem {
+                id: "m:4".into(),
+                version: 1,
+                kind: ViewItemKind::User {
+                    text: "same".into(),
+                    image_count: 0,
+                },
+            },
+        }],
+        effects: vec![],
+    });
+    assert_eq!(app.entries.len(), 4);
+}
+
+#[test]
+fn view_snapshot_clears_stale_optimistic_prompt_state() {
+    use dipi_client::view_model::{SessionSnapshot, VIEW_PROTOCOL_VERSION, ViewMeta};
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (client, _server) = tokio::io::duplex(64);
+    let remote = {
+        let _guard = rt.enter();
+        dipi_client::backend::RemoteSession::from_stream(client)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = TuiApp::new(
+        SessionBackend::Remote(remote),
+        PathBuf::from("/tmp"),
+        dir.path().to_path_buf(),
+    );
+    app.optimistic_pending
+        .push(("op-old".into(), "old prompt".into()));
+    app.optimistic_entry_indices.insert("op-old".into(), 0);
+    app.apply_view_snapshot(SessionSnapshot {
+        protocol_version: VIEW_PROTOCOL_VERSION,
+        session_id: "s2".into(),
+        revision: 1,
+        items: vec![],
+        meta: ViewMeta {
+            session_id: "s2".into(),
+            ..Default::default()
+        },
+    });
+    assert!(app.optimistic_pending.is_empty());
+    assert!(app.optimistic_entry_indices.is_empty());
+}

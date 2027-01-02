@@ -239,12 +239,7 @@ impl TuiApp {
                     .unwrap_or("normal");
                 if let Err(e) = result {
                     if !op_id.is_empty() {
-                        self.optimistic_pending.retain(|(id, _)| id != &op_id);
-                        if let Some(idx) = self.entries.iter().rposition(
-                            |entry| matches!(entry, Entry::User { text: t, .. } if *t == text),
-                        ) {
-                            self.remove_entry_and_reindex(idx);
-                        }
+                        self.remove_optimistic_prompt(&op_id, &text);
                     }
                     if delivery == "normal" {
                         self.streaming = false;

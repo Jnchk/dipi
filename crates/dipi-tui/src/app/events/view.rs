@@ -241,6 +241,44 @@ impl TuiApp {
                 *value -= 1;
             }
         }
+        self.optimistic_entry_indices.retain(|_, value| {
+            if *value == idx {
+                false
+            } else {
+                if *value > idx {
+                    *value -= 1;
+                }
+                true
+            }
+        });
+    }
+
+    fn remove_optimistic_entry(&mut self, op_id: &str, text: &str) {
+        if let Some(idx) = self.optimistic_entry_indices.remove(op_id)
+            && idx < self.entries.len()
+            && matches!(
+                &self.entries[idx],
+                Entry::User { text: entry_text, .. } if entry_text == text
+            )
+        {
+            self.remove_entry_and_reindex(idx);
+            return;
+        }
+        // Fallback for tests or entries not registered in the index: only an
+        // optimistic entry (not mapped to any authoritative view item) may be removed.
+        let mapped: std::collections::HashSet<usize> =
+            self.view_entry_indices.values().copied().collect();
+        if let Some(idx) = self.entries.iter().enumerate().position(|(i, entry)| {
+            !mapped.contains(&i) && matches!(entry, Entry::User { text: t, .. } if t == text)
+        }) {
+            self.remove_entry_and_reindex(idx);
+        }
+    }
+
+    pub(crate) fn remove_optimistic_prompt(&mut self, op_id: &str, text: &str) {
+        self.optimistic_pending
+            .retain(|(pending_id, _)| pending_id != op_id);
+        self.remove_optimistic_entry(op_id, text);
     }
 
     pub(crate) fn reconcile_optimistic_user(&mut self, text: &str) -> bool {
@@ -252,14 +290,7 @@ impl TuiApp {
             return false;
         };
         let op_id = self.optimistic_pending.remove(pos).0;
-        if let Some(idx) = self
-            .entries
-            .iter()
-            .rposition(|entry| matches!(entry, Entry::User { text: t, .. } if t == text))
-        {
-            self.remove_entry_and_reindex(idx);
-        }
-        let _ = op_id;
+        self.remove_optimistic_entry(&op_id, text);
         true
     }
 

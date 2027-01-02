@@ -72,6 +72,8 @@ impl TuiApp {
             "/clear" => {
                 self.entries.clear();
                 self.view_entry_indices.clear();
+                self.optimistic_pending.clear();
+                self.optimistic_entry_indices.clear();
                 self.current_assistant = None;
                 self.jump_to_bottom();
                 self.fold_overrides.clear();

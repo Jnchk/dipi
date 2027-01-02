@@ -1844,3 +1844,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: TUI async result session scoping
 
 - Asynchronous [`/attach`] loads now carry the originating session key: results arriving after a session switch are stored into that session's saved draft instead of mutating the newly viewed session's attachments/editor. Background `prompt` and `answer_question` RPCs are session-scoped so a stale prompt failure can no longer clear the new session's editor, streaming status, or transcript entry. Added TUI regressions for late attachment restore and stale prompt failure; docs synced.
+
+
+## 2027-01-02 Audit fix: TUI optimistic prompt reconciliation
+
+- Optimistic user prompts are tracked by registered entry index/op id instead of removing the last matching text anywhere in the transcript; reconciliation/removal only deletes the originating optimistic entry (or an unmapped optimistic fallback), and snapshots/`/clear` drop stale optimistic pending state. Repeated identical prompts and stale optimistic markers no longer remove confirmed messages. Added TUI regressions for duplicate prompts, stale markers, and snapshot cleanup; docs synced.

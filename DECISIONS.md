@@ -1395,3 +1395,8 @@
 ## 2027-01-02 Session-keyed TUI async callbacks
 
 - Tag TuiMsg attachment results with `current_session_key()`; if the active session changed, fold the result into `session_input_drafts` for the originating key. Treat prompt/answer_question RPC results as session-scoped alongside other per-session slash responses.
+
+
+## 2027-01-02 Indexed optimistic prompt tracking
+
+- Keep `optimistic_entry_indices` keyed by `op_id` alongside `optimistic_pending`; removals adjust indices and fallback removal only considers entries not mapped to view items. Snapshots and `/clear` reset optimistic state because they rebuild/empty the transcript.
