@@ -1227,3 +1227,7 @@
 ## 2027-01-02 Context-edit projection ownership
 
 - `dipi-session` owns context-edit message replacement (`apply_context_edit` / `project_entry_messages`); compaction calls that helper instead of keeping a copy.
+
+## 2027-01-02 Bounded line reader ownership
+
+- Put byte-capped line reading in `dipi_ai::util` in sync and async forms; callers keep only their own cap constants and overflow policy.

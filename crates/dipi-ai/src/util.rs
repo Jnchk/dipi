@@ -55,6 +55,93 @@ pub fn shell_command(command: &str) -> std::process::Command {
     }
 }
 
+/// Read one newline-terminated line from a blocking reader while keeping at
+/// most `cap` bytes in memory. Returns `(bytes, actual_line_len, had_newline)`
+/// or `None` at EOF. Truncating beyond `cap` still drains the rest of the line.
+pub fn read_capped_line<R: std::io::BufRead>(
+    reader: &mut R,
+    cap: usize,
+) -> std::io::Result<Option<(Vec<u8>, usize, bool)>> {
+    let mut bytes = Vec::new();
+    let mut actual_len = 0usize;
+    let mut had_newline = false;
+    let mut any = false;
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            break;
+        }
+        any = true;
+        if let Some(pos) = buf.iter().position(|b| *b == b'\n') {
+            let chunk = &buf[..pos];
+            actual_len = actual_len.saturating_add(chunk.len());
+            if bytes.len() < cap {
+                let room = cap - bytes.len();
+                bytes.extend_from_slice(&chunk[..room.min(chunk.len())]);
+            }
+            reader.consume(pos + 1);
+            had_newline = true;
+            break;
+        } else {
+            actual_len = actual_len.saturating_add(buf.len());
+            if bytes.len() < cap {
+                let room = cap - bytes.len();
+                bytes.extend_from_slice(&buf[..room.min(buf.len())]);
+            }
+            let consumed = buf.len();
+            reader.consume(consumed);
+        }
+    }
+    if !any {
+        Ok(None)
+    } else {
+        Ok(Some((bytes, actual_len, had_newline)))
+    }
+}
+
+/// Async sibling of [`read_capped_line`] for tokio buffered readers.
+pub async fn read_capped_line_async<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    cap: usize,
+) -> std::io::Result<Option<(Vec<u8>, usize, bool)>> {
+    use tokio::io::AsyncBufReadExt;
+    let mut bytes = Vec::new();
+    let mut actual_len = 0usize;
+    let mut had_newline = false;
+    let mut any = false;
+    loop {
+        let buf = reader.fill_buf().await?;
+        if buf.is_empty() {
+            break;
+        }
+        any = true;
+        if let Some(pos) = buf.iter().position(|b| *b == b'\n') {
+            let chunk = &buf[..pos];
+            actual_len = actual_len.saturating_add(chunk.len());
+            if bytes.len() < cap {
+                let room = cap - bytes.len();
+                bytes.extend_from_slice(&chunk[..room.min(chunk.len())]);
+            }
+            reader.consume(pos + 1);
+            had_newline = true;
+            break;
+        } else {
+            actual_len = actual_len.saturating_add(buf.len());
+            if bytes.len() < cap {
+                let room = cap - bytes.len();
+                bytes.extend_from_slice(&buf[..room.min(buf.len())]);
+            }
+            let consumed = buf.len();
+            reader.consume(consumed);
+        }
+    }
+    if !any {
+        Ok(None)
+    } else {
+        Ok(Some((bytes, actual_len, had_newline)))
+    }
+}
+
 /// Create `path` and any missing parents, then force owner-private (0700)
 /// directory permissions on Unix. On non-Unix this is plain `create_dir_all`.
 pub fn ensure_private_dir(path: &Path) -> std::io::Result<()> {
@@ -348,6 +435,47 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty(), "temp files left: {leftovers:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_capped_line_handles_limits_and_async() {
+        let data = b"short\n0123456789\nlast";
+        let mut reader = std::io::BufReader::new(&data[..]);
+        let (bytes, len, nl) = read_capped_line(&mut reader, 64).unwrap().unwrap();
+        assert_eq!((bytes.as_slice(), len, nl), (&b"short"[..], 5, true));
+        let (bytes, len, nl) = read_capped_line(&mut reader, 4).unwrap().unwrap();
+        assert_eq!((bytes.as_slice(), len, nl), (&b"0123"[..], 10, true));
+        let (bytes, len, nl) = read_capped_line(&mut reader, 64).unwrap().unwrap();
+        assert_eq!((bytes.as_slice(), len, nl), (&b"last"[..], 4, false));
+        assert!(read_capped_line(&mut reader, 64).unwrap().is_none());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let mut reader = tokio::io::BufReader::new(&data[..]);
+            let (bytes, len, nl) = read_capped_line_async(&mut reader, 64)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!((bytes.as_slice(), len, nl), (&b"short"[..], 5, true));
+            let (bytes, len, nl) = read_capped_line_async(&mut reader, 4)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!((bytes.as_slice(), len, nl), (&b"0123"[..], 10, true));
+            let (bytes, len, nl) = read_capped_line_async(&mut reader, 64)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!((bytes.as_slice(), len, nl), (&b"last"[..], 4, false));
+            assert!(
+                read_capped_line_async(&mut reader, 64)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        });
     }
 
     #[test]

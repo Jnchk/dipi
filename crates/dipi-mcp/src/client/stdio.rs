@@ -50,46 +50,6 @@ pub(crate) fn kill_process_group(pid: u32, signal: Signal) {
     let _ = pid;
 }
 
-pub(crate) async fn read_stdio_line<R>(reader: &mut R, line: &mut Vec<u8>) -> std::io::Result<bool>
-where
-    R: AsyncBufRead + Unpin,
-{
-    line.clear();
-    let mut overflow = false;
-    loop {
-        let (consume, has_newline, eof) = {
-            let buf = reader.fill_buf().await?;
-            if buf.is_empty() {
-                (0, false, true)
-            } else {
-                let newline = buf.iter().position(|b| *b == b'\n');
-                let end = newline.map(|i| i + 1).unwrap_or(buf.len());
-                let content_end = newline.unwrap_or(end);
-                if !overflow {
-                    let content = &buf[..content_end];
-                    if line.len().saturating_add(content.len()) > MAX_STDIO_LINE_BYTES {
-                        overflow = true;
-                        line.clear();
-                    } else {
-                        line.extend_from_slice(content);
-                    }
-                }
-                (end, newline.is_some(), false)
-            }
-        };
-        if eof {
-            return Ok(!line.is_empty());
-        }
-        reader.consume(consume);
-        if has_newline {
-            if overflow {
-                line.clear();
-            }
-            return Ok(true);
-        }
-    }
-}
-
 pub(crate) fn spawn_stdio(
     name: &str,
     command: &str,
@@ -136,15 +96,14 @@ pub(crate) fn spawn_stdio(
     let closed_reader = closed.clone();
     let reader_task = tokio::spawn(async move {
         let mut reader = BufReader::new(stdout);
-        let mut buf = Vec::new();
         loop {
-            match read_stdio_line(&mut reader, &mut buf).await {
-                Ok(false) => break,
-                Ok(true) => {
-                    if buf.is_empty() {
+            match dipi_ai::util::read_capped_line_async(&mut reader, MAX_STDIO_LINE_BYTES).await {
+                Ok(None) => break,
+                Ok(Some((bytes, actual_len, _))) => {
+                    if actual_len > MAX_STDIO_LINE_BYTES || bytes.is_empty() {
                         continue;
                     }
-                    let line = String::from_utf8_lossy(&buf);
+                    let line = String::from_utf8_lossy(&bytes);
                     let line = line.trim();
                     if line.is_empty() {
                         continue;

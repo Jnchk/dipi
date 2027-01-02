@@ -1,7 +1,5 @@
 use crate::glob::path_glob_match;
-use crate::truncate::{
-    DEFAULT_MAX_BYTES, format_size, read_line_capped, truncate_head, truncate_line,
-};
+use crate::truncate::{DEFAULT_MAX_BYTES, format_size, truncate_head, truncate_line};
 use crate::types::{ToolContext, ToolResult, UpdateCallback};
 use async_trait::async_trait;
 use dipi_ai::{CancelToken, ContentBlock};
@@ -293,7 +291,7 @@ impl crate::Tool for GrepTool {
                 if cancel.is_cancelled() {
                     return Err("Operation aborted".into());
                 }
-                let next = match read_line_capped(&mut reader, MAX_SCAN_LINE_BYTES) {
+                let next = match dipi_ai::util::read_capped_line(&mut reader, MAX_SCAN_LINE_BYTES) {
                     Ok(value) => value,
                     Err(_) => break,
                 };

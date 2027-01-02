@@ -1,6 +1,4 @@
-use crate::truncate::{
-    DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, format_size, read_line_capped, truncate_head,
-};
+use crate::truncate::{DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, format_size, truncate_head};
 use crate::types::{ToolContext, ToolResult, UpdateCallback};
 use async_trait::async_trait;
 use base64::Engine;
@@ -179,8 +177,8 @@ impl crate::Tool for ReadTool {
         let mut first_line_bytes = 0usize;
         let mut storing = true;
         loop {
-            let next =
-                read_line_capped(&mut reader, MAX_TEXT_LINE_BYTES).map_err(|e| format!("{e}"))?;
+            let next = dipi_ai::util::read_capped_line(&mut reader, MAX_TEXT_LINE_BYTES)
+                .map_err(|e| format!("{e}"))?;
             let Some((bytes, actual_len, had_newline)) = next else {
                 break;
             };

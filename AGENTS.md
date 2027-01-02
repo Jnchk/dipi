@@ -1471,3 +1471,5 @@ changes in this repository unless the user explicitly overrides them.
 - `create_branched_session` must persist the new session file immediately whenever persistence is enabled; shared session-open must never receive a not-yet-created branch path.
 
 - Context-edit replacement logic lives only in `dipi-session::project_entry_messages`/`apply_context_edit`; compaction and live projection must share it.
+
+- Use `dipi_ai::util::read_capped_line` / `read_capped_line_async` for bounded line reads; do not add local capped line reader copies.

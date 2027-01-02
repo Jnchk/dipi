@@ -1102,3 +1102,7 @@
 ## 2027-01-02 Audit fix: shared context-edit projection
 
 - Context edits are projected through one shared session helper for both requests and compaction.
+
+## 2027-01-02 Audit fix: shared capped line readers
+
+- Session, tool, and MCP line readers now share one bounded implementation.

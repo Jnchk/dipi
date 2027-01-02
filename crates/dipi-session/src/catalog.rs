@@ -1,58 +1,17 @@
 use crate::paths::normalize_path;
 use crate::types::*;
 use serde_json::Value;
-use std::io::BufRead;
 use std::path::{Path, PathBuf};
 
 const MAX_SESSION_LINE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_SESSION_DIR_DEPTH: usize = 32;
 
-fn read_line_capped<R: BufRead>(
-    reader: &mut R,
-    cap: usize,
-) -> std::io::Result<Option<(Vec<u8>, usize, bool)>> {
-    let mut bytes = Vec::new();
-    let mut actual_len = 0usize;
-    let mut any = false;
-    let mut had_newline = false;
-    loop {
-        let buf = reader.fill_buf()?;
-        if buf.is_empty() {
-            break;
-        }
-        any = true;
-        if let Some(pos) = buf.iter().position(|b| *b == b'\n') {
-            let chunk = &buf[..pos];
-            actual_len = actual_len.saturating_add(chunk.len());
-            if bytes.len() < cap {
-                let room = cap - bytes.len();
-                bytes.extend_from_slice(&chunk[..room.min(chunk.len())]);
-            }
-            reader.consume(pos + 1);
-            had_newline = true;
-            break;
-        } else {
-            actual_len = actual_len.saturating_add(buf.len());
-            if bytes.len() < cap {
-                let room = cap - bytes.len();
-                bytes.extend_from_slice(&buf[..room.min(buf.len())]);
-            }
-            let consumed = buf.len();
-            reader.consume(consumed);
-        }
-    }
-    if !any {
-        Ok(None)
-    } else {
-        Ok(Some((bytes, actual_len, had_newline)))
-    }
-}
-
 pub(crate) fn parse_session_header_limited(path: &Path, max_line: usize) -> Option<SessionHeader> {
     let file = std::fs::File::open(path).ok()?;
     let mut reader = std::io::BufReader::new(file);
     loop {
-        let (bytes, actual_len, _) = read_line_capped(&mut reader, max_line).ok()??;
+        let (bytes, actual_len, _) =
+            dipi_ai::util::read_capped_line(&mut reader, max_line).ok()??;
         if actual_len > max_line {
             return None;
         }
@@ -79,7 +38,7 @@ pub(crate) fn parse_session_info_limited(path: &Path, max_line: usize) -> Option
     let mut name = None;
     let mut last_activity: Option<i64> = None;
     loop {
-        let next = read_line_capped(&mut reader, max_line).ok()?;
+        let next = dipi_ai::util::read_capped_line(&mut reader, max_line).ok()?;
         let Some((bytes, actual_len, _)) = next else {
             break;
         };

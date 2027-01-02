@@ -1666,3 +1666,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: shared context-edit projection
 
 - Context-edit replacement now lives in one `dipi-session::project_entry_messages` helper used by normal context projection and compaction summarization. Added a shared-projection regression.
+
+## 2027-01-02 Audit fix: shared capped line readers
+
+- Consolidated the three capped line readers into `dipi_ai::util::read_capped_line` (blocking) and `read_capped_line_async` (tokio); session catalog, tools, and MCP stdio now share one implementation. Added sync/async limit regressions.
