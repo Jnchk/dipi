@@ -2140,3 +2140,5 @@
 ## 2027-01-02 Eleventh whole-repository audit verification
 
 - All 29 eleventh-audit findings (20 planned + 9 addendum) plus follow-up shutdown-drain, CSI-u correction, and Windows warning cleanup are fixed with regression coverage and synced docs. Verification passed (fmt, clippy `-D warnings`, full offline workspace tests, legacy brand check, Windows GNU all-targets check and release build, static musl release); the binary was atomically deployed to `~/.me/bin/dipi` (`0.1.0`, static-pie) and commits were pushed to origin/master.
+
+- 2027-01-02 twelfth whole-repository audit planned (16 findings): provider streaming/non-streaming edge cases, skill tilde path safety, MCP error/retry/prune behavior, hub cancellation/delete atomicity, serve HTTP/WS validation limits, doctor MCP diagnostics, empty runtime API key handling, TUI modal mouse isolation, and client WebSocket handshake/fragment validation; to be fixed one per commit with regression tests, docs sync, full verification, deployment, and push.

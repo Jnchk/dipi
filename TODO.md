@@ -208,3 +208,5 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 eleventh audit correction completed: CSI-u plain Enter no-modifier condition.
 - 2027-01-02 eleventh audit cleanup: Windows unused-variable warning in ensure_private_dir.
 - 2027-01-02 eleventh whole-repository audit remediation completed (20 planned + 9 addendum + follow-ups): focused commits with regressions, docs sync, full verification, static-musl deployment, and push.
+
+- 2027-01-02 twelfth whole-repository audit planned (16 findings): Anthropic non-streaming redacted-thinking duplication; Responses streaming refusal block splitting; skills `~//` home escape; MCP null-error handling, notification retry, and temp prune ordering; hub wait/ask cancellation propagation; serve HTTP Content-Length/header-cap edge checks; doctor MCP resolve diagnostics; empty runtime API key auth; TUI modal mouse isolation; client WS handshake cap and fragmentation state; serve WS frame validation; live delete failure atomicity; to be fixed one per commit with regressions and docs sync.

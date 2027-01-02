@@ -2368,3 +2368,7 @@
 ## 2027-01-02 Eleventh whole-repository audit verification
 
 - Full verification matrix and static-musl deployment completed; all planned/addendum findings, follow-up shutdown response drain, CSI-u compatibility correction, and Windows warning cleanup are addressed with synchronized documentation.
+
+## 2027-01-02 Twelfth whole-repository audit scope
+
+- Audited the whole workspace with the twelfth pass list kept to concrete reproducible cases across provider parsing, path helpers, MCP transport/retention, hub control cancellation/delete ordering, serve HTTP/WS framing, doctor diagnostics, model auth resolution, client WebSocket state, and TUI modal input. Each finding is fixed as a separate commit with a focused regression.

@@ -2854,3 +2854,26 @@ Manual/PTY smoke tests performed:
 - All 20 planned findings + 9 addendum findings are fixed in focused commits with unit/functional/integration regressions and synced docs: non-streaming provider errors; refusal/safety/reasoning/redacted-thinking preservation; redaction field/line coverage; provider auth/Azure route/Anthropic affinity; path helper permissions and tilde safety; edit mixed line endings and resource bounds/cancellation; gitignore repo boundary; grep context memory; session projection timestamps/models; HTML export overwrite guard + full history; session branch/persistence integrity; watch cleanup semantics; blank idempotency keys; degraded subscriber resync; inbox ack race; serve shutdown (HTTP/SIGINT/connections) with response drain follow-up; WebSocket handshake leftover bytes; HTTP/WS/local request validation; serve agent-dir/cwd resolution; core persistence failure/LiveState/cwd rollback/queue-race fixes; client timed-out request suppression; view-model bounds; attachment empty/NUL validation; TUI delete/rename target safety, render metadata/style, and CSI-u Enter parsing (with no-modifier correction); plus Windows unused-variable cleanup.
 - Verification passed: `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --offline -- -D warnings`; `cargo test --workspace --offline` (all unit/integration/PTY/golden/performance/doc tests); `bash scripts/check_legacy_brand.sh`; `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu --offline`; `cargo build --release --target x86_64-pc-windows-gnu --offline`; `cargo build --release --target x86_64-unknown-linux-musl --offline`.
 - Atomically deployed the static musl binary to `~/.me/bin/dipi` (`0.1.0`, static-pie ELF); commits pushed to origin master.
+
+## 2027-01-02 Twelfth whole-repository audit planned
+
+- Full-repository audit (load assumed: single developer machine, multiple concurrent
+  sessions/TUI clients, remote serve over local IPC/HTTP WebSocket, mock providers in
+  tests): 16 findings planned for one-problem-per-commit fixes with regression tests,
+  docs sync, full verification, deployment, and push:
+  1. Anthropic non-streaming fallback creates duplicate Thinking blocks for `redacted_thinking`.
+  2. OpenAI Responses streaming refusal deltas split into multiple text blocks.
+  3. Skill path resolution allows `~//...` to escape the home directory.
+  4. MCP treats JSON-RPC `"error": null` as a failure in stdio, HTTP JSON, and SSE paths.
+  5. MCP HTTP notifications do not retry transient transport/status failures like requests.
+  6. MCP temp output pruning runs before writing the new file, leaving 65 files.
+  7. Hub `session_wait`/`session_ask` RPCs ignore connection cancellation and dropped workers leave asks active.
+  8. Serve HTTP malformed `Content-Length` is treated as zero instead of rejected.
+  9. Serve HTTP 64 KiB header cap excludes the terminating CRLFCRLF.
+  10. `dipi doctor` reports MCP load diagnostics but not `resolve_servers` diagnostics.
+  11. `ModelRegistry::provider_api_key` accepts empty/whitespace runtime API keys as auth.
+  12. TUI modal mouse events start transcript selections or divider drags underneath.
+  13. Remote client WebSocket handshake skips the header size cap when headers and terminator arrive together.
+  14. `WsStream` accepts invalid WebSocket fragmentation sequences without protocol error.
+  15. Serve WebSocket accepts binary frames with lossy UTF-8 and silently drops invalid JSON/invalid fragments.
+  16. Live `session_delete` aborts and clears queues before file removal, so a removal failure still mutates the session.
