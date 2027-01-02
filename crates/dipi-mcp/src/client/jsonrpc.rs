@@ -72,17 +72,18 @@ pub(crate) fn block_to_content(block: &Value) -> Vec<dipi_ai::ContentBlock> {
         "resource_link" => {
             let uri = block.get("uri").and_then(|v| v.as_str()).unwrap_or("");
             let name = block.get("name").and_then(|v| v.as_str()).unwrap_or(uri);
-            let mut text = format!("{name}: {uri}");
-            if let Some(desc) = block.get("description").and_then(|v| v.as_str()) {
-                text.push_str(&format!(" - {desc}"));
-            }
+            let desc = block
+                .get("description")
+                .and_then(|v| v.as_str())
+                .map(|d| format!(" - {d}"))
+                .unwrap_or_default();
+            let mime = block
+                .get("mimeType")
+                .and_then(|v| v.as_str())
+                .map(|m| format!(" ({m})"))
+                .unwrap_or_default();
             vec![dipi_ai::ContentBlock::text(format!(
-                "[Resource {uri} \"{name}\"{}]",
-                if let Some(m) = block.get("mimeType").and_then(|v| v.as_str()) {
-                    format!(" ({m})")
-                } else {
-                    String::new()
-                }
+                "[Resource {uri} \"{name}\"{mime}{desc}]"
             ))]
         }
         "resource" => {
@@ -387,5 +388,26 @@ mod response_id_tests {
             normalize_batch_response(batch, 7).unwrap()["result"]["ok"],
             true
         );
+    }
+}
+
+#[cfg(test)]
+mod resource_link_tests {
+    use super::*;
+
+    #[test]
+    fn resource_link_description_is_preserved() {
+        let content = block_to_content(&json!({
+            "type": "resource_link",
+            "uri": "file:///x",
+            "name": "doc",
+            "description": "Important docs",
+            "mimeType": "text/markdown"
+        }));
+        let text = content[0].as_text().unwrap();
+        assert!(text.contains("file:///x"), "{text}");
+        assert!(text.contains("doc"), "{text}");
+        assert!(text.contains("(text/markdown)"), "{text}");
+        assert!(text.contains("Important docs"), "{text}");
     }
 }

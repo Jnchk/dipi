@@ -1947,3 +1947,8 @@
 ## 2027-01-02 Require matching id on MCP single-object HTTP responses
 
 - Non-array responses in `normalize_batch_response` now return a transport error unless `id` equals the requested numeric id.
+
+
+## 2027-01-02 Preserve MCP resource_link descriptions
+
+- Render `resource_link` blocks as `[Resource <uri> "<name>" (<mime>) - <description>]`, omitting absent mime/description.

@@ -1734,3 +1734,8 @@
 ## 2027-01-02 Audit fix: MCP HTTP single responses validate IDs
 
 - Mismatched or missing JSON-RPC ids in MCP HTTP responses are rejected.
+
+
+## 2027-01-02 Audit fix: resource_link description is preserved
+
+- MCP resource links no longer drop their description field.

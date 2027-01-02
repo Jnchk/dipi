@@ -2408,3 +2408,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: reject mismatched MCP HTTP response IDs
 
 - Single-object MCP HTTP responses now require the matching JSON-RPC id, rejecting missing/mismatched ids instead of returning another request's result. Added response-normalization unit regressions; docs synced.
+
+
+## 2027-01-02 Audit fix: keep MCP resource_link descriptions
+
+- MCP `resource_link` content blocks now include their description (and mime type) in the rendered text. Added a unit regression; docs synced.
