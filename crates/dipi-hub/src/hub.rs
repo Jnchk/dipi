@@ -661,10 +661,16 @@ impl Hub {
                 .get("sessionFile")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            if !candidate.is_empty()
+            let matches = !candidate.is_empty()
                 && (candidate == file
-                    || std::fs::canonicalize(candidate).ok() == std::fs::canonicalize(file).ok())
-            {
+                    || match (
+                        std::fs::canonicalize(candidate),
+                        std::fs::canonicalize(file),
+                    ) {
+                        (Ok(a), Ok(b)) => a == b,
+                        _ => false,
+                    });
+            if matches {
                 matched.push(entry);
             }
         }
@@ -1159,5 +1165,58 @@ mod prune_inactive_tests {
         hub.shutdown();
         hub.release_store_lock();
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod remove_live_by_file_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn missing_files_do_not_cross_match_on_remove() {
+        let root = tempfile::tempdir().unwrap();
+        let agent = root.path().join("agent");
+        let cwd = root.path().join("cwd");
+        std::fs::create_dir_all(&agent).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let hub = Hub::new(HubConfig {
+            default_agent_dir: Some(agent.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let session = dipi_session::SessionManager::create(
+            &cwd,
+            &agent,
+            None,
+            true,
+            Some("missingfile1"),
+            None,
+        )
+        .unwrap();
+        let session_path = session.session_file.clone().unwrap();
+        drop(session);
+        let (entry, _, _) = hub
+            .create_session(
+                json!({"session": session_path.to_string_lossy()}),
+                cwd.to_string_lossy().into_owned(),
+            )
+            .await
+            .unwrap();
+        std::fs::remove_file(&session_path).unwrap();
+        hub.remove_live_by_file("/definitely/not/the/session.jsonl")
+            .await;
+        let entries = hub.inner.entries.lock().unwrap();
+        assert!(
+            entries
+                .iter()
+                .any(|candidate| Arc::ptr_eq(candidate, &entry)),
+            "unrelated live entry with missing file must not be removed"
+        );
+        drop(entries);
+        hub.shutdown();
+        hub.release_store_lock();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
     }
 }

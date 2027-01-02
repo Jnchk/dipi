@@ -2067,3 +2067,8 @@
 ## 2027-01-02 Require valid first session header in catalog
 
 - Return `None` from `parse_session_info_limited` on malformed/invalid-UTF-8 pre-header content; only skip invalid lines after a valid session header is parsed.
+
+
+## 2027-01-02 Require both canonical paths before live-file match
+
+- Replace `Option` canonicalization equality with an explicit `(Ok(a), Ok(b)) => a == b` match plus exact string equality.

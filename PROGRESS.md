@@ -2528,3 +2528,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: session catalog rejects malformed pre-header lines
 
 - Session catalog info scanning now mirrors loader/header rules by requiring the first non-empty line to be a valid UTF-8 session header. Added malformed JSON/UTF-8 regression; docs synced.
+
+
+## 2027-01-02 Audit fix: missing live-session files do not cross-match
+
+- `remove_live_by_file` now requires successful canonicalization on both sides (or exact string equality). Added a hub test with a deleted live file and unrelated missing path asserting the live entry remains; docs synced.

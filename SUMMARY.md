@@ -1854,3 +1854,8 @@
 ## 2027-01-02 Audit fix: catalog ignores malformed pre-header files
 
 - Files with garbage before a session header no longer appear as valid sessions in listings.
+
+
+## 2027-01-02 Audit fix: remove_live_by_file no longer matches missing files
+
+- Unrelated live sessions with missing files are not evicted when deleting another missing path.

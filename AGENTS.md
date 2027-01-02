@@ -1842,3 +1842,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Watch notify-owner policy (2027-01-02 ninth audit)**: for Agent requesters, the implicit notify owner is the caller's own session and must not be rejected by `allowedTargets`; watched targets are already validated via `check_target`.
 
 - **Session catalog pre-header validation (2027-01-02 ninth audit)**: `parse_session_info_limited` must skip only blank lines before the first non-empty line and return `None` for invalid UTF-8/JSON or non-session headers, matching `load_raw_entries_limited`/`parse_session_header_limited`.
+
+- **Live session file matching (2027-01-02 ninth audit)**: `remove_live_by_file` must match by exact path string or when both canonicalizations succeed and are equal; two failed canonicalizations (`None == None`) must never count as a match.
