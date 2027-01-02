@@ -2047,3 +2047,8 @@
 ## 2027-01-02 Restrict modal and fold hits to their panes
 
 - Gate question option hits to the centered modal box x-range, return after any sidebar click even without a session hit, and require main-content x before fold/prompt fold toggles.
+
+
+## 2027-01-02 Clear autocomplete on session identity change
+
+- Call `clear_autocomplete()` in the `identity_changed` reset block of `apply_view_snapshot` before restoring the new session draft.

@@ -75,6 +75,7 @@ impl TuiApp {
             self.active_skills.clear();
             self.active_mcp.clear();
             self.current_session_label.clear();
+            self.clear_autocomplete();
         }
         self.current_session_id = self.view.session_id.clone();
         self.current_session_file = self.view.meta.session_file.clone();

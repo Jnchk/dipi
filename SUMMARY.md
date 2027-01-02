@@ -1834,3 +1834,8 @@
 ## 2027-01-02 Audit fix: sidebar/modal clicks cannot toggle transcript or answer questions
 
 - Clicks outside main-pane controls no longer hit fold rows or question options.
+
+
+## 2027-01-02 Audit fix: autocomplete resets on session switch
+
+- Old session file completion popups no longer leak into a newly opened session.

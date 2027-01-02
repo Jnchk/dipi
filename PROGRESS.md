@@ -2508,3 +2508,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: modal and fold hits are pane-safe
 
 - Question modal options now require the modal box column range, sidebar clicks no longer fall through to transcript folds, and right-panel/border clicks cannot toggle folds. Added combined render/click regression; docs synced.
+
+
+## 2027-01-02 Audit fix: session switch clears stale autocomplete
+
+- View snapshot identity changes now clear autocomplete state before restoring the target draft. Added a two-session snapshot regression; docs synced.

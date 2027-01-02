@@ -2130,3 +2130,63 @@ fn modal_and_fold_hits_ignore_clicks_outside_main_pane() {
     assert_eq!(app.fold_overrides.get(&99), Some(&true));
     let _ = main_w;
 }
+
+#[test]
+fn session_switch_clears_stale_autocomplete_state() {
+    use dipi_client::presentation::command_list::{AutocompleteItem, AutocompleteKind};
+    use dipi_client::view_model::{SessionSnapshot, VIEW_PROTOCOL_VERSION, ViewMeta};
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (client, _server) = tokio::io::duplex(64);
+    let remote = {
+        let _guard = rt.enter();
+        dipi_client::backend::RemoteSession::from_stream(client)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = TuiApp::new(
+        SessionBackend::Remote(remote),
+        PathBuf::from("/tmp"),
+        dir.path().to_path_buf(),
+    );
+    app.apply_view_snapshot(SessionSnapshot {
+        protocol_version: VIEW_PROTOCOL_VERSION,
+        session_id: "s1".into(),
+        revision: 0,
+        items: vec![],
+        meta: ViewMeta {
+            session_id: "s1".into(),
+            cwd: "/tmp".into(),
+            ..Default::default()
+        },
+    });
+    app.editor.set_text("@src/");
+    app.set_autocomplete(
+        AutocompleteKind::File,
+        0,
+        "src/",
+        vec![AutocompleteItem {
+            value: "src/main.rs".into(),
+            label: "main.rs".into(),
+            description: "src/main.rs".into(),
+            is_dir: false,
+        }],
+    );
+    app.apply_view_snapshot(SessionSnapshot {
+        protocol_version: VIEW_PROTOCOL_VERSION,
+        session_id: "s2".into(),
+        revision: 1,
+        items: vec![],
+        meta: ViewMeta {
+            session_id: "s2".into(),
+            cwd: "/tmp".into(),
+            ..Default::default()
+        },
+    });
+    assert!(app.autocomplete_items.is_empty());
+    assert_eq!(app.autocomplete_selected, 0);
+    assert_eq!(app.autocomplete_start, 0);
+    assert_eq!(app.current_session_id, "s2");
+    let _ = rt.enter();
+}
