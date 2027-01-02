@@ -2107,3 +2107,8 @@
 ## 2027-01-02 Keep User session_send prompts verbatim
 
 - Only Agent senders prepend `[dipi session message from ...]`; User prompts stay verbatim so local TUI input and optimistic reconciliation match. User ask envelopes use the header token `user`.
+
+
+## 2027-01-02 Reconcile optimistic prompts by clientOpId
+
+- Store `clientOpId` in prompt origin metadata, expose it as optional `ViewItemKind::User` field, and prefer op-id matching in TUI patch reconciliation with text fallback for legacy/snapshot entries.

@@ -161,6 +161,7 @@ fn optimistic_prompts_reconcile_repeated_text_without_dropping_confirmed_message
             kind: ViewItemKind::User {
                 text: "same".into(),
                 image_count: 0,
+                client_op_id: None,
             },
         }],
         meta: ViewMeta {
@@ -194,6 +195,7 @@ fn optimistic_prompts_reconcile_repeated_text_without_dropping_confirmed_message
                     kind: ViewItemKind::User {
                         text: "same".into(),
                         image_count: 0,
+                        client_op_id: None,
                     },
                 },
             }],
@@ -224,6 +226,7 @@ fn optimistic_prompts_reconcile_repeated_text_without_dropping_confirmed_message
                 kind: ViewItemKind::User {
                     text: "same".into(),
                     image_count: 0,
+                    client_op_id: None,
                 },
             },
         }],

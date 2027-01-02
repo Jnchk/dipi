@@ -12,6 +12,7 @@ mod reducer;
 mod snapshot;
 mod types;
 
+pub(crate) use events::user_client_op_id;
 pub use events::{
     event_result_text, message_to_view_item, meta_from_state, model_fingerprint, tool_preview_json,
 };

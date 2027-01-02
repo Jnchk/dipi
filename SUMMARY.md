@@ -1892,3 +1892,7 @@
 ## 2027-01-02 Audit fix: user send prompts stay verbatim
 
 - Local user prompts no longer include a cross-session source header; only Agent-to-session sends carry the header.
+
+## 2027-01-02 Audit fix: clientOpId reconciles expanded optimistic prompts
+
+- TUI optimistic user prompts now reconcile by `clientOpId` when server-side skill/template expansion changes the stored text, avoiding duplicate prompt rows.

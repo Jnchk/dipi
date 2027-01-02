@@ -769,22 +769,22 @@ mod prompt_source_header_tests {
             OutgoingMessage {
                 message: "local hello".into(),
                 images: Vec::new(),
-                client_op_id: None,
+                client_op_id: Some("op-local".into()),
             },
             SendMode::Auto,
         )
         .await
         .unwrap();
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-        let user_text = loop {
+        let (user_text, user_source) = loop {
             let entry = hub.resolve_live(&target).await.unwrap().0;
             if !entry.session.is_streaming() {
                 let (messages, _) = entry.session.get_messages_and_live_state().await;
-                if let Some(text) = messages.iter().find_map(|m| match m {
-                    AgentMessage::User(u) => Some(u.content.text()),
+                if let Some((text, source)) = messages.iter().find_map(|m| match m {
+                    AgentMessage::User(u) => Some((u.content.text(), u.source.clone())),
                     _ => None,
                 }) {
-                    break text;
+                    break (text, source);
                 }
             }
             if tokio::time::Instant::now() >= deadline {
@@ -794,6 +794,13 @@ mod prompt_source_header_tests {
         };
         assert_eq!(user_text, "local hello");
         assert!(!user_text.contains("[dipi session message from user]"));
+        assert_eq!(
+            user_source
+                .as_ref()
+                .and_then(|source| source.get("clientOpId"))
+                .and_then(serde_json::Value::as_str),
+            Some("op-local")
+        );
 
         hub.send(
             &Requester::agent(sender.clone()),

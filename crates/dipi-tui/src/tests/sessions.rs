@@ -1307,6 +1307,7 @@ fn view_snapshot_patch_streaming_and_optimistic_reconciliation() {
             kind: ViewItemKind::User {
                 text: "existing".into(),
                 image_count: 0,
+                client_op_id: None,
             },
         }],
         meta: dipi_client::view_model::ViewMeta {
@@ -1340,6 +1341,7 @@ fn view_snapshot_patch_streaming_and_optimistic_reconciliation() {
                     kind: ViewItemKind::User {
                         text: "new prompt".into(),
                         image_count: 0,
+                        client_op_id: None,
                     },
                 },
             },
@@ -2189,4 +2191,71 @@ fn session_switch_clears_stale_autocomplete_state() {
     assert_eq!(app.autocomplete_start, 0);
     assert_eq!(app.current_session_id, "s2");
     let _ = rt.enter();
+}
+
+#[test]
+fn optimistic_prompt_reconciles_by_client_op_id_when_expanded_text_differs() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (client, _server) = tokio::io::duplex(64);
+    let remote = {
+        let _guard = rt.enter();
+        dipi_client::backend::RemoteSession::from_stream(client)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = TuiApp::new(
+        SessionBackend::Remote(remote),
+        PathBuf::from("/tmp"),
+        dir.path().to_path_buf(),
+    );
+    let snapshot = SessionSnapshot {
+        protocol_version: dipi_client::view_model::VIEW_PROTOCOL_VERSION,
+        session_id: "s1".into(),
+        revision: 0,
+        items: vec![],
+        meta: dipi_client::view_model::ViewMeta {
+            session_id: "s1".into(),
+            cwd: "/tmp".into(),
+            ..Default::default()
+        },
+    };
+    app.apply_view_snapshot(snapshot);
+    app.entries.push(Entry::User {
+        text: "/skill args".into(),
+        image_count: 0,
+    });
+    app.optimistic_pending
+        .push(("op-skill".into(), "/skill args".into()));
+    app.optimistic_entry_indices.insert("op-skill".into(), 0);
+    app.apply_view_patch(dipi_client::view_model::SessionPatch {
+        protocol_version: dipi_client::view_model::VIEW_PROTOCOL_VERSION,
+        session_id: "s1".into(),
+        base_revision: 0,
+        revision: 1,
+        ops: vec![ViewOp::Upsert {
+            item: dipi_client::view_model::ViewItem {
+                id: "m:1".into(),
+                version: 1,
+                kind: ViewItemKind::User {
+                    text: "<skill>expanded skill body</skill> args".into(),
+                    image_count: 0,
+                    client_op_id: Some("op-skill".into()),
+                },
+            },
+        }],
+        effects: vec![],
+    });
+    assert!(app.optimistic_pending.is_empty());
+    assert!(app.optimistic_entry_indices.is_empty());
+    let users: Vec<_> = app
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::User { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(users, vec!["<skill>expanded skill body</skill> args"]);
 }

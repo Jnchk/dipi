@@ -253,6 +253,7 @@ fn compaction_replaces_view_items_with_projected_context() {
                 kind: ViewItemKind::User {
                     text: "old question".into(),
                     image_count: 0,
+                    client_op_id: None,
                 },
             },
             ViewItem {
@@ -316,4 +317,21 @@ fn model_changed_event_updates_view_meta_patch() {
     client.apply_patch(&patch).unwrap();
     assert_eq!(client.meta.model.as_ref().unwrap()["id"], "gpt-4o");
     assert_eq!(client.meta.model.as_ref().unwrap()["provider"], "openai");
+}
+
+#[test]
+fn message_to_view_item_preserves_user_client_op_id_from_source() {
+    let user = AgentMessage::User(dipi_ai::types::UserMessage {
+        content: MessageContent::Text("expanded".into()),
+        timestamp: 1,
+        source: Some(json!({"clientOpId": "op-123"})),
+    });
+    let item = message_to_view_item(&user, 1).unwrap();
+    assert!(matches!(
+        item.kind,
+        ViewItemKind::User {
+            client_op_id: Some(ref id),
+            ..
+        } if id == "op-123"
+    ));
 }

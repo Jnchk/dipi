@@ -148,8 +148,17 @@ impl TuiApp {
             let existed = self.view_entry_indices.contains_key(&id);
             let item = self.view.item(&id).cloned();
             if let Some(item) = item {
-                if !existed && let ViewItemKind::User { text, .. } = &item.kind {
-                    self.reconcile_optimistic_user(text);
+                if !existed
+                    && let ViewItemKind::User {
+                        text, client_op_id, ..
+                    } = &item.kind
+                {
+                    let matched = client_op_id
+                        .as_deref()
+                        .is_some_and(|op_id| self.reconcile_optimistic_user_op(op_id));
+                    if !matched {
+                        self.reconcile_optimistic_user(text);
+                    }
                 }
                 self.sync_view_item(&id);
             } else if let Some(&idx) = self.view_entry_indices.get(&id) {

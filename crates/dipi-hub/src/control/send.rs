@@ -155,6 +155,7 @@ impl Hub {
             "session_send",
         );
         origin.source_tool_call_id = req.source_tool_call_id().map(str::to_string);
+        origin.client_op_id = msg.client_op_id.clone();
         prompt = prompt.with_origin(origin);
         let core_mode = match mode {
             SendMode::Auto => PromptSendMode::Auto,

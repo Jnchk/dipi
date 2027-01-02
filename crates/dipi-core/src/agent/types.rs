@@ -66,6 +66,13 @@ pub struct PromptOrigin {
     pub inbox_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// Client-side optimistic prompt correlation id (TUI user prompts only).
+    #[serde(
+        rename = "clientOpId",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub client_op_id: Option<String>,
 }
 
 impl PromptOrigin {
@@ -83,6 +90,7 @@ impl PromptOrigin {
             watch_id: None,
             inbox_id: None,
             kind: None,
+            client_op_id: None,
         }
     }
 }

@@ -11,6 +11,8 @@ pub enum ViewItemKind {
     User {
         text: String,
         image_count: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_op_id: Option<String>,
     },
     Assistant {
         blocks: Vec<ContentBlock>,

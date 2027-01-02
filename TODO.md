@@ -144,3 +144,4 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 
 - 2027-01-02 tenth whole-repository audit remediation (20 planned + 4 addendum findings) planned for focused commits with regression tests, docs sync, full verification, deployment, and push.
 - 2027-01-02 tenth audit fix completed: user send prompts stay verbatim (source header only for Agent sends).
+- 2027-01-02 tenth audit fix completed: clientOpId optimistic prompt reconciliation.

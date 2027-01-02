@@ -35,6 +35,7 @@ pub fn message_to_view_item(msg: &AgentMessage, index: usize) -> Option<ViewItem
             Some(ViewItemKind::User {
                 text: u.content.text(),
                 image_count: images,
+                client_op_id: user_client_op_id(u),
             })
         }
         AgentMessage::Assistant(a) => Some(ViewItemKind::Assistant {
@@ -71,6 +72,15 @@ pub fn message_to_view_item(msg: &AgentMessage, index: usize) -> Option<ViewItem
         version: 1,
         kind,
     })
+}
+
+pub(crate) fn user_client_op_id(user: &dipi_ai::types::UserMessage) -> Option<String> {
+    user.source
+        .as_ref()
+        .and_then(|source| source.get("clientOpId"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
 }
 
 pub fn meta_from_state(state: &Value, session_id: &str) -> ViewMeta {

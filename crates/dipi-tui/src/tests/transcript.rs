@@ -3862,6 +3862,7 @@ fn compaction_shows_status_in_transcript_with_spinner_and_blocks_send() {
             kind: ViewItemKind::User {
                 text: "old prompt".into(),
                 image_count: 0,
+                client_op_id: None,
             },
         }],
         meta: dipi_client::view_model::ViewMeta {
@@ -3998,6 +3999,7 @@ fn compaction_failure_is_appended_once_and_not_pinned_at_bottom() {
             kind: ViewItemKind::User {
                 text: "hi".into(),
                 image_count: 0,
+                client_op_id: None,
             },
         }],
         meta: dipi_client::view_model::ViewMeta {
@@ -4088,6 +4090,7 @@ fn compaction_failure_is_appended_once_and_not_pinned_at_bottom() {
             kind: ViewItemKind::User {
                 text: "hi".into(),
                 image_count: 0,
+                client_op_id: None,
             },
         }],
         meta: dipi_client::view_model::ViewMeta {

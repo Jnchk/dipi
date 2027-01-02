@@ -59,6 +59,7 @@ impl SessionViewModel {
                         ViewItemKind::User {
                             text: u.content.text(),
                             image_count: images,
+                            client_op_id: user_client_op_id(u),
                         },
                     );
                     self.push_upsert(item, ops);
@@ -241,6 +242,7 @@ impl SessionViewModel {
                         && let ViewItemKind::User {
                             text: existing_text,
                             image_count,
+                            client_op_id,
                         } = &item.kind
                         && (*existing_text != text || *image_count != images)
                     {
@@ -249,6 +251,7 @@ impl SessionViewModel {
                         updated.kind = ViewItemKind::User {
                             text,
                             image_count: images,
+                            client_op_id: client_op_id.clone(),
                         };
                         self.push_upsert(updated, ops);
                     }

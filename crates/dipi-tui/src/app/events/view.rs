@@ -3,7 +3,9 @@ use super::*;
 impl TuiApp {
     pub(crate) fn entry_from_view_kind(kind: &ViewItemKind) -> Entry {
         match kind {
-            ViewItemKind::User { text, image_count } => Entry::User {
+            ViewItemKind::User {
+                text, image_count, ..
+            } => Entry::User {
                 text: text.clone(),
                 image_count: *image_count,
             },
@@ -272,6 +274,19 @@ impl TuiApp {
         self.optimistic_pending
             .retain(|(pending_id, _)| pending_id != op_id);
         self.remove_optimistic_entry(op_id, text);
+    }
+
+    pub(crate) fn reconcile_optimistic_user_op(&mut self, op_id: &str) -> bool {
+        let Some(pos) = self
+            .optimistic_pending
+            .iter()
+            .position(|(pending_id, _)| pending_id == op_id)
+        else {
+            return false;
+        };
+        let (op_id, text) = self.optimistic_pending.remove(pos);
+        self.remove_optimistic_entry(&op_id, &text);
+        true
     }
 
     pub(crate) fn reconcile_optimistic_user(&mut self, text: &str) -> bool {

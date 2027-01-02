@@ -1854,3 +1854,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Attached remote launch context (2027-01-02 ninth audit)**: attached remote connect paths (`create_remote_session`/host wrappers) must send `init_client {options,cwd}` before `session_create`, matching unattached/reconnect setup so connection launch cwd/options drive later `session_list`/`session_open`/delete resolution.
 
 - **Verbatim user prompts (2027-01-02 tenth audit)**: `Hub::control_send` must prepend the visible cross-session source header only for Agent senders; User prompts (including TUI input) are persisted exactly as sent. `source_header(User)` returns `user` for ask envelopes.
+
+- **Optimistic prompt correlation (2027-01-02 tenth audit)**: persist `clientOpId` in prompt origin/source metadata, carry it on `ViewItemKind::User`, and reconcile TUI optimistic entries by op id (text fallback) so server-side skill/template expansion does not duplicate prompts.
