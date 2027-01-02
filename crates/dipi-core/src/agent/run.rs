@@ -423,11 +423,11 @@ impl AgentSession {
                             final_error: result.error.clone(),
                         });
                     }
-                    if aborted && !self.is_compacting.load(Ordering::SeqCst) {
+                    if !self.is_compacting.load(Ordering::SeqCst) {
                         let continuation = self.drain_continuation_queue().await;
                         if !continuation.is_empty() {
-                            // Compatibility abort semantics: queued steering/follow-up
-                            // prompts continue after aborting the current turn.
+                            // Queued steering/follow-up prompts continue after an
+                            // aborted or failed turn so user prompts are not stranded.
                             cancel = dipi_ai::CancelToken::new();
                             *self.abort_slot.lock().unwrap() = Some(cancel.clone());
                             run_aborted.store(false, Ordering::SeqCst);

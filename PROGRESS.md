@@ -1694,3 +1694,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: request group cancellation aggregation
 
 - Cancelling an individual request now runs group aggregation; group aggregation counts cancelled members as non-success (mixed completed+cancelled is `partialFailure`, all cancelled is `cancelled`) so groups no longer stay pending or report false `completed`. Added unit and hub control regressions.
+
+## 2027-01-02 Audit fix: resume queued prompts after provider errors
+
+- A failed or aborted turn now drains and runs queued steer/follow-up prompts instead of leaving them parked; the run resets the error slot, starts a fresh turn with a fresh cancel token, and continues in order. Added a core functional regression with a mock 500 response followed by a queued prompt succeeding.

@@ -1130,3 +1130,7 @@
 ## 2027-01-02 Audit fix: request group cancellation aggregation
 
 - Request groups correctly finalize when a member is cancelled and never report cancelled work as completed.
+
+## 2027-01-02 Audit fix: resume queued prompts after provider errors
+
+- Queued prompts are no longer stranded after a provider error; the run continues with them.

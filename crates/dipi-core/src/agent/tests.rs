@@ -828,6 +828,100 @@ mod audit_regression_tests {
         assert_eq!(names, vec!["mcp__srv__a", "mcp__srv__b"]);
         assert_eq!(defs[1].description, "tool b");
     }
+
+    #[tokio::test]
+    async fn queued_prompt_resumes_after_provider_error() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let root = tempfile::tempdir().unwrap();
+        let (agent, _) = make_agent(root.path(), false).await;
+        let model = agent.model().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for request_index in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 1024];
+                loop {
+                    let n = socket.read(&mut tmp).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&buf[..pos]).to_lowercase();
+                        let content_length = headers
+                            .lines()
+                            .find_map(|line| line.strip_prefix("content-length:"))
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        while buf.len() < pos + 4 + content_length {
+                            let n = socket.read(&mut tmp).await.unwrap();
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&tmp[..n]);
+                        }
+                        break;
+                    }
+                }
+                if request_index == 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    let body = r#"{"error":{"message":"temporary overload"}}"#;
+                    let response = format!(
+                        "HTTP/1.1 500 Error\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                } else {
+                    let body = "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    socket.write_all(response.as_bytes()).await.unwrap();
+                }
+            }
+        });
+        let mut test_model = model;
+        test_model.provider = "mock".into();
+        test_model.id = "mock-model".into();
+        test_model.api = "openai-completions".into();
+        test_model.base_url = format!("http://{addr}");
+        let agent_with_model = agent;
+        *agent_with_model.model.write().await = test_model;
+        let runner = agent_with_model.clone();
+        let prompt_task =
+            tokio::spawn(async move { runner.prompt("first".into(), Vec::new()).await });
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !agent_with_model.is_streaming() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "agent did not start"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        agent_with_model
+            .push_follow_up(QueuedPrompt::new("queued after error".into(), Vec::new()))
+            .await;
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), prompt_task)
+            .await
+            .expect("prompt did not finish")
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(agent_with_model.pending_count().await, 0);
+        assert_eq!(result.error, None, "{:?}", result.error);
+        let joined = result
+            .messages
+            .iter()
+            .map(|m| serde_json::to_string(m).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined.contains("queued after error"), "{joined}");
+        assert!(joined.contains("recovered"), "{joined}");
+    }
 }
 
 #[cfg(test)]

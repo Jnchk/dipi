@@ -1255,3 +1255,7 @@
 ## 2027-01-02 Group cancellation semantics
 
 - Single-request cancellation triggers `aggregate_group_in_state`; aggregation tracks cancelled separately from errors but treats both as non-success (all mode: partialFailure/cancelled/failed; quorum reaches completed only with no unsuccessful members).
+
+## 2027-01-02 Queued prompt continuation on error
+
+- Unify aborted and failed error settlements: when not compacting, drain the continuation queue and continue the same run with a fresh cancel token and cleared result error; otherwise finish with the error.
