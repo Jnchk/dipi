@@ -1263,3 +1263,7 @@
 ## 2027-01-02 Per-request run summary correlation
 
 - Capture the initial prompt's `origin.request_id` at run start, attach it to `LastRunSummary`, and store request-tagged summaries in a bounded 64-entry queue consumed by `take_request_summary(request_id)`.
+
+## 2027-01-02 Separate abort slots
+
+- `abort_slot` owns the turn cancel token and `compaction_abort_slot` owns compaction; scope-specific signals cancel only their slot and `signal_abort` cancels both. Automatic compaction awaits no longer overwrite the turn slot, and the run loop checks cancellation immediately after auto-compaction.

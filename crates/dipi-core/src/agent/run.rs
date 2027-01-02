@@ -181,6 +181,9 @@ impl AgentSession {
         if let Some(token) = self.abort_slot.lock().unwrap().clone() {
             token.cancel();
         }
+        if let Some(token) = self.compaction_abort_slot.lock().unwrap().clone() {
+            token.cancel();
+        }
         for token in self.bash_abort_tokens.lock().unwrap().values() {
             token.cancel();
         }
@@ -212,7 +215,7 @@ impl AgentSession {
         if !self.is_compacting.load(Ordering::SeqCst) {
             return;
         }
-        if let Some(token) = self.abort_slot.lock().unwrap().clone() {
+        if let Some(token) = self.compaction_abort_slot.lock().unwrap().clone() {
             token.cancel();
         }
     }
@@ -370,6 +373,9 @@ impl AgentSession {
                     let tokens = self.session.lock().await.estimate_context_tokens_fast();
                     if should_auto_compact(tokens, model.context_window, reserve, threshold) {
                         let _ = self.run_compaction_internal("threshold", None, false).await;
+                        if cancel.is_cancelled() {
+                            continue;
+                        }
                     }
                 }
 

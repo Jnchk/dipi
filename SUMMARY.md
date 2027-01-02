@@ -1138,3 +1138,7 @@
 ## 2027-01-02 Audit fix: keyed request run summaries
 
 - Cross-session requests and `session_ask` receive the answer from their own run, not a later prompt's run.
+
+## 2027-01-02 Audit fix: independent turn/compaction abort tokens
+
+- Abort and turn abort now stop a turn that is waiting in automatic compaction.

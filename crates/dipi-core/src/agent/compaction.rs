@@ -117,8 +117,7 @@ impl AgentSession {
             None => Err("Compaction failed: Nothing to compact (session too small)".to_string()),
             Some(prep) => {
                 let cancel = dipi_ai::CancelToken::new();
-                let previous_abort = self.abort_slot.lock().unwrap().clone();
-                *self.abort_slot.lock().unwrap() = Some(cancel.clone());
+                *self.compaction_abort_slot.lock().unwrap() = Some(cancel.clone());
                 // Run the summarization HTTP request without holding the session
                 // mutex, so stats/state/messages RPCs stay responsive and the TUI
                 // keeps rendering while compaction is in progress. Transient provider
@@ -178,7 +177,7 @@ impl AgentSession {
                 if retry_attempt > 0 {
                     self.emit(SessionEvent::SummarizationRetryFinished);
                 }
-                *self.abort_slot.lock().unwrap() = previous_abort;
+                *self.compaction_abort_slot.lock().unwrap() = None;
                 match outcome {
                     Ok(outcome) => {
                         let mut session = self.session.lock().await;

@@ -1702,3 +1702,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: keyed request run summaries
 
 - `LastRunSummary` records the originating `request_id`, and `AgentSession` keeps a bounded per-request summary queue (`take_request_summary`). Request/ask completion now consumes the summary for its own request id instead of `last_run_summary`, preventing a later unrelated run from being captured as the request answer. Added core and hub regressions.
+
+## 2027-01-02 Audit fix: independent turn/compaction abort tokens
+
+- Added a dedicated `compaction_abort_slot`; `signal_abort` cancels both turn and compaction tokens, `signal_turn_abort`/`signal_compaction_abort` cancel only their scope. The run loop re-checks the turn token after automatic compaction, so aborts during auto-compaction stop the turn instead of starting the next model request. Added token-scope and streaming auto-compaction abort regressions.

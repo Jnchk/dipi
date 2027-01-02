@@ -938,6 +938,147 @@ mod audit_regression_tests {
         assert!(joined.contains("queued after error"), "{joined}");
         assert!(joined.contains("recovered"), "{joined}");
     }
+
+    #[tokio::test]
+    async fn abort_and_turn_abort_tokens_are_separate_during_compaction() {
+        let root = tempfile::tempdir().unwrap();
+        let (agent, _) = make_agent(root.path(), false).await;
+        agent.is_streaming.store(true, Ordering::SeqCst);
+        agent.is_compacting.store(true, Ordering::SeqCst);
+        let turn = dipi_ai::CancelToken::new();
+        let compaction = dipi_ai::CancelToken::new();
+        *agent.abort_slot.lock().unwrap() = Some(turn.clone());
+        *agent.compaction_abort_slot.lock().unwrap() = Some(compaction.clone());
+        agent.signal_turn_abort();
+        assert!(turn.is_cancelled());
+        assert!(!compaction.is_cancelled());
+
+        let turn = dipi_ai::CancelToken::new();
+        let compaction = dipi_ai::CancelToken::new();
+        *agent.abort_slot.lock().unwrap() = Some(turn.clone());
+        *agent.compaction_abort_slot.lock().unwrap() = Some(compaction.clone());
+        agent.signal_compaction_abort();
+        assert!(!turn.is_cancelled());
+        assert!(compaction.is_cancelled());
+
+        let turn = dipi_ai::CancelToken::new();
+        let compaction = dipi_ai::CancelToken::new();
+        *agent.abort_slot.lock().unwrap() = Some(turn.clone());
+        *agent.compaction_abort_slot.lock().unwrap() = Some(compaction.clone());
+        agent.signal_abort();
+        assert!(turn.is_cancelled());
+        assert!(compaction.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn abort_during_auto_compaction_stops_the_turn() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let root = tempfile::tempdir().unwrap();
+        let (agent, _) = make_agent(root.path(), false).await;
+        let model = agent.model().await;
+        let now = now_ms();
+        {
+            let mut session = agent.session.lock().await;
+            session
+                .append_message(&AgentMessage::User(dipi_ai::types::UserMessage::text(
+                    "old question",
+                )))
+                .unwrap();
+            let mut old_assistant = dipi_ai::types::AssistantMessage::empty(&model);
+            old_assistant.stop_reason = dipi_ai::StopReason::Stop;
+            old_assistant.content = vec![dipi_ai::ContentBlock::text("old answer")];
+            old_assistant.usage.total_tokens = 1_000;
+            old_assistant.usage.input = 1_000;
+            old_assistant.timestamp = now;
+            session
+                .append_message(&AgentMessage::Assistant(old_assistant))
+                .unwrap();
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let server = {
+            let requests = requests.clone();
+            let stop = stop.clone();
+            tokio::spawn(async move {
+                while !stop.load(Ordering::SeqCst) {
+                    let accept = tokio::time::timeout(
+                        std::time::Duration::from_millis(50),
+                        listener.accept(),
+                    )
+                    .await;
+                    let Ok(Ok((mut socket, _))) = accept else {
+                        continue;
+                    };
+                    let index = requests.fetch_add(1, Ordering::SeqCst);
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 2048];
+                        let _ = socket.read(&mut buf).await;
+                        if index == 0 {
+                            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                            let body = "data: {\"choices\":[{\"delta\":{\"content\":\"summary\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                            let response = format!(
+                                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = socket.write_all(response.as_bytes()).await;
+                        } else {
+                            let body = "data: {\"choices\":[{\"delta\":{\"content\":\"SHOULD NOT RUN\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                            let response = format!(
+                                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = socket.write_all(response.as_bytes()).await;
+                        }
+                    });
+                }
+            })
+        };
+        let mut test_model = model;
+        test_model.provider = "mock".into();
+        test_model.id = "mock-model".into();
+        test_model.api = "openai-completions".into();
+        test_model.base_url = format!("http://{addr}");
+        test_model.context_window = 1_000;
+        test_model.max_tokens = 4_096;
+        *agent.model.write().await = test_model;
+        let runner = agent.clone();
+        let prompt_task =
+            tokio::spawn(async move { runner.prompt("new question".into(), Vec::new()).await });
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while requests.load(Ordering::SeqCst) == 0 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "compaction request never arrived"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        agent.signal_abort();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), prompt_task)
+            .await
+            .expect("prompt did not settle after abort")
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        stop.store(true, Ordering::SeqCst);
+        let _ = server.await;
+        assert!(result.aborted, "aborted turn did not report aborted");
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            1,
+            "turn requested the model after abort during automatic compaction"
+        );
+        let joined = result
+            .messages
+            .iter()
+            .map(|m| serde_json::to_string(m).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!joined.contains("SHOULD NOT RUN"), "{joined}");
+    }
 }
 
 #[cfg(test)]
