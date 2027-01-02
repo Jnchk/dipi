@@ -2376,3 +2376,7 @@
 ## 2027-01-02 Start each Anthropic block once
 
 - The non-streaming fallback runs the normal block setup for every content item, so `redacted_thinking` relies on that shared path instead of starting a second block.
+
+## 2027-01-02 Keep refusal deltas in one block
+
+- Track an open refusal text block alongside text/thinking blocks and close it through the shared open-block path so streaming deltas accumulate into one visible/content block.

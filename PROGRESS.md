@@ -2881,3 +2881,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Twelfth audit fix: single Anthropic redacted-thinking block
 
 - Anthropic non-streaming fallback now lets the common `on_start` create each content block and no longer invokes it twice for `redacted_thinking`, so one opaque thinking block is preserved; added fallback regression and synced docs.
+
+## 2027-01-02 Twelfth audit fix: single OpenAI Responses refusal block
+
+- OpenAI Responses streaming refusal deltas now append into one dedicated text block instead of closing and opening a block per delta; added two-delta streaming regression and synced docs.

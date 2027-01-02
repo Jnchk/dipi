@@ -278,6 +278,7 @@ pub async fn stream(
         message: AssistantMessage::empty(&req.model),
         open_text: None,
         open_thinking: None,
+        open_refusal: None,
         tool_map: HashMap::new(),
         tool_buffers: HashMap::new(),
         finalized_tools: std::collections::HashSet::new(),
@@ -660,6 +661,7 @@ struct ResponsesState {
     message: AssistantMessage,
     open_text: Option<usize>,
     open_thinking: Option<usize>,
+    open_refusal: Option<usize>,
     tool_map: HashMap<u64, usize>,
     tool_buffers: HashMap<usize, String>,
     finalized_tools: std::collections::HashSet<usize>,
@@ -668,6 +670,15 @@ struct ResponsesState {
 
 impl ResponsesState {
     fn close_open(&mut self, sink: &EventSink) {
+        if let Some(idx) = self.open_refusal.take()
+            && let Some(ContentBlock::Text { text, .. }) = self.message.content.get(idx).cloned()
+        {
+            sink.send(AssistantStreamEvent::TextEnd {
+                content_index: idx,
+                content: text,
+                partial: self.message.clone(),
+            });
+        }
         crate::api::close_open_stream_blocks(
             &self.message,
             &mut self.open_text,
@@ -706,8 +717,27 @@ impl ResponsesState {
             return;
         }
         self.refusal_text.push_str(delta);
-        self.close_open(sink);
-        self.append_text(delta, sink);
+        let idx = if let Some(idx) = self.open_refusal {
+            idx
+        } else {
+            self.close_open(sink);
+            let idx = self.message.content.len();
+            self.message.content.push(ContentBlock::text(""));
+            self.open_refusal = Some(idx);
+            sink.send(AssistantStreamEvent::TextStart {
+                content_index: idx,
+                partial: self.message.clone(),
+            });
+            idx
+        };
+        if let Some(ContentBlock::Text { text, .. }) = self.message.content.get_mut(idx) {
+            text.push_str(delta);
+        }
+        sink.send(AssistantStreamEvent::TextDelta {
+            content_index: idx,
+            delta: delta.to_string(),
+            partial: self.message.clone(),
+        });
     }
 
     fn append_thinking(&mut self, delta: &str, sink: &EventSink) {
@@ -1346,6 +1376,7 @@ mod content_preservation_tests {
             message: AssistantMessage::empty(&req.model),
             open_text: None,
             open_thinking: None,
+            open_refusal: None,
             tool_map: HashMap::new(),
             tool_buffers: HashMap::new(),
             finalized_tools: std::collections::HashSet::new(),
@@ -1376,6 +1407,46 @@ mod content_preservation_tests {
         assert!(state.message.text().contains("answer"));
         assert!(state.message.text().contains("no"));
         assert_eq!(state.message.stop_reason, StopReason::Error);
+    }
+
+    #[tokio::test]
+    async fn streaming_refusal_deltas_share_one_text_block() {
+        crate::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = concat!(
+            "data: {\"type\":\"response.refusal.delta\",\"delta\":\"I can't \"}\n\n",
+            "data: {\"type\":\"response.refusal.delta\",\"delta\":\"help\"}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
+        );
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, response.as_bytes()).await;
+        });
+        let mut req = StreamRequest::new(
+            serde_json::from_value(json!({
+                "id": "m", "name": "m", "api": "openai-responses",
+                "provider": "mock", "baseUrl": format!("http://{addr}")
+            }))
+            .unwrap(),
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.api_key = Some("test-key".into());
+        req.thinking_level = ThinkingLevel::Off;
+        let message = stream(req, EventSink::new(None)).await.unwrap();
+        assert_eq!(message.content.len(), 1, "{:?}", message.content);
+        assert_eq!(message.text(), "I can't help");
+        assert_eq!(message.stop_reason, StopReason::Error);
     }
 
     #[tokio::test]

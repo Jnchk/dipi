@@ -2144,3 +2144,5 @@
 - 2027-01-02 twelfth whole-repository audit planned (16 findings): provider streaming/non-streaming edge cases, skill tilde path safety, MCP error/retry/prune behavior, hub cancellation/delete atomicity, serve HTTP/WS validation limits, doctor MCP diagnostics, empty runtime API key handling, TUI modal mouse isolation, and client WebSocket handshake/fragment validation; to be fixed one per commit with regression tests, docs sync, full verification, deployment, and push.
 
 - 2027-01-02 twelfth audit fix completed: Anthropic non-streaming redacted thinking creates one block.
+
+- 2027-01-02 twelfth audit fix completed: Responses streaming refusal deltas stay in one block.
