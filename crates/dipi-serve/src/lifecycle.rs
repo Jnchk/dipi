@@ -190,6 +190,8 @@ fn cleanup_failed_serve_startup(hub: &Arc<Hub>, socket: &Path) {
     if !local_ipc::is_pipe_endpoint(socket) {
         let _ = std::fs::remove_file(socket);
     }
+    #[cfg(not(unix))]
+    let _ = socket;
 }
 
 pub async fn run_serve(args: &[String]) -> i32 {

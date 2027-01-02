@@ -2672,3 +2672,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: deterministic question-option hit test
 
 - The TUI modal click regression now selects the known first question option (`idx == 0`) instead of an arbitrary `HashMap` row; previously random iteration could pick the free-text custom option row, causing flaky failures. Docs synced.
+
+## 2027-01-02 Audit cleanup: Windows startup cleanup warning
+
+- Marked the cleanup socket path as used on non-Unix targets so Windows GNU checks stay warning-free while preserving Unix socket removal.

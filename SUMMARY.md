@@ -1996,3 +1996,7 @@
 ## 2027-01-02 Audit fix: deterministic question-option hit test
 
 - Fixed a flaky TUI click test that depended on `HashMap` iteration order for question hit rows.
+
+## 2027-01-02 Audit cleanup: Windows startup cleanup warning
+
+- Removed an unused-variable warning in the serve startup cleanup helper on Windows targets.
