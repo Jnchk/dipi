@@ -1501,3 +1501,8 @@
 ## 2027-01-02 Symlink-preserving file writes
 
 - Before atomic replacement (`write`/`edit`), resolve the full symlink chain relative to each link's parent; dangling links resolve to their target path. The link itself is never renamed over.
+
+
+## 2027-01-02 Validated session header IDs
+
+- Treat `SessionHeader.id` as untrusted input: validate with `assert_valid_session_id` in `SessionHeader::from_value`, and validate again before deriving default export filenames so `session_id` can never contain path separators or traversal segments.

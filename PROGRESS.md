@@ -1952,3 +1952,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: write/edit preserve symlink targets
 
 - Added `dipi_ai::util::resolve_symlink_write_target` to follow symlink chains (including dangling links) without replacing the link, and wired `write`/`edit` through it so atomic writes update the link target while the symlink remains intact. Added a util symlink test plus Unix functional regressions for `WriteTool` and `EditTool`; docs synced.
+
+
+## 2027-01-02 Audit fix: session header IDs validated and export path confined
+
+- `SessionHeader::from_value` now rejects ids failing `assert_valid_session_id` (empty, path separators, traversal, leading/trailing punctuation), so `SessionManager::open` and session catalog scans refuse crafted headers; default `--export` output re-validates the session id before joining `<session_dir>/<id>.html`. Added tests rejecting malicious header ids (`/tmp/evil`, `../../outside`, empty, leading hyphen) and confirming valid export stays in the session directory while an invalid in-memory id fails closed; docs synced.

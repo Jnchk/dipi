@@ -38,6 +38,9 @@ impl SessionHeader {
             return None;
         }
         let id = obj.get("id").and_then(|v| v.as_str())?.to_string();
+        if crate::paths::assert_valid_session_id(&id).is_err() {
+            return None;
+        }
         let version = obj.get("version").and_then(|v| v.as_u64());
         let version = version.unwrap_or(1) as u32;
         let timestamp = obj

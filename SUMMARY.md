@@ -1379,3 +1379,8 @@
 ## 2027-01-02 Audit fix: write/edit preserve symlink targets
 
 - `write` and `edit` resolve symlink chains before atomic replacement so editing a symlink updates its target and preserves the link.
+
+
+## 2027-01-02 Audit fix: session header IDs validated and export path confined
+
+- Session headers with invalid IDs are rejected on open/catalog scan and default HTML export re-validates the ID, closing arbitrary path writes through crafted `--export` input.

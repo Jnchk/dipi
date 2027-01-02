@@ -7,15 +7,24 @@ pub fn export_session_html(
     session: &SessionManager,
     output_path: Option<&Path>,
 ) -> Result<PathBuf, String> {
-    let path = output_path.map(|p| p.to_path_buf()).unwrap_or_else(|| {
-        let dir = session
-            .session_file
-            .as_ref()
-            .and_then(|p| p.parent())
-            .map(|p| p.to_path_buf())
-            .unwrap_or_else(|| session.cwd.clone());
-        dir.join(format!("{}.html", session.session_id))
-    });
+    let path = match output_path {
+        Some(path) => path.to_path_buf(),
+        None => {
+            crate::paths::assert_valid_session_id(&session.session_id).map_err(|e| {
+                format!(
+                    "Cannot export session with invalid id {:?}: {e}",
+                    session.session_id
+                )
+            })?;
+            let dir = session
+                .session_file
+                .as_ref()
+                .and_then(|p| p.parent())
+                .map(|p| p.to_path_buf())
+                .unwrap_or_else(|| session.cwd.clone());
+            dir.join(format!("{}.html", session.session_id))
+        }
+    };
     let mut body = String::new();
     let context = session.build_session_context(None);
     for msg in &context.messages {

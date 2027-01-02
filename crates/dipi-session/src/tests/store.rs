@@ -370,3 +370,38 @@ fn pruned_last_assistant_text_is_cached_without_rereading_disk() {
     mgr.append_message(&AgentMessage::Assistant(fresh)).unwrap();
     assert_eq!(mgr.get_last_assistant_text().as_deref(), Some("new answer"));
 }
+
+#[test]
+fn session_open_rejects_invalid_header_ids_and_export_stays_in_session_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent_dir = dir.path().join("agent");
+    let cwd = dir.path().join("cwd");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    for bad_id in ["/tmp/evil", "../../outside", "", "-bad"] {
+        let path = dir.path().join(format!("bad-{}.jsonl", bad_id.len()));
+        let header = json!({"type":"session","version":3,"id":bad_id,"timestamp":"now","cwd":cwd});
+        std::fs::write(&path, format!("{header}\n")).unwrap();
+        assert!(
+            SessionManager::open(&path, &agent_dir, None, false).is_err(),
+            "invalid header id should be rejected: {bad_id}"
+        );
+        assert!(parse_session_info(&path).is_none());
+    }
+
+    let mut manager =
+        SessionManager::create(&cwd, &agent_dir, None, true, Some("safe-id"), None).unwrap();
+    manager
+        .append_message(&AgentMessage::User(UserMessage::text("hello")))
+        .unwrap();
+    let session_file = manager.session_file.clone().unwrap();
+    let exported = crate::export_session_html(&manager, None).unwrap();
+    assert_eq!(exported.parent(), session_file.parent());
+    assert_eq!(exported.file_name().unwrap().to_str(), Some("safe-id.html"));
+    assert!(exported.exists());
+
+    manager.session_id = "../escape".into();
+    let err = crate::export_session_html(&manager, None).unwrap_err();
+    assert!(err.contains("invalid id"), "{err}");
+    assert!(!dir.path().join("escape.html").exists());
+}
