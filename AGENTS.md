@@ -1766,3 +1766,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Post-loop continuation fresh cancel token (2027-01-02 eighth audit)**: when settlement drains a prompt queued just before `is_streaming` clears after an abort, it must install a fresh `CancelToken` in `abort_slot` and clear `run_aborted` before `continue \'run`, matching earlier continuation paths.
 
 - **Case-insensitive header precedence (2027-01-02 eighth audit)**: provider/model/modelOverride headers must merge case-insensitively (newer scope removes any key equal ignoring ASCII case) so model headers reliably override provider headers and duplicates cannot accumulate.
+
+- **No orphaned test files (2027-01-02 eighth audit)**: remove uncompiled/unreferenced test modules instead of leaving stale code that references removed APIs.

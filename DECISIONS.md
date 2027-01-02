@@ -1862,3 +1862,8 @@
 ## 2027-01-02 Case-insensitive header merging
 
 - insert_header_ci/merge_json_headers replace keys ignoring ASCII case across provider/model/override scopes.
+
+
+## 2027-01-02 Remove orphaned modes test file
+
+- Delete unreferenced `crates/dipi-client/src/modes/tests.rs`; current modes tests live with their modules.

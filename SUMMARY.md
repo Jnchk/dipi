@@ -1649,3 +1649,8 @@
 ## 2027-01-02 Audit fix documentation sync
 
 - Relative session cwd normalizes once, session tool messages preserve whitespace, session loader matches catalog rules, bash partial-line diagnostics report the cut line length, template args support embedded quotes, fast token estimates accept context edits, post-loop continuations reset abort tokens, and header overrides merge case-insensitively.
+
+
+## 2027-01-02 Audit cleanup: remove orphaned modes test file
+
+- Deleted an unreferenced stale test module from dipi-client modes.

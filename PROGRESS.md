@@ -2318,3 +2318,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: provider/model/override headers merge case-insensitively
 
 - Header maps merge case-insensitively across provider/model/modelOverride/resolved scopes so model headers win and duplicates are removed; regression added; docs synced.
+
+
+## 2027-01-02 Audit cleanup: remove orphaned modes test file
+
+- Removed unreferenced `crates/dipi-client/src/modes/tests.rs` that was not declared by `modes/mod.rs` and referenced removed APIs. Docs synced.
