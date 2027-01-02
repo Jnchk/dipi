@@ -25,6 +25,7 @@ pub struct AgentSession {
     pub active_origin: StdMutex<Option<PromptOrigin>>,
     pub session_control: StdMutex<Option<Arc<dyn dipi_session_api::SessionControl>>>,
     pub last_run: StdMutex<LastRunSummary>,
+    pub request_summaries: StdMutex<VecDeque<(String, LastRunSummary)>>,
     pub event_revision: std::sync::atomic::AtomicU64,
     pub error_seq: std::sync::atomic::AtomicU64,
     pub abort_seq: std::sync::atomic::AtomicU64,
@@ -79,6 +80,7 @@ impl AgentSession {
             active_origin: StdMutex::new(None),
             session_control: StdMutex::new(None),
             last_run: StdMutex::new(LastRunSummary::default()),
+            request_summaries: StdMutex::new(VecDeque::new()),
             event_revision: std::sync::atomic::AtomicU64::new(0),
             error_seq: std::sync::atomic::AtomicU64::new(0),
             abort_seq: std::sync::atomic::AtomicU64::new(0),
@@ -106,6 +108,7 @@ impl AgentSession {
         result: &PromptRunResult,
         aborted: bool,
         message_count: usize,
+        origin_request_id: Option<String>,
     ) {
         let last_text = result
             .last_assistant
@@ -118,18 +121,35 @@ impl AgentSession {
         } else if error_message.is_some() {
             self.error_seq.fetch_add(1, Ordering::SeqCst);
         }
+        let summary = LastRunSummary {
+            last_assistant_text: last_text,
+            error_message,
+            aborted,
+            finished: true,
+            message_count,
+            origin_request_id: origin_request_id.clone(),
+        };
         if let Ok(mut last) = self.last_run.lock() {
-            *last = LastRunSummary {
-                last_assistant_text: last_text,
-                error_message,
-                aborted,
-                finished: true,
-                message_count,
-            };
+            *last = summary.clone();
+        }
+        if let Some(request_id) = origin_request_id
+            && let Ok(mut summaries) = self.request_summaries.lock()
+        {
+            summaries.push_back((request_id, summary));
+            while summaries.len() > 64 {
+                summaries.pop_front();
+            }
         }
         if let Ok(mut origin) = self.active_origin.lock() {
             *origin = None;
         }
+    }
+
+    /// Take the completion summary produced by the run started for `request_id`.
+    pub fn take_request_summary(&self, request_id: &str) -> Option<LastRunSummary> {
+        let mut summaries = self.request_summaries.lock().ok()?;
+        let pos = summaries.iter().position(|(id, _)| id == request_id)?;
+        summaries.remove(pos).map(|(_, summary)| summary)
     }
 
     pub fn set_session_control(&self, control: Option<Arc<dyn dipi_session_api::SessionControl>>) {

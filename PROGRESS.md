@@ -1698,3 +1698,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: resume queued prompts after provider errors
 
 - A failed or aborted turn now drains and runs queued steer/follow-up prompts instead of leaving them parked; the run resets the error slot, starts a fresh turn with a fresh cancel token, and continues in order. Added a core functional regression with a mock 500 response followed by a queued prompt succeeding.
+
+## 2027-01-02 Audit fix: keyed request run summaries
+
+- `LastRunSummary` records the originating `request_id`, and `AgentSession` keeps a bounded per-request summary queue (`take_request_summary`). Request/ask completion now consumes the summary for its own request id instead of `last_run_summary`, preventing a later unrelated run from being captured as the request answer. Added core and hub regressions.

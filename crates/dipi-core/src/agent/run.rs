@@ -279,18 +279,28 @@ impl AgentSession {
         if let Ok(mut last) = self.last_run.lock() {
             *last = LastRunSummary::default();
         }
+        let run_request_id = initial_prompts.iter().find_map(|prompt| {
+            prompt
+                .origin
+                .as_ref()
+                .and_then(|origin| origin.request_id.clone())
+        });
         let run_aborted = Arc::new(AtomicBool::new(false));
         let mut any_aborted = false;
         self.emit(SessionEvent::AgentStart);
         self.emit(SessionEvent::TurnStart);
 
         if let Err(err) = self.ensure_system_message().await {
-            return self.settle_startup_failure(result, new_messages, err).await;
+            return self
+                .settle_startup_failure(result, new_messages, err, run_request_id)
+                .await;
         }
 
         for prompt in &initial_prompts {
             if let Err(err) = self.append_and_emit_user(prompt, &mut new_messages).await {
-                return self.settle_startup_failure(result, new_messages, err).await;
+                return self
+                    .settle_startup_failure(result, new_messages, err, run_request_id.clone())
+                    .await;
             }
         }
 
@@ -570,7 +580,7 @@ impl AgentSession {
             }
 
             let aborted = any_aborted || run_aborted.load(Ordering::SeqCst);
-            self.finish_run_summary(&result, aborted, new_messages.len());
+            self.finish_run_summary(&result, aborted, new_messages.len(), run_request_id);
             self.emit(SessionEvent::AgentEnd {
                 messages: new_messages.clone(),
                 will_retry: false,
@@ -622,6 +632,7 @@ impl AgentSession {
         mut result: PromptRunResult,
         new_messages: Vec<AgentMessage>,
         err: String,
+        origin_request_id: Option<String>,
     ) -> PromptRunResult {
         let model = self.model.read().await.clone();
         let assistant = AssistantMessage::error(&model, err.clone());
@@ -637,7 +648,7 @@ impl AgentSession {
             message: AgentMessage::Assistant(assistant),
             tool_results: vec![],
         });
-        self.finish_run_summary(&result, false, new_messages.len());
+        self.finish_run_summary(&result, false, new_messages.len(), origin_request_id);
         self.emit(SessionEvent::AgentEnd {
             messages: new_messages,
             will_retry: false,

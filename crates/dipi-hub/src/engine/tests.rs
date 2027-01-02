@@ -242,3 +242,76 @@ async fn recovery_cancels_ephemeral_requests_without_dispatch() {
     assert_eq!(snap.groups["durable-group"].status, "pending");
     hub.shutdown();
 }
+
+#[tokio::test]
+async fn request_result_uses_matching_origin_summary_not_latest_run() {
+    use dipi_core::agent::LastRunSummary;
+    let root = tempfile::tempdir().unwrap();
+    let agent_dir = root.path().join("agent");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    let hub = crate::HubBuilder::new()
+        .agent_dir(Some(agent_dir))
+        .build()
+        .await
+        .unwrap();
+    let (entry, state, _) = hub
+        .create_session(json!({}), root.path().to_string_lossy().into_owned())
+        .await
+        .unwrap();
+    let sid = state["sessionId"].as_str().unwrap().to_string();
+    *entry.session.last_run.lock().unwrap() = LastRunSummary {
+        last_assistant_text: "WRONG later run".into(),
+        finished: true,
+        ..Default::default()
+    };
+    entry.session.request_summaries.lock().unwrap().push_back((
+        "req-1".into(),
+        LastRunSummary {
+            last_assistant_text: "RIGHT request answer".into(),
+            finished: true,
+            origin_request_id: Some("req-1".into()),
+            ..Default::default()
+        },
+    ));
+    let now = now_ms();
+    hub.control_store()
+        .mutate(|store| {
+            store.requests.insert(
+                "req-1".into(),
+                RequestRecord {
+                    request_id: "req-1".into(),
+                    group_id: "g1".into(),
+                    target_session_id: sid,
+                    status: "active".into(),
+                    slot_active: true,
+                    created_at: now,
+                    deadline: now + 10_000,
+                    ..Default::default()
+                },
+            );
+            store.groups.insert(
+                "g1".into(),
+                GroupRecord {
+                    group_id: "g1".into(),
+                    mode: "all".into(),
+                    request_ids: vec!["req-1".into()],
+                    status: "pending".into(),
+                    created_at: now,
+                    deadline: now + 10_000,
+                    ..Default::default()
+                },
+            );
+            Ok(())
+        })
+        .unwrap();
+    process_requests(&hub.inner).await.unwrap();
+    let snap = hub.control_store().snapshot();
+    assert_eq!(snap.requests["req-1"].status, "completed");
+    assert_eq!(
+        snap.requests["req-1"].result_text.as_deref(),
+        Some("RIGHT request answer")
+    );
+    assert!(entry.session.request_summaries.lock().unwrap().is_empty());
+    hub.shutdown();
+    drop(hub);
+}

@@ -1134,3 +1134,7 @@
 ## 2027-01-02 Audit fix: resume queued prompts after provider errors
 
 - Queued prompts are no longer stranded after a provider error; the run continues with them.
+
+## 2027-01-02 Audit fix: keyed request run summaries
+
+- Cross-session requests and `session_ask` receive the answer from their own run, not a later prompt's run.

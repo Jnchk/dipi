@@ -1487,3 +1487,5 @@ changes in this repository unless the user explicitly overrides them.
 - Cancelling a request must aggregate its group. Request-group aggregation treats `cancelled` as non-success for `all`/`quorum` completion checks (all cancelled -> `cancelled`).
 
 - Queued steer/follow-up prompts must be drained after an aborted or failed turn (unless compacting) so they are never stranded; each continuation gets a fresh cancel token and cleared result error.
+
+- Request/`session_ask` results must be read via `take_request_summary(request_id)` (origin-tagged run summaries), never from the unkeyed `last_run_summary`.

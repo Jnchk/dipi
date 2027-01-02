@@ -110,7 +110,9 @@ pub(crate) async fn process_requests(inner: &Arc<HubInner>) -> Result<(), Contro
             continue;
         }
         if current.status == "active" {
-            let summary = entry.session.last_run_summary();
+            let Some(summary) = entry.session.take_request_summary(&current.request_id) else {
+                continue;
+            };
             let (status, result, text, error, aborted, reason) = if summary.aborted {
                 (
                     "aborted",

@@ -1259,3 +1259,7 @@
 ## 2027-01-02 Queued prompt continuation on error
 
 - Unify aborted and failed error settlements: when not compacting, drain the continuation queue and continue the same run with a fresh cancel token and cleared result error; otherwise finish with the error.
+
+## 2027-01-02 Per-request run summary correlation
+
+- Capture the initial prompt's `origin.request_id` at run start, attach it to `LastRunSummary`, and store request-tagged summaries in a bounded 64-entry queue consumed by `take_request_summary(request_id)`.

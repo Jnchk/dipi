@@ -795,6 +795,22 @@ mod audit_regression_tests {
     }
 
     #[tokio::test]
+    async fn request_run_summaries_are_keyed_by_origin_request_id() {
+        let root = tempfile::tempdir().unwrap();
+        let (agent, _) = make_agent(root.path(), false).await;
+        let result = PromptRunResult {
+            error: Some("request failed".into()),
+            ..Default::default()
+        };
+        agent.finish_run_summary(&result, false, 1, Some("req-1".into()));
+        let summary = agent.take_request_summary("req-1").expect("summary");
+        assert_eq!(summary.origin_request_id.as_deref(), Some("req-1"));
+        assert_eq!(summary.error_message.as_deref(), Some("request failed"));
+        assert!(agent.take_request_summary("req-1").is_none());
+        assert!(agent.take_request_summary("other").is_none());
+    }
+
+    #[tokio::test]
     async fn mcp_tool_definitions_match_active_selection() {
         let root = tempfile::tempdir().unwrap();
         let (agent, _) = make_agent(root.path(), false).await;

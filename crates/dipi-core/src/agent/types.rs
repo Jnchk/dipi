@@ -161,6 +161,7 @@ pub struct LastRunSummary {
     pub aborted: bool,
     pub finished: bool,
     pub message_count: usize,
+    pub origin_request_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
