@@ -365,35 +365,55 @@ impl AgentSession {
 
     pub async fn switch_session(&self, path: &std::path::Path) -> Result<(), String> {
         self.discard_queue_and_abort().await;
-        let opened = SessionManager::open(
-            path,
-            &self.paths.agent_dir,
-            self.session
-                .try_lock()
-                .ok()
-                .and_then(|s| s.custom_session_dir.clone())
-                .as_deref(),
-            true,
-        )?;
+        let custom_dir = self.session.lock().await.custom_session_dir.clone();
+        let opened =
+            SessionManager::open(path, &self.paths.agent_dir, custom_dir.as_deref(), true)?;
         let context = opened.build_session_context(None);
         let new_cwd = opened.cwd.clone();
+        let previous_model = self.model.read().await.clone();
+        let model = context
+            .model
+            .as_ref()
+            .and_then(|(provider, model_id)| self.registry.find(provider, model_id))
+            .or_else(|| {
+                self.registry
+                    .default_model_with_settings(&self.settings, None)
+                    .ok()
+            })
+            .unwrap_or(previous_model);
+        let saved_thinking = opened
+            .build_path(None)
+            .iter()
+            .rev()
+            .find_map(|entry| {
+                (entry.kind == "thinking_level_change")
+                    .then(|| entry.get_str("thinkingLevel"))
+                    .flatten()
+                    .and_then(ThinkingLevel::parse)
+            })
+            .or_else(|| {
+                opened
+                    .header
+                    .extra
+                    .get("thinkingLevel")
+                    .and_then(|value| value.as_str())
+                    .and_then(ThinkingLevel::parse)
+            });
+        let thinking = model.clamp_thinking(saved_thinking.unwrap_or_else(|| {
+            crate::model_registry::resolve_session_model_settings(&self.settings, &model)
+        }));
         let compaction = {
             let mut session = self.session.lock().await;
             *session = opened;
             latest_persisted_compaction(&session)
         };
         *self.cwd.write().await = new_cwd.clone();
-        if let Some((provider, model_id)) = context.model
-            && let Some(model) = self.registry.find(&provider, &model_id)
-        {
-            *self.model.write().await = model.clone();
-            let level = ThinkingLevel::parse(&context.thinking_level).unwrap_or(ThinkingLevel::Off);
-            *self.thinking_level.write().await = model.clamp_thinking(level);
-        }
+        *self.model.write().await = model;
+        *self.thinking_level.write().await = thinking;
         self.reset_live_state(compaction);
         {
             let mut resources = self.resources.lock().await;
-            resources.options.cwd = new_cwd;
+            resources.options.cwd = new_cwd.clone();
         }
         self.reload_resources().await;
         Ok(())

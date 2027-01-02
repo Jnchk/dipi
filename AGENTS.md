@@ -1637,3 +1637,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Single terminal assistant event per failed attempt (2027-01-02 eighth audit)**: overflow recovery and retry-abort paths must emit each failed assistant's MessageStart/MessageEnd once and each AutoRetryEnd once; aborting a retry completes the already-emitted error assistant with `finished=true` rather than emitting a duplicate aborted message.
+
+
+- **Session switch restores defaults when no model/thinking saved (2027-01-02 eighth audit)**: `switch_session` must resolve the opened session's saved model from the registry or fall back to the configured default model, and restore the saved thinking level or configured default clamped to that model, instead of keeping the previous session's model/thinking.

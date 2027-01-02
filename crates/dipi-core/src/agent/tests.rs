@@ -2418,3 +2418,83 @@ mod retry_event_tests {
         assert_eq!(auto_retry_ends, 1, "{captured:?}");
     }
 }
+
+#[cfg(test)]
+mod switch_session_model_tests {
+    use super::*;
+    use crate::config::RetrySettings;
+    use crate::context::ResourceLoaderOptions;
+    use crate::extensions::NoopExtensionHost;
+    use dipi_ai::types::UserMessage;
+
+    #[tokio::test]
+    async fn switching_to_session_without_model_change_uses_default_model() {
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        let cwd = root.path().join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let settings = Settings {
+            retry: Some(RetrySettings {
+                enabled: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, Some("test-key".into())));
+        let old_model: Model = serde_json::from_value(json!({
+            "id": "old-model",
+            "name": "Old",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": "http://127.0.0.1:1/v1",
+            "reasoning": true
+        }))
+        .unwrap();
+        let session = SessionManager::create(&cwd, &agent_dir, None, false, None, None).unwrap();
+        let resources = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: cwd.clone(),
+            agent_dir: agent_dir.clone(),
+            ..Default::default()
+        });
+        let agent = AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir: agent_dir.clone(),
+                cwd: cwd.clone(),
+                session_dir: None,
+                no_session: true,
+            },
+            settings,
+            registry,
+            resources,
+            session,
+            model: old_model,
+            thinking_level: ThinkingLevel::High,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::default(),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+            no_mcp: false,
+        })
+        .await;
+        assert_eq!(agent.model().await.id, "old-model");
+        assert_eq!(agent.thinking_level().await, ThinkingLevel::High);
+
+        let mut target = SessionManager::create(&cwd, &agent_dir, None, true, None, None).unwrap();
+        target
+            .append_message(&AgentMessage::User(UserMessage::text("target history")))
+            .unwrap();
+        let target_path = target.session_file.clone().unwrap();
+        drop(target);
+
+        agent.switch_session(&target_path).await.unwrap();
+        let model = agent.model().await;
+        assert_ne!(model.id, "old-model");
+        assert_eq!(model.id, "claude-sonnet-4-5", "{model:?}");
+        assert_eq!(agent.thinking_level().await, ThinkingLevel::Medium);
+    }
+}
