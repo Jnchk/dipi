@@ -2112,3 +2112,7 @@
 ## 2027-01-02 Eleventh audit fix: view-model patch bounds
 
 - Malformed remote patches cannot trigger unbounded allocation or integer overflow panics.
+
+## 2027-01-02 Eleventh audit fix: attachment validation
+
+- Empty images fail at attach time, image reads stay bounded, and trailing NUL binary files are rejected instead of silently truncated.

@@ -277,12 +277,12 @@ pub fn read_workspace_file(cwd: &Path, requested: &str) -> Result<Value, String>
     limited
         .read_to_end(&mut bytes)
         .map_err(|e| format!("Cannot read {requested}: {e}"))?;
+    if bytes.contains(&0) {
+        return Err(format!("{requested} is a binary file"));
+    }
     let truncated = bytes.len() > MAX_FILE_READ_BYTES;
     if truncated {
         bytes.truncate(MAX_FILE_READ_BYTES);
-    }
-    if bytes.contains(&0) {
-        return Err(format!("{requested} is a binary file"));
     }
     let content = String::from_utf8_lossy(&bytes).to_string();
     let path = real
@@ -510,5 +510,20 @@ mod fifo_tests {
         let err = read_workspace_file(&dir, "pipe").unwrap_err();
         assert!(err.contains("not a regular file"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod eleventh_workspace_binary_tests {
+    use super::*;
+
+    #[test]
+    fn read_workspace_file_rejects_nul_beyond_truncation_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut bytes = vec![b'a'; MAX_FILE_READ_BYTES];
+        bytes.push(0);
+        std::fs::write(dir.path().join("data.txt"), bytes).unwrap();
+        let err = read_workspace_file(dir.path(), "data.txt").unwrap_err();
+        assert!(err.contains("binary file"), "{err}");
     }
 }

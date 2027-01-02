@@ -2820,3 +2820,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: bound view-model patch application and overflow
 
 - Append/tool ops no longer allocate placeholder blocks up to an arbitrary `content_index`; version/id/sequence arithmetic uses saturating increments; added malformed-patch regression and synced docs.
+
+## 2027-01-02 Eleventh audit fix: validate empty images and binary NULs before truncation
+
+- Attachment loading rejects empty images and reads images bounded to 10 MiB; text attachment/workspace reads check NULs on the extra byte before truncating; added client regressions and synced docs.

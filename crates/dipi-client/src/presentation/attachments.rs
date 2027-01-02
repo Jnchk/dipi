@@ -103,14 +103,26 @@ pub fn load_attachment(path: &Path) -> Result<LoadedAttachment, String> {
         if meta.len() > MAX_IMAGE_BYTES {
             return Err(format!("image too large (max 10 MB): {}", path.display()));
         }
-        let bytes =
-            std::fs::read(path).map_err(|e| io_error_message("cannot read image", path, &e))?;
+        let file = std::fs::File::open(path)
+            .map_err(|e| io_error_message("cannot open image", path, &e))?;
+        let mut bytes = Vec::new();
+        (&file)
+            .take(MAX_IMAGE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| io_error_message("cannot read image", path, &e))?;
+        if bytes.len() as u64 > MAX_IMAGE_BYTES {
+            return Err(format!("image too large (max 10 MB): {}", path.display()));
+        }
+        if bytes.is_empty() {
+            return Err(format!("image is empty: {}", path.display()));
+        }
+        let size = bytes.len() as u64;
         let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
         return Ok(LoadedAttachment::Image(PendingImage {
             name,
             mime_type: mime_type.to_string(),
             data,
-            size: meta.len(),
+            size,
         }));
     }
     let mut file =
@@ -120,12 +132,12 @@ pub fn load_attachment(path: &Path) -> Result<LoadedAttachment, String> {
     limited
         .read_to_end(&mut bytes)
         .map_err(|e| io_error_message("cannot read file", path, &e))?;
+    if bytes.contains(&0) {
+        return Err(format!("binary file not supported: {}", path.display()));
+    }
     let truncated = bytes.len() > MAX_TEXT_BYTES;
     if truncated {
         bytes.truncate(MAX_TEXT_BYTES);
-    }
-    if bytes.contains(&0) {
-        return Err(format!("binary file not supported: {}", path.display()));
     }
     let content = String::from_utf8_lossy(&bytes).to_string();
     Ok(LoadedAttachment::Text(PendingTextFile {
@@ -350,5 +362,32 @@ mod tests {
         let big = "x".repeat(MAX_PROMPT_FRAME_BYTES + 1);
         let err = validate_prompt_payload(&big, None).unwrap_err();
         assert!(err.contains("Prompt too large"), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod eleventh_attachment_validation_tests {
+    use super::*;
+
+    #[test]
+    fn empty_image_and_trailing_nul_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty.png");
+        std::fs::write(&empty, b"").unwrap();
+        let err = match load_attachment(&empty) {
+            Ok(_) => panic!("empty image should fail"),
+            Err(e) => e,
+        };
+        assert!(err.contains("image is empty"), "{err}");
+
+        let mut bytes = vec![b'a'; MAX_TEXT_BYTES];
+        bytes.push(0);
+        let bin = dir.path().join("nul.txt");
+        std::fs::write(&bin, bytes).unwrap();
+        let err = match load_attachment(&bin) {
+            Ok(_) => panic!("trailing NUL should be binary"),
+            Err(e) => e,
+        };
+        assert!(err.contains("binary file not supported"), "{err}");
     }
 }

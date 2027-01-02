@@ -1956,3 +1956,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Remote timed-out request suppression (2027-01-02 eleventh audit)**: the RemoteSession writer must skip any queued frame whose request `id` is no longer pending (timed out/cancelled) so side-effecting commands are never executed after the caller received an error.
 
 - **View-model patch bounds/saturation (2027-01-02 eleventh audit)**: append/tool patch ops may only create a block when `content_index == blocks.len()` (never fill arbitrary gaps or allocate unbounded placeholders), and item versions/next ids/seq arithmetic must saturate instead of overflowing/panicking.
+
+- **Attachment binary/empty validation (2027-01-02 eleventh audit)**: image attachments must reject zero-byte files and read at most 10 MiB via a bounded reader; NUL binary detection must occur on the full bounded read before truncating text content (both `/attach` and workspace `read_file`).

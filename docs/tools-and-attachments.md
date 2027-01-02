@@ -82,3 +82,5 @@ questions persist in `LiveState` across reload/attach via the
 `grep`/`find` apply nested `.gitignore` files and ancestor `.gitignore` files only up to the nearest `.git` repository root (no repository: search root only), never walking to filesystem root or home.
 
 Grep before-context buffering stores 500-character truncated previews rather than full lines, bounding context memory on very long-line files.
+
+Image attachments reject empty files and use a bounded 10 MiB reader (not an unbounded read after metadata); binary NUL checks run on the `limit + 1` read before text truncation so a trailing NUL cannot hide.

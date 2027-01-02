@@ -2340,3 +2340,7 @@
 ## 2027-01-02 Bound content indices and saturate counters
 
 - Only exact-append indices create blocks; larger indices are ignored; all client view-model increments saturate.
+
+## 2027-01-02 Check attachment content before truncation
+
+- Bounded readers include the overflow byte for NUL inspection and reject empty image payloads before base64 encoding.
