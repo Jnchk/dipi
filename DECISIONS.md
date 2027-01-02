@@ -1687,3 +1687,8 @@
 ## 2027-01-02 Classify compaction cancellation structurally
 
 - Add `SummarizationError.cancelled` with a `cancelled()` constructor; `CompactionEnd.aborted` and abort/error sequence counters read that flag instead of scanning message text.
+
+
+## 2027-01-02 Reserve reasoning sampling keys
+
+- Extend `RESERVED_SAMPLING_KEYS` with `reasoning_effort` and `enable_thinking`.

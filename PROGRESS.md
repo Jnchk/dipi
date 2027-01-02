@@ -2143,3 +2143,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: compaction cancellation uses structured errors
 
 - Added `SummarizationError.cancelled` (set by Aborted stop reason and cancelled retry sleeps) and used it for `CompactionEnd.aborted` and abort/error sequence accounting instead of `err.contains("cancelled")`. Added a regression where a provider 400 error contains "cancelled" and verifies aborted=false/error_seq increment; docs synced.
+
+
+## 2027-01-02 Audit fix: sampling params cannot override reasoning controls
+
+- Added `reasoning_effort` and `enable_thinking` to the reserved sampling keys and extended the OpenAI-compatible sampling regression to assert thinking-derived values win; added a reserved-key unit test. Docs synced.

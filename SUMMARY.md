@@ -1564,3 +1564,8 @@
 ## 2027-01-02 Audit fix: compaction cancellation uses structured errors
 
 - Provider errors that mention "cancelled" no longer mark compaction as user-aborted.
+
+
+## 2027-01-02 Audit fix: sampling params cannot override reasoning controls
+
+- Sampling parameter overrides can no longer replace thinking-derived `reasoning_effort`/`enable_thinking` request fields.

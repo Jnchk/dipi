@@ -891,6 +891,7 @@ mod sampling_param_tests {
             "api": "openai-completions",
             "provider": "mock",
             "baseUrl": "http://127.0.0.1:1",
+            "reasoning": true,
             "maxTokens": 4096,
             "samplingParams": {
                 "temperature": 0.5,
@@ -900,7 +901,9 @@ mod sampling_param_tests {
                 "max_tokens": 1,
                 "max_completion_tokens": 1,
                 "tools": [],
-                "stream_options": {}
+                "stream_options": {},
+                "reasoning_effort": "low",
+                "enable_thinking": false
             },
             "samplingParamsByThinkingLevel": {
                 "medium": {"temperature": 0.2, "top_p": 0.4}
@@ -919,7 +922,9 @@ mod sampling_param_tests {
             serde_json::from_value(json!({
                 "temperature": 0.7,
                 "model": "evil2",
-                "max_completion_tokens": 1
+                "max_completion_tokens": 1,
+                "reasoning_effort": "none",
+                "enable_thinking": false
             }))
             .unwrap(),
         );
@@ -932,6 +937,8 @@ mod sampling_param_tests {
         assert!(body.get("tools").is_none());
         assert_eq!(body["temperature"], 0.7);
         assert_eq!(body["top_p"], 0.4);
+        assert_eq!(body["reasoning_effort"], "medium");
+        assert!(body.get("enable_thinking").is_none());
     }
 }
 

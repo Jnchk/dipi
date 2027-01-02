@@ -586,6 +586,8 @@ const RESERVED_SAMPLING_KEYS: &[&str] = &[
     "generationConfig",
     "thinking",
     "reasoning",
+    "reasoning_effort",
+    "enable_thinking",
     "thinkingConfig",
     "max_tokens",
     "max_completion_tokens",
@@ -595,7 +597,7 @@ const RESERVED_SAMPLING_KEYS: &[&str] = &[
 
 /// Apply user/model sampling parameters without letting them overwrite
 /// protocol-critical request fields (model, messages/input, tools, streaming,
-/// token limits, or thinking controls).
+/// token limits, or thinking/reasoning controls).
 pub(crate) fn apply_sampling_params(
     target: &mut serde_json::Map<String, Value>,
     params: &serde_json::Map<String, Value>,
@@ -1003,5 +1005,28 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.aborted, "{}", err.message);
+    }
+}
+
+#[cfg(test)]
+mod reserved_sampling_key_tests {
+    use super::*;
+
+    #[test]
+    fn sampling_params_cannot_override_reasoning_controls() {
+        let mut target = serde_json::Map::from_iter([
+            ("reasoning_effort".to_string(), serde_json::json!("medium")),
+            ("enable_thinking".to_string(), serde_json::json!(true)),
+            ("temperature".to_string(), serde_json::json!(0.1)),
+        ]);
+        let params = serde_json::Map::from_iter([
+            ("reasoning_effort".to_string(), serde_json::json!("none")),
+            ("enable_thinking".to_string(), serde_json::json!(false)),
+            ("temperature".to_string(), serde_json::json!(0.9)),
+        ]);
+        apply_sampling_params(&mut target, &params);
+        assert_eq!(target["reasoning_effort"], "medium");
+        assert_eq!(target["enable_thinking"], true);
+        assert_eq!(target["temperature"], 0.9);
     }
 }

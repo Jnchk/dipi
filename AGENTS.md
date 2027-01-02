@@ -1691,3 +1691,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Structured compaction cancellation (2027-01-02 eighth audit)**: compaction abort classification must use the structured `SummarizationError.cancelled` flag (set for StopReason::Aborted and cancel-interrupted retry waits), never a case-sensitive substring match on the error message; provider errors merely mentioning "cancelled" remain normal errors.
+
+
+- **Reasoning-control sampling key protection (2027-01-02 eighth audit)**: `apply_sampling_params` must also reserve `reasoning_effort` and `enable_thinking` so model/level/request sampling params cannot override thinking configuration derived from the thinking level.
