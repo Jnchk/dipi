@@ -1661,3 +1661,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Prompt-template zero argument handling (2027-01-02 eighth audit)**: `$0` and `${0:-default}` resolve as missing arguments (empty/default), never as the first positional argument.
+
+
+- **YAML double-quoted escape parsing (2027-01-02 eighth audit)**: `parse_yaml_scalar` must decode double-quoted escapes in one left-to-right pass (`\n`, `\t`, `\r`, `\"`, `\\`) so `\\n` yields literal backslash+n instead of a newline.

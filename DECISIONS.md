@@ -1637,3 +1637,8 @@
 ## 2027-01-02 Prompt-template `$0` is missing
 
 - Template substitution treats argument index 0 as absent in both simple and defaulted placeholders.
+
+
+## 2027-01-02 Single-pass YAML escape decoding
+
+- Replace chained string replacements with a character scanner over double-quoted scalars to preserve escape ordering and unknown escapes.

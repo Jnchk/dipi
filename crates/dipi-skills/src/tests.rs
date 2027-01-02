@@ -53,6 +53,29 @@ fn frontmatter_and_validation() {
             .any(|e| e.contains("consecutive"))
     );
     assert!(!validate_description("").is_empty());
+
+    let (fm, _) = parse_frontmatter(
+        r#"---
+description: "line\nnext\t\"quoted\" back\\slash"
+---
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        fm.get("description").unwrap().as_str().unwrap(),
+        "line\nnext\t\"quoted\" back\\slash"
+    );
+    let (fm, _) = parse_frontmatter(
+        r#"---
+description: "literal\\nstays"
+---
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        fm.get("description").unwrap().as_str().unwrap(),
+        "literal\\nstays"
+    );
 }
 
 #[cfg(unix)]

@@ -2093,3 +2093,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: prompt-template `$0` no longer aliases first argument
 
 - `substitute_args` now treats `$0`/`${0:-default}` as a missing argument (empty or default) instead of clamping index 0 to argument 1. Extended substitution regression; docs synced.
+
+
+## 2027-01-02 Audit fix: YAML double-quoted escape decoding order
+
+- Frontmatter double-quoted scalars now decode escapes with a single left-to-right scanner supporting `\n`, `\t`, `\r`, `\"`, and `\\`, preserving unknown escapes and making `\\n` a literal backslash+n. Added regressions for escaped newline/tab/quotes/backslashes; docs synced.

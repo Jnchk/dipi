@@ -1514,3 +1514,8 @@
 ## 2027-01-02 Audit fix: prompt-template `$0` no longer aliases first argument
 
 - Zero-index template placeholders resolve empty/default rather than the first argument.
+
+
+## 2027-01-02 Audit fix: YAML double-quoted escape decoding order
+
+- YAML scalar escape decoding is now single-pass and order-correct.
