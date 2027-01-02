@@ -2259,3 +2259,129 @@ fn optimistic_prompt_reconciles_by_client_op_id_when_expanded_text_differs() {
         .collect();
     assert_eq!(users, vec!["<skill>expanded skill body</skill> args"]);
 }
+
+#[test]
+fn clear_hides_old_view_items_until_next_snapshot() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (client, _server) = tokio::io::duplex(64);
+    let remote = {
+        let _guard = rt.enter();
+        dipi_client::backend::RemoteSession::from_stream(client)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = TuiApp::new(
+        SessionBackend::Remote(remote),
+        PathBuf::from("/tmp"),
+        dir.path().to_path_buf(),
+    );
+    app.apply_view_snapshot(SessionSnapshot {
+        protocol_version: dipi_client::view_model::VIEW_PROTOCOL_VERSION,
+        session_id: "s1".into(),
+        revision: 0,
+        items: vec![
+            dipi_client::view_model::ViewItem {
+                id: "m:1".into(),
+                version: 1,
+                kind: ViewItemKind::Assistant {
+                    blocks: vec![ContentBlock::text("partial")],
+                    stop_reason: StopReason::Pending,
+                    error_message: None,
+                    streaming: true,
+                    tokens: 0,
+                },
+            },
+            dipi_client::view_model::ViewItem {
+                id: "tool:t1".into(),
+                version: 1,
+                kind: ViewItemKind::Tool {
+                    tool_call_id: "t1".into(),
+                    name: "bash".into(),
+                    args: json!({"command": "sleep"}),
+                    status: "running".into(),
+                    output: String::new(),
+                    duration_ms: None,
+                },
+            },
+        ],
+        meta: dipi_client::view_model::ViewMeta {
+            session_id: "s1".into(),
+            cwd: "/tmp".into(),
+            ..Default::default()
+        },
+    });
+    assert_eq!(app.entries.len(), 2);
+    app.current_session_id = "s1".into();
+    app.handle_slash_command("/clear");
+    assert!(app.entries.is_empty());
+    app.apply_view_patch(dipi_client::view_model::SessionPatch {
+        protocol_version: dipi_client::view_model::VIEW_PROTOCOL_VERSION,
+        session_id: "s1".into(),
+        base_revision: 0,
+        revision: 1,
+        ops: vec![
+            ViewOp::AppendText {
+                item_id: "m:1".into(),
+                content_index: 0,
+                text: " more".into(),
+            },
+            ViewOp::SetToolEnd {
+                item_id: "tool:t1".into(),
+                status: "done".into(),
+                output: "ok".into(),
+                duration_ms: Some(1),
+            },
+        ],
+        effects: vec![],
+    });
+    assert!(app.entries.is_empty(), "old cleared items must stay hidden");
+    app.apply_view_patch(dipi_client::view_model::SessionPatch {
+        protocol_version: dipi_client::view_model::VIEW_PROTOCOL_VERSION,
+        session_id: "s1".into(),
+        base_revision: 1,
+        revision: 2,
+        ops: vec![ViewOp::Upsert {
+            item: dipi_client::view_model::ViewItem {
+                id: "m:2".into(),
+                version: 1,
+                kind: ViewItemKind::User {
+                    text: "new after clear".into(),
+                    image_count: 0,
+                    client_op_id: None,
+                },
+            },
+        }],
+        effects: vec![],
+    });
+    assert_eq!(app.entries.len(), 1);
+    assert!(matches!(
+        &app.entries[0],
+        Entry::User { text, .. } if text == "new after clear"
+    ));
+    // The next authoritative snapshot resets the cleared baseline.
+    app.apply_view_snapshot(SessionSnapshot {
+        protocol_version: dipi_client::view_model::VIEW_PROTOCOL_VERSION,
+        session_id: "s1".into(),
+        revision: 3,
+        items: vec![dipi_client::view_model::ViewItem {
+            id: "m:1".into(),
+            version: 2,
+            kind: ViewItemKind::Assistant {
+                blocks: vec![ContentBlock::text("restored")],
+                stop_reason: StopReason::Stop,
+                error_message: None,
+                streaming: false,
+                tokens: 0,
+            },
+        }],
+        meta: dipi_client::view_model::ViewMeta {
+            session_id: "s1".into(),
+            cwd: "/tmp".into(),
+            ..Default::default()
+        },
+    });
+    assert_eq!(app.entries.len(), 1);
+    assert!(app.cleared_view_item_ids.is_empty());
+}

@@ -1896,3 +1896,7 @@
 ## 2027-01-02 Audit fix: clientOpId reconciles expanded optimistic prompts
 
 - TUI optimistic user prompts now reconcile by `clientOpId` when server-side skill/template expansion changes the stored text, avoiding duplicate prompt rows.
+
+## 2027-01-02 Audit fix: /clear hides old view items until snapshot
+
+- Clearing during streaming no longer lets later patches resurrect cleared transcript entries.

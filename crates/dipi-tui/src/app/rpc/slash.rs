@@ -72,6 +72,9 @@ impl TuiApp {
             "/clear" => {
                 self.entries.clear();
                 self.view_entry_indices.clear();
+                for item in &self.view.items {
+                    self.cleared_view_item_ids.insert(item.id.clone());
+                }
                 self.optimistic_pending.clear();
                 self.optimistic_entry_indices.clear();
                 self.current_assistant = None;

@@ -2,6 +2,9 @@ use super::*;
 
 impl TuiApp {
     pub(crate) fn sync_view_item(&mut self, id: &str) {
+        if self.cleared_view_item_ids.contains(id) {
+            return;
+        }
         let Some(item) = self.view.item(id).cloned() else {
             if let Some(&idx) = self.view_entry_indices.get(id) {
                 self.remove_entry_and_reindex(idx);
@@ -60,6 +63,7 @@ impl TuiApp {
         self.view = view;
         self.entries.clear();
         self.view_entry_indices.clear();
+        self.cleared_view_item_ids.clear();
         self.optimistic_pending.clear();
         self.optimistic_entry_indices.clear();
         self.compaction_status = None;

@@ -184,6 +184,8 @@ pub(crate) struct TuiApp {
     pub(crate) clipboard_command: Option<String>,
     pub(crate) view: SessionViewModel,
     pub(crate) view_entry_indices: HashMap<String, usize>,
+    /// View item ids hidden by a local `/clear` until the next snapshot.
+    pub(crate) cleared_view_item_ids: HashSet<String>,
     pub(crate) optimistic_pending: Vec<(String, String)>,
     pub(crate) optimistic_entry_indices: HashMap<String, usize>,
     pub(crate) needs_snapshot: bool,
@@ -327,6 +329,7 @@ impl TuiApp {
             clipboard_command: None,
             view: SessionViewModel::new(""),
             view_entry_indices: HashMap::new(),
+            cleared_view_item_ids: HashSet::new(),
             optimistic_pending: Vec::new(),
             optimistic_entry_indices: HashMap::new(),
             needs_snapshot: false,

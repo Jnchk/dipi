@@ -2572,3 +2572,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: clientOpId reconciles expanded optimistic prompts
 
 - `OutgoingMessage.clientOpId` is now recorded in the persisted prompt origin (`PromptOrigin.clientOpId`), copied into user view items (`ViewItemKind::User.client_op_id`), and used by the TUI to remove the local optimistic entry even when the server expands skill/template text so raw text no longer matches. Added hub origin regression and TUI/view-model reconciliation tests; docs synced.
+
+## 2027-01-02 Audit fix: /clear hides old view items until snapshot
+
+- TUI `/clear` records current view item ids as cleared; subsequent streaming patches updating those items no longer resurrect transcript rows, while new items and the next snapshot display normally. Added streaming-clear/snapshot regression; docs synced.

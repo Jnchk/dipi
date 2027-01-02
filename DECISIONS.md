@@ -2112,3 +2112,8 @@
 ## 2027-01-02 Reconcile optimistic prompts by clientOpId
 
 - Store `clientOpId` in prompt origin metadata, expose it as optional `ViewItemKind::User` field, and prefer op-id matching in TUI patch reconciliation with text fallback for legacy/snapshot entries.
+
+
+## 2027-01-02 Hide cleared view items until snapshot
+
+- Track cleared view item ids per TUI session; `/clear` adds all current view ids and patch sync skips them while retaining the view model revision, resetting on the next snapshot.

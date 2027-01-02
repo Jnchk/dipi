@@ -1856,3 +1856,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Verbatim user prompts (2027-01-02 tenth audit)**: `Hub::control_send` must prepend the visible cross-session source header only for Agent senders; User prompts (including TUI input) are persisted exactly as sent. `source_header(User)` returns `user` for ask envelopes.
 
 - **Optimistic prompt correlation (2027-01-02 tenth audit)**: persist `clientOpId` in prompt origin/source metadata, carry it on `ViewItemKind::User`, and reconcile TUI optimistic entries by op id (text fallback) so server-side skill/template expansion does not duplicate prompts.
+
+- **Local `/clear` view isolation (2027-01-02 tenth audit)**: `/clear` must hide all current view item ids until the next snapshot so streaming patches for pre-clear items never resurrect transcript rows.
