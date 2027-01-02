@@ -2616,3 +2616,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: retry-loop early cancel marks run aborted
 
 - `run_assistant_with_retries` now sets `run_aborted` when it observes cancellation at loop entry (including an in-flight retried attempt), so aborting in the window between outer loop checks and retry entry settles with `aborted: true` and still emits the retry-end event. Added agent regression; docs synced.
+
+## 2027-01-02 Audit fix: MCP command metadata uses sanitized prompt catalog
+
+- `AgentSession::get_commands` now builds MCP prompt commands from `McpManager::prompts_json` so `/mcp:server:prompt` entries, source info, argument labels, and descriptions inherit redaction, control-stripping, and length bounds instead of exposing raw server metadata. Added agent regression; docs synced.

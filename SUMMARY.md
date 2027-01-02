@@ -1940,3 +1940,7 @@
 ## 2027-01-02 Audit fix: retry-loop early cancel marks run aborted
 
 - Cancelling just before the retry loop begins now reports the turn as aborted instead of settling with `aborted: false`.
+
+## 2027-01-02 Audit fix: MCP command metadata uses sanitized prompt catalog
+
+- MCP slash-command listings no longer expose raw/secret/control-laden MCP prompt server, name, title, description, or argument fields.

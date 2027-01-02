@@ -2167,3 +2167,8 @@
 ## 2027-01-02 Early retry-loop cancellation propagates abort flag
 
 - Both retry-loop entry cancellation paths store `run_aborted = true` before returning, preserving settlement semantics for aborts that race the outer run loop checks.
+
+
+## 2027-01-02 Sanitize MCP command metadata through prompt catalog
+
+- `get_commands` consumes `McpManager::prompts_json()` as the single sanitized representation for MCP prompt command names/descriptions/sourceInfo/arguments.

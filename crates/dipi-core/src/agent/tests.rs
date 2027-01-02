@@ -1057,6 +1057,38 @@ mod audit_regression_tests {
     }
 
     #[tokio::test]
+    async fn mcp_commands_use_sanitized_prompt_metadata() {
+        let root = tempfile::tempdir().unwrap();
+        let (agent, _) = make_agent(root.path(), false).await;
+        let secret = "sk-live-secret-token-value-123456789";
+        *agent.mcp.write().unwrap() = Arc::new(dipi_mcp::McpManager {
+            prompts: vec![dipi_mcp::McpPrompt {
+                server: "srv\nnevil".into(),
+                name: "prompt\u{1b}[31m".into(),
+                title: None,
+                description: Some(format!("desc {secret}\nmore")),
+                arguments: vec![dipi_mcp::McpPromptArgument {
+                    name: "arg\nname".into(),
+                    description: None,
+                    required: true,
+                }],
+            }],
+            ..Default::default()
+        });
+        let commands = agent.get_commands().await;
+        let cmd = commands
+            .iter()
+            .find(|c| c["source"] == "mcp")
+            .expect("mcp command");
+        let text = serde_json::to_string(cmd).unwrap();
+        assert!(!text.contains(secret), "{text}");
+        assert!(!text.contains("\u{1b}"), "{text}");
+        assert!(!text.contains('\n'), "{text}");
+        assert!(text.contains("<redacted>"), "{text}");
+        assert_eq!(cmd["sourceInfo"]["server"], "srv nevil");
+    }
+
+    #[tokio::test]
     async fn early_cancelled_retry_loop_marks_run_aborted() {
         let root = tempfile::tempdir().unwrap();
         let (agent, _) = make_agent(root.path(), false).await;

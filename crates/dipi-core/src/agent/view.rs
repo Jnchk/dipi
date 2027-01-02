@@ -253,23 +253,38 @@ impl AgentSession {
             .collect();
         commands.extend(self.resources.lock().await.commands_json());
         let mcp = self.mcp_handle();
-        for prompt in &mcp.prompts {
+        // Use the sanitized prompt catalog (redacted, control-stripped, bounded)
+        // so server-controlled MCP metadata cannot leak secrets or raw control
+        // characters through command listings.
+        for prompt in mcp.prompts_json() {
+            let server = prompt.get("server").and_then(Value::as_str).unwrap_or("");
+            let name = prompt.get("name").and_then(Value::as_str).unwrap_or("");
             let args: Vec<String> = prompt
-                .arguments
-                .iter()
-                .map(|arg| {
-                    if arg.required {
-                        format!("{} (required)", arg.name)
-                    } else {
-                        arg.name.clone()
-                    }
+                .get("arguments")
+                .and_then(Value::as_array)
+                .map(|args| {
+                    args.iter()
+                        .filter_map(|arg| {
+                            let arg_name = arg.get("name").and_then(Value::as_str)?;
+                            if arg
+                                .get("required")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false)
+                            {
+                                Some(format!("{arg_name} (required)"))
+                            } else {
+                                Some(arg_name.to_string())
+                            }
+                        })
+                        .collect()
                 })
-                .collect();
-            let mut description = prompt
-                .description
-                .clone()
-                .or_else(|| prompt.title.clone())
                 .unwrap_or_default();
+            let mut description = prompt
+                .get("description")
+                .and_then(Value::as_str)
+                .or_else(|| prompt.get("title").and_then(Value::as_str))
+                .unwrap_or("")
+                .to_string();
             if !args.is_empty() {
                 if !description.is_empty() {
                     description.push(' ');
@@ -277,10 +292,10 @@ impl AgentSession {
                 description.push_str(&format!("[args: {}]", args.join(", ")));
             }
             commands.push(json!({
-                "name": format!("mcp:{}:{}", prompt.server, prompt.name),
+                "name": format!("mcp:{server}:{name}"),
                 "description": description,
                 "source": "mcp",
-                "sourceInfo": {"server": prompt.server, "prompt": prompt.name}
+                "sourceInfo": {"server": server, "prompt": name}
             }));
         }
         commands

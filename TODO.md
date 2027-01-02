@@ -156,3 +156,4 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 tenth audit fix completed: redaction keeps JSON valid for secrets inside string values.
 - 2027-01-02 tenth audit fix completed: per-model thinking levels are clamped.
 - 2027-01-02 tenth audit fix completed: retry-loop early cancel marks run aborted.
+- 2027-01-02 tenth audit fix completed: MCP command metadata uses sanitized prompt catalog.
