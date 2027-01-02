@@ -1,5 +1,5 @@
 use crate::presentation::attachments::LoadedAttachment;
-use dipi_ai::types::{AssistantMessage, ContentBlock, StopReason};
+use dipi_ai::types::{ContentBlock, StopReason};
 use dipi_core::agent::{AgentSession, EventBus, StreamingBehavior};
 use dipi_core::events::SessionEvent;
 use serde_json::{Map, Value, json};

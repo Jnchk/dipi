@@ -1884,3 +1884,5 @@ changes in this repository unless the user explicitly overrides them.
 - **MCP dual transport rejection (2027-01-02 tenth audit)**: MCP config validation (`validate_server`) and `resolve_servers` must reject entries that specify both `command` and `url`.
 
 - **Embedded RPC steer/follow-up states (2027-01-02 tenth audit)**: embedded RPC `steer`/`follow_up` must go through `AgentSession::send_with_mode` and reject idle targets with `not_streaming` instead of queuing stranded prompts.
+
+- **Multi-prompt print/JSON exit status (2027-01-02 tenth audit)**: print and JSON modes must exit nonzero when any prompt in a multi-message run fails/aborts, not only the last result.

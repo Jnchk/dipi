@@ -2182,3 +2182,8 @@
 ## 2027-01-02 Embedded RPC queue commands share explicit state semantics
 
 - `steer`/`follow_up` RPC handlers call `AgentSession::send_with_mode` instead of direct queue pushes, so idle rejection (`not_streaming`), pending limits, and disposition handling match serve v2.
+
+
+## 2027-01-02 Aggregate print/JSON prompt failure status
+
+- Print and JSON modes collect every prompt result in the plan; any aborted/error result marks the process exit status 1, and print mode reports each failed prompt's error to stderr while still showing the final successful output if any.

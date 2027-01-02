@@ -359,3 +359,39 @@ fn rpc_mode_rejects_oversized_frame_and_continues() {
         );
     });
 }
+
+#[test]
+fn multi_message_print_and_json_report_earlier_failure() {
+    run_async(async {
+        let env = TestEnv::new("multi_failure");
+        env.default_settings();
+        let mock = MockLlm::start(vec![
+            Scenario::HttpError {
+                status: 400,
+                message: "bad first prompt".into(),
+            },
+            Scenario::text("second ok"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        let (code, stdout, stderr) = env
+            .run_cli(&["-p", "first prompt", "second prompt"], None)
+            .await;
+        assert_eq!(code, 1, "stdout: {stdout} stderr: {stderr}");
+        assert!(stderr.contains("bad first prompt"), "{stderr}");
+
+        let mock_json = MockLlm::start(vec![
+            Scenario::HttpError {
+                status: 400,
+                message: "bad json prompt".into(),
+            },
+            Scenario::text("json second ok"),
+        ])
+        .await;
+        env.write_models(&mock_json.addr, "openai-completions");
+        let (code, _stdout, _stderr) = env
+            .run_cli(&["--mode", "json", "first prompt", "second prompt"], None)
+            .await;
+        assert_eq!(code, 1);
+    });
+}

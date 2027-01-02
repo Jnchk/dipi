@@ -1952,3 +1952,7 @@
 ## 2027-01-02 Audit fix: embedded RPC steer/follow_up reject idle targets
 
 - Queuing `steer`/`follow_up` over embedded RPC now fails when no turn is streaming instead of leaving prompts stranded.
+
+## 2027-01-02 Audit fix: print/JSON exit nonzero on any failed multi-prompt
+
+- Multi-message print/JSON runs exit nonzero when any earlier prompt fails or aborts, not only when the last prompt does.

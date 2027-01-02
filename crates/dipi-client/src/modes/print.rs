@@ -107,53 +107,68 @@ fn write_print_output_to<W: Write>(writer: &mut W, text: &str) -> std::io::Resul
 }
 
 pub async fn run_print_mode(session: Arc<AgentSession>, plan: PromptPlan) -> i32 {
-    let mut last_assistant: Option<AssistantMessage> = None;
+    let mut results = Vec::new();
     if let Some(initial) = plan.initial_message {
-        let result = session.prompt(initial, plan.initial_images).await;
-        last_assistant = result.last_assistant;
+        results.push(session.prompt(initial, plan.initial_images).await);
     }
     for message in plan.additional_messages {
-        let result = session.prompt(message, Vec::new()).await;
-        last_assistant = result.last_assistant;
+        results.push(session.prompt(message, Vec::new()).await);
     }
-    let Some(assistant) = last_assistant else {
-        return 0;
-    };
-    match assistant.stop_reason {
-        StopReason::Error | StopReason::Aborted => {
-            eprintln!(
-                "{}",
-                assistant.error_message.unwrap_or_else(|| format!(
-                    "Request {}",
-                    if assistant.stop_reason == StopReason::Aborted {
-                        "aborted"
-                    } else {
-                        "failed"
-                    }
-                ))
-            );
-            1
-        }
-        _ => {
-            let mut stdout = std::io::stdout();
-            for block in &assistant.content {
-                if let ContentBlock::Text { text, .. } = block
-                    && let Err(e) = write_print_output_to(&mut stdout, text)
-                {
-                    eprintln!(
-                        "Failed to write output: {}",
-                        dipi_ai::redact::redact_sensitive(&e.to_string())
-                    );
-                    return 1;
+    let mut had_failure = false;
+    for result in &results {
+        match result.last_assistant.as_ref().map(|a| &a.stop_reason) {
+            Some(StopReason::Error | StopReason::Aborted) => {
+                let assistant = result.last_assistant.as_ref().unwrap();
+                eprintln!(
+                    "{}",
+                    assistant.error_message.clone().unwrap_or_else(|| format!(
+                        "Request {}",
+                        if assistant.stop_reason == StopReason::Aborted {
+                            "aborted"
+                        } else {
+                            "failed"
+                        }
+                    ))
+                );
+                had_failure = true;
+            }
+            _ => {
+                if let Some(err) = &result.error {
+                    eprintln!("{err}");
+                    had_failure = true;
                 }
             }
-            if assistant.stop_reason == StopReason::Length {
-                eprintln!("Response was truncated: the model reached its output token limit.");
-                return 1;
-            }
-            0
         }
     }
+    let last_assistant = results
+        .last()
+        .and_then(|result| result.last_assistant.as_ref());
+    let Some(assistant) = last_assistant else {
+        return if had_failure { 1 } else { 0 };
+    };
+    if matches!(
+        assistant.stop_reason,
+        StopReason::Error | StopReason::Aborted
+    ) {
+        return 1;
+    }
+    let mut stdout = std::io::stdout();
+    for block in &assistant.content {
+        if let ContentBlock::Text { text, .. } = block
+            && let Err(e) = write_print_output_to(&mut stdout, text)
+        {
+            eprintln!(
+                "Failed to write output: {}",
+                dipi_ai::redact::redact_sensitive(&e.to_string())
+            );
+            return 1;
+        }
+    }
+    if assistant.stop_reason == StopReason::Length {
+        eprintln!("Response was truncated: the model reached its output token limit.");
+        return 1;
+    }
+    if had_failure { 1 } else { 0 }
 }
 
 // ============================================================================

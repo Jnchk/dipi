@@ -2628,3 +2628,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: embedded RPC steer/follow_up reject idle targets
 
 - Embedded RPC `steer` and `follow_up` now dispatch through `AgentSession::send_with_mode` (Steer/FollowUp) so idle sessions return `not_streaming` instead of silently stranding a queued prompt, matching serve v2 semantics. Added CLI RPC integration regression verifying rejection and empty queues; docs synced.
+
+## 2027-01-02 Audit fix: print/JSON exit nonzero on any failed multi-prompt
+
+- Print mode now checks every prompt result (not only the last) and reports errors from all failed/aborted prompts before returning nonzero; JSON mode computes its exit code from all prompt results. Added CLI integration regression with failing then succeeding prompts in both modes; docs synced.
