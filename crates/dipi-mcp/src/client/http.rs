@@ -7,6 +7,8 @@ pub(crate) struct HttpTransport {
     pub(crate) headers: Vec<(String, String)>,
     pub(crate) session_id: Arc<StdMutex<Option<String>>>,
     pub(crate) protocol_version: Arc<StdMutex<String>>,
+    pub(crate) reinit_lock: tokio::sync::Mutex<()>,
+    pub(crate) reinit_epoch: Arc<std::sync::atomic::AtomicU64>,
 }
 
 pub(crate) const MAX_MCP_RESPONSE_BYTES: usize = 8 * 1024 * 1024;

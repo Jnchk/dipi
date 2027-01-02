@@ -2398,3 +2398,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: sanitize MCP prompt catalog metadata and roles
 
 - MCP prompt/argument names and prompt message roles are now redacted, control/whitespace-sanitized and length-bounded in catalog lines, `prompts_json`, and rendered prompt content. Added unit regressions for malicious long/newline/secret labels and roles; docs synced.
+
+
+## 2027-01-02 Audit fix: serialize MCP HTTP 404 reinitialization
+
+- HTTP MCP 404 recovery now takes a reinitialization lock and skips duplicate reinit using an epoch check, then retries each request on the fresh session. Added a concurrent `join!(list_tools, list_tools)` regression asserting one shared second initialize and both calls succeeding; docs synced.

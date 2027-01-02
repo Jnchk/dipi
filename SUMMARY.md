@@ -1724,3 +1724,8 @@
 ## 2027-01-02 Audit fix: MCP prompt metadata is sanitized
 
 - Malicious MCP prompt names/argument names/roles are redacted, bounded, and cannot inject newlines/control text into system prompts or transcripts.
+
+
+## 2027-01-02 Audit fix: MCP HTTP 404 reinit is serialized
+
+- Parallel MCP HTTP requests hitting an expired session share one reinitialize instead of racing sessions.

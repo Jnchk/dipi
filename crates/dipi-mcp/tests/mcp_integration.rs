@@ -637,6 +637,9 @@ async fn start_session_expiry_mock(
                         )
                     };
                     let body = serde_json::to_string(&payload).unwrap();
+                    if status == "404 Not Found" {
+                        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                    }
                     let resp = format!(
                         "HTTP/1.1 {status}\r\ncontent-type: application/json\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n{body}",
                         body.len()
@@ -675,6 +678,36 @@ fn http_404_reinitializes_once_and_retries_request() {
             calls
                 .iter()
                 .any(|(m, s)| m == "tools/list" && s.as_deref() == Some("sess-2"))
+        );
+    });
+}
+
+#[test]
+fn http_concurrent_404_reinitializes_once() {
+    run_async(async {
+        let (url, recorded) = start_session_expiry_mock(false).await;
+        let transport = ResolvedTransport::Http {
+            url,
+            headers: vec![],
+        };
+        let client = McpClient::connect("expiry", &transport, 2000)
+            .await
+            .expect("connect");
+        let (first, second) = tokio::join!(client.list_tools(), client.list_tools());
+        assert!(first.is_ok(), "{first:?}");
+        assert!(second.is_ok(), "{second:?}");
+        assert_eq!(first.unwrap().len(), 1);
+        assert_eq!(second.unwrap().len(), 1);
+        let calls = recorded.lock().unwrap().clone();
+        assert_eq!(
+            calls.iter().filter(|(m, _)| m == "initialize").count(),
+            2,
+            "expected initial initialize plus one shared reinitialize: {calls:?}"
+        );
+        assert_eq!(
+            calls.iter().filter(|(m, _)| m == "tools/list").count(),
+            4,
+            "both requests should fail once then succeed: {calls:?}"
         );
     });
 }

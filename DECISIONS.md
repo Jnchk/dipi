@@ -1937,3 +1937,8 @@
 ## 2027-01-02 Sanitize and bound MCP prompt metadata
 
 - Add `sanitize_prompt_label` for server/prompt/argument labels in catalog lines and `prompts_json` (redaction, whitespace collapse, char cap), use bounded `clean_prompt_text` for titles/descriptions, and sanitize/collapse/cap prompt message roles to 64 chars in `prompt_result_blocks`.
+
+
+## 2027-01-02 Serialize MCP HTTP 404 reinitialization
+
+- Add `reinit_lock` and `reinit_epoch` to `HttpTransport`; after a 404, acquire the lock and only run `http_reinitialize` when no other request has completed a reinitialize since the failure was observed.

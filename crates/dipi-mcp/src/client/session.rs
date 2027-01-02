@@ -104,6 +104,8 @@ impl McpClient {
                         protocol_version: Arc::new(StdMutex::new(
                             LATEST_PROTOCOL_VERSION.to_string(),
                         )),
+                        reinit_lock: tokio::sync::Mutex::new(()),
+                        reinit_epoch: Arc::new(std::sync::atomic::AtomicU64::new(0)),
                     }),
                     LATEST_PROTOCOL_VERSION.to_string(),
                 )
@@ -319,9 +321,15 @@ impl McpClient {
                 let status = response.status();
                 if status.as_u16() == 404 && method != "initialize" && !reinitialized {
                     reinitialized = true;
+                    let epoch = h.reinit_epoch.load(std::sync::atomic::Ordering::SeqCst);
                     let _ = read_mcp_response_text(response, timeout_ms, "MCP HTTP 404 body read")
                         .await;
-                    self.http_reinitialize(h, timeout_ms).await?;
+                    let _reinit_guard = h.reinit_lock.lock().await;
+                    if h.reinit_epoch.load(std::sync::atomic::Ordering::SeqCst) == epoch {
+                        self.http_reinitialize(h, timeout_ms).await?;
+                        h.reinit_epoch
+                            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
                     continue 'request;
                 }
                 if status.as_u16() == 408 || status.as_u16() == 429 || status.as_u16() >= 500 {
