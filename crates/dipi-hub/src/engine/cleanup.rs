@@ -81,18 +81,23 @@ pub(crate) async fn cleanup_session_control(
                 true,
             );
         }
-        // Cancel watches owned by or watching the deleted session.
+        // Cancel watches owned by the deleted session; watches that only
+        // observe the deleted target stay pending so normal watch evaluation
+        // marks that target closed and applies onTargetError/mode semantics.
         let watch_ids: Vec<String> = state.watches.keys().cloned().collect();
         for wid in watch_ids {
             let Some(w) = state.watches.get(&wid).cloned() else {
                 continue;
             };
+            if !w.is_pending() {
+                continue;
+            }
             let owned = !session_id.is_empty() && w.owner_session_id.as_deref() == Some(session_id);
             let watching = w.targets.iter().any(|t| {
                 (!session_id.is_empty() && t.session_id == session_id)
                     || file_matches(t.session_file.as_deref())
             });
-            if owned || watching {
+            if owned {
                 let result = watch_result(&w, &w.targets, "cancelled");
                 if let Some(w) = state.watches.get_mut(&wid) {
                     w.status = "cancelled".into();
@@ -100,6 +105,21 @@ pub(crate) async fn cleanup_session_control(
                     w.expires_at = now_ms() + WATCH_RETENTION_MS;
                     w.result = Some(result);
                     w.final_notified = true;
+                }
+            } else if watching {
+                // Mark the target closed explicitly so immediate evaluation
+                // sees it without attempting to reopen the deleted session.
+                if let Some(w) = state.watches.get_mut(&wid) {
+                    for target in &mut w.targets {
+                        if ((!session_id.is_empty() && target.session_id == session_id)
+                            || file_matches(target.session_file.as_deref()))
+                            && matches!(target.status.as_str(), "" | "active")
+                        {
+                            target.status = "targetClosed".into();
+                            target.error = Some("target_closed".into());
+                            target.aborted = false;
+                        }
+                    }
                 }
             }
         }

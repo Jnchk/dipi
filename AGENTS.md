@@ -1930,3 +1930,5 @@ changes in this repository unless the user explicitly overrides them.
 - **HTML export safety and completeness (2027-01-02 eleventh audit)**: `export_session_html` must refuse any output path resolving to the active session JSONL file and must render the full session path history (including pre-compaction messages and checkpoint summaries), not only the active post-compaction context.
 
 - **Session branch/persistence integrity (2027-01-02 eleventh audit)**: branch creation must fail closed if pruned history cannot be reloaded (never write a branch missing history), update `session_dir` after cwd changes, and `persist_snapshot` must clear `migrated` after a successful rewrite.
+
+- **Watch cleanup semantics (2027-01-02 eleventh audit)**: deleting a session must leave already-terminal watch history untouched; only watches owned by the deleted session are cancelled, while watches observing the deleted target stay pending with that target marked `targetClosed`/`target_closed` so normal `onTargetError`/mode aggregation and notices run.

@@ -2060,3 +2060,7 @@
 ## 2027-01-02 Eleventh audit fix: session branch/persistence integrity
 
 - Fork/clone history loading fails closed, branch metadata stays consistent after cwd changes, and migrated sessions do not re-rewrite unnecessarily.
+
+## 2027-01-02 Eleventh audit fix: watch cleanup semantics
+
+- Deleting a session now preserves completed watch history and handles multi-target watches via normal target-closed semantics.

@@ -658,3 +658,72 @@ fn inbox_prompt_uses_bounded_preview_and_read_hint_when_truncated() {
     assert!(prompt.text.contains("small result"), "{}", prompt.text);
     assert!(!prompt.text.contains("session_inbox_read"));
 }
+
+#[tokio::test]
+async fn watch_cleanup_preserves_terminal_history_and_marks_target_closed_for_multi_target() {
+    use crate::store::{WatchRecord, WatchTargetRecord};
+    let root = tempfile::tempdir().unwrap();
+    let hub = crate::Hub::new(crate::HubConfig {
+        default_agent_dir: Some(root.path().join("agent")),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let target = |sid: &str, file: &str, status: &str| WatchTargetRecord {
+        session_id: sid.into(),
+        session_file: Some(file.into()),
+        status: status.into(),
+        ..Default::default()
+    };
+    hub.control_store()
+        .mutate(|state| {
+            state.watches.insert(
+                "terminal".into(),
+                WatchRecord {
+                    watch_id: "terminal".into(),
+                    owner_session_id: Some("owner".into()),
+                    targets: vec![target("dead", "deleted.jsonl", "satisfied")],
+                    status: "satisfied".into(),
+                    ..Default::default()
+                },
+            );
+            state.watches.insert(
+                "pending".into(),
+                WatchRecord {
+                    watch_id: "pending".into(),
+                    owner_session_id: Some("owner".into()),
+                    targets: vec![
+                        target("dead", "deleted.jsonl", "active"),
+                        target("alive", "alive.jsonl", "active"),
+                    ],
+                    status: "pending".into(),
+                    ..Default::default()
+                },
+            );
+            state.watches.insert(
+                "owned".into(),
+                WatchRecord {
+                    watch_id: "owned".into(),
+                    owner_session_id: Some("dead".into()),
+                    targets: vec![target("other", "other.jsonl", "active")],
+                    status: "pending".into(),
+                    ..Default::default()
+                },
+            );
+            Ok(())
+        })
+        .unwrap();
+    cleanup_session_control(hub.inner.as_ref(), "dead", Some("deleted.jsonl")).await;
+    let snapshot = hub.control_store().snapshot();
+    assert_eq!(snapshot.watches["terminal"].status, "satisfied");
+    assert!(snapshot.watches["terminal"].result.is_none());
+    assert_eq!(snapshot.watches["owned"].status, "cancelled");
+    let pending = &snapshot.watches["pending"];
+    assert_eq!(pending.status, "pending");
+    assert_eq!(pending.targets[0].status, "targetClosed");
+    assert_eq!(pending.targets[1].status, "active");
+    hub.shutdown();
+    hub.release_store_lock();
+    drop(hub);
+    let _ = std::fs::remove_dir_all(root.path());
+}

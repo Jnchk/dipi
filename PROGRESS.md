@@ -2768,3 +2768,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: session branch and persistence metadata integrity
 
 - Branch creation now uses fallible full-history loading (no partial branch on unreadable pruned history), updates `session_dir` on commit, and `persist_snapshot` clears the migrated flag after rewriting; added store regressions and synced docs.
+
+## 2027-01-02 Eleventh audit fix: preserve watch cleanup and multi-target semantics
+
+- Session cleanup no longer rewrites terminal watch history, cancels only owned watches, and marks observed deleted targets `targetClosed` so normal aggregation/continue notifications apply; added hub regression and synced docs.

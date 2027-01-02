@@ -2288,3 +2288,7 @@
 ## 2027-01-02 Fail-closed branch creation
 
 - `create_branched_session` consumes `try_load_all_entries()` errors instead of falling back to the pruned tail and commits metadata only after the branch file is written.
+
+## 2027-01-02 Only cancel watches owned by deleted sessions
+
+- Observed-target deletion marks targetClosed on pending watches instead of cancelling the whole watch, preserving continue-mode behavior and final notices.

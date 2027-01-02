@@ -126,3 +126,5 @@ without following symlink directories or escaping the workspace) and `read_file`
 targets outside that workspace (including symlink escapes), and reuses the shared
 attachment rules (images up to 10 MiB returned as base64, text truncated at 512 KiB,
 binary/directory/missing errors verbatim).
+
+Deleting a session cancels only watches it owns; terminal watch history is never rewritten, and watches observing the deleted target mark that target `targetClosed` (`target_closed`) and continue through normal multi-target `onTargetError`/mode evaluation and notifications.
