@@ -2933,3 +2933,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Twelfth audit fix: enforce client WebSocket fragmentation state
 
 - `WsStream` now tracks an open fragmented message and sends a protocol close (1002) when a new data frame starts mid-fragment or a continuation arrives without an initial frame; added fragmentation regressions and synced docs.
+
+## 2027-01-02 Twelfth audit fix: validate serve WebSocket frames consistently
+
+- Serve WebSocket now accepts only text data frames, enforces fragmentation state (binary frames, continuation without start, or a new data frame mid-fragment close with 1002), validates fragmented UTF-8 (1007), and sends the normal parse error response for invalid fragmented JSON instead of silently dropping it; added serve WebSocket regression and synced docs.

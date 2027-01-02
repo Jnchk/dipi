@@ -2428,3 +2428,7 @@
 ## 2027-01-02 Track fragment state in client WsStream
 
 - Keep fragmented data in an `Option` so continuation requires an open message, new data frames cannot replace buffered fragments, and protocol violations emit close 1002 before ending the reader task.
+
+## 2027-01-02 One WebSocket payload path for serve
+
+- Serve WS routes complete text/fragmented messages through one helper that validates UTF-8 and emits parse errors, while invalid opcode/fragment transitions close with 1002 and oversize remains bounded by the shared 32 MiB limit.

@@ -2,6 +2,36 @@ use super::*;
 
 pub(crate) const MAX_WS_FRAGMENTED_BYTES: usize = 32 * 1024 * 1024;
 
+async fn send_ws_close(
+    write_half: &Arc<tokio::sync::Mutex<tokio::net::tcp::OwnedWriteHalf>>,
+    code: u16,
+) {
+    let mut write = write_half.lock().await;
+    let _ = write
+        .write_all(&dipi_client::ws::ws_frame(0x8, &code.to_be_bytes()))
+        .await;
+    let _ = write.flush().await;
+}
+
+async fn handle_ws_text_payload(
+    payload: &[u8],
+    handler: &Arc<ConnHandler>,
+    normal_tx: &mpsc::Sender<Value>,
+) -> Result<(), u16> {
+    let Ok(text) = std::str::from_utf8(payload) else {
+        return Err(1007);
+    };
+    if let Ok(value) = serde_json::from_str::<Value>(text.trim()) {
+        route_connection_value(handler, normal_tx, value).await;
+    } else {
+        let _ = handler
+            .out
+            .send_high(response_error(None, "parse", "Failed to parse request"))
+            .await;
+    }
+    Ok(())
+}
+
 pub(crate) async fn run_ws_connection<R>(
     mut read_half: R,
     write_half: tokio::net::tcp::OwnedWriteHalf,
@@ -63,7 +93,7 @@ pub(crate) async fn run_ws_connection<R>(
             }
         })
     };
-    let mut fragmented: Vec<u8> = Vec::new();
+    let mut fragmented: Option<Vec<u8>> = None;
     let mut report_oversize = false;
     let read_cancel = cancel.clone();
     let cancel_fut = read_cancel.cancelled();
@@ -126,61 +156,40 @@ pub(crate) async fn run_ws_connection<R>(
             }
             0xA => {}
             0x1 | 0x2 => {
-                if fin && opcode == 0x1 {
-                    let Ok(text) = std::str::from_utf8(&payload) else {
-                        let mut write = write_half.lock().await;
-                        let _ = write
-                            .write_all(&dipi_client::ws::ws_frame(0x8, &1007u16.to_be_bytes()))
-                            .await;
-                        let _ = write.flush().await;
-                        break;
-                    };
-                    if let Ok(value) = serde_json::from_str::<Value>(text.trim()) {
-                        route_connection_value(&handler, &normal_tx, value).await;
-                    } else {
-                        let _ = handler
-                            .out
-                            .send_high(response_error(None, "parse", "Failed to parse request"))
-                            .await;
-                    }
-                } else if fin {
-                    if payload.len() > MAX_WS_FRAGMENTED_BYTES {
-                        report_oversize = true;
+                if opcode == 0x2 || fragmented.is_some() {
+                    send_ws_close(&write_half, 1002).await;
+                    break;
+                }
+                if fin {
+                    if let Err(code) = handle_ws_text_payload(&payload, &handler, &normal_tx).await
+                    {
+                        send_ws_close(&write_half, code).await;
                         break;
                     }
-                    fragmented = payload;
-                    let text = String::from_utf8_lossy(&fragmented);
-                    if let Ok(value) = serde_json::from_str::<Value>(text.trim()) {
-                        route_connection_value(&handler, &normal_tx, value).await;
-                    }
-                    fragmented = Vec::new();
                 } else {
                     if payload.len() > MAX_WS_FRAGMENTED_BYTES {
                         report_oversize = true;
                         break;
                     }
-                    fragmented = payload;
+                    fragmented = Some(payload);
                 }
             }
             0x0 => {
-                if fragmented.len().saturating_add(payload.len()) > MAX_WS_FRAGMENTED_BYTES {
+                let Some(buffer) = fragmented.as_mut() else {
+                    send_ws_close(&write_half, 1002).await;
+                    break;
+                };
+                if buffer.len().saturating_add(payload.len()) > MAX_WS_FRAGMENTED_BYTES {
                     report_oversize = true;
                     break;
                 }
-                fragmented.extend_from_slice(&payload);
+                buffer.extend_from_slice(&payload);
                 if fin {
-                    let Ok(text) = std::str::from_utf8(&fragmented) else {
-                        let mut write = write_half.lock().await;
-                        let _ = write
-                            .write_all(&dipi_client::ws::ws_frame(0x8, &1007u16.to_be_bytes()))
-                            .await;
-                        let _ = write.flush().await;
+                    let bytes = fragmented.take().unwrap_or_default();
+                    if let Err(code) = handle_ws_text_payload(&bytes, &handler, &normal_tx).await {
+                        send_ws_close(&write_half, code).await;
                         break;
-                    };
-                    if let Ok(value) = serde_json::from_str::<Value>(text.trim()) {
-                        route_connection_value(&handler, &normal_tx, value).await;
                     }
-                    fragmented = Vec::new();
                 }
             }
             _ => {}

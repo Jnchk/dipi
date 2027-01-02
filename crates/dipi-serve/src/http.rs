@@ -636,3 +636,157 @@ mod eleventh_request_validation_tests {
         let _ = std::fs::remove_dir_all(root.path());
     }
 }
+
+#[cfg(test)]
+mod ws_validation_tests {
+    use super::*;
+
+    async fn connect_ws(addr: std::net::SocketAddr) -> TcpStream {
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let req = b"GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer tok\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+        client.write_all(req).await.unwrap();
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 1024];
+        loop {
+            let n = tokio::time::timeout(std::time::Duration::from_secs(2), client.read(&mut tmp))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(n > 0);
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                assert_eq!(buf.len(), pos + 4, "unexpected handshake bytes");
+                break;
+            }
+        }
+        client
+    }
+
+    fn non_fin_text(payload: &[u8]) -> Vec<u8> {
+        let mut frame = dipi_client::ws::ws_frame_masked(0x1, payload);
+        frame[0] &= 0x7f;
+        frame
+    }
+
+    async fn read_frame(stream: &mut TcpStream) -> (u8, Vec<u8>) {
+        let (_, opcode, payload) = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            dipi_client::ws::read_ws_frame_with_mask(stream, Some(false)),
+        )
+        .await
+        .expect("frame timeout")
+        .unwrap()
+        .expect("frame");
+        (opcode, payload)
+    }
+
+    #[tokio::test]
+    async fn ws_rejects_binary_invalid_fragments_and_reports_fragmented_json_errors() {
+        let root = tempfile::tempdir().unwrap();
+        let hub = Hub::new(dipi_hub::HubConfig {
+            default_agent_dir: Some(root.path().join("agent")),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_hub = hub.clone();
+        let server = tokio::spawn(async move {
+            for _ in 0..6 {
+                let (stream, _) = listener.accept().await.unwrap();
+                let hub = server_hub.clone();
+                tokio::spawn(async move {
+                    handle_http_connection(stream, hub, "tok".into(), Arc::new(AuthState::new()))
+                        .await;
+                });
+            }
+        });
+
+        // Binary data frames are not part of the JSON text protocol.
+        let mut client = connect_ws(addr).await;
+        client
+            .write_all(&dipi_client::ws::ws_frame_masked(0x2, b"{}"))
+            .await
+            .unwrap();
+        let (opcode, payload) = read_frame(&mut client).await;
+        assert_eq!(opcode, 0x8);
+        assert_eq!(&payload[..2], &1002u16.to_be_bytes());
+        drop(client);
+
+        // Continuation without a started fragment.
+        let mut client = connect_ws(addr).await;
+        client
+            .write_all(&dipi_client::ws::ws_frame_masked(0x0, b"{}"))
+            .await
+            .unwrap();
+        let (opcode, payload) = read_frame(&mut client).await;
+        assert_eq!(opcode, 0x8);
+        assert_eq!(&payload[..2], &1002u16.to_be_bytes());
+        drop(client);
+
+        // New data frame while a fragmented message is open.
+        let mut client = connect_ws(addr).await;
+        client
+            .write_all(&non_fin_text(b"{\"type\":\"pi"))
+            .await
+            .unwrap();
+        client
+            .write_all(&dipi_client::ws::ws_frame_masked(0x1, b"ng}"))
+            .await
+            .unwrap();
+        let (opcode, payload) = read_frame(&mut client).await;
+        assert_eq!(opcode, 0x8);
+        assert_eq!(&payload[..2], &1002u16.to_be_bytes());
+        drop(client);
+
+        // Fragmented invalid UTF-8.
+        let mut client = connect_ws(addr).await;
+        client.write_all(&non_fin_text(b"{")).await.unwrap();
+        client
+            .write_all(&dipi_client::ws::ws_frame_masked(0x0, &[0xff]))
+            .await
+            .unwrap();
+        let (opcode, payload) = read_frame(&mut client).await;
+        assert_eq!(opcode, 0x8);
+        assert_eq!(&payload[..2], &1007u16.to_be_bytes());
+        drop(client);
+
+        // Fragmented invalid JSON produces a parse error response.
+        let mut client = connect_ws(addr).await;
+        client.write_all(&non_fin_text(b"not-json")).await.unwrap();
+        client
+            .write_all(&dipi_client::ws::ws_frame_masked(0x0, b""))
+            .await
+            .unwrap();
+        let (opcode, payload) = read_frame(&mut client).await;
+        assert_eq!(opcode, 0x1);
+        let value: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(value["success"], false, "{value}");
+        assert_eq!(value["command"], "parse", "{value}");
+        drop(client);
+
+        // Fragmented valid JSON still routes normally.
+        let mut client = connect_ws(addr).await;
+        client
+            .write_all(&non_fin_text(b"{\"type\":\"pi"))
+            .await
+            .unwrap();
+        client
+            .write_all(&dipi_client::ws::ws_frame_masked(0x0, b"ng\",\"id\":9}"))
+            .await
+            .unwrap();
+        let (opcode, payload) = read_frame(&mut client).await;
+        assert_eq!(opcode, 0x1);
+        let value: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+        assert_eq!(value["id"], 9, "{value}");
+        assert_eq!(value["data"]["pong"], true, "{value}");
+        drop(client);
+
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), server).await;
+        hub.shutdown();
+        hub.release_store_lock();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
+    }
+}

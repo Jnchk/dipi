@@ -238,3 +238,5 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 twelfth audit fix completed: client WS handshake header cap.
 
 - 2027-01-02 twelfth audit fix completed: client WsStream fragmentation validation.
+
+- 2027-01-02 twelfth audit fix completed: serve WS frame validation.
