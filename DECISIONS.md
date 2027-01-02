@@ -1223,3 +1223,7 @@
 ## 2027-01-02 Branched session file publication
 
 - Treat branching like `new_session`: persist the header/file before committing in-memory state; do not defer file creation until the first conversation message.
+
+## 2027-01-02 Context-edit projection ownership
+
+- `dipi-session` owns context-edit message replacement (`apply_context_edit` / `project_entry_messages`); compaction calls that helper instead of keeping a copy.

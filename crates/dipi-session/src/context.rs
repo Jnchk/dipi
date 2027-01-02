@@ -608,33 +608,7 @@ impl SessionManager {
             }
             let mut projected = Self::entry_to_context_messages(entry);
             if let Some(edit) = edits.get(entry.id.as_str()) {
-                let replacement = edit.get("replacement");
-                match replacement {
-                    None | Some(Value::Null) => projected.clear(),
-                    Some(rep) => {
-                        let content = rep.get("content").cloned().unwrap_or(json!(""));
-                        for msg in &mut projected {
-                            match msg {
-                                AgentMessage::User(u) => {
-                                    let normalized = normalize_edit_content(&u.content, &content);
-                                    u.content = normalized;
-                                }
-                                AgentMessage::Assistant(a) => {
-                                    let blocks = replace_blocks(&a.content, &content);
-                                    a.content = blocks;
-                                }
-                                AgentMessage::ToolResult(r) => {
-                                    let blocks = replace_blocks(&r.content, &content);
-                                    r.content = blocks;
-                                }
-                                AgentMessage::Custom(c) => {
-                                    c.content = normalize_edit_content(&c.content, &content);
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
+                apply_context_edit(&mut projected, edit);
             }
             messages.extend(projected);
         }
@@ -880,4 +854,45 @@ fn replace_blocks(_existing: &[ContentBlock], replacement: &Value) -> Vec<Conten
         Value::Array(_) => serde_json::from_value(replacement.clone()).unwrap_or_default(),
         _ => vec![ContentBlock::text(replacement.to_string())],
     }
+}
+
+/// Apply a stored `context_edit` entry's replacement to projected messages.
+/// Shared by normal context projection and compaction summarization.
+pub fn apply_context_edit(messages: &mut Vec<AgentMessage>, edit: &SessionEntry) {
+    let replacement = edit.get("replacement");
+    match replacement {
+        None | Some(Value::Null) => messages.clear(),
+        Some(rep) => {
+            let content = rep.get("content").cloned().unwrap_or(json!(""));
+            for msg in messages {
+                match msg {
+                    AgentMessage::User(u) => {
+                        u.content = normalize_edit_content(&u.content, &content);
+                    }
+                    AgentMessage::Assistant(a) => {
+                        a.content = replace_blocks(&a.content, &content);
+                    }
+                    AgentMessage::ToolResult(r) => {
+                        r.content = replace_blocks(&r.content, &content);
+                    }
+                    AgentMessage::Custom(c) => {
+                        c.content = normalize_edit_content(&c.content, &content);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+/// Project one entry to context messages, applying an optional `context_edit`.
+pub fn project_entry_messages(
+    entry: &SessionEntry,
+    edit: Option<&SessionEntry>,
+) -> Vec<AgentMessage> {
+    let mut messages = SessionManager::entry_to_context_messages(entry);
+    if let Some(edit) = edit {
+        apply_context_edit(&mut messages, edit);
+    }
+    messages
 }

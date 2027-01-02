@@ -1662,3 +1662,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: branched session files created immediately
 
 - `create_branched_session` now always writes the new session file (header + copied entries) when persistence is enabled, including conversation-less branches, so fork/clone never return a nonexistent path. Added a store regression.
+
+## 2027-01-02 Audit fix: shared context-edit projection
+
+- Context-edit replacement now lives in one `dipi-session::project_entry_messages` helper used by normal context projection and compaction summarization. Added a shared-projection regression.

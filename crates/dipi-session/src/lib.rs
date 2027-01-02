@@ -11,6 +11,7 @@ pub use catalog::{
 };
 pub use context::{
     estimate_tokens_message_value, normalize_message_value, parse_agent_message_value,
+    project_entry_messages,
 };
 pub use export::export_session_html;
 pub use paths::{assert_valid_session_id, default_session_dir, now_iso};

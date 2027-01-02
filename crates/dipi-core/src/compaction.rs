@@ -286,7 +286,7 @@ pub fn prepare_compaction(
             projected.push((entry.clone(), vec![]));
             continue;
         }
-        let msgs = project_entry(entry, edits.get(&entry.id).copied());
+        let msgs = dipi_session::project_entry_messages(entry, edits.get(&entry.id).copied());
         projected.push((entry.clone(), msgs));
     }
     let prev_compaction_index = projected
@@ -427,59 +427,6 @@ fn collect_edits(entries: &[SessionEntry]) -> std::collections::HashMap<String, 
         }
     }
     map
-}
-
-fn project_entry(entry: &SessionEntry, edit: Option<&SessionEntry>) -> Vec<AgentMessage> {
-    let mut messages = SessionManager::entry_to_context_messages(entry);
-    if let Some(edit) = edit {
-        let replacement = edit.get("replacement");
-        match replacement {
-            None | Some(Value::Null) => messages.clear(),
-            Some(rep) => {
-                let content = rep.get("content").cloned().unwrap_or(json!(""));
-                for msg in &mut messages {
-                    match msg {
-                        AgentMessage::User(u) => {
-                            u.content = match &content {
-                                Value::String(s) => MessageContent::Text(s.clone()),
-                                Value::Array(_) => serde_json::from_value(content.clone())
-                                    .unwrap_or(MessageContent::Text(String::new())),
-                                _ => MessageContent::Text(content.to_string()),
-                            };
-                        }
-                        AgentMessage::Assistant(a) => {
-                            a.content = match &content {
-                                Value::String(s) => vec![ContentBlock::text(s.clone())],
-                                Value::Array(_) => {
-                                    serde_json::from_value(content.clone()).unwrap_or_default()
-                                }
-                                _ => vec![ContentBlock::text(content.to_string())],
-                            };
-                        }
-                        AgentMessage::ToolResult(r) => {
-                            r.content = match &content {
-                                Value::String(s) => vec![ContentBlock::text(s.clone())],
-                                Value::Array(_) => {
-                                    serde_json::from_value(content.clone()).unwrap_or_default()
-                                }
-                                _ => vec![ContentBlock::text(content.to_string())],
-                            };
-                        }
-                        AgentMessage::Custom(c) => {
-                            c.content = match &content {
-                                Value::String(s) => MessageContent::Text(s.clone()),
-                                Value::Array(_) => serde_json::from_value(content.clone())
-                                    .unwrap_or(MessageContent::Text(String::new())),
-                                _ => MessageContent::Text(content.to_string()),
-                            };
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-    }
-    messages
 }
 
 pub struct SummarizationOutcome {

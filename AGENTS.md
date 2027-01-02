@@ -1469,3 +1469,5 @@ changes in this repository unless the user explicitly overrides them.
 - `ControlStore` lock acquisition must publish the PID atomically (temp file + hard link); concurrent openers must observe exactly one writer.
 
 - `create_branched_session` must persist the new session file immediately whenever persistence is enabled; shared session-open must never receive a not-yet-created branch path.
+
+- Context-edit replacement logic lives only in `dipi-session::project_entry_messages`/`apply_context_edit`; compaction and live projection must share it.

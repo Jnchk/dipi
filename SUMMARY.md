@@ -1098,3 +1098,7 @@
 ## 2027-01-02 Audit fix: branched session files created immediately
 
 - Fork/clone paths always exist immediately, even for empty or system-only prefixes.
+
+## 2027-01-02 Audit fix: shared context-edit projection
+
+- Context edits are projected through one shared session helper for both requests and compaction.

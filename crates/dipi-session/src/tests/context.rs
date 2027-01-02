@@ -42,3 +42,41 @@ fn session_roundtrip_and_context_edit() {
     assert_eq!(loaded_ctx.messages.len(), 1);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn shared_context_edit_projection_matches_projected_context() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent_dir = dir.path().join("agent");
+    let cwd = dir.path().join("project");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut mgr =
+        SessionManager::create(&cwd, &agent_dir, None, false, Some("edit-shared"), None).unwrap();
+    let user_entry = mgr
+        .append_message(&AgentMessage::User(UserMessage::text("original")))
+        .unwrap();
+    let edit_entry = mgr
+        .append_raw(
+            "context_edit",
+            serde_json::Map::from_iter([
+                ("targetId".to_string(), serde_json::json!(user_entry.id)),
+                (
+                    "replacement".to_string(),
+                    serde_json::json!({"content": "edited"}),
+                ),
+            ]),
+        )
+        .unwrap();
+    let direct = crate::project_entry_messages(&user_entry, Some(&edit_entry));
+    assert_eq!(direct.len(), 1);
+    assert_eq!(direct[0].role(), "user");
+    let ctx = mgr.build_session_context(None);
+    assert_eq!(ctx.messages.len(), 1);
+    assert_eq!(ctx.messages[0].role(), "user");
+    let text = |message: &AgentMessage| match message {
+        AgentMessage::User(u) => u.content.text(),
+        other => other.role().to_string(),
+    };
+    assert_eq!(text(&ctx.messages[0]), "edited");
+    assert_eq!(text(&direct[0]), "edited");
+}
