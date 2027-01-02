@@ -683,27 +683,65 @@ impl SessionManager {
                 }
             }
         }
-        fn build_node(
-            entry: &SessionEntry,
-            children: &HashMap<Option<String>, Vec<&SessionEntry>>,
+        fn build_node<'a>(
+            root: &'a SessionEntry,
+            children: &'a HashMap<Option<String>, Vec<&'a SessionEntry>>,
             labels: &HashMap<String, (String, String)>,
         ) -> Value {
-            let kids: Vec<Value> = children
-                .get(&Some(entry.id.clone()))
-                .map(|list| {
-                    list.iter()
-                        .map(|c| build_node(c, children, labels))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let mut node = Map::new();
-            node.insert("entry".into(), entry.to_value());
-            node.insert("children".into(), Value::Array(kids));
-            if let Some((label, ts)) = labels.get(&entry.id) {
-                node.insert("label".into(), json!(label));
-                node.insert("labelTimestamp".into(), json!(ts));
+            struct Frame<'a> {
+                entry: &'a SessionEntry,
+                child_list: Option<&'a [&'a SessionEntry]>,
+                next_child: usize,
+                built_children: Vec<Value>,
             }
-            Value::Object(node)
+            let root_children = children
+                .get(&Some(root.id.clone()))
+                .map(|list| list.as_slice());
+            let mut stack = vec![Frame {
+                entry: root,
+                child_list: root_children,
+                next_child: 0,
+                built_children: Vec::new(),
+            }];
+            loop {
+                let next_child = {
+                    let frame = stack.last_mut().expect("non-empty stack");
+                    match frame.child_list {
+                        Some(list) if frame.next_child < list.len() => {
+                            let child = list[frame.next_child];
+                            frame.next_child += 1;
+                            Some(child)
+                        }
+                        _ => None,
+                    }
+                };
+                if let Some(child) = next_child {
+                    let child_list = children
+                        .get(&Some(child.id.clone()))
+                        .map(|list| list.as_slice());
+                    stack.push(Frame {
+                        entry: child,
+                        child_list,
+                        next_child: 0,
+                        built_children: Vec::new(),
+                    });
+                    continue;
+                }
+                let frame = stack.pop().expect("non-empty stack");
+                let mut node = Map::new();
+                node.insert("entry".into(), frame.entry.to_value());
+                node.insert("children".into(), Value::Array(frame.built_children));
+                if let Some((label, ts)) = labels.get(&frame.entry.id) {
+                    node.insert("label".into(), json!(label));
+                    node.insert("labelTimestamp".into(), json!(ts));
+                }
+                let value = Value::Object(node);
+                if let Some(parent) = stack.last_mut() {
+                    parent.built_children.push(value);
+                } else {
+                    return value;
+                }
+            }
         }
         let roots: Vec<Value> = children
             .get(&None)

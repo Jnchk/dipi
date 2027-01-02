@@ -1964,3 +1964,7 @@
 ## 2027-01-02 Audit fix: /ws accepts case-insensitive Bearer scheme
 
 - WebSocket upgrades now accept `bearer`/`BEARER` Authorization headers with surrounding whitespace.
+
+## 2027-01-02 Audit fix: iterative session tree building
+
+- Very deep session parent chains no longer overflow the stack when producing the session tree JSON.

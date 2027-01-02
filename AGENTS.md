@@ -1890,3 +1890,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Grep byte-boundary truncation notice (2027-01-02 tenth audit)**: grep must report truncation/notice whenever any output line was omitted, including when retained output length equals the 50KB limit exactly.
 
 - **Case-insensitive `/ws` Bearer auth (2027-01-02 tenth audit)**: serve `/ws` Authorization parsing must match the Bearer scheme case-insensitively with trimmed/whitespace-tolerant scheme-token separation.
+
+- **Iterative session tree building (2027-01-02 tenth audit)**: `SessionManager::get_tree_value` must construct deep session trees iteratively (explicit stack) so long linear parent chains cannot overflow the stack.

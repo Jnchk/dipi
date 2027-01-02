@@ -162,3 +162,4 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 tenth audit fix completed: print/JSON multi-message exit status reflects any failed prompt.
 - 2027-01-02 tenth audit fix completed: grep reports omission at exact byte boundary.
 - 2027-01-02 tenth audit fix completed: `/ws` bearer scheme parsing case-insensitive.
+- 2027-01-02 tenth audit fix completed: iterative session tree building.

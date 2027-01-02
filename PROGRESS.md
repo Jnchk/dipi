@@ -2640,3 +2640,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: /ws accepts case-insensitive Bearer scheme
 
 - Serve HTTP `/ws` Authorization parsing now trims header whitespace, matches `Bearer` case-insensitively (RFC 7235 auth schemes), and tolerates extra spaces between scheme/token while rejecting extra fields; added handshake regressions. Docs synced.
+
+## 2027-01-02 Audit fix: iterative session tree building
+
+- `SessionManager::get_tree_value` now builds nodes with an explicit stack instead of recursion, avoiding stack overflow on very long linear session chains. Added 25k-entry linear-chain regression; docs synced.

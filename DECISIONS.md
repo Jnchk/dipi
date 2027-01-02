@@ -2197,3 +2197,8 @@
 ## 2027-01-02 Case-insensitive Bearer parsing for /ws
 
 - `bearer_token` splits the trimmed Authorization header on whitespace, compares the scheme via `eq_ignore_ascii_case("bearer")`, and requires exactly one non-empty token credential.
+
+
+## 2027-01-02 Iterative session tree traversal
+
+- `get_tree_value` uses an explicit frame stack to build child arrays bottom-up and move each finished node into its parent, preserving order/fields/labels with linear memory and no recursion depth limit.

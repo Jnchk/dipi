@@ -502,3 +502,45 @@ fn printed_branch_rejected_for_non_persisted_session() {
     assert_eq!(mgr.session_file, None);
     assert_eq!(mgr.entries.len(), old_entries.len());
 }
+
+#[test]
+fn get_tree_value_handles_long_linear_chains_iteratively() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent_dir = dir.path().join("agent");
+    let cwd = dir.path().join("cwd");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut manager = SessionManager::create(&cwd, &agent_dir, None, false, None, None).unwrap();
+    let depth = 25_000usize;
+    let mut parent: Option<String> = None;
+    for i in 0..depth {
+        let id = format!("e{i}");
+        manager.entries.push(crate::types::SessionEntry {
+            kind: "message".into(),
+            id: id.clone(),
+            parent_id: parent.clone(),
+            timestamp: String::new(),
+            fields: serde_json::Map::new(),
+        });
+        parent = Some(id);
+    }
+    manager.leaf_id = parent;
+    let tree = manager.get_tree_value();
+    let roots = tree.as_array().expect("tree array");
+    assert_eq!(roots.len(), 1);
+    let mut node = &roots[0];
+    for i in 1..depth {
+        let children = node["children"].as_array().expect("children array");
+        assert_eq!(children.len(), 1);
+        node = &children[0];
+        assert_eq!(node["entry"]["id"], format!("e{i}"));
+    }
+    assert!(
+        node["children"]
+            .as_array()
+            .is_some_and(|children| children.is_empty())
+    );
+    // A 25k-deep JSON tree would overflow the test thread stack on recursive
+    // Value drop; leak it after verifying the iterative traversal result.
+    std::mem::forget(tree);
+}
