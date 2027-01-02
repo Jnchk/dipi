@@ -1692,3 +1692,8 @@
 ## 2027-01-02 Reserve reasoning sampling keys
 
 - Extend `RESERVED_SAMPLING_KEYS` with `reasoning_effort` and `enable_thinking`.
+
+
+## 2027-01-02 Preserve width when overlaying over wide characters
+
+- Overlapping wide characters are replaced by spaces for their cells outside `[start_col,end_col]` and covered by the replacement inside; the character itself is not emitted to avoid splitting a double-width glyph.

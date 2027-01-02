@@ -397,3 +397,35 @@ fn editor_selection_includes_double_width_characters_whole() {
         Some(((0, 1), (0, 2)))
     );
 }
+
+#[test]
+fn overlay_columns_preserve_width_across_wide_char_boundaries() {
+    let cases = [
+        ("ab中cd", 2usize, 3usize, "XY", "aXY cd"),
+        ("a中bc", 3, 4, "XY", "a XYc"),
+        ("a中bc", 2, 3, "XY", "aXYbc"),
+        ("a中b", 3, 3, "X", "a Xb"),
+        ("a中b", 2, 2, "X", "aX b"),
+    ];
+    for (line, start, end, replacement, expected) in cases {
+        let overlay = overlay_ansi_columns(line, start, end, replacement);
+        let plain = strip_ansi_sequences(&overlay);
+        let width: usize = plain
+            .chars()
+            .map(dipi_client::presentation::session_text::char_display_width)
+            .sum();
+        let line_width: usize = line
+            .chars()
+            .map(dipi_client::presentation::session_text::char_display_width)
+            .sum();
+        assert_eq!(
+            width, line_width,
+            "width mismatch for {line:?} [{start},{end}] -> {plain:?}"
+        );
+        assert_eq!(plain, expected, "{line:?} [{start},{end}]");
+    }
+    let styled = "\x1b[32ma中b\x1b[0m";
+    let overlay = overlay_ansi_columns(styled, 2, 2, "X");
+    assert_eq!(strip_ansi_sequences(&overlay), "aX b");
+    assert!(overlay.contains("\x1b[32m"), "{overlay}");
+}

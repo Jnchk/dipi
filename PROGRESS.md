@@ -2148,3 +2148,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: sampling params cannot override reasoning controls
 
 - Added `reasoning_effort` and `enable_thinking` to the reserved sampling keys and extended the OpenAI-compatible sampling regression to assert thinking-derived values win; added a reserved-key unit test. Docs synced.
+
+
+## 2027-01-02 Audit fix: column overlays keep width across wide CJK characters
+
+- `overlay_ansi_columns` now replaces partially overlapping wide characters with spaces outside the overlay range instead of dropping them, preserving line display width and style restoration. Added boundary regressions for wide characters starting before/ending after the overlay; docs synced.

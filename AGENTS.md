@@ -1694,3 +1694,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Reasoning-control sampling key protection (2027-01-02 eighth audit)**: `apply_sampling_params` must also reserve `reasoning_effort` and `enable_thinking` so model/level/request sampling params cannot override thinking configuration derived from the thinking level.
+
+
+- **Wide-character-safe column overlays (2027-01-02 eighth audit)**: `overlay_ansi_columns` must never drop a wide CJK character that straddles the overlay boundary; blank the cells of the character outside the overlay and render the replacement over the covered cells so total display width and alignment are preserved.

@@ -36,7 +36,7 @@ pub(crate) use crate::runtime::open_and_subscribe_after_reconnect;
 pub(crate) use crate::selection::{
     ScreenPos, TextSelection, clip_display, extract_selected_text,
     extract_selected_text_with_metadata, extract_selected_text_with_prefixes, highlight_ansi_range,
-    selection_pane_bounds, selection_pane_bounds_with, strip_ansi_sequences,
+    overlay_ansi_columns, selection_pane_bounds, selection_pane_bounds_with, strip_ansi_sequences,
 };
 pub(crate) use crate::sessions::{
     SessionChoice, next_active_session_after_delete, observe_session_unread, session_display_title,

@@ -237,6 +237,26 @@ pub(crate) fn overlay_ansi_columns(
                 inserted = true;
             }
             out.push(c);
+        } else {
+            // The character overlaps the overlay columns. Wide characters cannot
+            // be split across the overlay boundary, so blank any cells that fall
+            // outside the overlay and let the replacement cover the rest.
+            if cell_start < start_col {
+                for _ in cell_start..start_col {
+                    out.push(' ');
+                }
+            }
+            if !inserted {
+                out.push_str(RESET);
+                out.push_str(replacement);
+                out.push_str(&active_style);
+                inserted = true;
+            }
+            if cell_end > end_col {
+                for _ in (end_col + 1)..=cell_end {
+                    out.push(' ');
+                }
+            }
         }
         col += w;
     }
