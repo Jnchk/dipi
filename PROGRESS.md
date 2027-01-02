@@ -1982,3 +1982,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: live metadata mutations validate canonical session files
 
 - Live `session_rename`, `session_set_workspace_name`, and `session_set_cwd` by `sessionId` now validate the live entry's session file with `validated_live_session_file` against server session roots before any mutation, rejecting live sessions opened from outside-root paths just like `session_delete` and `sessionPath` rename. Extended the hub destructive RPC regression to cover all three by-id mutations against the outside session file; docs synced.
+
+
+## 2027-01-02 Audit fix: compaction start coordination and early abort token
+
+- `start_compaction` now creates and publishes `compaction_abort_slot` synchronously, waits for an active turn with repeated `signal_turn_abort()` plus short wake timeouts (closing the token-publication race), and passes the token into `run_compaction_internal_marked`; an already-cancelled token emits a cancelled `CompactionEnd` and persists status before any provider call. Prompt starts no longer hold `is_streaming` while waiting for compaction: `submit`/`prompt` wait with wakeup before claiming streaming, and `send_with_mode` Auto/Prompt while compacting queues into the follow-up queue, returns `WaitingCompaction` (with a receipt queue id), and lets `resume_pending_after_compaction` run it. Added races tests for submit/send waiting without holding streaming and abort-before-stream-stop; docs synced.

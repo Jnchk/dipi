@@ -169,6 +169,7 @@ impl Hub {
                 outcome,
                 dipi_core::agent::PromptSendOutcome::Steered
                     | dipi_core::agent::PromptSendOutcome::Queued
+                    | dipi_core::agent::PromptSendOutcome::WaitingCompaction
             ) {
                 Some(queue_id)
             } else {

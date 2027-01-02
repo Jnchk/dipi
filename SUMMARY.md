@@ -1409,3 +1409,8 @@
 ## 2027-01-02 Audit fix: live metadata mutations validate canonical session files
 
 - Live session metadata/cwd mutations by `sessionId` require the session file to be inside server session storage, preventing writes to arbitrary outside-root JSONL files.
+
+
+## 2027-01-02 Audit fix: compaction start coordination and early abort token
+
+- Compaction publishes its abort token before waiting on streaming and repeatedly aborts the active turn; prompt submission waits/queues without holding `is_streaming`, eliminating the compaction-start deadlock and missed-abort race.

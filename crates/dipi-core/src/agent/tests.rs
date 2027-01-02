@@ -1770,3 +1770,144 @@ mod system_prompt_refresh_tests {
         std::path::PathBuf::from(agent.session_file().await.unwrap())
     }
 }
+
+#[cfg(test)]
+mod compaction_start_race_tests {
+    use super::*;
+    use crate::config::RetrySettings;
+    use crate::context::ResourceLoaderOptions;
+    use crate::extensions::NoopExtensionHost;
+
+    async fn make_agent(root: &std::path::Path) -> Arc<AgentSession> {
+        let agent_dir = root.join("agent");
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let settings = Settings {
+            retry: Some(RetrySettings {
+                enabled: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, None));
+        let model: Model = serde_json::from_value(json!({
+            "id": "mock-model",
+            "name": "Mock",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": "http://127.0.0.1:1/v1"
+        }))
+        .unwrap();
+        let session = SessionManager::create(&cwd, &agent_dir, None, false, None, None).unwrap();
+        let resources = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: cwd.clone(),
+            agent_dir: agent_dir.clone(),
+            ..Default::default()
+        });
+        AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir,
+                cwd,
+                session_dir: None,
+                no_session: true,
+            },
+            settings,
+            registry,
+            resources,
+            session,
+            model,
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::default(),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn submit_and_send_wait_for_compaction_without_holding_streaming() {
+        let root = tempfile::tempdir().unwrap();
+        let agent = make_agent(root.path()).await;
+        agent.is_compacting.store(true, Ordering::SeqCst);
+        let outcome = agent
+            .send_with_mode(
+                QueuedPrompt::new("queued during compaction".into(), Vec::new()),
+                PromptSendMode::Auto,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome, PromptSendOutcome::WaitingCompaction);
+        assert!(!agent.is_streaming());
+        assert_eq!(agent.pending_count().await, 1);
+
+        let submit_agent = agent.clone();
+        let submit_task = tokio::spawn(async move {
+            submit_agent
+                .submit("submitted during compaction".into(), Vec::new(), None)
+                .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+        assert!(
+            !agent.is_streaming(),
+            "submit must not hold is_streaming while waiting for compaction"
+        );
+        agent.is_compacting.store(false, Ordering::SeqCst);
+        agent.notify_idle();
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), submit_task)
+            .await
+            .expect("submit must wake after compaction")
+            .unwrap();
+        assert_eq!(result.unwrap(), "started");
+        tokio::time::timeout(std::time::Duration::from_secs(2), agent.wait_until_idle())
+            .await
+            .expect("turn must settle");
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            agent.resume_pending_after_compaction(),
+        )
+        .await
+        .expect("resume must not block");
+        tokio::time::timeout(std::time::Duration::from_secs(2), agent.wait_until_idle())
+            .await
+            .expect("queued prompt must settle after compaction");
+    }
+
+    #[tokio::test]
+    async fn compaction_abort_token_published_before_streaming_wait() {
+        let root = tempfile::tempdir().unwrap();
+        let agent = make_agent(root.path()).await;
+        agent.is_streaming.store(true, Ordering::SeqCst);
+        agent.start_compaction(None, true).unwrap();
+        assert!(
+            agent.compaction_abort_slot.lock().unwrap().is_some(),
+            "compaction abort token must be published synchronously"
+        );
+        agent.signal_compaction_abort();
+        agent.is_streaming.store(false, Ordering::SeqCst);
+        agent.notify_idle();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            if !agent.is_compacting.load(Ordering::SeqCst) {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "compaction did not finish after abort"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let live = agent.live.lock().unwrap().clone();
+        let compaction = live.compaction.expect("compaction status");
+        assert_eq!(compaction.status, "cancelled", "{compaction:?}");
+        assert_eq!(
+            compaction.error_message.as_deref(),
+            Some("Compaction cancelled")
+        );
+    }
+}

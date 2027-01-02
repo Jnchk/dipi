@@ -1531,3 +1531,8 @@
 ## 2027-01-02 Validate live metadata mutation files
 
 - Before `session_rename`/`session_set_workspace_name`/`session_set_cwd` mutate a live session by ID, validate its stored session file with `validate_session_file_path` against server session roots; fileless `--no-session` entries remain allowed.
+
+
+## 2027-01-02 Compaction start coordination
+
+- Never hold `is_streaming=true` while waiting for compaction. `submit`/`prompt` wait for `is_compacting` to clear before CAS claiming streaming; `send_with_mode` while idle+compacting queues the prompt and returns `WaitingCompaction`. `start_compaction` stores its cancel token synchronously and loops turn-abort + bounded wake each 10ms until streaming stops; `run_compaction_internal_marked` accepts the caller's token.

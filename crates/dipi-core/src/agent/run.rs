@@ -17,45 +17,46 @@ impl AgentSession {
         let (text, extra_images) = self.resolve_input(&raw_text).await?;
         images.extend(extra_images);
         let prompt = QueuedPrompt::new(text, images);
-        if self.is_streaming.load(Ordering::SeqCst) {
-            return match behavior {
-                Some(StreamingBehavior::Steer) => {
-                    self.try_push_steering(prompt)
-                        .await
-                        .map_err(|_| self.queue_full_error())?;
-                    Ok("queued".into())
+        loop {
+            if self.is_streaming.load(Ordering::SeqCst) {
+                return match behavior {
+                    Some(StreamingBehavior::Steer) => {
+                        self.try_push_steering(prompt)
+                            .await
+                            .map_err(|_| self.queue_full_error())?;
+                        Ok("queued".into())
+                    }
+                    Some(StreamingBehavior::FollowUp) => {
+                        self.try_push_follow_up(prompt)
+                            .await
+                            .map_err(|_| self.queue_full_error())?;
+                        Ok("queued".into())
+                    }
+                    None => Err(
+                        "Agent is streaming. Use streamingBehavior: \"steer\" or \"followUp\"."
+                            .into(),
+                    ),
+                };
+            }
+            if self.is_compacting.load(Ordering::SeqCst) {
+                let notified = self.idle_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if self.is_compacting.load(Ordering::SeqCst) {
+                    notified.await;
                 }
-                Some(StreamingBehavior::FollowUp) => {
-                    self.try_push_follow_up(prompt)
-                        .await
-                        .map_err(|_| self.queue_full_error())?;
-                    Ok("queued".into())
-                }
-                None => Err(
-                    "Agent is streaming. Use streamingBehavior: \"steer\" or \"followUp\".".into(),
-                ),
-            };
-        }
-        if self
-            .is_streaming
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            return Err("Agent is streaming".into());
+                continue;
+            }
+            if self
+                .is_streaming
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                break;
+            }
         }
         let clone = self.clone();
         tokio::spawn(async move {
-            // A manual compaction can be running while no agent loop is active;
-            // wait for it to finish before starting the queued prompt.
-            while clone.is_compacting.load(Ordering::SeqCst) {
-                let notified = clone.idle_notify.notified();
-                tokio::pin!(notified);
-                notified.as_mut().enable();
-                if !clone.is_compacting.load(Ordering::SeqCst) {
-                    break;
-                }
-                notified.await;
-            }
             clone.run_loop_with_prompt(Some(prompt)).await;
         });
         Ok("started".into())
@@ -89,6 +90,10 @@ impl AgentSession {
         match mode {
             PromptSendMode::Steer | PromptSendMode::FollowUp => Err("not_streaming".into()),
             PromptSendMode::Prompt | PromptSendMode::Auto => {
+                if compacting {
+                    self.try_push_follow_up(prompt).await?;
+                    return Ok(PromptSendOutcome::WaitingCompaction);
+                }
                 if self
                     .is_streaming
                     .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -98,22 +103,9 @@ impl AgentSession {
                 }
                 let clone = self.clone();
                 tokio::spawn(async move {
-                    while clone.is_compacting.load(Ordering::SeqCst) {
-                        let notified = clone.idle_notify.notified();
-                        tokio::pin!(notified);
-                        notified.as_mut().enable();
-                        if !clone.is_compacting.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        notified.await;
-                    }
                     clone.run_loop_with_prompt(Some(prompt)).await;
                 });
-                Ok(if compacting {
-                    PromptSendOutcome::WaitingCompaction
-                } else {
-                    PromptSendOutcome::Started
-                })
+                Ok(PromptSendOutcome::Started)
             }
         }
     }
@@ -166,12 +158,24 @@ impl AgentSession {
         let mut images = images;
         images.extend(extra_images);
         let prompt = QueuedPrompt::new(text, images);
-        if self
-            .is_streaming
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            if self.try_push_follow_up(prompt).await.is_err() {
+        loop {
+            if self.is_compacting.load(Ordering::SeqCst) {
+                let notified = self.idle_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if self.is_compacting.load(Ordering::SeqCst) {
+                    notified.await;
+                }
+                continue;
+            }
+            if self
+                .is_streaming
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                break;
+            }
+            if self.try_push_follow_up(prompt.clone()).await.is_err() {
                 let model = self.model.read().await.clone();
                 let err = self.queue_full_error();
                 return PromptRunResult {
@@ -246,20 +250,6 @@ impl AgentSession {
             notified.as_mut().enable();
             if !self.is_streaming() && !self.is_compacting.load(Ordering::SeqCst) {
                 return;
-            }
-            notified.await;
-        }
-    }
-
-    /// Wait for an active streaming run to finish without waiting for a
-    /// concurrent compaction flag (used while compaction itself is starting).
-    pub(crate) async fn wait_for_streaming_stop(&self) {
-        while self.is_streaming() {
-            let notified = self.idle_notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if !self.is_streaming() {
-                break;
             }
             notified.await;
         }

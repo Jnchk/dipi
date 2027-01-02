@@ -1610,3 +1610,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Live metadata file validation (2027-01-02 audit)**: live `session_rename`/`session_set_workspace_name`/`session_set_cwd` must validate the live session's file against server session roots before persisting, rejecting outside-root files opened via direct path.
+
+
+- **Compaction start coordination (2027-01-02 audit)**: compaction must publish `compaction_abort_slot` synchronously at start and repeatedly `signal_turn_abort()` while waiting for `is_streaming` to clear; prompt starts must never hold `is_streaming=true` while waiting for `is_compacting` (idle+compacting sends queue and return `WaitingCompaction`, resumed after compaction).

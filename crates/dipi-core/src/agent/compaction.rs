@@ -12,17 +12,26 @@ impl AgentSession {
         if self.is_compacting.swap(true, Ordering::SeqCst) {
             return Err("Compaction already in progress".into());
         }
+        let cancel = dipi_ai::CancelToken::new();
+        *self.compaction_abort_slot.lock().unwrap() = Some(cancel.clone());
         let this = self.clone();
         tokio::spawn(async move {
-            if this.is_streaming() {
-                this.signal_abort();
-                this.wait_for_streaming_stop().await;
+            while this.is_streaming() {
+                this.signal_turn_abort();
+                let notified = this.idle_notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if !this.is_streaming() {
+                    break;
+                }
+                let _ = tokio::time::timeout(std::time::Duration::from_millis(10), notified).await;
             }
             let _ = this
                 .run_compaction_internal_marked(
                     "manual",
                     custom_instructions.as_deref(),
                     force_if_empty,
+                    cancel,
                 )
                 .await;
             this.resume_pending_after_compaction().await;
@@ -67,7 +76,9 @@ impl AgentSession {
         if self.is_compacting.swap(true, Ordering::SeqCst) {
             return Err("Compaction already in progress".into());
         }
-        self.run_compaction_internal_marked(reason, custom_instructions, force_if_empty)
+        let cancel = dipi_ai::CancelToken::new();
+        *self.compaction_abort_slot.lock().unwrap() = Some(cancel.clone());
+        self.run_compaction_internal_marked(reason, custom_instructions, force_if_empty, cancel)
             .await
     }
 
@@ -76,11 +87,37 @@ impl AgentSession {
         reason: &str,
         custom_instructions: Option<&str>,
         force_if_empty: bool,
+        cancel: dipi_ai::CancelToken,
     ) -> Result<CompactionResult, String> {
         self.emit(SessionEvent::CompactionStart {
             reason: reason.to_string(),
         });
         let compaction_session_id = self.session_id().await;
+        if cancel.is_cancelled() {
+            let msg = "Compaction cancelled".to_string();
+            self.emit(SessionEvent::CompactionEnd {
+                reason: reason.to_string(),
+                result: None,
+                aborted: true,
+                will_retry: false,
+                error_message: Some(msg.clone()),
+            });
+            self.abort_seq.fetch_add(1, Ordering::SeqCst);
+            if let Err(err) = self
+                .persist_latest_compaction_status(&compaction_session_id)
+                .await
+            {
+                eprintln!(
+                    "Warning: failed to persist compaction status: {}",
+                    dipi_ai::redact::redact_sensitive(&err)
+                );
+                self.emit_persistence_error(&err).await;
+            }
+            *self.compaction_abort_slot.lock().unwrap() = None;
+            self.is_compacting.store(false, Ordering::SeqCst);
+            self.notify_idle();
+            return Err(msg);
+        }
         let model = self.model.read().await.clone();
         let thinking = *self.thinking_level.read().await;
         let resolved = match self.registry.resolve_for_stream(&model) {
@@ -107,6 +144,7 @@ impl AgentSession {
                     );
                     self.emit_persistence_error(&err).await;
                 }
+                *self.compaction_abort_slot.lock().unwrap() = None;
                 self.is_compacting.store(false, Ordering::SeqCst);
                 self.notify_idle();
                 return Err(msg);
@@ -119,8 +157,6 @@ impl AgentSession {
         let result = match preparation {
             None => Err("Compaction failed: Nothing to compact (session too small)".to_string()),
             Some(prep) => {
-                let cancel = dipi_ai::CancelToken::new();
-                *self.compaction_abort_slot.lock().unwrap() = Some(cancel.clone());
                 // Run the summarization HTTP request without holding the session
                 // mutex, so stats/state/messages RPCs stay responsive and the TUI
                 // keeps rendering while compaction is in progress. Transient provider
@@ -189,7 +225,6 @@ impl AgentSession {
                 if retry_attempt > 0 {
                     self.emit(SessionEvent::SummarizationRetryFinished);
                 }
-                *self.compaction_abort_slot.lock().unwrap() = None;
                 match outcome {
                     Ok(outcome) => {
                         let mut session = self.session.lock().await;
@@ -241,6 +276,7 @@ impl AgentSession {
             );
             self.emit_persistence_error(&err).await;
         }
+        *self.compaction_abort_slot.lock().unwrap() = None;
         self.is_compacting.store(false, Ordering::SeqCst);
         self.notify_idle();
         result
