@@ -1583,3 +1583,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Anthropic header-only auth (2027-01-02 audit)**: `Authorization: Bearer <key>` header-only auth must synthesize `x-api-key` with the raw key (case-insensitive bearer prefix stripped), never `Bearer <key>`.
+
+
+- **Error redaction boundary (2027-01-02 audit)**: provider stream errors, registry resolution errors, and compaction summarization errors must pass through `dipi_ai::redact::redact_sensitive` before becoming `AssistantMessage.error_message`, events, retry metadata, or persisted session/compaction records.

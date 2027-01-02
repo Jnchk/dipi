@@ -992,7 +992,10 @@ impl AgentSession {
             let resolved = match self.registry.resolve_for_stream(&model) {
                 Ok(r) => r,
                 Err(e) => {
-                    let assistant = AssistantMessage::error(&model, e.message);
+                    let assistant = AssistantMessage::error(
+                        &model,
+                        dipi_ai::redact::redact_sensitive(&e.message),
+                    );
                     return (
                         Some(assistant),
                         AttemptOutcome {

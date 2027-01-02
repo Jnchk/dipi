@@ -1937,3 +1937,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: Anthropic header-only bearer auth
 
 - Anthropic request setup now extracts the raw key from `x-api-key` or an `Authorization: Bearer ...` header (case-insensitive, trimmed), so header-only bearer auth no longer produces `x-api-key: Bearer ...` while keeping the existing Authorization header. Added a unit test for bearer extraction and a mock-HTTP regression asserting the captured `x-api-key` is the raw key; docs synced.
+
+
+## 2027-01-02 Audit fix: provider and compaction errors are redacted before persistence/emission
+
+- `stream_model` redacts every provider error message before creating `AssistantMessage`, registry resolution errors in the run loop/compaction start are redacted, and compaction summarization failures redact the response error text before `SummarizationError`, `CompactionEnd`, and `compaction_result` persistence. Added an API mock-HTTP redaction test plus a core agent integration test that runs a provider 401 carrying an API key and verifies neither emitted/persisted assistant text nor session JSONL contains the secret; docs synced.

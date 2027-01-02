@@ -86,7 +86,10 @@ impl AgentSession {
         let resolved = match self.registry.resolve_for_stream(&model) {
             Ok(r) => r,
             Err(e) => {
-                let msg = format!("Compaction failed: {}", e.message);
+                let msg = format!(
+                    "Compaction failed: {}",
+                    dipi_ai::redact::redact_sensitive(&e.message)
+                );
                 self.emit(SessionEvent::CompactionEnd {
                     reason: reason.to_string(),
                     result: None,

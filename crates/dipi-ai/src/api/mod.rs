@@ -114,7 +114,7 @@ pub async fn stream_model(req: StreamRequest, sink: EventSink) -> AssistantMessa
                 m.error_message = Some("Request was aborted".into());
                 m
             } else {
-                AssistantMessage::error(&req.model, err.message)
+                AssistantMessage::error(&req.model, crate::redact::redact_sensitive(&err.message))
             };
             message.retryable = retryable;
             message.retry_after_ms = retry_after_ms;
@@ -920,6 +920,44 @@ mod tests {
         let invalid =
             provider_error_from_value(&json!({"code":400,"message":"bad request"}), "fallback");
         assert!(!invalid.retryable);
+    }
+
+    #[tokio::test]
+    async fn stream_model_redacts_secrets_in_provider_errors() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        crate::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let secret = "sk-1234567890abcdef1234567890abcdef";
+        let body = format!(
+            "{{\"error\":{{\"message\":\"Incorrect API key provided: {secret}\",\"type\":\"invalid_request_error\"}}}}"
+        );
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let response = format!(
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let model: Model = serde_json::from_value(json!({
+            "id": "test-model",
+            "name": "Test",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": format!("http://{addr}")
+        }))
+        .unwrap();
+        let mut req = StreamRequest::new(model, vec![]);
+        req.api_key = Some("sk-ant-secret".into());
+        let message = stream_model(req, EventSink::new(None)).await;
+        let err = message.error_message.unwrap_or_default();
+        assert!(!err.contains(secret), "{err}");
+        assert!(err.contains("<redacted>"), "{err}");
+        assert!(!message.retryable);
     }
 
     #[tokio::test]

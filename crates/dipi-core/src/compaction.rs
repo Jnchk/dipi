@@ -526,13 +526,14 @@ pub async fn generate_summary(
     let response: AssistantMessage = stream_model(request, sink).await;
     match response.stop_reason {
         StopReason::Error => {
+            let message = response
+                .error_message
+                .clone()
+                .unwrap_or_else(|| "Unknown error".into());
             return Err(SummarizationError::new(
                 format!(
                     "Compaction failed: {}",
-                    response
-                        .error_message
-                        .clone()
-                        .unwrap_or_else(|| "Unknown error".into())
+                    dipi_ai::redact::redact_sensitive(&message)
                 ),
                 response.retryable,
                 response.retry_after_ms,

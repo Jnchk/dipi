@@ -84,6 +84,101 @@ mod persistence_tests {
 }
 
 #[cfg(test)]
+mod error_redaction_tests {
+    use super::*;
+    use crate::config::RetrySettings;
+    use crate::context::ResourceLoaderOptions;
+    use crate::extensions::NoopExtensionHost;
+    use dipi_ai::types::SystemMessage;
+
+    #[tokio::test]
+    async fn provider_error_redaction_applies_before_persistence_and_emission() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let secret = "sk-1234567890abcdef1234567890abcdef";
+        let body = format!(
+            "{{\"error\":{{\"message\":\"bad key {secret}\",\"type\":\"invalid_request_error\"}}}}"
+        );
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let response = format!(
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        let cwd = root.path().join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let settings = Settings {
+            retry: Some(RetrySettings {
+                enabled: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, Some("test-key".into())));
+        let model: Model = serde_json::from_value(json!({
+            "id": "mock-model",
+            "name": "Mock",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": format!("http://{addr}")
+        }))
+        .unwrap();
+        let mut session = SessionManager::create(&cwd, &agent_dir, None, true, None, None).unwrap();
+        session
+            .append_message(&AgentMessage::System(SystemMessage::with_text("SYSTEM")))
+            .unwrap();
+        let session_file = session.session_file.clone().unwrap();
+        let resources = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: cwd.clone(),
+            agent_dir: agent_dir.clone(),
+            ..Default::default()
+        });
+        let agent = AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir: agent_dir.clone(),
+                cwd: cwd.clone(),
+                session_dir: None,
+                no_session: false,
+            },
+            settings,
+            registry,
+            resources,
+            session,
+            model,
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::default(),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+        })
+        .await;
+        let result = agent.prompt("hello".into(), Vec::new()).await;
+        let err = result
+            .last_assistant
+            .and_then(|a| a.error_message)
+            .unwrap_or_default();
+        assert!(!err.contains(secret), "{err}");
+        assert!(err.contains("<redacted>"), "{err}");
+        let on_disk = std::fs::read_to_string(&session_file).unwrap();
+        assert!(!on_disk.contains(secret), "{on_disk}");
+        assert!(on_disk.contains("<redacted>"), "{on_disk}");
+    }
+}
+
+#[cfg(test)]
 mod switch_session_tests {
     use super::*;
     use crate::config::RetrySettings;

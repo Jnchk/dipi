@@ -1364,3 +1364,8 @@
 ## 2027-01-02 Audit fix: Anthropic header-only bearer auth
 
 - Anthropic header-only `Authorization: Bearer` credentials now synthesize a clean `x-api-key` without the bearer prefix.
+
+
+## 2027-01-02 Audit fix: provider and compaction errors are redacted before persistence/emission
+
+- Provider and compaction error text is passed through secret redaction before assistant messages, events, retry metadata, and session/compaction JSONL persistence.

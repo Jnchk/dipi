@@ -1486,3 +1486,8 @@
 ## 2027-01-02 Anthropic header-only bearer extraction
 
 - When deriving the Anthropic API key from merged headers, use `x-api-key` verbatim or strip a case-insensitive `Bearer ` prefix from `Authorization`; keep any caller-provided auth headers unchanged.
+
+
+## 2027-01-02 Redact provider/compaction errors at the boundary
+
+- Redact provider error messages in `stream_model`, registry-resolution failures in agent/compaction paths, and summarization error messages in `generate_summary` so no secret reaches emitted events or persisted session/compaction records.
