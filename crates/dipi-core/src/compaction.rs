@@ -9,7 +9,7 @@ use dipi_ai::types::{
 use dipi_session::{SessionEntry, SessionManager};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const COMPACTION_SUMMARIZATION_SYSTEM_PROMPT: &str = "You are a context summarization assistant. Your task is to read a conversation between a user and an AI assistant, then produce a structured summary following the exact format specified.\n\nDo NOT continue the conversation. Do NOT respond to any questions in the conversation. ONLY output the structured summary.";
 
@@ -477,6 +477,7 @@ pub async fn generate_summary(
     model: &Model,
     resolved: &ResolvedModel,
     thinking_level: ThinkingLevel,
+    thinking_budgets: &BTreeMap<String, u64>,
     custom_instructions: Option<&str>,
     cancel: dipi_ai::CancelToken,
     session_id: Option<&str>,
@@ -511,7 +512,7 @@ pub async fn generate_summary(
         } else {
             ThinkingLevel::Off
         },
-        thinking_budgets: Default::default(),
+        thinking_budgets: thinking_budgets.clone(),
         api_key: resolved.api_key.clone(),
         headers: resolved.headers.clone(),
         timeout_ms: Some(300_000),
@@ -940,6 +941,108 @@ mod session_projection_token_tests {
         let fast2 = compacted.estimate_context_tokens_fast();
         assert_eq!(regular2, fast2);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    use crate::model_registry::ResolvedModel;
+    use dipi_ai::types::Model;
+    use std::sync::{Arc, Mutex};
+
+    #[tokio::test]
+    async fn compaction_forwards_configured_thinking_budgets() {
+        dipi_ai::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(Mutex::new(String::new()));
+        let captured_server = captured.clone();
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = Vec::new();
+            let mut tmp = [0u8; 4096];
+            loop {
+                let n = socket.read(&mut tmp).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let headers = String::from_utf8_lossy(&buf[..pos]).to_lowercase();
+                    let len = headers
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    while buf.len() < pos + 4 + len {
+                        let n = socket.read(&mut tmp).await.unwrap();
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                    }
+                    let body = String::from_utf8_lossy(&buf[pos + 4..pos + 4 + len]).to_string();
+                    *captured_server.lock().unwrap() = body;
+                    let response_body = json!({
+                        "content": [{"type": "text", "text": "summary text"}],
+                        "stop_reason": "end_turn",
+                        "usage": {"input_tokens": 10, "output_tokens": 5}
+                    })
+                    .to_string();
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        response_body.len(),
+                        response_body
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    break;
+                }
+            }
+        });
+        let model: Model = serde_json::from_value(json!({
+            "id": "claude-test",
+            "name": "Claude Test",
+            "api": "anthropic-messages",
+            "provider": "mock",
+            "baseUrl": format!("http://{addr}"),
+            "reasoning": true,
+            "maxTokens": 64000
+        }))
+        .unwrap();
+        let mut budgets = BTreeMap::new();
+        budgets.insert("medium".to_string(), 12_345u64);
+        let prep = CompactionPreparation {
+            first_kept_entry_id: Some("e1".into()),
+            messages_to_summarize: vec![AgentMessage::User(dipi_ai::types::UserMessage::text("hello"))],
+            tokens_before: 100,
+            previous_summary: None,
+            read_files: vec![],
+            modified_files: vec![],
+            retain_none: false,
+        };
+        let resolved = ResolvedModel {
+            model: model.clone(),
+            api_key: Some("test-key".into()),
+            headers: Default::default(),
+        };
+        let outcome = generate_summary(
+            &prep,
+            &model,
+            &resolved,
+            ThinkingLevel::Medium,
+            &budgets,
+            None,
+            dipi_ai::CancelToken::new(),
+            None,
+        )
+        .await
+        .unwrap();
+        server.await.unwrap();
+        assert_eq!(outcome.text, "summary text");
+        let body: Value = serde_json::from_str(&captured.lock().unwrap()).unwrap();
+        assert_eq!(body["thinking"]["budget_tokens"], 12_345);
     }
 }
 

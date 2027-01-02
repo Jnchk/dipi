@@ -1733,3 +1733,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: Anthropic non-streaming thinking blocks
 
 - Anthropic non-streaming JSON fallback now feeds `thinking` text and `signature` into the state deltas, preserving thinking blocks instead of emitting empty ones. Added a mock HTTP functional regression; docs synced.
+
+## 2027-01-02 Audit fix: thinking budget propagation and clamping
+
+- Compaction summarization now receives `settings.thinkingBudgets()` instead of empty defaults, and Anthropic default budgets match the documented values while clamping thinking budget below the model-clamped max_tokens without exceeding the model cap. Added Anthropic budget unit tests and a mock HTTP compaction budget forwarding regression; docs synced.

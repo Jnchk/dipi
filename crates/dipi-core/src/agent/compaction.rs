@@ -126,12 +126,14 @@ impl AgentSession {
                 let base_delay = self.settings.retry_base_delay_ms();
                 let max_delay = self.settings.retry_max_agent_delay_ms();
                 let mut retry_attempt = 0u32;
+                let thinking_budgets = self.settings.thinking_budgets();
                 let outcome = loop {
                     let attempt_outcome = generate_summary(
                         &prep,
                         &model,
                         &resolved,
                         thinking,
+                        &thinking_budgets,
                         custom_instructions,
                         cancel.clone(),
                         Some(&compaction_session_id),

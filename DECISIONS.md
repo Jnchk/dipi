@@ -1287,3 +1287,7 @@
 ## 2027-01-02 Anthropic non-streaming thinking
 
 - Reuse the existing `thinking_delta`/`signature_delta` handlers for non-streaming Anthropic JSON content blocks so both transport paths produce identical thinking content.
+
+## 2027-01-02 Thinking budget clamping
+
+- Pass configured thinking budgets into compaction summary requests; Anthropic computes `budget_tokens` clamped to `min(requested, max_tokens-1)` (minimum 1024) and disables thinking when `max_tokens <= 1024`, keeping `max_tokens` within `model.max_tokens`.
