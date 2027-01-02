@@ -2901,3 +2901,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Twelfth audit fix: prune MCP temp outputs after writing
 
 - MCP truncated-output saving now prunes finalized `dipi-mcp-` temp files after writing the new file, keeping the newest 64 total instead of leaving 65; added temp-directory regression and synced docs.
+
+## 2027-01-02 Twelfth audit fix: propagate RPC cancellation to wait and ask
+
+- Hub `session_wait`/`session_ask` RPC dispatch now bridges the connection cancellation token into the control watch channel, and serve waits briefly for their cancellation cleanup before dropping workers; ephemeral asks are finalized cancelled and waits return promptly; added hub cancellation/cleanup regression and synced docs.

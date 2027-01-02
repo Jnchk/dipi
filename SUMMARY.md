@@ -2154,3 +2154,5 @@
 - 2027-01-02 twelfth audit fix completed: MCP HTTP notifications retry transient failures.
 
 - 2027-01-02 twelfth audit fix completed: MCP temp output pruning keeps newest 64 files.
+
+- 2027-01-02 twelfth audit fix completed: wait/ask RPC cancellation propagates and cleans up ephemeral asks.

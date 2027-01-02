@@ -2396,3 +2396,7 @@
 ## 2027-01-02 Prune temp outputs after creating the new file
 
 - Write the new truncated output first and then prune to the 64-newest cap so the freshly created file is included in the retained set and the directory never retains 65 files.
+
+## 2027-01-02 Bridge connection cancellation into control waits/asks
+
+- RPC control handlers convert `CancelToken` into the watch receiver expected by `SessionControl::wait/ask`; serve keeps worker futures alive briefly after connection cancel so cleanup runs (bash kill, wait terminal status, ephemeral ask cancellation).

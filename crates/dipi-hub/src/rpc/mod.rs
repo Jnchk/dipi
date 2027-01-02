@@ -105,7 +105,9 @@ pub async fn dispatch_rpc_with_cancel(
         | "session_inbox_list"
         | "session_inbox_read"
         | "session_inbox_ack"
-        | "session_ask" => control::handle(hub, requester, launch, id, command, value).await,
+        | "session_ask" => {
+            control::handle(hub, requester, launch, id, command, value, cancel.as_ref()).await
+        }
         other => response_error(
             id,
             &command,

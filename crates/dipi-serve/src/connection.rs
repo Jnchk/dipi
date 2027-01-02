@@ -220,10 +220,14 @@ impl ConnHandler {
             {
                 futures_util::future::Either::Left((result, _)) => result,
                 futures_util::future::Either::Right((_, _)) => {
-                    if command_for_task == "session_bash" {
-                        // The connection cancel token was also passed into this
-                        // bash call, so only this connection's command was
-                        // cancelled; wait briefly for its result.
+                    if matches!(
+                        command_for_task.as_str(),
+                        "session_bash" | "session_wait" | "session_ask"
+                    ) {
+                        // These commands received the connection cancel token;
+                        // wait briefly so they finish cancellation cleanup
+                        // (bash process kill, wait terminal state, ephemeral ask
+                        // request cancellation) before the worker exits.
                         match tokio::time::timeout(Duration::from_secs(5), work.as_mut()).await {
                             Ok(result) => result,
                             Err(_) => return,

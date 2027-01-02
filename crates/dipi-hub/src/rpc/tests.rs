@@ -682,3 +682,135 @@ async fn session_rename_relative_path_targets_live_session() {
     hub.shutdown();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn wait_and_ask_rpc_honor_cancellation_and_clean_up() {
+    let root = std::env::temp_dir().join(format!(
+        "dipi-hub-rpc-cancel-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let agent_dir = root.join("agent");
+    let cwd = root.join("cwd");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        if let Ok((mut stream, _)) = listener.accept().await {
+            let mut buf = [0u8; 4096];
+            let _ = tokio::io::AsyncReadExt::read(&mut stream, &mut buf).await;
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+    });
+    std::fs::write(
+        agent_dir.join("models.json"),
+        json!({"providers": {"mock": {
+            "baseUrl": format!("http://{addr}/v1"),
+            "api": "openai-completions",
+            "apiKey": "test-key",
+            "models": [{"id": "mock-model", "name": "Mock"}]
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        agent_dir.join("settings.json"),
+        json!({
+            "defaultProvider": "mock",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false},
+            "retry": {"enabled": false}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let hub = Hub::new(crate::HubConfig {
+        default_agent_dir: Some(agent_dir.clone()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let launch = RpcLaunchContext {
+        options: Some(live_test_args(&agent_dir, Some("cancel-target"), None)),
+        cwd: Some(cwd.clone()),
+    };
+    let (_, state, _) = hub
+        .build_entry(
+            live_test_args(&agent_dir, Some("cancel-target"), None),
+            cwd.clone(),
+        )
+        .await
+        .unwrap();
+    let target_id = state["sessionId"].as_str().unwrap().to_string();
+
+    let wait_cancel = dipi_ai::CancelToken::new();
+    let wait_cancel_signal = wait_cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        wait_cancel_signal.cancel();
+    });
+    let started = std::time::Instant::now();
+    let wait_response = dispatch_rpc_with_cancel(
+        &hub,
+        &Requester::User,
+        &launch,
+        json!({
+            "type": "session_wait",
+            "targets": [target_id],
+            "until": "revision_changed",
+            "timeoutMs": 10000,
+            "id": 1
+        }),
+        Some(wait_cancel),
+    )
+    .await;
+    assert_eq!(wait_response["success"], true, "{wait_response}");
+    assert_eq!(
+        wait_response["data"]["status"], "cancelled",
+        "{wait_response}"
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+
+    let ask_cancel = dipi_ai::CancelToken::new();
+    let ask_cancel_signal = ask_cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        ask_cancel_signal.cancel();
+    });
+    let started = std::time::Instant::now();
+    let ask_response = dispatch_rpc_with_cancel(
+        &hub,
+        &Requester::User,
+        &launch,
+        json!({
+            "type": "session_ask",
+            "sessionId": target_id,
+            "message": "should cancel",
+            "timeoutMs": 10000,
+            "id": 2
+        }),
+        Some(ask_cancel),
+    )
+    .await;
+    assert_eq!(ask_response["success"], true, "{ask_response}");
+    assert_eq!(
+        ask_response["data"]["status"], "cancelled",
+        "{ask_response}"
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    let snapshot = hub.control_store().snapshot();
+    assert!(
+        snapshot
+            .requests
+            .values()
+            .all(|r| r.is_terminal() && r.status == "cancelled"),
+        "{:?}",
+        snapshot.requests
+    );
+    hub.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
+}

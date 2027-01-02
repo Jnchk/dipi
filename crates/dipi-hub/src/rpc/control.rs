@@ -1,6 +1,46 @@
 use super::params::*;
 use super::*;
 
+struct CancelBridge {
+    rx: tokio::sync::watch::Receiver<bool>,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl CancelBridge {
+    fn new(cancel: &dipi_ai::CancelToken) -> Self {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let cancel = cancel.clone();
+        let task = tokio::spawn(async move {
+            tokio::select! {
+                _ = cancel.cancelled() => {
+                    let _ = tx.send(true);
+                }
+                _ = stop_rx => {}
+            }
+        });
+        Self {
+            rx,
+            stop: Some(stop_tx),
+            task,
+        }
+    }
+
+    fn receiver(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.rx.clone()
+    }
+}
+
+impl Drop for CancelBridge {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        self.task.abort();
+    }
+}
+
 pub(crate) async fn handle(
     hub: &Arc<Hub>,
     requester: &Requester,
@@ -8,6 +48,7 @@ pub(crate) async fn handle(
     id: Option<Value>,
     command: String,
     value: Value,
+    cancel: Option<&dipi_ai::CancelToken>,
 ) -> Value {
     let err = |code: &str, message: String| -> Value {
         response_error(id.clone(), &command, Some(code), message)
@@ -122,7 +163,15 @@ pub(crate) async fn handle(
                 timeout_ms: as_u64(&value, "timeoutMs"),
                 on_target_error,
             };
-            match hub.wait(requester, request, None).await {
+            let bridge = cancel.map(CancelBridge::new);
+            match hub
+                .wait(
+                    requester,
+                    request,
+                    bridge.as_ref().map(CancelBridge::receiver),
+                )
+                .await
+            {
                 Ok(result) => response_success(
                     id,
                     &command,
@@ -326,6 +375,7 @@ pub(crate) async fn handle(
                 Ok(images) => images,
                 Err(e) => return err_control(e),
             };
+            let bridge = cancel.map(CancelBridge::new);
             match hub
                 .ask(
                     requester,
@@ -340,7 +390,7 @@ pub(crate) async fn handle(
                         client_op_id: None,
                     },
                     as_u64(&value, "timeoutMs"),
-                    None,
+                    bridge.as_ref().map(CancelBridge::receiver),
                 )
                 .await
             {
