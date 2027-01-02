@@ -1435,3 +1435,8 @@
 ## 2027-01-02 Unified remote token resolution
 
 - Resolve all token sources through one loop using `read_token_file` or `dipi_mcp::resolve_config_value`; errors keep the source label and continue to lower-precedence sources. Token file paths use `dipi_ai::util::expand_tilde`.
+
+
+## 2027-01-02 Local reject for oversized client frames
+
+- Client serialization returns `Result<String, String>`; the writer fails the matching pending request by id and continues, keeping server wire frames always valid requests.

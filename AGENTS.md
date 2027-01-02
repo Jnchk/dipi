@@ -1559,3 +1559,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Remote token resolution (2027-01-02 audit)**: CLI `--token`, env `DIPI_SERVE_TOKEN`, and `tui.json` token all support `@path`, `$VAR`, and `!command` through the shared resolver in precedence order, with source-tagged diagnostics/fallback; `@path` uses shared tilde/home expansion.
+
+
+- **Oversized client frame handling (2027-01-02 audit)**: client requests exceeding `MAX_WIRE_FRAME_BYTES` must fail the pending call locally with `Frame too large after serialization ...` and write no frame; never replace a request with a `response` frame.

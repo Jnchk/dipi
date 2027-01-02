@@ -1314,3 +1314,8 @@
 ## 2027-01-02 Audit fix: remote token reference resolution
 
 - `--token`, `DIPI_SERVE_TOKEN`, and `tui.json` token values all resolve `@path`/`$VAR`/`!command` consistently with source diagnostics and fallback.
+
+
+## 2027-01-02 Audit fix: oversized client request frame handling
+
+- Oversized client requests fail locally with a clear error and never send malformed frames.

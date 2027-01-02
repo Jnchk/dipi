@@ -1884,3 +1884,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: remote token reference resolution
 
 - Remote auth token resolution now applies the same resolver (`@path`, `$VAR`, `!command`) to `--token`, `DIPI_SERVE_TOKEN`, and `tui.json` in precedence order, logging source-tagged diagnostics and falling through invalid values; `@path` tilde expansion uses the shared home resolver (including Windows profile vars). Added resolver unit regressions for CLI/env command resolution and fallback diagnostics; docs synced.
+
+
+## 2027-01-02 Audit fix: oversized client request frame handling
+
+- The client writer task now serializes outgoing frames as requests; frames over `MAX_WIRE_FRAME_BYTES` fail locally by completing the pending request with a clear `Frame too large after serialization` error and writing nothing to the wire, instead of sending a mislabeled `response` frame that produced a misleading server error. Added a duplex-stream regression verifying immediate error, pending cleanup, and no bytes written; docs synced.

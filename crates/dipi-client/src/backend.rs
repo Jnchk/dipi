@@ -70,35 +70,31 @@ impl Drop for PendingRequestGuard {
         self.pending.lock().unwrap().remove(&self.id);
     }
 }
-/// Serialize a protocol frame, replacing oversized frames with an explicit
-/// error response so the wire never carries a frame over the shared limit.
-fn serialize_bounded_frame(frame: Value) -> Result<String, serde_json::Error> {
-    let line = serde_json::to_string(&frame)?;
+/// Serialize an outgoing client request frame; frames over the shared wire
+/// limit fail locally instead of being written or mutated into another frame.
+fn serialize_bounded_frame(frame: &Value) -> Result<String, String> {
+    let line = serde_json::to_string(frame).map_err(|e| format!("serialize request: {e}"))?;
     if line.len() <= MAX_WIRE_FRAME_BYTES {
         return Ok(line);
     }
-    let id = frame.get("id").cloned();
     let command = frame
-        .get("command")
+        .get("type")
         .and_then(|v| v.as_str())
-        .unwrap_or("response")
-        .to_string();
-    let mut error = Map::new();
-    if let Some(id) = id {
-        error.insert("id".into(), id);
-    }
-    error.insert("type".into(), json!("response"));
-    error.insert("command".into(), json!(command));
-    error.insert("success".into(), json!(false));
-    error.insert(
-        "error".into(),
-        json!(format!(
-            "Frame too large after serialization ({} > {} bytes); reduce payload or paginate",
-            line.len(),
-            MAX_WIRE_FRAME_BYTES
-        )),
+        .unwrap_or("request");
+    crate::debug_log::log_event(
+        "client",
+        "frame_too_large",
+        json!({
+            "bytes": line.len(),
+            "limit": MAX_WIRE_FRAME_BYTES,
+            "command": command,
+        }),
     );
-    serde_json::to_string(&Value::Object(error))
+    Err(format!(
+        "Frame too large after serialization ({} > {} bytes); reduce payload or paginate",
+        line.len(),
+        MAX_WIRE_FRAME_BYTES
+    ))
 }
 
 type CloseCallback = Arc<dyn Fn(String) + Send + Sync>;
@@ -363,9 +359,17 @@ impl RemoteSession {
                         None => break,
                     },
                 };
-                let line = match serialize_bounded_frame(frame) {
+                let request_id = frame.get("id").and_then(Value::as_u64);
+                let line = match serialize_bounded_frame(&frame) {
                     Ok(line) => line,
-                    Err(_) => continue,
+                    Err(message) => {
+                        if let Some(id) = request_id
+                            && let Some(sender) = pending_writer.lock().unwrap().remove(&id)
+                        {
+                            let _ = sender.send(Err(message));
+                        }
+                        continue;
+                    }
                 };
                 if write_half.write_all(line.as_bytes()).await.is_err()
                     || write_half.write_all(b"\n").await.is_err()
@@ -1133,6 +1137,39 @@ mod tests {
             assert_eq!(requests.len(), 2);
             assert_eq!(requests[0]["type"], "session_create");
             assert_eq!(requests[1]["type"], "session_view_subscribe");
+        });
+    }
+
+    #[test]
+    fn oversized_request_fails_locally_without_writing_a_frame() {
+        block_on(async {
+            let (client, mut server) = tokio::io::duplex(1024);
+            let session = RemoteSession::from_stream(client);
+            let huge = "x".repeat(MAX_WIRE_FRAME_BYTES + 1024);
+            let err = session
+                .request_with_timeout(
+                    "session_send",
+                    json!({"data": huge}),
+                    Some(Duration::from_secs(2)),
+                )
+                .await
+                .unwrap_err();
+            assert!(err.contains("Frame too large after serialization"), "{err}");
+            assert!(
+                session.pending.lock().unwrap().is_empty(),
+                "oversized request pending entry was not cleaned up"
+            );
+            let mut buf = [0u8; 64];
+            let received = tokio::time::timeout(
+                Duration::from_millis(100),
+                tokio::io::AsyncReadExt::read(&mut server, &mut buf),
+            )
+            .await;
+            assert!(
+                received.is_err(),
+                "oversized request wrote bytes to the server: {:?}",
+                received
+            );
         });
     }
 
