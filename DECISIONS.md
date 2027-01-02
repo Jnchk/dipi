@@ -2157,3 +2157,8 @@
 ## 2027-01-02 Redact valid JSON documents semantically
 
 - Detect complete valid JSON inputs and run a raw-span-preserving JSON walker: sensitive keys replace their value with `"<redacted>"`, non-sensitive strings are redacted on decoded content and re-encoded only when changed, and whitespace/escapes stay intact; non-JSON text keeps the existing field/line passes.
+
+
+## 2027-01-02 Clamp configured per-model thinking levels
+
+- `resolve_session_model_settings` passes configured per-model levels through `Model::clamp_thinking`, matching the default-level path.

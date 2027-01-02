@@ -1932,3 +1932,7 @@
 ## 2027-01-02 Audit fix: redaction keeps JSON valid
 
 - Redacting secrets that appear inside JSON string values no longer corrupts escaped quotes or consumes closing delimiters.
+
+## 2027-01-02 Audit fix: per-model thinking levels are clamped
+
+- Configured `modelThinkingLevels` entries are clamped to each model's supported reasoning levels.

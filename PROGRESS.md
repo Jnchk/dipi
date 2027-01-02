@@ -2608,3 +2608,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: redaction keeps JSON valid
 
 - Secret-like text inside valid JSON string values (for example `Authorization:`, `password:`, `token=`) is now redacted on decoded content and re-encoded, with sensitive field values replaced structurally, so `redact_sensitive` preserves valid JSON and raw spans for unchanged strings. Added JSON-string redaction regression; docs synced.
+
+## 2027-01-02 Audit fix: per-model thinking levels are clamped
+
+- `resolve_session_model_settings` now applies `model.clamp_thinking` to configured `modelThinkingLevels` values (like default level) so non-reasoning models or maps hiding a level never report an unsupported thinking level. Added model-registry regression; docs synced.

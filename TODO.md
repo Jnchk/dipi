@@ -154,3 +154,4 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 tenth audit fix completed: idempotent request replay preserves recorded group mode.
 - 2027-01-02 tenth audit fix completed: relative sessionPath rename targets live session.
 - 2027-01-02 tenth audit fix completed: redaction keeps JSON valid for secrets inside string values.
+- 2027-01-02 tenth audit fix completed: per-model thinking levels are clamped.

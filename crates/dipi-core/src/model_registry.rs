@@ -952,7 +952,7 @@ pub fn resolve_session_model_settings(settings: &Settings, model: &Model) -> Thi
     if let Some(level) = settings.model_thinking_levels.get(&key)
         && let Some(l) = ThinkingLevel::parse(level)
     {
-        return l;
+        return model.clamp_thinking(l);
     }
     if let Some(level) = &settings.default_thinking_level
         && let Some(l) = ThinkingLevel::parse(level)
@@ -1502,6 +1502,49 @@ mod header_case_merge_tests {
                 .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
                 .map(|(_, v)| v.as_str()),
             Some("Bearer override")
+        );
+    }
+}
+
+#[cfg(test)]
+mod session_model_thinking_tests {
+    use super::*;
+
+    #[test]
+    fn per_model_thinking_level_is_clamped_to_model_support() {
+        let model: Model = serde_json::from_value(json!({
+            "id": "plain",
+            "name": "Plain",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": "http://127.0.0.1:1/v1",
+            "reasoning": false
+        }))
+        .unwrap();
+        let mut settings = Settings::default();
+        settings
+            .model_thinking_levels
+            .insert("mock/plain".into(), "high".into());
+        assert_eq!(
+            resolve_session_model_settings(&settings, &model),
+            ThinkingLevel::Off
+        );
+        let reasoning: Model = serde_json::from_value(json!({
+            "id": "thinker",
+            "name": "Thinker",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": "http://127.0.0.1:1/v1",
+            "reasoning": true,
+            "thinkingLevelMap": {"high": null}
+        }))
+        .unwrap();
+        settings
+            .model_thinking_levels
+            .insert("mock/thinker".into(), "high".into());
+        assert_eq!(
+            resolve_session_model_settings(&settings, &reasoning),
+            ThinkingLevel::Medium
         );
     }
 }
