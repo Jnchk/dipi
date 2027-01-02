@@ -2057,3 +2057,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: exact-first live session lookup on open
 
 - `Hub::open_session_from_launch` now resolves live entries with `find_live_unique` (exact id/path matches first, ambiguity errors propagated), removing the old `find_live` that returned an earlier prefix match before an exact ID. Added a hub regression creating `open-exact-long` before `open-exact` and asserting exact open and ambiguous-prefix rejection; docs synced.
+
+
+## 2027-01-02 Audit fix: failed provider baseUrl resolution no longer clears URLs
+
+- `load_models_file` now treats a failed provider-level `baseUrl` reference as unset (diagnostic recorded) instead of `Some("")`, so built-in models retain their catalog URL and new models fall back to the default base URL. Added a regression with an undefined `$VAR` provider URL verifying both preserved URLs and diagnostic; docs synced.

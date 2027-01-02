@@ -1643,3 +1643,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Exact/unique live session open lookup (2027-01-02 eighth audit)**: `session_open` must resolve live sessions exact-first (`find_live_unique`) and return an ambiguity error for duplicate prefixes instead of returning the first/prefix-matching entry.
+
+
+- **Failed provider baseUrl resolution skipped (2027-01-02 eighth audit)**: provider-level `models.json` `baseUrl` resolution errors emit diagnostics and leave the built-in/default model URL untouched instead of applying an empty string.

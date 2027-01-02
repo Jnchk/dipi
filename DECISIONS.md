@@ -1602,3 +1602,8 @@
 ## 2027-01-02 Exact-first live session open
 
 - `open_session_from_launch` uses `find_live_unique`, returning an error on ambiguous prefixes and preferring exact id/file matches; the old first-prefix `find_live` helper is removed.
+
+
+## 2027-01-02 Skip failed provider baseUrl resolution
+
+- Provider-level `baseUrl` resolution failure yields `None` (diagnostic only), matching model-level/override behavior so built-ins keep catalog URLs and new models use the default endpoint.

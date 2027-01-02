@@ -207,7 +207,7 @@ impl ModelRegistry {
                         self.diagnostics.push(format!(
                             "models.json provider \"{provider}\": baseUrl resolution failed: {error}"
                         ));
-                        Some(String::new())
+                        None
                     }
                 },
                 None => None,
@@ -1375,6 +1375,44 @@ mod model_override_resolution_tests {
                 .headers
                 .as_ref()
                 .is_some_and(|h| h.contains_key("x-model"))
+        );
+    }
+}
+
+#[cfg(test)]
+mod provider_base_url_failure_tests {
+    use super::*;
+
+    #[test]
+    fn failed_provider_base_url_resolution_does_not_clear_model_urls() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent_dir = dir.path().join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::write(
+            agent_dir.join("models.json"),
+            json!({
+                "providers": {
+                    "openai": {
+                        "baseUrl": "$DIPI_PROVIDER_BASE_URL_UNDEFINED_TEST",
+                        "models": [{"id": "custom-openai"}]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let registry = ModelRegistry::load(&agent_dir, None);
+        let builtin = registry.find("openai", "gpt-4o").unwrap();
+        assert_eq!(builtin.base_url, "https://api.openai.com/v1");
+        let custom = registry.find("openai", "custom-openai").unwrap();
+        assert_eq!(custom.base_url, "http://localhost:8080/v1");
+        assert!(
+            registry
+                .diagnostics
+                .iter()
+                .any(|d| d.contains("baseUrl resolution failed")),
+            "{:?}",
+            registry.diagnostics
         );
     }
 }

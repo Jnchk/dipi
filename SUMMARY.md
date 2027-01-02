@@ -1479,3 +1479,8 @@
 ## 2027-01-02 Audit fix: exact-first live session lookup on open
 
 - Opening a live session now prefers exact IDs/paths and rejects ambiguous prefixes instead of silently selecting a prefix match.
+
+
+## 2027-01-02 Audit fix: failed provider baseUrl resolution no longer clears URLs
+
+- Unresolved provider-level `baseUrl` references produce a diagnostic and leave model base URLs intact instead of poisoning them with empty strings.
