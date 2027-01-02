@@ -2128,3 +2128,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: edit preserves mixed line endings
 
 - `edit` now restores per-line terminators from the original file instead of converting every line to CRLF when any CRLF exists, preserving untouched LF/CR lines in mixed-ending files. Added mixed/CRLF restoration unit regressions; docs synced.
+
+
+## 2027-01-02 Audit fix: truncated SSE streams fail instead of succeeding partially
+
+- `consume_sse` now reports whether a callback stopped consumption; Anthropic requires `message_stop`, Responses requires a terminal response event, Google requires `finishReason` (stopping once seen), and OpenAI completions require `[DONE]` or `finish_reason`. Premature EOF returns retryable `unexpected EOF before terminal SSE event`. Added a truncated completions mock-HTTP regression; docs synced.

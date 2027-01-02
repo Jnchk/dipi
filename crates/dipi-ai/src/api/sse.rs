@@ -119,7 +119,7 @@ pub async fn consume_sse<F>(
     signal: &CancelToken,
     idle_timeout_ms: Option<u64>,
     mut on_event: F,
-) -> Result<(), ProviderError>
+) -> Result<SseFlow, ProviderError>
 where
     F: FnMut(SseEvent) -> Result<SseFlow, ProviderError>,
 {
@@ -183,7 +183,7 @@ where
                 if let Some(event) = state.apply_line(&line)?
                     && on_event(event)? == SseFlow::Stop
                 {
-                    return Ok(());
+                    return Ok(SseFlow::Stop);
                 }
             } else {
                 i += 1;
@@ -214,10 +214,12 @@ where
             }
         }
     }
-    if let Some(event) = state.take_event() {
-        let _ = on_event(event)?;
+    if let Some(event) = state.take_event()
+        && on_event(event)? == SseFlow::Stop
+    {
+        return Ok(SseFlow::Stop);
     }
-    Ok(())
+    Ok(SseFlow::Continue)
 }
 
 pub fn parse_data_json(data: &str) -> Result<serde_json::Value, ProviderError> {

@@ -294,16 +294,25 @@ pub async fn stream(
     if content_type.contains("text/event-stream") {
         let signal = req.signal.clone();
         let idle = req.timeout_ms;
-        consume_sse(response, &signal, idle, |event| {
+        let flow = consume_sse(response, &signal, idle, |event| {
             let data = event.data.trim();
             if data.is_empty() {
                 return Ok(SseFlow::Continue);
             }
             let value = parse_data_json(data)?;
             process_google_value(&req, &mut state, &sink, &value)?;
-            Ok(SseFlow::Continue)
+            if state.finish_reason.is_some() {
+                Ok(SseFlow::Stop)
+            } else {
+                Ok(SseFlow::Continue)
+            }
         })
         .await?;
+        if flow == SseFlow::Continue && state.finish_reason.is_none() {
+            return Err(ProviderError::transport(
+                "unexpected EOF before terminal SSE event",
+            ));
+        }
     } else {
         let text = super::read_response_text(
             response,

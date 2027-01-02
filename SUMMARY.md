@@ -1549,3 +1549,8 @@
 ## 2027-01-02 Audit fix: edit preserves mixed line endings
 
 - Mixed-ending files keep each line's original terminator across edits.
+
+
+## 2027-01-02 Audit fix: truncated SSE streams fail instead of succeeding partially
+
+- Provider streams that end before their terminal marker fail as retryable transport errors instead of persisting partial responses.

@@ -685,8 +685,14 @@ pub async fn stream(
     })
     .await;
 
-    if let Err(err) = result {
-        return Err(stream_error.unwrap_or(err));
+    let flow = match result {
+        Ok(flow) => flow,
+        Err(err) => return Err(stream_error.unwrap_or(err)),
+    };
+    if flow == SseFlow::Continue && finish_reason.is_none() {
+        return Err(ProviderError::transport(
+            "unexpected EOF before terminal SSE event",
+        ));
     }
 
     state.close_open(&sink);
@@ -926,5 +932,62 @@ mod sampling_param_tests {
         assert!(body.get("tools").is_none());
         assert_eq!(body["temperature"], 0.7);
         assert_eq!(body["top_p"], 0.4);
+    }
+}
+
+#[cfg(test)]
+mod truncated_stream_tests {
+    use super::*;
+    use crate::types::{Model, ModelCost};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn eof_without_finish_reason_or_done_is_retryable_error() {
+        crate::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let body = "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let model = Model {
+            id: "test-model".into(),
+            name: "Test".into(),
+            api: "openai-completions".into(),
+            provider: "mock".into(),
+            base_url: format!("http://{addr}/v1"),
+            reasoning: false,
+            input: vec!["text".into()],
+            context_window: 100_000,
+            max_tokens: 4096,
+            cost: ModelCost::default(),
+            headers: None,
+            compat: None,
+            input_limits: None,
+            thinking_level_map: None,
+            sampling_params: None,
+            sampling_params_by_thinking_level: None,
+            prompt_cache: None,
+            extra: Default::default(),
+        };
+        let mut req = StreamRequest::new(
+            model,
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.api_key = Some("test-key".into());
+        let err = stream(req, EventSink::new(None)).await.unwrap_err();
+        assert!(err.retryable, "{err:?}");
+        assert!(err.message.contains("unexpected EOF"), "{err:?}");
     }
 }

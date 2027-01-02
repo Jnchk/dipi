@@ -1672,3 +1672,8 @@
 ## 2027-01-02 Per-line ending restoration in edit
 
 - Record original line terminators in order and reapply them between normalized new-content lines; build output via `restore_line_endings` instead of `had_crlf` global replacement.
+
+
+## 2027-01-02 Require terminal SSE markers
+
+- Change `consume_sse` to return `SseFlow`; provider stream functions check for terminal flow/finish markers and return retryable transport errors on premature EOF.

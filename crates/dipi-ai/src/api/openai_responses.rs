@@ -492,7 +492,12 @@ pub async fn stream(
         Ok(SseFlow::Continue)
     })
     .await;
-    result?;
+    let flow = result?;
+    if flow == SseFlow::Continue && final_response.is_none() {
+        return Err(ProviderError::transport(
+            "unexpected EOF before terminal SSE event",
+        ));
+    }
     if let Some(err) = stream_error {
         let mut provider_err = ProviderError::new(err);
         // Preserve retryability from the final response payload when available.

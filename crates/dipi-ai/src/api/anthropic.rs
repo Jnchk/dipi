@@ -741,7 +741,12 @@ pub async fn stream(
         Ok(SseFlow::Continue)
     })
     .await;
-    result?;
+    let flow = result?;
+    if flow == SseFlow::Continue {
+        return Err(ProviderError::transport(
+            "unexpected EOF before terminal SSE event",
+        ));
+    }
 
     state.finalize_open(&sink);
     let has_tools = state

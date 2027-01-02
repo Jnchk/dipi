@@ -1682,3 +1682,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Mixed line-ending edit preservation (2027-01-02 eighth audit)**: `edit` must restore each output line using the corresponding original line terminator (mixed CRLF/LF/CR preserved), never globally rewrite endings when any CRLF exists.
+
+
+- **Truncated SSE stream rejection (2027-01-02 eighth audit)**: `consume_sse` returns whether a callback stopped the stream; providers must reject clean EOF without their terminal marker (`message_stop` Anthropic, `response.completed`/`incomplete`/`failed` Responses, `[DONE]` or non-null finish_reason completions, finishReason Google) as a retryable `unexpected EOF before terminal SSE event` error.
