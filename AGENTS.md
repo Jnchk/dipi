@@ -1529,3 +1529,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **models.json reference resolution (2027-01-02 audit)**: model-level and `modelOverrides` `baseUrl`/`headers` resolve `$VAR`/`!command` through the checked resolver; failed references emit diagnostics and are skipped rather than applied raw, and undefined `$VAR`/`${VAR}` references error instead of silently disappearing.
+
+
+- **Sampling parameter safety (2027-01-02 audit)**: provider request builders apply model `samplingParams`, then `samplingParamsByThinkingLevel`, then request `sampling_params`, but must skip protocol-critical keys (`model`, `messages`/`input`, `instructions`, `stream`/`stream_options`, `store`, `tools`, `tool_choice`, `system`, `contents`, `generationConfig`, thinking/reasoning controls, and max-token fields) so user config cannot corrupt requests.

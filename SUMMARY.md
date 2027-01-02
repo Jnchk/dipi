@@ -1264,3 +1264,8 @@
 ## 2027-01-02 Audit fix: models.json reference resolution and diagnostics
 
 - `models.json` model entries and `modelOverrides` now resolve and validate `baseUrl`/`headers` references with diagnostics; unresolved env references fail checked resolution instead of silently becoming empty/literal values.
+
+
+## 2027-01-02 Audit fix: provider sampling parameter precedence and safety
+
+- Sampling params apply consistently (model defaults → thinking-level override → request override) across all providers without clobbering protocol fields.

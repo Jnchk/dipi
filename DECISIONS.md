@@ -1385,3 +1385,8 @@
 ## 2027-01-02 Model config reference resolution
 
 - Resolve model and override `baseUrl`/`headers` with `resolve_value_checked` and report context-tagged diagnostics; skip failed override fields rather than applying raw helper text. `resolve_value_checked` returns an error for undefined environment variables so callers surface actionable diagnostics instead of empty strings.
+
+
+## 2027-01-02 Sampling parameter sandboxing
+
+- Centralize sampling param insertion in `apply_sampling_params`, which skips a reserved list of protocol keys across provider request bodies; apply `samplingParams`, `samplingParamsByThinkingLevel`, and request `sampling_params` in the same precedence order everywhere.

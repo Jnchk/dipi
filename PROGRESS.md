@@ -1834,3 +1834,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: models.json reference resolution and diagnostics
 
 - Model-level `baseUrl`/`headers` and `modelOverrides` `baseUrl`/`headers` now resolve `$VAR`/`!command` through the checked server-owned resolver, with diagnostics for failures and invalid shapes; unresolved environment variables (including `${VAR}`) now fail resolution instead of silently vanishing or staying literal. Added model-registry unit regressions and an end-to-end CLI `-p` model-override resolution regression; docs synced.
+
+
+## 2027-01-02 Audit fix: provider sampling parameter precedence and safety
+
+- All providers now apply model defaults, per-thinking-level overrides, then request overrides through a shared filter that refuses to overwrite protocol-critical fields (`model`, `messages`/`input`, tools, streaming, token limits, thinking/reasoning/system fields), and OpenAI Responses/Anthropic/Google now honor per-level and request sampling params like OpenAI-compatible requests. Added per-provider unit regressions and an end-to-end CLI regression proving `samplingParams.stream=false` cannot disable streaming or replace model/messages; docs synced.

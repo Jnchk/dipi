@@ -517,3 +517,55 @@ fn model_override_config_references_resolve_end_to_end() {
         );
     });
 }
+
+#[test]
+fn sampling_params_cannot_disable_streaming_end_to_end() {
+    run_async(async {
+        let env = TestEnv::new("sampling_params_safe");
+        let mock = MockLlm::start(vec![Scenario::text("sampling safe reply")]).await;
+        env.default_settings();
+        std::fs::write(
+            env.agent_dir.join("models.json"),
+            json!({
+                "providers": {
+                    "mock": {
+                        "baseUrl": mock.addr,
+                        "api": "openai-completions",
+                        "apiKey": "test-key",
+                        "models": [{
+                            "id": "mock-model",
+                            "name": "Mock Model",
+                            "maxTokens": 2048,
+                            "samplingParams": {
+                                "stream": false,
+                                "model": "evil-model",
+                                "messages": [],
+                                "max_tokens": 1,
+                                "temperature": 0.35
+                            }
+                        }]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (code, stdout, stderr) = env.run_cli(&["-p", "hello"], None).await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("sampling safe reply"), "stdout: {stdout}");
+        let requests = mock.requests();
+        let body = &requests[0].1;
+        assert_eq!(body["stream"], true, "{body}");
+        assert_eq!(body["model"], "mock-model", "{body}");
+        assert!(
+            body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["role"] == "user" && m["content"] == "hello"),
+            "{body}"
+        );
+        assert_eq!(body["max_tokens"], 2048, "{body}");
+        assert_eq!(body["temperature"], 0.35, "{body}");
+    });
+}

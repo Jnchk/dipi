@@ -258,23 +258,17 @@ fn build_body(req: &StreamRequest) -> Value {
 
     // Sampling params: model defaults, per-thinking-level override, request override.
     if let Some(base) = &req.model.sampling_params {
-        for (k, v) in base {
-            body.insert(k.clone(), v.clone());
-        }
+        crate::api::apply_sampling_params(&mut body, base);
     }
     if let Some(by_level) = &req.model.sampling_params_by_thinking_level
         && let Some(overrides) = by_level
             .get(req.thinking_level.as_str())
             .and_then(|v| v.as_object())
     {
-        for (k, v) in overrides {
-            body.insert(k.clone(), v.clone());
-        }
+        crate::api::apply_sampling_params(&mut body, overrides);
     }
     if let Some(sampling) = &req.sampling_params {
-        for (k, v) in sampling {
-            body.insert(k.clone(), v.clone());
-        }
+        crate::api::apply_sampling_params(&mut body, sampling);
     }
     let _ = truncate; // keep helper imported for future diagnostics
     Value::Object(body)
@@ -876,5 +870,62 @@ mod header_auth_tests {
         let headers = captured.lock().unwrap().to_lowercase();
         assert!(headers.contains("x-api-key: header-only-key"), "{headers}");
         assert!(!headers.contains("authorization:"), "{headers}");
+    }
+}
+
+#[cfg(test)]
+mod sampling_param_tests {
+    use super::*;
+    use crate::types::{LlmMessage, Model, ThinkingLevel};
+
+    #[test]
+    fn sampling_params_apply_overrides_without_clobbering_protocol_fields() {
+        let model: Model = serde_json::from_value(json!({
+            "id": "test-model",
+            "name": "Test",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": "http://127.0.0.1:1",
+            "maxTokens": 4096,
+            "samplingParams": {
+                "temperature": 0.5,
+                "stream": false,
+                "model": "evil",
+                "messages": [],
+                "max_tokens": 1,
+                "max_completion_tokens": 1,
+                "tools": [],
+                "stream_options": {}
+            },
+            "samplingParamsByThinkingLevel": {
+                "medium": {"temperature": 0.2, "top_p": 0.4}
+            }
+        }))
+        .unwrap();
+        let mut req = StreamRequest::new(
+            model,
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.thinking_level = ThinkingLevel::Medium;
+        req.sampling_params = Some(
+            serde_json::from_value(json!({
+                "temperature": 0.7,
+                "model": "evil2",
+                "max_completion_tokens": 1
+            }))
+            .unwrap(),
+        );
+        let body = build_body(&req);
+        assert_eq!(body["model"], "test-model");
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(body["max_tokens"], 4096);
+        assert_eq!(body["stream_options"]["include_usage"], true);
+        assert!(body.get("tools").is_none());
+        assert_eq!(body["temperature"], 0.7);
+        assert_eq!(body["top_p"], 0.4);
     }
 }

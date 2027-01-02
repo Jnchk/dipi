@@ -413,6 +413,46 @@ pub(crate) fn has_auth_header(headers: &BTreeMap<String, String>) -> bool {
         .any(|name| has_header_ci(headers, name))
 }
 
+const RESERVED_SAMPLING_KEYS: &[&str] = &[
+    "model",
+    "messages",
+    "input",
+    "instructions",
+    "stream",
+    "stream_options",
+    "store",
+    "tools",
+    "tool_choice",
+    "functions",
+    "function_call",
+    "system",
+    "systemInstruction",
+    "contents",
+    "generationConfig",
+    "thinking",
+    "reasoning",
+    "thinkingConfig",
+    "max_tokens",
+    "max_completion_tokens",
+    "max_output_tokens",
+    "maxOutputTokens",
+];
+
+/// Apply user/model sampling parameters without letting them overwrite
+/// protocol-critical request fields (model, messages/input, tools, streaming,
+/// token limits, or thinking controls).
+pub(crate) fn apply_sampling_params(
+    target: &mut serde_json::Map<String, Value>,
+    params: &serde_json::Map<String, Value>,
+) {
+    for (key, value) in params {
+        if RESERVED_SAMPLING_KEYS.contains(&key.as_str()) {
+            continue;
+        }
+        target.insert(key.clone(), value.clone());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

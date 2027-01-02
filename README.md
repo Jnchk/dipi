@@ -1448,3 +1448,10 @@ original control bytes, preserving original content.
   Run `cargo test --workspace` and `scripts/check_legacy_brand.sh` (also covered by
   the `legacy_brand` test).run `cargo test --workspace`
   and `scripts/check_legacy_brand.sh` (also covered by the `legacy_brand` test).
+
+
+Sampling parameters: `samplingParams` defaults are overridden by
+`samplingParamsByThinkingLevel` for the active thinking level and then by
+request-level sampling parameters; protocol fields (model, messages/input,
+tools, streaming, token limits, thinking/reasoning/system controls) cannot be
+overridden by sampling parameters on any provider.

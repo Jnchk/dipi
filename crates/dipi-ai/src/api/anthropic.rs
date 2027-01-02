@@ -224,18 +224,17 @@ fn build_body(req: &StreamRequest) -> Value {
         }
     }
     if let Some(base) = &req.model.sampling_params {
-        for (k, v) in base {
-            if k == "temperature" || k == "top_p" || k == "top_k" {
-                body.insert(k.clone(), v.clone());
-            }
-        }
+        crate::api::apply_sampling_params(&mut body, base);
+    }
+    if let Some(by_level) = &req.model.sampling_params_by_thinking_level
+        && let Some(overrides) = by_level
+            .get(req.thinking_level.as_str())
+            .and_then(|v| v.as_object())
+    {
+        crate::api::apply_sampling_params(&mut body, overrides);
     }
     if let Some(sampling) = &req.sampling_params {
-        for (k, v) in sampling {
-            if k != "stream" && k != "model" && k != "messages" {
-                body.insert(k.clone(), v.clone());
-            }
-        }
+        crate::api::apply_sampling_params(&mut body, sampling);
     }
     Value::Object(body)
 }
@@ -965,5 +964,64 @@ mod thinking_budget_tests {
         let body = build_body(&req);
         assert_eq!(body["thinking"]["budget_tokens"], 4095);
         assert_eq!(body["max_tokens"], 4096);
+    }
+}
+
+#[cfg(test)]
+mod sampling_param_tests {
+    use super::*;
+    use crate::types::{LlmMessage, Model, ThinkingLevel};
+
+    #[test]
+    fn anthropic_applies_level_and_request_sampling_params_safely() {
+        let model: Model = serde_json::from_value(json!({
+            "id": "claude-test",
+            "name": "Claude Test",
+            "api": "anthropic-messages",
+            "provider": "anthropic",
+            "baseUrl": "http://127.0.0.1:1",
+            "reasoning": true,
+            "maxTokens": 4096,
+            "samplingParams": {
+                "temperature": 0.5,
+                "stream": false,
+                "model": "evil",
+                "messages": [],
+                "system": "evil",
+                "max_tokens": 1,
+                "tools": [],
+                "thinking": {"type": "disabled"}
+            },
+            "samplingParamsByThinkingLevel": {
+                "medium": {"temperature": 0.2}
+            }
+        }))
+        .unwrap();
+        let mut req = StreamRequest::new(
+            model,
+            vec![
+                LlmMessage::System {
+                    content: "real system".into(),
+                    timestamp: None,
+                },
+                LlmMessage::User {
+                    content: MessageContent::Text("hi".into()),
+                    timestamp: 0,
+                },
+            ],
+        );
+        req.thinking_level = ThinkingLevel::Medium;
+        req.sampling_params = Some(
+            serde_json::from_value(json!({"top_k": 9, "stream": false, "tools": []})).unwrap(),
+        );
+        let body = build_body(&req);
+        assert_eq!(body["model"], "claude-test");
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["system"], "real system");
+        assert_eq!(body["max_tokens"], 4096);
+        assert_eq!(body["thinking"]["type"], "enabled");
+        assert!(body.get("tools").is_none());
+        assert_eq!(body["temperature"], 0.2);
+        assert_eq!(body["top_k"], 9);
     }
 }

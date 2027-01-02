@@ -209,14 +209,17 @@ fn build_body(req: &StreamRequest) -> Value {
         );
     }
     if let Some(base) = &req.model.sampling_params {
-        for (k, v) in base {
-            generation.insert(k.clone(), v.clone());
-        }
+        crate::api::apply_sampling_params(&mut generation, base);
+    }
+    if let Some(by_level) = &req.model.sampling_params_by_thinking_level
+        && let Some(overrides) = by_level
+            .get(req.thinking_level.as_str())
+            .and_then(|v| v.as_object())
+    {
+        crate::api::apply_sampling_params(&mut generation, overrides);
     }
     if let Some(sampling) = &req.sampling_params {
-        for (k, v) in sampling {
-            generation.insert(k.clone(), v.clone());
-        }
+        crate::api::apply_sampling_params(&mut generation, sampling);
     }
     body.insert("generationConfig".into(), Value::Object(generation));
     Value::Object(body)
@@ -888,5 +891,53 @@ mod header_auth_tests {
             "{headers}"
         );
         assert!(!headers.contains("x-goog-api-key:"), "{headers}");
+    }
+}
+
+#[cfg(test)]
+mod sampling_param_tests {
+    use super::*;
+    use crate::types::{LlmMessage, MessageContent, Model, ThinkingLevel};
+
+    #[test]
+    fn google_applies_level_and_request_sampling_params_safely() {
+        let model: Model = serde_json::from_value(json!({
+            "id": "gemini-test",
+            "name": "Gemini Test",
+            "api": "google-generative-ai",
+            "provider": "google",
+            "baseUrl": "http://127.0.0.1:1",
+            "reasoning": true,
+            "maxTokens": 4096,
+            "samplingParams": {
+                "temperature": 0.5,
+                "maxOutputTokens": 1,
+                "thinkingConfig": {"thinkingBudget": 1},
+                "stream": false
+            },
+            "samplingParamsByThinkingLevel": {
+                "high": {"temperature": 0.2}
+            }
+        }))
+        .unwrap();
+        let mut req = StreamRequest::new(
+            model,
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.thinking_level = ThinkingLevel::High;
+        req.sampling_params = Some(
+            serde_json::from_value(json!({"temperature": 0.7, "maxOutputTokens": 2})).unwrap(),
+        );
+        let body = build_body(&req);
+        assert_eq!(body["generationConfig"]["maxOutputTokens"], 4096);
+        assert_eq!(
+            body["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+            16_384
+        );
+        assert_eq!(body["generationConfig"]["temperature"], 0.7);
+        assert!(body.get("stream").is_none());
     }
 }
