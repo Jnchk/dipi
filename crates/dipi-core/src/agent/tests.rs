@@ -82,6 +82,82 @@ mod persistence_tests {
                 .is_some_and(|assistant| assistant.stop_reason == StopReason::Error)
         );
     }
+
+    #[tokio::test]
+    async fn startup_failure_drains_pending_queues_instead_of_stranding_them() {
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        let cwd = root.path().join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let settings = Settings {
+            retry: Some(RetrySettings {
+                enabled: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, Some("test-key".into())));
+        let model: Model = serde_json::from_value(json!({
+            "id": "mock-model",
+            "name": "Mock",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": "http://127.0.0.1:1/v1"
+        }))
+        .unwrap();
+        let session = SessionManager::create(&cwd, &agent_dir, None, true, None, None).unwrap();
+        let session_file = session.session_file.clone().unwrap();
+        std::fs::remove_file(&session_file).unwrap();
+        std::fs::create_dir(&session_file).unwrap();
+        let resources = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: cwd.clone(),
+            agent_dir: agent_dir.clone(),
+            ..Default::default()
+        });
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let agent = AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir: agent_dir.clone(),
+                cwd: cwd.clone(),
+                session_dir: None,
+                no_session: false,
+            },
+            settings,
+            registry,
+            resources,
+            session,
+            model,
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::new(tx),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+            no_mcp: false,
+        })
+        .await;
+        agent
+            .push_steering(QueuedPrompt::new(
+                "queued before failure".into(),
+                Vec::new(),
+            ))
+            .await;
+        let result = agent.prompt("hello".into(), Vec::new()).await;
+        assert!(result.error.is_some());
+        assert!(!agent.is_streaming());
+        assert_eq!(agent.pending_count().await, 0, "pending prompt stranded");
+        let mut settled = false;
+        while let Ok(event) = rx.try_recv() {
+            if matches!(event, SessionEvent::AgentSettled { .. }) {
+                settled = true;
+            }
+        }
+        assert!(settled, "run must emit AgentSettled");
+    }
 }
 
 #[cfg(test)]

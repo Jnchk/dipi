@@ -299,30 +299,39 @@ impl AgentSession {
                 .as_ref()
                 .and_then(|origin| origin.request_id.clone())
         });
+        let mut initial_prompts = Some(initial_prompts);
         let run_aborted = Arc::new(AtomicBool::new(false));
         let mut any_aborted = false;
         self.emit(SessionEvent::AgentStart);
         self.emit(SessionEvent::TurnStart);
 
-        if let Err(err) = self.ensure_system_message().await {
-            return self
-                .settle_startup_failure(result, new_messages, err, run_request_id)
-                .await;
-        }
-
-        for prompt in &initial_prompts {
-            if let Err(err) = self.append_and_emit_user(prompt, &mut new_messages).await {
-                return self
-                    .settle_startup_failure(result, new_messages, err, run_request_id.clone())
-                    .await;
-            }
-        }
-
+        let mut needs_system_message = true;
         let mut turn_count: u32 = 0;
         let max_turns = self.settings.max_turns();
         let mut keep_running = true;
         'run: loop {
             while keep_running {
+                if needs_system_message {
+                    if let Err(err) = self.ensure_system_message().await {
+                        self.emit_startup_failure_assistant(&mut result, err).await;
+                        break;
+                    }
+                    needs_system_message = false;
+                }
+                if let Some(prompts) = initial_prompts.take() {
+                    let mut startup_error = None;
+                    for prompt in &prompts {
+                        if let Err(err) = self.append_and_emit_user(prompt, &mut new_messages).await
+                        {
+                            startup_error = Some(err);
+                            break;
+                        }
+                    }
+                    if let Some(err) = startup_error {
+                        self.emit_startup_failure_assistant(&mut result, err).await;
+                        break;
+                    }
+                }
                 if cancel.is_cancelled() {
                     any_aborted = true;
                     run_aborted.store(true, Ordering::SeqCst);
@@ -643,13 +652,7 @@ impl AgentSession {
         Ok(())
     }
 
-    pub(crate) async fn settle_startup_failure(
-        &self,
-        mut result: PromptRunResult,
-        new_messages: Vec<AgentMessage>,
-        err: String,
-        origin_request_id: Option<String>,
-    ) -> PromptRunResult {
+    async fn emit_startup_failure_assistant(&self, result: &mut PromptRunResult, err: String) {
         let model = self.model.read().await.clone();
         let assistant = AssistantMessage::error(&model, err.clone());
         result.error = Some(err);
@@ -664,16 +667,6 @@ impl AgentSession {
             message: AgentMessage::Assistant(assistant),
             tool_results: vec![],
         });
-        self.finish_run_summary(&result, false, new_messages.len(), origin_request_id);
-        self.emit(SessionEvent::AgentEnd {
-            messages: new_messages,
-            will_retry: false,
-        });
-        *self.abort_slot.lock().unwrap() = None;
-        self.is_streaming.store(false, Ordering::SeqCst);
-        self.emit(SessionEvent::AgentSettled { aborted: false });
-        self.notify_idle();
-        result
     }
 
     pub(crate) async fn emit_persistence_error(&self, err: &str) {

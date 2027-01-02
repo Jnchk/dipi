@@ -1631,3 +1631,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **System prompt no-op refresh (2027-01-02 eighth audit)**: `apply_current_system_message` must compare the derived system prompt content (content/sections/tool lists) while ignoring the generated `timestamp`, so unchanged prompts return `false` and never rewrite session JSONL.
+
+
+- **Startup-failure queue draining (2027-01-02 eighth audit)**: run startup failures (`ensure_system_message`/initial prompt append) must flow through the normal settlement path under `dispatch_lock` (emit the error assistant/TurnEnd, then drain pending queues and continue or settle) instead of returning early with queued prompts stranded.

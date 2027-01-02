@@ -2031,3 +2031,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: system prompt refresh ignores timestamps
 
 - `apply_current_system_message` now compares stored and freshly rebuilt system-message JSON ignoring the generated top-level `timestamp` field, so unchanged prompts return `false` instead of rewriting the session file (and the no-op refresh test is deterministic across millisecond boundaries). Added a delayed second-refresh regression assertion; docs synced.
+
+
+## 2027-01-02 Audit fix: startup failure settlement drains pending queues
+
+- Moved system-message and initial-prompt startup checks into the labeled run loop so failures emit the error assistant/TurnEnd and fall through to the shared settlement path rather than an early return. Settlement now drains pending steering/follow-up queues under `dispatch_lock`; changed handling retries system-message creation when needed, and added a regression proving a pending prompt is drained and `AgentSettled` is emitted after a persistence startup failure; docs synced.

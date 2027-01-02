@@ -1577,3 +1577,8 @@
 ## 2027-01-02 System prompt refresh ignores timestamps
 
 - Compare serialized system-message objects without the top-level `timestamp` field; identical derived prompts are a true no-op, while changed content still writes a fresh message with a new timestamp.
+
+
+## 2027-01-02 Startup failure settlement drains queues
+
+- Fold startup checks into the run loop so failures emit the error assistant and fall through to shared settlement; pending steering/follow-up prompts are drained under the dispatch lock and retried or the run settles cleanly.

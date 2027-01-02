@@ -1454,3 +1454,8 @@
 ## 2027-01-02 Audit fix: system prompt refresh ignores timestamps
 
 - System-prompt refresh treats content-identical snapshots as a no-op regardless of the regenerated timestamp, avoiding spurious session rewrites and flaky timing behavior.
+
+
+## 2027-01-02 Audit fix: startup failure settlement drains pending queues
+
+- Startup failures now use the shared settlement path, draining pending steering/follow-up prompts instead of stranding them for a later run.
