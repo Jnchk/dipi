@@ -1689,3 +1689,8 @@
 ## 2027-01-02 Ninth audit plan addendum
 
 - Additional planned fixes: immediate post-submit abort token installation, standalone bash session identity check, compaction credential error sequence, OpenAI non-streaming thinking order, null provider `error` handling, Retry-After overflow clamp, TUI optimistic attachment reconciliation/modal hit offsets/zero index rejection/stale autocomplete/autocomplete token splice and undo granularity/pane-safe hit testing, control policy checks for request status/cancel, watch notify-owner target policy, session catalog pre-header validation, live delete relative-path and canonical matching safety, idempotent request replay after target removal, non-persisted branched session file handling, and remote attached `init_client` launch context.
+
+
+## 2027-01-02 Audit fix: UNC normalization keeps share roots
+
+- Paths above a UNC share clamp at `//server/share` instead of popping the share name.

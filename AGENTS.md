@@ -1776,3 +1776,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Startup session-name persistence (2027-01-02 ninth audit)**: embedded CLI startup `--name` and new hub sessions must propagate `append_session_info`/`set_session_name` failures instead of discarding them; never start with an unpersisted requested name.
 
 - **Empty directory env overrides (2027-01-02 ninth audit)**: empty `DIPI_AGENT_DIR`/`DIPI_SESSION_DIR` values are treated as unset through the shared `dipi_core::config::env_path` helper in CLI, hub runtime, hub launch dirs, and doctor so they never resolve to the current directory.
+
+- **UNC root normalization (2027-01-02 ninth audit)**: `normalize_modified_path` must preserve the first two UNC components (`//server/share`) as the protected root so `..` never pops the share name.

@@ -214,19 +214,23 @@ pub fn normalize_modified_path(raw: &str) -> Option<String> {
         &unified[..]
     };
     let mut parts: Vec<&str> = Vec::new();
+    let mut protected_unc_root = 0usize;
     for part in body.split('/') {
         match part {
             "" | "." => {}
             ".." => {
-                if let Some(last) = parts.last()
-                    && *last != ".."
-                {
+                if parts.len() > protected_unc_root {
                     parts.pop();
                 } else if !absolute {
                     parts.push("..");
                 }
             }
-            other => parts.push(other),
+            other => {
+                parts.push(other);
+                if unc && protected_unc_root < 2 {
+                    protected_unc_root = parts.len();
+                }
+            }
         }
     }
     let joined = parts.join("/");
@@ -295,7 +299,11 @@ mod normalize_modified_path_tests {
         );
         assert_eq!(
             normalize_modified_path("//server/share/../x").as_deref(),
-            Some("//server/x")
+            Some("//server/share/x")
+        );
+        assert_eq!(
+            normalize_modified_path("//server/share/a/../../x").as_deref(),
+            Some("//server/share/x")
         );
     }
 }
