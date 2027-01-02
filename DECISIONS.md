@@ -1536,3 +1536,8 @@
 ## 2027-01-02 Compaction start coordination
 
 - Never hold `is_streaming=true` while waiting for compaction. `submit`/`prompt` wait for `is_compacting` to clear before CAS claiming streaming; `send_with_mode` while idle+compacting queues the prompt and returns `WaitingCompaction`. `start_compaction` stores its cancel token synchronously and loops turn-abort + bounded wake each 10ms until streaming stops; `run_compaction_internal_marked` accepts the caller's token.
+
+
+## 2027-01-02 Atomic run settlement and queue draining
+
+- `submit`/`prompt` acquire `dispatch_lock` around streaming checks, queue pushes and CAS start transitions. Settlement holds that lock while checking/draining steering/follow-up queues and ignores `result.error` when deciding to continue queued prompts (compaction still preserves queues via its resume path).

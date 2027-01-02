@@ -1987,3 +1987,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: compaction start coordination and early abort token
 
 - `start_compaction` now creates and publishes `compaction_abort_slot` synchronously, waits for an active turn with repeated `signal_turn_abort()` plus short wake timeouts (closing the token-publication race), and passes the token into `run_compaction_internal_marked`; an already-cancelled token emits a cancelled `CompactionEnd` and persists status before any provider call. Prompt starts no longer hold `is_streaming` while waiting for compaction: `submit`/`prompt` wait with wakeup before claiming streaming, and `send_with_mode` Auto/Prompt while compacting queues into the follow-up queue, returns `WaitingCompaction` (with a receipt queue id), and lets `resume_pending_after_compaction` run it. Added races tests for submit/send waiting without holding streaming and abort-before-stream-stop; docs synced.
+
+
+## 2027-01-02 Audit fix: settlement drains pending prompts and serializes submit
+
+- `submit` and `prompt` now serialize streaming/queue transitions through `dispatch_lock`, closing the enqueue-vs-settle window where a prompt could be reported queued after the final settle. The run settlement path now drains pending steering/follow-up prompts regardless of `result.error` (unless compacting), clears `result.error`, and continues the run instead of exiting with stranded queues after maxTurns/error exits; the lock is held through the settlement check/drain so no enqueue can slip past. Added regressions for submit blocking on dispatch_lock and maxTurns with a pending steering prompt draining at settlement; docs synced.

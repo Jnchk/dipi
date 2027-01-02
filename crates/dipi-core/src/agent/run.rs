@@ -18,6 +18,7 @@ impl AgentSession {
         images.extend(extra_images);
         let prompt = QueuedPrompt::new(text, images);
         loop {
+            let dispatch = self.dispatch_lock.lock().await;
             if self.is_streaming.load(Ordering::SeqCst) {
                 return match behavior {
                     Some(StreamingBehavior::Steer) => {
@@ -39,6 +40,7 @@ impl AgentSession {
                 };
             }
             if self.is_compacting.load(Ordering::SeqCst) {
+                drop(dispatch);
                 let notified = self.idle_notify.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
@@ -52,14 +54,13 @@ impl AgentSession {
                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                 .is_ok()
             {
-                break;
+                let clone = self.clone();
+                tokio::spawn(async move {
+                    clone.run_loop_with_prompt(Some(prompt)).await;
+                });
+                return Ok("started".into());
             }
         }
-        let clone = self.clone();
-        tokio::spawn(async move {
-            clone.run_loop_with_prompt(Some(prompt)).await;
-        });
-        Ok("started".into())
     }
 
     /// Control-plane send with explicit target-state semantics:
@@ -159,7 +160,9 @@ impl AgentSession {
         images.extend(extra_images);
         let prompt = QueuedPrompt::new(text, images);
         loop {
+            let dispatch = self.dispatch_lock.lock().await;
             if self.is_compacting.load(Ordering::SeqCst) {
+                drop(dispatch);
                 let notified = self.idle_notify.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
@@ -173,6 +176,7 @@ impl AgentSession {
                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                 .is_ok()
             {
+                drop(dispatch);
                 break;
             }
             if self.try_push_follow_up(prompt.clone()).await.is_err() {
@@ -188,6 +192,7 @@ impl AgentSession {
                     error: Some(err),
                 };
             }
+            drop(dispatch);
             self.wait_until_idle().await;
             return PromptRunResult::default();
         }
@@ -568,26 +573,25 @@ impl AgentSession {
             // the window between the loop's queue checks and clearing is_streaming:
             // a concurrent send/steer cannot enqueue into an already-finished run.
             let mut dispatch = Some(self.dispatch_lock.lock().await);
-            let has_pending = result.error.is_none()
-                && !self.is_compacting.load(Ordering::SeqCst)
+            let has_pending = !self.is_compacting.load(Ordering::SeqCst)
                 && (!self.steering.lock().await.is_empty()
                     || !self.follow_up.lock().await.is_empty());
             if has_pending {
-                drop(dispatch.take());
                 let mut continuation = self.drain_queue(true).await;
                 if continuation.is_empty() {
                     continuation = self.drain_queue(false).await;
                 }
-                let appended = if continuation.is_empty() {
-                    true
-                } else {
+                if !continuation.is_empty() {
                     self.emit(SessionEvent::TurnStart);
-                    self.append_queued_prompts(continuation, &mut new_messages, &mut result)
-                        .await
-                };
-                if appended {
-                    keep_running = true;
-                    continue 'run;
+                    let appended = self
+                        .append_queued_prompts(continuation, &mut new_messages, &mut result)
+                        .await;
+                    if appended {
+                        result.error = None;
+                        keep_running = true;
+                        drop(dispatch.take());
+                        continue 'run;
+                    }
                 }
             }
 

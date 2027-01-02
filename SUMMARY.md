@@ -1414,3 +1414,8 @@
 ## 2027-01-02 Audit fix: compaction start coordination and early abort token
 
 - Compaction publishes its abort token before waiting on streaming and repeatedly aborts the active turn; prompt submission waits/queues without holding `is_streaming`, eliminating the compaction-start deadlock and missed-abort race.
+
+
+## 2027-01-02 Audit fix: settlement drains pending prompts and serializes submit
+
+- Prompt submission serializes on `dispatch_lock`, and run settlement drains queued prompts even after error/maxTurns exits instead of leaving them stranded.

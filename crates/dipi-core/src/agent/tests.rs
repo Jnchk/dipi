@@ -1911,3 +1911,139 @@ mod compaction_start_race_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod settlement_queue_tests {
+    use super::*;
+    use crate::config::RetrySettings;
+    use crate::context::ResourceLoaderOptions;
+    use crate::extensions::NoopExtensionHost;
+
+    async fn make_agent_with_base(
+        root: &std::path::Path,
+        base_url: String,
+        max_turns: Option<u32>,
+    ) -> Arc<AgentSession> {
+        let agent_dir = root.join("agent");
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let settings = Settings {
+            max_turns,
+            retry: Some(RetrySettings {
+                enabled: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, Some("test-key".into())));
+        let model: Model = serde_json::from_value(json!({
+            "id": "mock-model",
+            "name": "Mock",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": base_url
+        }))
+        .unwrap();
+        let session = SessionManager::create(&cwd, &agent_dir, None, false, None, None).unwrap();
+        let resources = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: cwd.clone(),
+            agent_dir: agent_dir.clone(),
+            ..Default::default()
+        });
+        AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir,
+                cwd,
+                session_dir: None,
+                no_session: true,
+            },
+            settings,
+            registry,
+            resources,
+            session,
+            model,
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::default(),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn submit_waits_for_dispatch_lock_before_queueing_or_starting() {
+        let root = tempfile::tempdir().unwrap();
+        let agent = make_agent_with_base(root.path(), "http://127.0.0.1:1/v1".into(), None).await;
+        let guard = agent.dispatch_lock.lock().await;
+        let submit_agent = agent.clone();
+        let mut task =
+            tokio::spawn(
+                async move { submit_agent.submit("hello".into(), Vec::new(), None).await },
+            );
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        assert!(
+            !task.is_finished(),
+            "submit must serialize through dispatch_lock"
+        );
+        drop(guard);
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), &mut task)
+            .await
+            .expect("submit must finish after lock release")
+            .unwrap();
+        assert_eq!(result.unwrap(), "started");
+        tokio::time::timeout(std::time::Duration::from_secs(2), agent.wait_until_idle())
+            .await
+            .expect("turn must settle");
+    }
+
+    #[tokio::test]
+    async fn pending_queue_is_drained_at_settlement_after_max_turns() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let body = concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let root = tempfile::tempdir().unwrap();
+        let agent = make_agent_with_base(root.path(), format!("http://{addr}/v1"), Some(1)).await;
+        agent
+            .push_steering(QueuedPrompt::new("queued prompt".into(), Vec::new()))
+            .await;
+        let result = agent
+            .submit("initial".into(), Vec::new(), None)
+            .await
+            .unwrap();
+        assert_eq!(result, "started");
+        tokio::time::timeout(std::time::Duration::from_secs(3), agent.wait_until_idle())
+            .await
+            .expect("run must settle without stranding pending prompts");
+        assert_eq!(agent.pending_count().await, 0);
+        let messages = {
+            let session = agent.session.lock().await;
+            session.build_session_context(None).messages
+        };
+        assert!(messages.iter().any(|m| match m {
+            AgentMessage::User(u) => u.content.text().contains("queued prompt"),
+            _ => false,
+        }));
+    }
+}

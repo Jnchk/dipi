@@ -1613,3 +1613,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Compaction start coordination (2027-01-02 audit)**: compaction must publish `compaction_abort_slot` synchronously at start and repeatedly `signal_turn_abort()` while waiting for `is_streaming` to clear; prompt starts must never hold `is_streaming=true` while waiting for `is_compacting` (idle+compacting sends queue and return `WaitingCompaction`, resumed after compaction).
+
+
+- **Run settlement queue drain (2027-01-02 audit)**: `submit`/`prompt` must serialize streaming/queue transitions with `dispatch_lock`; settlement must drain pending steering/follow-up prompts regardless of `result.error` (unless compacting), clear the error, and continue the run so prompts are never stranded when `is_streaming` clears.
