@@ -236,14 +236,14 @@ pub fn error_body_snippet(body: &str) -> String {
     if let Some(v) = value {
         if let Some(err) = v.get("error") {
             if let Some(msg) = err.get("message").and_then(|m| m.as_str()) {
-                return msg.to_string();
+                return truncate(msg, 500);
             }
             if let Some(msg) = err.as_str() {
-                return msg.to_string();
+                return truncate(msg, 500);
             }
         }
         if let Some(msg) = v.get("message").and_then(|m| m.as_str()) {
-            return msg.to_string();
+            return truncate(msg, 500);
         }
     }
     truncate(body.trim(), 500)

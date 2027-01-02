@@ -1571,3 +1571,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Provider redirect safety (2027-01-02 audit)**: the shared provider HTTP client must not follow redirects (`redirect::Policy::none()`); a 3xx response is a provider error so auth headers and bodies are never replayed to another host.
+
+
+- **Bounded provider bodies (2027-01-02 audit)**: non-SSE provider responses and HTTP error bodies must be read incrementally with explicit byte caps (16 MiB normal, 64 KiB error) under timeout/abort selection; never call unbounded `response.bytes()`, and truncate JSON error messages in `error_body_snippet`.

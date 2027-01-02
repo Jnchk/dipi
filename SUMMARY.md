@@ -1344,3 +1344,8 @@
 ## 2027-01-02 Audit fix: provider HTTP client refuses redirects
 
 - Shared provider HTTP requests no longer follow redirects, preventing custom auth headers and request bodies from leaking to cross-host targets.
+
+
+## 2027-01-02 Audit fix: bounded provider non-SSE response bodies and error snippets
+
+- Provider non-SSE/error response reads are size-capped incrementally and JSON error messages are truncated so a hostile or broken endpoint cannot exhaust memory or inflate persisted errors.

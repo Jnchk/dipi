@@ -162,12 +162,19 @@ pub async fn send_request(
     let status = result.status();
     if !status.is_success() {
         let headers = result.headers().clone();
-        let body =
-            match read_response_text(result, signal, timeout_ms, "Reading error response").await {
-                Ok(body) => body,
-                Err(err) if err.aborted => return Err(err),
-                Err(_) => String::new(),
-            };
+        let body = match read_response_text_limited(
+            result,
+            signal,
+            timeout_ms,
+            "Reading error response",
+            MAX_ERROR_BODY_BYTES,
+        )
+        .await
+        {
+            Ok(body) => body,
+            Err(err) if err.aborted => return Err(err),
+            Err(_) => String::new(),
+        };
         let msg = sse::error_body_snippet(&body);
         return Err(ProviderError::status(
             status.as_u16(),
@@ -178,6 +185,33 @@ pub async fn send_request(
     Ok(result)
 }
 
+const MAX_PROVIDER_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+
+async fn collect_bounded_body(
+    mut response: reqwest::Response,
+    context: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, ProviderError> {
+    let mut body = Vec::new();
+    loop {
+        let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| ProviderError::from_reqwest(context, e))?
+        else {
+            break;
+        };
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(ProviderError::new(format!(
+                "{context}: response body exceeds maximum size of {max_bytes} bytes"
+            )));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 /// Read a complete response body with the request timeout and abort token applied.
 pub async fn read_response_bytes(
     response: reqwest::Response,
@@ -185,21 +219,34 @@ pub async fn read_response_bytes(
     timeout_ms: Option<u64>,
     context: &str,
 ) -> Result<Vec<u8>, ProviderError> {
+    read_response_bytes_limited(
+        response,
+        signal,
+        timeout_ms,
+        context,
+        MAX_PROVIDER_RESPONSE_BYTES,
+    )
+    .await
+}
+
+async fn read_response_bytes_limited(
+    response: reqwest::Response,
+    signal: &CancelToken,
+    timeout_ms: Option<u64>,
+    context: &str,
+    max_bytes: usize,
+) -> Result<Vec<u8>, ProviderError> {
     let work = async {
-        let fut = response.bytes();
+        let fut = collect_bounded_body(response, context, max_bytes);
         if let Some(ms) = timeout_ms.filter(|ms| *ms > 0) {
             match tokio::time::timeout(std::time::Duration::from_millis(ms), fut).await {
-                Ok(res) => res
-                    .map(|bytes| bytes.to_vec())
-                    .map_err(|e| ProviderError::from_reqwest(context, e)),
+                Ok(res) => res,
                 Err(_) => Err(ProviderError::transport(format!(
                     "{context} timed out after {ms}ms"
                 ))),
             }
         } else {
             fut.await
-                .map(|bytes| bytes.to_vec())
-                .map_err(|e| ProviderError::from_reqwest(context, e))
         }
     };
     let cancel = signal.cancelled();
@@ -219,6 +266,18 @@ pub async fn read_response_text(
     context: &str,
 ) -> Result<String, ProviderError> {
     let bytes = read_response_bytes(response, signal, timeout_ms, context).await?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+async fn read_response_text_limited(
+    response: reqwest::Response,
+    signal: &CancelToken,
+    timeout_ms: Option<u64>,
+    context: &str,
+    max_bytes: usize,
+) -> Result<String, ProviderError> {
+    let bytes =
+        read_response_bytes_limited(response, signal, timeout_ms, context, max_bytes).await?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -695,6 +754,54 @@ mod tests {
             "redirect target must not receive the request"
         );
         target_task.abort();
+    }
+
+    #[tokio::test]
+    async fn bounded_body_reads_reject_oversized_responses() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        crate::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = "x".repeat(256);
+        let body_len = body.len();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = socket.read(&mut buf).await;
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {body_len}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(body.as_bytes()).await;
+        });
+        let client = shared_http_client();
+        let response = client.get(format!("http://{addr}/")).send().await.unwrap();
+        let err = read_response_bytes_limited(
+            response,
+            &CancelToken::new(),
+            Some(5_000),
+            "test body",
+            64,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.message.contains("exceeds maximum size"),
+            "{}",
+            err.message
+        );
+        assert!(!err.retryable);
+        let _ = server.await;
+    }
+
+    #[test]
+    fn error_body_snippet_truncates_long_json_messages() {
+        use crate::api::sse::error_body_snippet;
+        let msg = "z".repeat(2000);
+        let snippet = error_body_snippet(&format!("{{\"error\":{{\"message\":\"{msg}\"}}}}"));
+        assert!(snippet.len() <= 503, "{}", snippet.len());
+        assert!(snippet.ends_with("..."), "{snippet}");
+        assert!(error_body_snippet("plain error").len() <= 500);
     }
 
     #[tokio::test]

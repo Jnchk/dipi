@@ -1917,3 +1917,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: provider HTTP client refuses redirects
 
 - The shared provider reqwest client is built with `redirect::Policy::none()`, so a 3xx from a provider/proxy is returned as an error instead of forwarding prompts and custom auth headers (`x-api-key`, `x-goog-api-key`, `api-key`) to another host. Added a local two-listener regression proving a 307 never reaches the redirect target; docs synced.
+
+
+## 2027-01-02 Audit fix: bounded provider non-SSE response bodies and error snippets
+
+- Non-streaming provider JSON bodies now stream through `collect_bounded_body` with a 16 MiB cap and error bodies with a 64 KiB cap, suspending on timeout/abort without buffering unbounded data; oversized bodies fail with a non-retryable provider error. `error_body_snippet` truncates JSON `message`/`error` strings to 500 chars as well as raw bodies. Added a local HTTP regression for oversized-body rejection and a snippet-truncation unit test; docs synced.

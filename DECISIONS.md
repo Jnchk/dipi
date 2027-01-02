@@ -1466,3 +1466,8 @@
 ## 2027-01-02 No provider redirect following
 
 - Build the shared reqwest client with `Policy::none()`; cross-host redirects must fail as provider errors rather than replaying credentials/prompt data to an unconfigured host.
+
+
+## 2027-01-02 Bounded provider response bodies
+
+- Read non-streaming/error HTTP bodies incrementally with explicit byte caps (16 MiB normal, 64 KiB error) under the existing timeout/abort selection; reject overflow with a non-retryable provider error and keep error snippets bounded to 500 chars.
