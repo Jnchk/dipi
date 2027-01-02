@@ -417,6 +417,15 @@ pub(crate) async fn handle(
                 Ok(entry) => entry,
                 Err(e) => return err_control(e),
             };
+            let (agent_dir, custom_session_dir, _) =
+                hub.launch_dirs(launch.options.as_ref(), launch.cwd.as_deref());
+            let roots = session_file_roots(&agent_dir, custom_session_dir.as_deref());
+            let raw_file = entry.session.session_file().await.unwrap_or_default();
+            if !raw_file.is_empty()
+                && let Err(e) = validated_live_session_file(&raw_file, &roots)
+            {
+                return err("invalid_argument", e);
+            }
             match command.as_str() {
                 "session_rename" => {
                     let name = as_str(&value, "name").unwrap_or("").trim().to_string();

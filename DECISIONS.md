@@ -1526,3 +1526,8 @@
 ## 2027-01-02 Server-owned hub storage roots
 
 - `Hub::launch_dirs` uses `HubInner.agent_dir` plus server env/agent settings only; `build_entry` forces `args.agent_dir` to the server directory and clears `args.session_dir` so client payloads cannot redirect model/config resolution or destructive session roots.
+
+
+## 2027-01-02 Validate live metadata mutation files
+
+- Before `session_rename`/`session_set_workspace_name`/`session_set_cwd` mutate a live session by ID, validate its stored session file with `validate_session_file_path` against server session roots; fileless `--no-session` entries remain allowed.

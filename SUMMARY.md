@@ -1404,3 +1404,8 @@
 ## 2027-01-02 Audit fix: server-owned config and session roots
 
 - Serve/hub sessions ignore client-provided `agentDir`/`sessionDir` overrides and always use server-owned agent configuration and session storage roots.
+
+
+## 2027-01-02 Audit fix: live metadata mutations validate canonical session files
+
+- Live session metadata/cwd mutations by `sessionId` require the session file to be inside server session storage, preventing writes to arbitrary outside-root JSONL files.

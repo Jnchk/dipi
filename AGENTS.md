@@ -1607,3 +1607,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Server-owned hub roots (2027-01-02 audit)**: serve/hub sessions must ignore client-supplied `agent_dir`/`session_dir` options: `launch_dirs` uses the server agent dir plus server `DIPI_SESSION_DIR`/user settings only, and `build_entry` forces `args.agent_dir` to the server dir and clears `args.session_dir`.
+
+
+- **Live metadata file validation (2027-01-02 audit)**: live `session_rename`/`session_set_workspace_name`/`session_set_cwd` must validate the live session's file against server session roots before persisting, rejecting outside-root files opened via direct path.

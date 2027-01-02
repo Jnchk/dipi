@@ -210,6 +210,20 @@ async fn destructive_live_session_ops_reject_ambiguous_prefix_and_outside_root()
             .unwrap()
             .contains("hijacked")
     );
+    for command in [
+        json!({"type":"session_rename","sessionId":"outside-session","name":"hijacked","id":5}),
+        json!({"type":"session_set_workspace_name","sessionId":"outside-session","name":"hijacked","id":6}),
+        json!({"type":"session_set_cwd","sessionId":"outside-session","cwd":cwd.to_string_lossy(),"id":7}),
+    ] {
+        let response = dispatch_rpc(&hub, &Requester::User, &launch, command).await;
+        assert_eq!(response["success"], false, "{response}");
+    }
+    assert!(
+        !std::fs::read_to_string(&outside)
+            .unwrap()
+            .contains("hijacked"),
+        "outside session file must not be mutated by sessionId"
+    );
 
     // Exact live id deletion still works.
     let delete_a = dispatch_rpc(

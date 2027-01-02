@@ -1977,3 +1977,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: server-owned config and session roots
 
 - `Hub::launch_dirs` now always resolves the server agent dir from `HubConfig`/server environment and derives custom session directories only from server `DIPI_SESSION_DIR` or server agent-dir settings; client-supplied `agent_dir`/`session_dir` launch options are ignored. `Hub::build_entry` overwrites request `agent_dir` with the server dir and clears `session_dir` before `runtime::setup`, preventing remote clients from choosing config/credential files or widening destructive session validation roots. Added a hub regression with conflicting client config and an evil session root asserting server model/session storage are used; docs synced.
+
+
+## 2027-01-02 Audit fix: live metadata mutations validate canonical session files
+
+- Live `session_rename`, `session_set_workspace_name`, and `session_set_cwd` by `sessionId` now validate the live entry's session file with `validated_live_session_file` against server session roots before any mutation, rejecting live sessions opened from outside-root paths just like `session_delete` and `sessionPath` rename. Extended the hub destructive RPC regression to cover all three by-id mutations against the outside session file; docs synced.
