@@ -240,3 +240,35 @@ fn session_resolution_prefers_exact_id_and_falls_through_non_session_files() {
         Some(exact_path)
     );
 }
+
+#[test]
+fn catalog_rejects_malformed_pre_header_lines_and_utf8() {
+    let dir = tempfile::tempdir().unwrap();
+    let sessions = dir.path().join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let valid = sessions.join("valid.jsonl");
+    std::fs::write(
+        &valid,
+        "{\"type\":\"session\",\"version\":3,\"id\":\"valid1\",\"cwd\":\"/tmp\"}\n",
+    )
+    .unwrap();
+    let bad_json = sessions.join("bad-json.jsonl");
+    std::fs::write(
+        &bad_json,
+        "not json\n{\"type\":\"session\",\"version\":3,\"id\":\"badjson\",\"cwd\":\"/tmp\"}\n",
+    )
+    .unwrap();
+    let bad_utf8 = sessions.join("bad-utf8.jsonl");
+    let mut raw = vec![0xff, b'\n'];
+    raw.extend_from_slice(
+        b"{\"type\":\"session\",\"version\":3,\"id\":\"badutf8\",\"cwd\":\"/tmp\"}\n",
+    );
+    std::fs::write(&bad_utf8, raw).unwrap();
+    assert!(parse_session_info(&bad_json).is_none());
+    assert!(parse_session_info(&bad_utf8).is_none());
+    let listed: Vec<String> = list_sessions_in_dir(&sessions)
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(listed, vec!["valid1".to_string()]);
+}

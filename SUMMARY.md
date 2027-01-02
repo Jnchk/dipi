@@ -1849,3 +1849,8 @@
 ## 2027-01-02 Audit fix: allowedTargets watches work for agent callers
 
 - Agent watches targeting allowed sessions are no longer rejected because their own session is not in `allowedTargets`.
+
+
+## 2027-01-02 Audit fix: catalog ignores malformed pre-header files
+
+- Files with garbage before a session header no longer appear as valid sessions in listings.

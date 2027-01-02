@@ -47,6 +47,7 @@ pub(crate) fn parse_session_info_limited(path: &Path, max_line: usize) -> Option
             continue;
         }
         let Ok(line) = String::from_utf8(bytes) else {
+            header.as_ref()?;
             continue;
         };
         let line = line.trim();
@@ -54,6 +55,7 @@ pub(crate) fn parse_session_info_limited(path: &Path, max_line: usize) -> Option
             continue;
         }
         let Ok(value) = serde_json::from_str::<Value>(line) else {
+            header.as_ref()?;
             continue;
         };
         if header.is_none() {

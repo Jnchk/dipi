@@ -1840,3 +1840,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Request status/cancel policy (2027-01-02 ninth audit)**: `control_request_status` and `control_request_cancel` must call `policy_action_allowed` with `request_status`/`request_cancel` before accessing request records for Agent requesters.
 
 - **Watch notify-owner policy (2027-01-02 ninth audit)**: for Agent requesters, the implicit notify owner is the caller's own session and must not be rejected by `allowedTargets`; watched targets are already validated via `check_target`.
+
+- **Session catalog pre-header validation (2027-01-02 ninth audit)**: `parse_session_info_limited` must skip only blank lines before the first non-empty line and return `None` for invalid UTF-8/JSON or non-session headers, matching `load_raw_entries_limited`/`parse_session_header_limited`.

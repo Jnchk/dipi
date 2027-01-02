@@ -2523,3 +2523,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: watch allowedTargets does not reject self owner
 
 - Watch creation no longer applies allowedTargets to an Agent caller's own notify owner session while still enforcing target policy. Added a restricted-policy watch regression; docs synced.
+
+
+## 2027-01-02 Audit fix: session catalog rejects malformed pre-header lines
+
+- Session catalog info scanning now mirrors loader/header rules by requiring the first non-empty line to be a valid UTF-8 session header. Added malformed JSON/UTF-8 regression; docs synced.

@@ -2062,3 +2062,8 @@
 ## 2027-01-02 Skip target policy for implicit Agent watch owner
 
 - Only apply `policy_target_allowed` to the notify owner for non-Agent requesters; Agent self-ownership is not a watched target.
+
+
+## 2027-01-02 Require valid first session header in catalog
+
+- Return `None` from `parse_session_info_limited` on malformed/invalid-UTF-8 pre-header content; only skip invalid lines after a valid session header is parsed.
