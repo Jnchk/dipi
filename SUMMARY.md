@@ -1584,3 +1584,68 @@
 ## 2027-01-02 Audit fix: in-memory unread cursor rebaselines after compaction
 
 - Compacted sessions can become unread again on subsequent new messages within the TUI session.
+
+
+## 2027-01-02 Audit fix documentation sync
+
+- Bracketed paste overflow beyond 10 MiB is drained until the paste terminator without leaking bytes into keyboard input.
+
+
+## 2027-01-02 Audit fix documentation sync
+
+- ControlStore retains long-running finished request groups using their finish time.
+
+
+## 2027-01-02 Audit fix documentation sync
+
+- TUI view-meta/snapshot updates clear stale session file/name fields, and compaction rebuilds clear optimistic prompt state.
+
+
+## 2027-01-02 Audit fix documentation sync
+
+- Concurrent session pruning preserves sessions created after the prune snapshot.
+
+
+## 2027-01-02 Audit fix documentation sync
+
+- dipi serve acquires its store lock before touching the local socket.
+
+
+## 2027-01-02 Audit fix documentation sync
+
+- View unsubscribes run in order with subscribes; oversized bulk frames trigger degradation/resync.
+
+
+## 2027-01-02 Audit fix documentation sync
+
+- Token comparison uses full-width length checks, and Unix control-store locks use ownership-safe flock.
+
+
+## 2027-01-02 Audit fix documentation sync
+
+- Embedded session validation uses server roots only, and live session_list entries include firstMessage.
+
+
+## 2027-01-02 Audit fix documentation sync
+
+- Bounded frame reads exclude the trailing newline delimiter; MCP errors are redacted.
+
+
+## 2027-01-02 Audit fix documentation sync
+
+- MCP stdio write failures poison the stream and server-initiated requests are ignored; negotiated protocol versions are reused; embedded RPC bounds stdin and runs long calls asynchronously.
+
+
+## 2027-01-02 Audit fix documentation sync
+
+- Workspace read_file rejects non-regular files; print/JSON modes propagate stdout failures.
+
+
+## 2027-01-02 Audit fix documentation sync
+
+- Read/grep tools clamp overflowed limits and normalize CRLF lines.
+
+
+## 2027-01-02 Audit fix documentation sync
+
+- Relative session cwd normalizes once, session tool messages preserve whitespace, session loader matches catalog rules, bash partial-line diagnostics report the cut line length, template args support embedded quotes, fast token estimates accept context edits, post-loop continuations reset abort tokens, and header overrides merge case-insensitively.

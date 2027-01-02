@@ -1703,3 +1703,66 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **In-memory unread cursor rebaseline (2027-01-02 eighth audit)**: `observe_session_unread` must rebaseline `seen_counts` downward to the current message count when a session is compacted/rewritten (matching persisted `seenMessages`), so subsequent messages above the new count mark the non-current session unread again.
+
+
+- **Bracketed-paste overflow draining (2027-01-02 eighth audit)**: `read_bracketed_paste_with` stores at most 10 MiB but must keep draining until the `ESC[201~` terminator (handling marker bytes split across reads) so overflow bytes never leak back into keyboard input.
+
+- **ControlStore group retention timestamp (2027-01-02 eighth audit)**: terminal request groups are retained using `finished_at.unwrap_or(created_at).max(created_at)`, not `created_at` alone, so long-running groups are not garbage-collected immediately when they finish.
+
+- **TUI view-meta stale field clearing (2027-01-02 eighth audit)**: applying view meta/snapshots must assign `current_session_file` and `current_session_label` from the incoming meta (clearing them when absent and clearing the label on identity change) instead of retaining a previous session's file/name.
+
+- **TUI compaction rebuild optimistic cleanup (2027-01-02 eighth audit)**: transcript rebuilds/snapshots (including compaction transitions) must clear stale optimistic prompt entries/indexes and pending optimistic state.
+
+- **Concurrent prune eviction safety (2027-01-02 eighth audit)**: `prune_inactive` must evict removed entries by `Arc::ptr_eq` against the current live-entry vector rather than replacing it from a stale snapshot, so sessions created concurrently are preserved.
+
+- **Serve store lock before socket bind (2027-01-02 eighth audit)**: `dipi serve` must acquire its Hub/ControlStore lock (via `HubBuilder::build`) before removing or binding the local socket path, releasing it if binding fails; concurrent startups must not unlink each other's sockets.
+
+- **Ordered view unsubscribe (2027-01-02 eighth audit)**: `session_view_unsubscribe` must run on the ordered normal dispatcher (not the immediate control lane) so a queued `session_view_subscribe` cannot win after unsubscribe.
+
+- **Oversized bulk view frames (2027-01-02 eighth audit)**: bulk frames larger than the per-frame/remaining bulk budget must fail enqueue without adding pending frames or returning an ignored error response; the broadcaster marks the subscriber degraded and resyncs.
+
+- **Constant-time token length check (2027-01-02 eighth audit)**: `constant_time_eq` must XOR lengths at `usize` width and compare every position up to the longer length so extra NUL-padded bytes are rejected.
+
+- **Unix ControlStore lock ownership (2027-01-02 eighth audit)**: on Unix the control-store lock is an advisory `flock` kept open with inode verification (reacquiring if the path was replaced), and `StoreLock::drop` removes only its own lock file; no stale lock can be stolen or deleted by another process.
+
+- **Embedded session validation roots (2027-01-02 eighth audit)**: embedded `session-file` validation allows only the server agent directory plus configured session directory roots, never the active session's parent directory.
+
+- **Live session_list firstMessage (2027-01-02 eighth audit)**: live `session_list` entries include `firstMessage` derived from cached preview metadata so unnamed session titles remain stable across reloads.
+
+- **Bounded line reader newline accounting (2027-01-02 eighth audit)**: `read_bounded_line` excludes the trailing `\n` delimiter from the frame payload limit check so frames accepted at exactly 32 MiB are not rejected.
+
+- **MCP error redaction (2027-01-02 eighth audit)**: all MCP transport/JSON-RPC/server error text must pass through `dipi_ai::redact::redact_sensitive` before becoming tool results, statuses, or logs.
+
+- **MCP stdio write poisoning (2027-01-02 eighth audit)**: a cancelled/timed-out/failed stdio write may leave a partial JSON-RPC line; the transport must be poisoned/closed and pending calls failed instead of reusing the corrupted stream.
+
+- **MCP stdio response discrimination (2027-01-02 eighth audit)**: stdio response parsing must ignore messages containing a `method` field (server-initiated requests/notifications) even when their id collides with a pending request id.
+
+- **Embedded RPC long-running calls (2027-01-02 eighth audit)**: embedded RPC `bash` and `get_mcp_prompt` requests run as spawned tasks with connection-scoped abort tokens so `abort_bash`/control commands remain responsive while commands run; disconnect cancels them.
+
+- **Embedded RPC bounded stdin (2027-01-02 eighth audit)**: embedded RPC stdin reads use `read_bounded_line` with `MAX_WIRE_FRAME_BYTES`, returning an explicit frame-too-large error and recovering for later frames instead of unbounded `read_line`.
+
+- **MCP negotiated protocol version (2027-01-02 eighth audit)**: after initialize (HTTP and stdio), subsequent MCP HTTP/SSE requests must send the server-negotiated `protocolVersion` rather than always `LATEST_PROTOCOL_VERSION`.
+
+- **Workspace regular-file reads (2027-01-02 eighth audit)**: workspace `read_file` must reject any non-regular target (including FIFOs/sockets/devices) via `metadata.is_file()` before reading so it cannot block.
+
+- **Print/JSON stdout failure propagation (2027-01-02 eighth audit)**: print mode must return a nonzero exit on stdout write/flush failure, and JSON mode must record event-callback write failures and fail the run rather than silently succeeding.
+
+- **Read offset/limit overflow safety (2027-01-02 eighth audit)**: `read` must clamp/saturating-add `offset`/`limit` so huge limits cannot overflow and `limit: 0` returns empty content without a self-referential continue hint.
+
+- **Grep CRLF line normalization (2027-01-02 eighth audit)**: `grep` must strip the trailing `\r` from CRLF input lines before regex matching, context capture, and output so `$`/`^$` work and no stray CR is emitted.
+
+- **Relative session cwd normalization (2027-01-02 eighth audit)**: relative cwd values passed to session create/open/fork/default-dir must resolve once against the process current directory (`normalize_session_cwd`), never normalize against themselves into duplicated path segments.
+
+- **Session tool message content preservation (2027-01-02 eighth audit)**: `session_send`/`session_ask`/request tool `message` values must validate non-blank but preserve original leading indentation and trailing newlines (`arg_content_str`), trimming only identifiers/keys.
+
+- **Session loader/catalog consistency (2027-01-02 eighth audit)**: session JSONL loading must require the first non-empty line to parse as a valid session header (rejecting malformed pre-header lines/UTF-8) and skip invalid UTF-8/JSON lines after the header like catalog scans.
+
+- **Bash partial-line diagnostic length (2027-01-02 eighth audit)**: bash output capture must track recent completed line lengths (bounded queue) and report the original total length of the line cut by tail truncation, not the trailing line/current-line length.
+
+- **Prompt-template argument tokenization (2027-01-02 eighth audit)**: `parse_command_args` must enter/exit quote mode inside an existing token (`--flag=\"two words\"`), support backslash escapes outside quotes (`foo\\ bar`), and preserve a single token across quoted segments.
+
+- **Fast context estimate honors context edits (2027-01-02 eighth audit)**: `estimate_context_tokens_fast` must apply the latest `context_edit` per target (removals and replacements) to projected messages instead of summing raw edited entries.
+
+- **Post-loop continuation fresh cancel token (2027-01-02 eighth audit)**: when settlement drains a prompt queued just before `is_streaming` clears after an abort, it must install a fresh `CancelToken` in `abort_slot` and clear `run_aborted` before `continue \'run`, matching earlier continuation paths.
+
+- **Case-insensitive header precedence (2027-01-02 eighth audit)**: provider/model/modelOverride headers must merge case-insensitively (newer scope removes any key equal ignoring ASCII case) so model headers reliably override provider headers and duplicates cannot accumulate.

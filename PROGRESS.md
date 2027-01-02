@@ -2163,3 +2163,158 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: in-memory unread cursor rebaselines after compaction
 
 - `observe_session_unread` now drops its seen cursor to the current message count when entries disappear, so later messages above the compacted count mark a non-current session unread. Added a compaction/growth regression; docs synced.
+
+
+## 2027-01-02 Audit fix: bracketed paste overflow drains remainder without leaking input
+
+- `read_bracketed_paste_with` now drains beyond the 10 MiB storage cap until the `201~` marker (including split markers), preventing overflow bytes from returning to the keyboard parser. Covered by the paste reader regression; docs synced.
+
+
+## 2027-01-02 Audit fix: ControlStore group retention uses finished_at
+
+- GC keeps terminal groups for the retention window based on `finished_at.max(created_at)`; extended GC regression verifies a long-running recently finished group survives; docs synced.
+
+
+## 2027-01-02 Audit fix: TUI view-meta application clears stale session metadata
+
+- `apply_view_meta`/`apply_view_snapshot` now always replace `current_session_file`/`current_session_label` from incoming meta (clearing absent values and clearing labels on identity change). Added regression; docs synced.
+
+
+## 2027-01-02 Audit fix: TUI compaction rebuild clears optimistic prompt state
+
+- Compaction/snapshot rebuilds clear stale optimistic entry indexes and pending markers; regression covers state reset; docs synced.
+
+
+## 2027-01-02 Audit fix: prune_inactive preserves concurrently created sessions
+
+- `prune_inactive` now evicts only the exact checked `Arc<SessionEntry>` pointers from the current entry vector instead of overwriting it with a stale snapshot; added concurrency regression; docs synced.
+
+
+## 2027-01-02 Audit fix: dipi serve acquires store lock before touching socket
+
+- Hub/ControlStore lock acquisition now happens before socket unlink/bind, with release on bind failure; concurrent-startup regression verifies only one serve takes ownership; docs synced.
+
+
+## 2027-01-02 Audit fix: session_view_unsubscribe ordered after subscribe
+
+- Unsubscribe is handled on the ordered normal dispatcher instead of the control lane; regression verifies ordering; docs synced.
+
+
+## 2027-01-02 Audit fix: oversized bulk frames rejected and resynced
+
+- Bulk frame enqueue rejects frames over per-frame/budget limits without pending accounting; broadcaster marks degraded and requests resync. Added outbox regression; docs synced.
+
+
+## 2027-01-02 Audit fix: constant_time_eq uses usize length difference
+
+- Length XOR now uses `usize` so 256-byte longer tokens are rejected; regression verifies extended NUL padding fails; docs synced.
+
+
+## 2027-01-02 Audit fix: Unix ControlStore lock uses flock ownership
+
+- Unix lock acquisition uses advisory flock with inode verification and own-file-only cleanup on drop; concurrent writer/drop ownership regressions; docs synced.
+
+
+## 2027-01-02 Audit fix: embedded session-file validation excludes active session parent
+
+- Embedded validation roots include only server agent/session directories, rejecting a sibling file in the active session parent; regression added; docs synced.
+
+
+## 2027-01-02 Audit fix: live session_list includes firstMessage
+
+- Hub live summary populates `firstMessage` from cached preview metadata so unnamed titles stay stable; hub test updated; docs synced.
+
+
+## 2027-01-02 Audit fix: read_bounded_line excludes trailing newline
+
+- Bounded line reader counts payload excluding the newline delimiter; regression covers an exactly-limit frame; docs synced.
+
+
+## 2027-01-02 Audit fix: MCP transport/server errors redacted
+
+- MCP error Display, manager diagnostics, and JSON-RPC error handling pass through `redact_sensitive` before exposure; regression added; docs synced.
+
+
+## 2027-01-02 Audit fix: MCP stdio writes poison transport on interruption
+
+- Cancelled/timed-out/failed stdio writes poison/close the transport and fail pending calls so partial lines cannot corrupt the stream; regression added; docs synced.
+
+
+## 2027-01-02 Audit fix: MCP stdio parser ignores server requests
+
+- `parse_stdio_response` skips messages containing `method`, preventing id-colliding server requests from being treated as responses; tests extended; docs synced.
+
+
+## 2027-01-02 Audit fix: embedded RPC spawns long-running bash/get_mcp_prompt
+
+- Embedded RPC now spawns `bash` and `get_mcp_prompt` with abort tokens so `abort_bash` stays responsive; integration regression added; docs synced.
+
+
+## 2027-01-02 Audit fix: embedded RPC uses bounded stdin frames
+
+- Embedded RPC reads stdin lines with `read_bounded_line` and `MAX_WIRE_FRAME_BYTES`, returning explicit oversized errors and continuing; regression added; docs synced.
+
+
+## 2027-01-02 Audit fix: MCP uses negotiated protocol version
+
+- HTTP and stdio transports persist the initialize `protocolVersion` and send it on later requests; negotiation regression added; docs synced.
+
+
+## 2027-01-02 Audit fix: workspace read_file rejects non-regular files
+
+- Workspace read checks `metadata.is_file()` before opening so FIFOs/devices cannot hang reads; Unix FIFO regression added; docs synced.
+
+
+## 2027-01-02 Audit fix: print and JSON modes propagate stdout failures
+
+- Print mode returns nonzero on stdout write/flush errors; JSON event callbacks record write failures and fail the run; unit/integration regressions added; docs synced.
+
+
+## 2027-01-02 Audit fix: read clamps offset/limit overflow
+
+- Read tool saturates `start_line + limit`, clamps huge limits, and treats `limit: 0` as empty output without a bogus continuation offset; regressions added; docs synced.
+
+
+## 2027-01-02 Audit fix: grep strips CR from CRLF lines
+
+- Grep trims trailing `\r` per CRLF line before regex/context/output; CRLF regression added; docs synced.
+
+
+## 2027-01-02 Audit fix: relative session cwd resolves against process directory
+
+- Added `normalize_session_cwd` and used it for session create/open/fork and `default_session_dir` so relative cwd paths do not duplicate segments; regression added; docs synced.
+
+
+## 2027-01-02 Audit fix: session tool messages preserve whitespace
+
+- `session_send`/`session_ask`/legacy request messages validate non-blank without trimming (`arg_content_str`), preserving indentation/trailing newlines; regression added; docs synced.
+
+
+## 2027-01-02 Audit fix: session loader matches catalog header/line rules
+
+- `load_raw_entries_limited` rejects malformed/invalid-UTF-8 content before the header and skips invalid UTF-8/JSON lines after a valid header; tests extended; docs synced.
+
+
+## 2027-01-02 Audit fix: bash partial-line diagnostic reports cut line length
+
+- CaptureState tracks bounded recent line lengths and truncation diagnostics report the original cut line's total length; regression added; docs synced.
+
+
+## 2027-01-02 Audit fix: template args handle embedded quotes and escapes
+
+- `parse_command_args` supports quotes inside tokens and unquoted backslash escapes; extended regression; docs synced.
+
+
+## 2027-01-02 Audit fix: fast token estimate honors context edits
+
+- `estimate_context_tokens_fast` projects messages with `context_edit` replacements/removals when edits exist; regression added; docs synced.
+
+
+## 2027-01-02 Audit fix: post-loop continuation resets abort token
+
+- Settlement continuation after a just-before-idle abort installs a fresh cancel token/abort slot and clears `run_aborted`; mock-HTTP race regression added; docs synced.
+
+
+## 2027-01-02 Audit fix: provider/model/override headers merge case-insensitively
+
+- Header maps merge case-insensitively across provider/model/modelOverride/resolved scopes so model headers win and duplicates are removed; regression added; docs synced.

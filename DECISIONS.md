@@ -1707,3 +1707,158 @@
 ## 2027-01-02 Rebaseline in-memory unread cursor downward
 
 - Replace `p.max(session.message_count)` with the observed `session.message_count` in `observe_session_unread`, matching `sync_tui_state_with_sessions` compaction rebaseline behavior.
+
+
+## 2027-01-02 Bracketed paste drains overflow
+
+- Keep reading until the 201~ marker after storing the 10 MiB cap instead of returning the remaining bytes to the input loop.
+
+
+## 2027-01-02 Retain finished request groups by finished_at
+
+- Group GC uses the later of finished_at and created_at so long-running groups retain the full terminal window after completion.
+
+
+## 2027-01-02 Clear stale TUI session metadata on view apply
+
+- View meta and snapshot application always replace session file/name with incoming values (clearing on identity changes).
+
+
+## 2027-01-02 Clear optimistic prompt state on transcript rebuild
+
+- Compaction rebuilds and snapshots reset optimistic entry indexes/pending markers.
+
+
+## 2027-01-02 Pointer-safe prune eviction
+
+- prune_inactive computes candidates from a snapshot but removes only matching Arc pointers from the current vector under the lock.
+
+
+## 2027-01-02 Acquire serve store lock before socket operations
+
+- Hub construction acquires the ControlStore lock before socket unlink/bind; bind failures release it.
+
+
+## 2027-01-02 Serialize view unsubscribe with subscribe
+
+- Remove session_view_unsubscribe from the control lane so it runs behind queued subscribes in order.
+
+
+## 2027-01-02 Reject oversized bulk frames at enqueue
+
+- try_send_bulk returns false before incrementing pending when serialization exceeds the frame/budget; broadcaster degrades and resyncs.
+
+
+## 2027-01-02 usize-width constant-time comparison
+
+- Length difference is XORed as usize, avoiding u8 truncation for 256-byte length deltas.
+
+
+## 2027-01-02 Advisory flock control lock on Unix
+
+- Unix lock uses flock on an open handle with inode re-verification; drop unlinks only its own path file.
+
+
+## 2027-01-02 Validate embedded session files against server roots only
+
+- Do not add the active session parent directory to validation roots.
+
+
+## 2027-01-02 Include firstMessage in live session_list
+
+- Reuse cached preview metadata to populate firstMessage for live entries.
+
+
+## 2027-01-02 Exclude line delimiter from bounded frame limit
+
+- read_bounded_line checks payload bytes excluding the trailing newline.
+
+
+## 2027-01-02 Redact MCP error text centrally
+
+- Mcp RpcFailure Display, manager, and JSON-RPC parsing redact sensitive content before exposing errors.
+
+
+## 2027-01-02 Poison stdio transport after partial write
+
+- Cancelled/failed stdio writes close/poison the transport so partial JSON-RPC lines cannot corrupt later requests.
+
+
+## 2027-01-02 Ignore server-initiated stdio messages
+
+- parse_stdio_response rejects messages with a method field.
+
+
+## 2027-01-02 Run embedded RPC long requests off the inline loop
+
+- bash and get_mcp_prompt spawn tasks with abort tokens in embedded RPC mode.
+
+
+## 2027-01-02 Bound embedded RPC stdin reads
+
+- Use read_bounded_line with MAX_WIRE_FRAME_BYTES and recover after oversized frames.
+
+
+## 2027-01-02 Send negotiated MCP protocol version
+
+- Store initialize protocolVersion per HTTP/stdio transport and reuse it for subsequent requests.
+
+
+## 2027-01-02 Reject non-regular workspace read targets
+
+- workspace read_file checks metadata.is_file() before opening.
+
+
+## 2027-01-02 Propagate print/JSON stdout failures
+
+- print returns nonzero on writes/flushes; JSON event callbacks track failures and fail the run.
+
+
+## 2027-01-02 Saturate read offset/limit arithmetic
+
+- Use saturating_add/clamped limits and handle zero limit without a continue hint.
+
+
+## 2027-01-02 Strip CR from grep lines
+
+- Trim a trailing carriage return per CRLF line before matching and output.
+
+
+## 2027-01-02 Resolve relative session cwd once
+
+- Add normalize_session_cwd using process cwd as base for relative inputs across session operations.
+
+
+## 2027-01-02 Preserve session tool message whitespace
+
+- arg_content_str validates non-blank messages without trimming for send/ask/request.
+
+
+## 2027-01-02 Align session loader with catalog rules
+
+- Require valid header before other lines and skip malformed/invalid-UTF-8 lines only after the header.
+
+
+## 2027-01-02 Track recent bash line lengths
+
+- CaptureState keeps a bounded queue of completed line lengths plus current line length for cut-line diagnostics.
+
+
+## 2027-01-02 Quote segments inside template tokens
+
+- parse_command_args supports embedded quotes and unquoted backslash escapes.
+
+
+## 2027-01-02 Context-edit-aware fast token estimate
+
+- Project entries with context_edit replacements when edits exist instead of raw entry sums.
+
+
+## 2027-01-02 Fresh cancel token for all continuations
+
+- Post-loop settlement continuation installs a new token and clears run_aborted.
+
+
+## 2027-01-02 Case-insensitive header merging
+
+- insert_header_ci/merge_json_headers replace keys ignoring ASCII case across provider/model/override scopes.
