@@ -1768,3 +1768,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Case-insensitive header precedence (2027-01-02 eighth audit)**: provider/model/modelOverride headers must merge case-insensitively (newer scope removes any key equal ignoring ASCII case) so model headers reliably override provider headers and duplicates cannot accumulate.
 
 - **No orphaned test files (2027-01-02 eighth audit)**: remove uncompiled/unreferenced test modules instead of leaving stale code that references removed APIs.
+
+- **Retry abort token publication (2027-01-02 ninth audit)**: publish the retry cancel token in `abort_retry_slot` before emitting `AgentEnd { will_retry: true }` / `AutoRetryStart`, and clear it after the retry wait completes, so an immediate `abort_retry` reaction cannot be lost.

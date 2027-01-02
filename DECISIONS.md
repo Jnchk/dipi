@@ -1877,3 +1877,8 @@
 ## 2027-01-02 Ninth whole-repository audit scope
 
 - Chosen fixes: publish the retry cancel token before emitting `AutoRetryStart` and recheck cancellation before sleeping; emit `AutoRetryEnd` exactly once from the retry loop and remove the outer duplicate; propagate `--name` persistence errors in embedded CLI and new hub sessions; ignore empty `DIPI_AGENT_DIR`/`DIPI_SESSION_DIR` env values; preserve the first two UNC path components as a protected root during lexical normalization; escape XML attributes in prompt file/context markup via a shared helper; reject non-regular files in read/edit/grep; check cancellation inside read/ls loops; trim array session tool target IDs and request target IDs; strip unquoted YAML inline comments before scalar parsing; sanitize/redact/bound MCP prompt labels and roles; serialize MCP HTTP 404 reinitializations with a lock and session recheck; require matching JSON-RPC ids on single MCP HTTP responses; include `resource_link` descriptions; pass the resolved env map into MCP `!command` helpers; redact object/array sensitive JSON values as whole values keeping valid JSON; create debug log files owner-private with shared home/tilde expansion; retain failed TUI prompt attachments for restoration; save TUI state with unique private atomic temp files; require markdown closing fences to be at least as long as the opener with only trailing whitespace.
+
+
+## 2027-01-02 Publish retry cancel token before retry events
+
+- Create `retry_cancel` and store it in `abort_retry_slot` before emitting `AgentEnd`/`AutoRetryStart`, and clear the slot once the retry delay finishes without cancellation. A synchronous event-bus callback calling `abort_retry` now cancels immediately instead of waiting out the full backoff.

@@ -1072,6 +1072,11 @@ impl AgentSession {
                             .unwrap_or(0)
                             .min(max_delay.max(base_delay)),
                     );
+                    // Publish the abort-retry token before emitting events so a
+                    // client reacting immediately to AgentEnd/AutoRetryStart
+                    // cannot have its abort_retry call lost.
+                    let retry_cancel = dipi_ai::CancelToken::new();
+                    *self.abort_retry_slot.lock().unwrap() = Some(retry_cancel.clone());
                     // End the failed message event before retrying.
                     if !message_closed {
                         if !started {
@@ -1093,8 +1098,6 @@ impl AgentSession {
                         delay_ms: delay,
                         error_message: message.clone(),
                     });
-                    let retry_cancel = dipi_ai::CancelToken::new();
-                    *self.abort_retry_slot.lock().unwrap() = Some(retry_cancel.clone());
                     let sleep = tokio::time::sleep(std::time::Duration::from_millis(delay));
                     futures_util::pin_mut!(sleep);
                     let cancel_wait = cancel.cancelled();
@@ -1132,6 +1135,7 @@ impl AgentSession {
                             },
                         );
                     }
+                    *self.abort_retry_slot.lock().unwrap() = None;
                     self.emit(SessionEvent::AgentStart);
                     self.emit(SessionEvent::TurnStart);
                     continue;

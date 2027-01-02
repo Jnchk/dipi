@@ -1664,3 +1664,8 @@
 ## 2027-01-02 Ninth whole-repository audit planned
 
 - Planned 20 findings across retry state, startup persistence, env dir handling, UNC path normalization, XML prompt attributes, file tool safety/cancellation, session tool trimming, YAML frontmatter parsing, MCP prompt metadata/HTTP id/reinit/resource_link/config-env, secret redaction JSON fidelity, debug log privacy/home expansion, and TUI attachment recovery/state saves/markdown fences; to be fixed one per commit with regression tests, docs sync, full verification, deployment, and push.
+
+
+## 2027-01-02 Audit fix: retry abort token published before retry events
+
+- Immediate `abort_retry` reactions to retry start events cancel the backoff instead of racing a not-yet-installed token.

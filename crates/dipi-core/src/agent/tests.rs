@@ -2229,11 +2229,11 @@ mod retry_event_tests {
     use crate::context::ResourceLoaderOptions;
     use crate::extensions::NoopExtensionHost;
 
-    async fn make_agent_with_config(
+    async fn make_agent_with_events(
         root: &std::path::Path,
         base_url: String,
         retry: RetrySettings,
-        events: Arc<StdMutex<Vec<SessionEvent>>>,
+        events: EventBus,
     ) -> Arc<AgentSession> {
         let agent_dir = root.join("agent");
         let cwd = root.join("cwd");
@@ -2273,9 +2273,7 @@ mod retry_event_tests {
             thinking_level: ThinkingLevel::Off,
             mcp: Arc::new(McpManager::default()),
             selection: ToolSelection::default(),
-            events: EventBus::callback(Arc::new(move |event| {
-                events.lock().unwrap().push(event);
-            })),
+            events,
             extensions: Arc::new(NoopExtensionHost),
             cli_tools: None,
             exclude_tools: None,
@@ -2284,6 +2282,18 @@ mod retry_event_tests {
             no_mcp: false,
         })
         .await
+    }
+
+    async fn make_agent_with_config(
+        root: &std::path::Path,
+        base_url: String,
+        retry: RetrySettings,
+        events: Arc<StdMutex<Vec<SessionEvent>>>,
+    ) -> Arc<AgentSession> {
+        let bus = EventBus::callback(Arc::new(move |event| {
+            events.lock().unwrap().push(event);
+        }));
+        make_agent_with_events(root, base_url, retry, bus).await
     }
 
     fn counts(events: &[SessionEvent]) -> (usize, usize, usize, usize) {
@@ -2416,6 +2426,65 @@ mod retry_event_tests {
             .filter(|event| matches!(event, SessionEvent::AutoRetryEnd { .. }))
             .count();
         assert_eq!(auto_retry_ends, 1, "{captured:?}");
+    }
+
+    #[tokio::test]
+    async fn abort_retry_called_from_retry_start_event_is_not_lost() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let body = r#"{"error":{"message":"temporary overload","type":"server_error"}}"#;
+            let response = format!(
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+            let _ = socket.flush().await;
+        });
+        let root = tempfile::tempdir().unwrap();
+        let events = Arc::new(StdMutex::new(Vec::new()));
+        let events_cb = events.clone();
+        let agent_slot: Arc<StdMutex<Option<std::sync::Weak<AgentSession>>>> =
+            Arc::new(StdMutex::new(None));
+        let slot_cb = agent_slot.clone();
+        let bus = EventBus::callback(Arc::new(move |event| {
+            let retry_started = matches!(event, SessionEvent::AutoRetryStart { .. });
+            events_cb.lock().unwrap().push(event);
+            if retry_started
+                && let Some(agent) = slot_cb.lock().unwrap().as_ref().and_then(|w| w.upgrade())
+            {
+                agent.abort_retry();
+            }
+        }));
+        let agent = make_agent_with_events(
+            root.path(),
+            format!("http://{addr}/v1"),
+            RetrySettings {
+                enabled: Some(true),
+                max_retries: Some(2),
+                base_delay_ms: Some(5_000),
+                max_agent_delay_ms: Some(60_000),
+                provider: Some(RetryProviderSettings::default()),
+            },
+            bus,
+        )
+        .await;
+        *agent_slot.lock().unwrap() = Some(Arc::downgrade(&agent));
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            agent.prompt("hello".into(), Vec::new()),
+        )
+        .await
+        .expect("abort_retry during retry start must cancel the retry immediately");
+        assert!(result.error.is_some());
+        let captured = events.lock().unwrap().clone();
+        let (_, _, retry_ends, _) = counts(&captured);
+        assert_eq!(retry_ends, 1, "{captured:?}");
     }
 }
 
