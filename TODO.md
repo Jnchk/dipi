@@ -158,3 +158,4 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 tenth audit fix completed: retry-loop early cancel marks run aborted.
 - 2027-01-02 tenth audit fix completed: MCP command metadata uses sanitized prompt catalog.
 - 2027-01-02 tenth audit fix completed: reject conflicting MCP command+url transports.
+- 2027-01-02 tenth audit fix completed: embedded RPC steer/follow_up reject idle targets.

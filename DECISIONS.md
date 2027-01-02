@@ -2177,3 +2177,8 @@
 ## 2027-01-02 Reject MCP configs with both transports
 
 - `validate_server` rejects entries with both non-empty `command` and `url`; `resolve_servers` defensively skips such configs with a diagnostic so transport selection is unambiguous.
+
+
+## 2027-01-02 Embedded RPC queue commands share explicit state semantics
+
+- `steer`/`follow_up` RPC handlers call `AgentSession::send_with_mode` instead of direct queue pushes, so idle rejection (`not_streaming`), pending limits, and disposition handling match serve v2.

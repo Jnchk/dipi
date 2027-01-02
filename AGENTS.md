@@ -1882,3 +1882,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Sanitized MCP command metadata (2027-01-02 tenth audit)**: `AgentSession::get_commands` must emit MCP prompt command/server/prompt/argument labels and descriptions via the sanitized prompt catalog (`prompts_json`), never raw MCP strings.
 
 - **MCP dual transport rejection (2027-01-02 tenth audit)**: MCP config validation (`validate_server`) and `resolve_servers` must reject entries that specify both `command` and `url`.
+
+- **Embedded RPC steer/follow-up states (2027-01-02 tenth audit)**: embedded RPC `steer`/`follow_up` must go through `AgentSession::send_with_mode` and reject idle targets with `not_streaming` instead of queuing stranded prompts.

@@ -53,10 +53,13 @@ pub(crate) async fn handle(
             let mut images = images;
             images.extend(extra_images);
             match session
-                .try_push_steering(dipi_core::agent::QueuedPrompt::new(expanded, images))
+                .send_with_mode(
+                    dipi_core::agent::QueuedPrompt::new(expanded, images),
+                    dipi_core::agent::PromptSendMode::Steer,
+                )
                 .await
             {
-                Ok(()) => Ok(response_success(
+                Ok(_) => Ok(response_success(
                     id,
                     "steer",
                     Some(json!({"disposition": "queued"})),
@@ -89,10 +92,13 @@ pub(crate) async fn handle(
             let mut images = images;
             images.extend(extra_images);
             match session
-                .try_push_follow_up(dipi_core::agent::QueuedPrompt::new(expanded, images))
+                .send_with_mode(
+                    dipi_core::agent::QueuedPrompt::new(expanded, images),
+                    dipi_core::agent::PromptSendMode::FollowUp,
+                )
                 .await
             {
-                Ok(()) => Ok(response_success(
+                Ok(_) => Ok(response_success(
                     id,
                     "follow_up",
                     Some(json!({"disposition": "queued"})),

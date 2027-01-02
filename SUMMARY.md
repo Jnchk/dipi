@@ -1948,3 +1948,7 @@
 ## 2027-01-02 Audit fix: reject conflicting MCP command+url servers
 
 - MCP servers combining `command` and `url` are rejected rather than resolving to stdio unexpectedly.
+
+## 2027-01-02 Audit fix: embedded RPC steer/follow_up reject idle targets
+
+- Queuing `steer`/`follow_up` over embedded RPC now fails when no turn is streaming instead of leaving prompts stranded.

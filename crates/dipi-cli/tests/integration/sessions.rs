@@ -1592,3 +1592,32 @@ fn pending_inbox_delivery_retries_after_queue_frees() {
         let _ = child.start_kill();
     });
 }
+
+#[test]
+fn rpc_idle_steer_and_follow_up_are_rejected() {
+    run_async(async {
+        let env = TestEnv::new("rpc_idle_steer");
+        env.write_models("http://127.0.0.1:1/v1", "openai-completions");
+        env.default_settings();
+        let mut rpc = RpcClient::start(&env, &["--no-session"]).await;
+        for kind in ["steer", "follow_up"] {
+            let (resp, _) = rpc
+                .command(kind, json!({"type": kind, "message": "idle queue"}))
+                .await;
+            assert_eq!(resp["success"], false, "{resp}");
+            assert!(
+                resp["error"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("not_streaming"),
+                "{resp}"
+            );
+        }
+        let (clr, _) = rpc.command("cq", json!({"type": "clear_queue"})).await;
+        assert_eq!(clr["success"], true, "{clr}");
+        assert_eq!(clr["data"]["steering"], json!([]), "{clr}");
+        assert_eq!(clr["data"]["followUp"], json!([]), "{clr}");
+        let code = rpc.close().await;
+        assert_eq!(code, 0);
+    });
+}

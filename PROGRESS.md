@@ -2624,3 +2624,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: reject conflicting MCP command+url servers
 
 - MCP config validation now rejects entries specifying both `command` and `url` instead of letting validation accept one transport while resolution silently picked stdio; `resolve_servers` also skips manually constructed dual-transport configs with a diagnostic. Added config regression; docs synced.
+
+## 2027-01-02 Audit fix: embedded RPC steer/follow_up reject idle targets
+
+- Embedded RPC `steer` and `follow_up` now dispatch through `AgentSession::send_with_mode` (Steer/FollowUp) so idle sessions return `not_streaming` instead of silently stranding a queued prompt, matching serve v2 semantics. Added CLI RPC integration regression verifying rejection and empty queues; docs synced.
