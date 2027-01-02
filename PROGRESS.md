@@ -2378,3 +2378,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: file tools reject non-regular files
 
 - `read`, `edit`, and explicit-file `grep` now reject FIFOs/devices/directories with a clear error instead of blocking or looping indefinitely. Added Unix FIFO/`/dev/zero` regressions for all three tools; docs synced.
+
+
+## 2027-01-02 Audit fix: read and ls honor mid-scan cancellation
+
+- Added per-line cancellation checks in `read` and per-entry checks in `ls`; multi-thread regressions cancel a large line scan and directory iteration and assert `Operation aborted`. Docs synced.

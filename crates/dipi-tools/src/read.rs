@@ -181,6 +181,9 @@ impl crate::Tool for ReadTool {
         let mut first_line_bytes = 0usize;
         let mut storing = true;
         loop {
+            if cancel.is_cancelled() {
+                return Err("Operation aborted".into());
+            }
             let next = dipi_ai::util::read_capped_line(&mut reader, MAX_TEXT_LINE_BYTES)
                 .map_err(|e| format!("{e}"))?;
             let Some((bytes, actual_len, had_newline)) = next else {
@@ -483,5 +486,36 @@ mod tests {
             assert!(err.contains("Not a regular file"), "{err}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn read_checks_cancellation_while_scanning_lines() {
+        let dir = temp_dir("cancel-read");
+        let path = dir.join("long.txt");
+        std::fs::write(&path, "x\n".repeat(800_000)).unwrap();
+        let cancel = CancelToken::new();
+        let cancel_task = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            cancel_task.cancel();
+        });
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let result = ReadTool
+            .execute(
+                json!({"path": "long.txt", "offset": 1, "limit": 1}),
+                &ctx,
+                cancel,
+                None,
+            )
+            .await;
+        let _ = std::fs::remove_dir_all(&dir);
+        let err = match result {
+            Ok(_) => panic!("read scan should have been cancelled"),
+            Err(e) => e,
+        };
+        assert!(err.contains("Operation aborted"), "{err}");
     }
 }

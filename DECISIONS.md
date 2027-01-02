@@ -1917,3 +1917,8 @@
 ## 2027-01-02 Reject non-regular files in file tools
 
 - Check `std::fs::metadata(...).is_file()` in `ReadTool`, `EditTool`, and explicit-file `GrepTool` before opening/reading, matching workspace `read_file` safety.
+
+
+## 2027-01-02 Check cancellation inside read and ls scans
+
+- Load `cancel.is_cancelled()` each loop iteration in `ReadTool` line scanning and `LsTool` directory iteration, returning `Operation aborted` promptly.

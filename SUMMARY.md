@@ -1704,3 +1704,8 @@
 ## 2027-01-02 Audit fix: file tools reject FIFOs and devices
 
 - `read`/`edit`/`grep` no longer hang on non-regular file paths.
+
+
+## 2027-01-02 Audit fix: read and ls scans are cancellable
+
+- Long `read`/`ls` scans stop promptly on abort instead of running to completion.

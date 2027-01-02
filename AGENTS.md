@@ -1782,3 +1782,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Prompt XML attribute escaping (2027-01-02 ninth audit)**: use shared `dipi_ai::util::escape_xml` for all generated XML attributes in prompt markup (`@file` tags, TUI pending text-file tags, project-context paths, skill tags) so paths/names with special characters cannot break markup.
 
 - **File tools reject non-regular files (2027-01-02 ninth audit)**: `read`, `edit`, and explicit-file `grep` must require `metadata.is_file()` after path resolution so FIFOs, char devices, and sockets fail with a clear error instead of blocking or looping.
+
+- **File tool scan cancellation (2027-01-02 ninth audit)**: `read` must check the cancel token on every scanned line and `ls` on every directory entry so long scans abort promptly with `Operation aborted`.

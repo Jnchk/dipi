@@ -723,6 +723,9 @@ impl crate::Tool for LsTool {
         let mut heap: BinaryHeap<LsHeapEntry> = BinaryHeap::new();
         let mut entry_limit_reached = false;
         for entry in read.flatten() {
+            if cancel.is_cancelled() {
+                return Err("Operation aborted".into());
+            }
             let Ok(entry_name) = entry.file_name().into_string() else {
                 continue;
             };
@@ -1174,5 +1177,37 @@ mod fifo_path_tests {
             .unwrap_err();
         assert!(err.contains("Not a regular file"), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ls_checks_cancellation_while_iterating_entries() {
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-ls-cancel-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..1500 {
+            std::fs::write(dir.join(format!("f{i:04}.txt")), "").unwrap();
+        }
+        let cancel = CancelToken::new();
+        let cancel_task = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            cancel_task.cancel();
+        });
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let result = LsTool
+            .execute(json!({"path": "."}), &ctx, cancel, None)
+            .await;
+        let _ = std::fs::remove_dir_all(&dir);
+        let err = match result {
+            Ok(_) => panic!("ls scan should have been cancelled"),
+            Err(e) => e,
+        };
+        assert!(err.contains("Operation aborted"), "{err}");
     }
 }
