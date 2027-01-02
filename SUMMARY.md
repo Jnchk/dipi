@@ -2028,3 +2028,7 @@
 ## 2027-01-02 Eleventh audit fix: provider auth/routing construction
 
 - Auth header generation no longer conflicts with configured auth, Azure Responses uses `api-key` with query-safe URLs, and Anthropic OpenRouter affinity matches the OpenRouter default.
+
+## 2027-01-02 Eleventh audit fix: path helper safety
+
+- Existing directory permissions are preserved, and double-separator tilde paths stay under the home directory.

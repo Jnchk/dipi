@@ -175,3 +175,5 @@ printf '%s' "$KEY" | systemd-creds encrypt --user - ~/.dipi/opencode-go.cred
 unset KEY
 chmod 600 ~/.dipi/opencode-go.cred
 ```
+
+Path helpers create missing owner-private directories with mode 0700 but never change permissions of existing directories (for example a configured custom session directory or `/tmp`). Leading `~` expands under the home directory even with repeated separators (`~//x` -> `<home>/x`).

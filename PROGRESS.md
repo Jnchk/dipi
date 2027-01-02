@@ -2736,3 +2736,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: provider auth and request-route construction
 
 - Configured auth headers now suppress generated Bearer/Google keys across completions, Responses, and Google; Azure Responses uses `api-key` and appends `/responses` before query strings; Anthropic OpenRouter affinity defaults to `x-session-id`; added regressions and synced docs.
+
+## 2027-01-02 Eleventh audit fix: path helpers preserve existing directories and home-relative paths
+
+- `ensure_private_dir` now leaves existing directories' permissions untouched (only newly created directories become 0700), and tilde expansion strips repeated separators so `~//etc/passwd` resolves under home; added util regressions and synced docs.

@@ -2256,3 +2256,7 @@
 ## 2027-01-02 Uniform provider auth and URL route rules
 
 - One auth-presence check suppresses generated credentials across providers; Azure selects `api-key`; URL building appends endpoint paths before query strings; Anthropic affinity derives its default format from the target just like other APIs.
+
+## 2027-01-02 Do not chmod existing directories; clamp tilde paths
+
+- Directory privacy is applied only on creation, avoiding EPERM or surprise permission changes on existing shared roots; tilde expansion strips all leading separators before joining to home.

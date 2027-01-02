@@ -36,7 +36,12 @@ pub fn expand_tilde_with_home(path: &Path, home: &Path) -> PathBuf {
         return home.to_path_buf();
     }
     if let Some(rest) = s.strip_prefix("~/").or_else(|| s.strip_prefix("~\\")) {
-        return home.join(rest);
+        let rest = rest.trim_start_matches(['/', '\\']);
+        return if rest.is_empty() {
+            home.to_path_buf()
+        } else {
+            home.join(rest)
+        };
     }
     path.to_path_buf()
 }
@@ -154,9 +159,10 @@ pub async fn read_capped_line_async<R: tokio::io::AsyncBufRead + Unpin>(
 /// Create `path` and any missing parents, then force owner-private (0700)
 /// directory permissions on Unix. On non-Unix this is plain `create_dir_all`.
 pub fn ensure_private_dir(path: &Path) -> std::io::Result<()> {
+    let existed = path.symlink_metadata().is_ok();
     std::fs::create_dir_all(path)?;
     #[cfg(unix)]
-    {
+    if !existed {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
     }
@@ -595,6 +601,47 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(remaining.len(), 3, "{remaining:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod eleventh_path_helper_tests {
+    use super::*;
+
+    #[test]
+    fn tilde_double_separator_stays_under_home() {
+        let home = Path::new("/srv/home/user");
+        assert_eq!(
+            expand_tilde_with_home(Path::new("~//etc/passwd"), home),
+            home.join("etc/passwd")
+        );
+        assert_eq!(
+            expand_tilde_with_home(Path::new("~///etc/passwd"), home),
+            home.join("etc/passwd")
+        );
+        let windows = expand_tilde_with_home(Path::new(r"~\\\etc\passwd"), home);
+        assert!(windows.starts_with(home), "{}", windows.display());
+        assert_eq!(windows, home.join(r"etc\passwd"));
+        assert_eq!(expand_tilde_with_home(Path::new("~//"), home), home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_private_dir_leaves_existing_directory_permissions_unchanged() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-util-existing-dir-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ensure_private_dir(&dir).unwrap();
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
