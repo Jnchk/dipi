@@ -2056,3 +2056,7 @@
 ## 2027-01-02 Eleventh audit fix: HTML export safety/completeness
 
 - Session HTML export can no longer overwrite session data and includes full pre-compaction transcript history.
+
+## 2027-01-02 Eleventh audit fix: session branch/persistence integrity
+
+- Fork/clone history loading fails closed, branch metadata stays consistent after cwd changes, and migrated sessions do not re-rewrite unnecessarily.

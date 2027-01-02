@@ -37,3 +37,5 @@ context edits, compaction checkpoints, HTML export.
 Projected custom/branch/compaction messages keep their persisted entry timestamps; legacy assistant messages with empty provider/model do not override the session model; pruning retains a removed assistant's model/provider for projection.
 
 HTML export refuses to overwrite the active session JSONL file and renders the complete session path history (including pre-compaction messages and checkpoint summaries).
+
+Branch creation reloads pruned history fail-closed before writing a branch file, updates the manager's `session_dir` after cwd changes, and a successful `persist_snapshot` migration rewrite clears the pending migration flag.

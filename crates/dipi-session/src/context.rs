@@ -395,15 +395,21 @@ impl SessionManager {
         self.build_path_refs(leaf_id).into_iter().cloned().collect()
     }
 
-    pub fn get_branch(&self, leaf_id: &str) -> Vec<SessionEntry> {
+    pub fn try_get_branch(&self, leaf_id: &str) -> Result<Vec<SessionEntry>, String> {
         if self.pruned_entries {
-            let entries = self.load_all_entries();
-            return Self::build_path_refs_in(&entries, Some(leaf_id), self.leaf_id.as_deref())
-                .into_iter()
-                .cloned()
-                .collect();
+            let entries = self.try_load_all_entries()?;
+            return Ok(
+                Self::build_path_refs_in(&entries, Some(leaf_id), self.leaf_id.as_deref())
+                    .into_iter()
+                    .cloned()
+                    .collect(),
+            );
         }
-        self.build_path(Some(leaf_id))
+        Ok(self.build_path(Some(leaf_id)))
+    }
+
+    pub fn get_branch(&self, leaf_id: &str) -> Vec<SessionEntry> {
+        self.try_get_branch(leaf_id).unwrap_or_default()
     }
 
     fn context_entry_refs_from_path<'a>(

@@ -2284,3 +2284,7 @@
 ## 2027-01-02 Protect session files and export the full path
 
 - Canonical and normalized path comparison rejects exporting over the active JSONL; full path entries are projected without context-edit truncation for archival output.
+
+## 2027-01-02 Fail-closed branch creation
+
+- `create_branched_session` consumes `try_load_all_entries()` errors instead of falling back to the pruned tail and commits metadata only after the branch file is written.

@@ -2764,3 +2764,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: HTML export overwrite guard and full history
 
 - Export now rejects output paths resolving to the active session file and renders all path entries (including compacted history/summaries) instead of only active context; added regressions and synced docs.
+
+## 2027-01-02 Eleventh audit fix: session branch and persistence metadata integrity
+
+- Branch creation now uses fallible full-history loading (no partial branch on unreadable pruned history), updates `session_dir` on commit, and `persist_snapshot` clears the migrated flag after rewriting; added store regressions and synced docs.

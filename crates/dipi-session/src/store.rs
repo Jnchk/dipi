@@ -321,6 +321,7 @@ impl SessionManager {
         {
             self.rewrite_file()?;
             self.flushed = true;
+            self.migrated = false;
         }
         Ok(())
     }
@@ -688,7 +689,7 @@ impl SessionManager {
         if let Some(id) = new_id {
             assert_valid_session_id(id)?;
         }
-        let path = self.get_branch(leaf_id);
+        let path = self.try_get_branch(leaf_id)?;
         if path.is_empty() {
             return Err(format!("Entry {leaf_id} not found"));
         }
@@ -725,6 +726,7 @@ impl SessionManager {
         // Commit in-memory state only after the new file is persisted.
         self.header = header;
         self.session_id = new_session_id;
+        self.session_dir = session_dir;
         self.session_file = Some(new_file.clone());
         self.entries = entries;
         self.leaf_id = self.entries.last().map(|e| e.id.clone());
@@ -848,5 +850,73 @@ mod line_cap_tests {
         let loaded = load_raw_entries_limited(&invalid_utf8_after_header, 1024).unwrap();
         assert_eq!(loaded.len(), 2, "{loaded:?}");
         assert_eq!(loaded[1]["id"], "e1");
+    }
+}
+
+#[cfg(test)]
+mod eleventh_branch_integrity_tests {
+    use super::*;
+    use dipi_ai::types::AgentMessage;
+
+    #[test]
+    fn branch_creation_fails_closed_when_pruned_history_cannot_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = dir.path().join("agent");
+        let cwd = dir.path().join("cwd");
+        std::fs::create_dir_all(&agent).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let mut manager = SessionManager::create(&cwd, &agent, None, true, None, None).unwrap();
+        manager
+            .append_message(&AgentMessage::User(dipi_ai::types::UserMessage::text(
+                "old",
+            )))
+            .unwrap();
+        let keep = manager
+            .append_message(&AgentMessage::User(dipi_ai::types::UserMessage::text(
+                "keep",
+            )))
+            .unwrap();
+        manager.prune_history_before(&keep.id);
+        let original_file = manager.session_file.clone().unwrap();
+        std::fs::remove_file(&original_file).unwrap();
+        let err = manager
+            .create_branched_session(&keep.id, Some("branch1"))
+            .unwrap_err();
+        assert!(!err.is_empty());
+        assert_eq!(manager.session_file, Some(original_file));
+        assert_ne!(manager.session_id, "branch1");
+    }
+
+    #[test]
+    fn branched_session_updates_session_dir_after_cwd_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = dir.path().join("agent");
+        let cwd = dir.path().join("cwd");
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let mut manager = SessionManager::create(&cwd, &agent, None, true, None, None).unwrap();
+        let entry = manager
+            .append_message(&AgentMessage::User(dipi_ai::types::UserMessage::text("x")))
+            .unwrap();
+        manager.set_cwd(&other).unwrap();
+        let file = manager
+            .create_branched_session(&entry.id, Some("branch2"))
+            .unwrap();
+        assert_eq!(manager.session_dir, file.parent().unwrap().to_path_buf());
+        assert_eq!(manager.session_file.as_ref(), Some(&file));
+    }
+
+    #[test]
+    fn persist_snapshot_clears_migrated_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.jsonl");
+        let header = json!({"type":"session","version":2,"id":"legacy1","timestamp":"2020-01-01T00:00:00.000Z","cwd":"/tmp"});
+        let msg = json!({"type":"message","id":"m1","parentId":null,"timestamp":"2020-01-01T00:00:00.000Z","message":{"role":"user","content":"hi","timestamp":1}});
+        std::fs::write(&path, format!("{header}\n{msg}\n")).unwrap();
+        let mut manager = SessionManager::open(&path, dir.path(), None, true).unwrap();
+        assert!(manager.migrated);
+        manager.persist_snapshot().unwrap();
+        assert!(!manager.migrated);
     }
 }
