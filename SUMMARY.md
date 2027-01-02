@@ -1324,3 +1324,8 @@
 ## 2027-01-02 Audit fix: MCP cwd resolution and timeout validation
 
 - MCP configs with unresolvable `cwd` references are skipped with a diagnostic, and invalid/non-finite timeouts are rejected.
+
+
+## 2027-01-02 Sixth whole-repository audit verification
+
+- All 17 audit findings were fixed in focused commits with unit and functional regressions; docs were synced per fix and final verification passed (fmt, clippy zero warnings, full offline workspace tests, legacy brand check, Windows GNU check, static musl release), the binary was atomically deployed to `~/.me/bin/dipi` (`--version` 0.1.0), and all commits were pushed to origin/master.

@@ -1445,3 +1445,8 @@
 ## 2027-01-02 Fail-closed MCP config resolution
 
 - Treat unresolvable server `cwd` like failed command/args/url resolution: emit `failed to resolve cwd` and skip the server. Validate timeout as positive finite and convertible to milliseconds without u64 overflow.
+
+
+## 2027-01-02 Sixth audit verification
+
+- Verified all 17 audit remediation commits with fmt, clippy `-D warnings`, full offline workspace tests, legacy brand check, Windows GNU all-targets check, static musl release build, atomic deployment to `~/.me/bin/dipi`, and push to origin/master.
