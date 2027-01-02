@@ -2403,3 +2403,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: serialize MCP HTTP 404 reinitialization
 
 - HTTP MCP 404 recovery now takes a reinitialization lock and skips duplicate reinit using an epoch check, then retries each request on the fresh session. Added a concurrent `join!(list_tools, list_tools)` regression asserting one shared second initialize and both calls succeeding; docs synced.
+
+
+## 2027-01-02 Audit fix: reject mismatched MCP HTTP response IDs
+
+- Single-object MCP HTTP responses now require the matching JSON-RPC id, rejecting missing/mismatched ids instead of returning another request's result. Added response-normalization unit regressions; docs synced.

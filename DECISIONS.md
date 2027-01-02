@@ -1942,3 +1942,8 @@
 ## 2027-01-02 Serialize MCP HTTP 404 reinitialization
 
 - Add `reinit_lock` and `reinit_epoch` to `HttpTransport`; after a 404, acquire the lock and only run `http_reinitialize` when no other request has completed a reinitialize since the failure was observed.
+
+
+## 2027-01-02 Require matching id on MCP single-object HTTP responses
+
+- Non-array responses in `normalize_batch_response` now return a transport error unless `id` equals the requested numeric id.

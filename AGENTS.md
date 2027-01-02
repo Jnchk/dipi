@@ -1792,3 +1792,5 @@ changes in this repository unless the user explicitly overrides them.
 - **MCP prompt metadata sanitization (2027-01-02 ninth audit)**: prompt catalog/JSON labels (server, prompt name, argument names) and prompt message roles from MCP servers must be redacted, control/whitespace-collapsed, and length-bounded before system prompt or model/UI exposure.
 
 - **MCP HTTP reinitialize serialization (2027-01-02 ninth audit)**: concurrent 404 responses on an HTTP MCP client must serialize reinitialization with an async lock and epoch recheck so only one initialize runs and all callers retry against the new session.
+
+- **MCP HTTP response id match (2027-01-02 ninth audit)**: `normalize_batch_response` must require a single JSON-RPC object response id to equal the request id (and reject missing/mismatched ids), matching batch and stdio/SSE validation.

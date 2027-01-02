@@ -1729,3 +1729,8 @@
 ## 2027-01-02 Audit fix: MCP HTTP 404 reinit is serialized
 
 - Parallel MCP HTTP requests hitting an expired session share one reinitialize instead of racing sessions.
+
+
+## 2027-01-02 Audit fix: MCP HTTP single responses validate IDs
+
+- Mismatched or missing JSON-RPC ids in MCP HTTP responses are rejected.

@@ -26,6 +26,11 @@ pub(crate) fn normalize_batch_response(value: Value, id: u64) -> Result<Value, R
             "MCP response did not contain a matching id".into(),
         ));
     }
+    if value.get("id").and_then(Value::as_u64) != Some(id) {
+        return Err(RpcFailure::Transport(
+            "MCP response did not contain a matching id".into(),
+        ));
+    }
     Ok(value)
 }
 
@@ -356,5 +361,31 @@ mod prompt_role_tests {
             }],
         });
         assert_eq!(empty_role[0].0, "user");
+    }
+}
+
+#[cfg(test)]
+mod response_id_tests {
+    use super::*;
+
+    #[test]
+    fn single_object_response_requires_matching_id() {
+        let good = json!({"jsonrpc": "2.0", "id": 7, "result": {"ok": true}});
+        assert_eq!(
+            normalize_batch_response(good, 7).unwrap()["result"]["ok"],
+            true
+        );
+        let mismatched = json!({"jsonrpc": "2.0", "id": 9, "result": {"ok": true}});
+        assert!(normalize_batch_response(mismatched, 7).is_err());
+        let missing = json!({"jsonrpc": "2.0", "result": {"ok": true}});
+        assert!(normalize_batch_response(missing, 7).is_err());
+        let batch = json!([
+            {"jsonrpc": "2.0", "id": 8, "result": {"ok": false}},
+            {"jsonrpc": "2.0", "id": 7, "result": {"ok": true}}
+        ]);
+        assert_eq!(
+            normalize_batch_response(batch, 7).unwrap()["result"]["ok"],
+            true
+        );
     }
 }
