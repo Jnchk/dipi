@@ -1830,3 +1830,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Autocomplete mid-token splice (2027-01-02 ninth audit)**: accepting a completion must replace the entire current token from `autocomplete_start` through the next whitespace (consuming one existing separator space when the replacement ends in a space), not only up to the cursor, so suffix characters are not duplicated.
 
 - **Editor undo granularity (2027-01-02 ninth audit)**: autocomplete acceptance must record one undo snapshot before splicing and Tab (`  `) must insert via a single `insert_str` snapshot, so each user action undoes in one step.
+
+- **Autocomplete overlay hit testing (2027-01-02 ninth audit)**: autocomplete overlay clicks only count when x is inside the main content columns (`x > main_x && x <= main_x + main_w`), so sidebar/right-panel clicks on the same row are not captured.

@@ -2498,3 +2498,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: autocomplete and Tab undo granularity
 
 - Autocomplete acceptance now records an undo snapshot and Tab inserts two spaces as one edit. Added single-step undo regressions for both; docs synced.
+
+
+## 2027-01-02 Audit fix: autocomplete overlay ignores out-of-pane clicks
+
+- Autocomplete click hit testing now requires the main-pane x range, preventing sidebar rows under the overlay from accepting completions. Added render/click regression; docs synced.

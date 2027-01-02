@@ -2017,3 +2017,54 @@ fn autocomplete_accept_and_tab_each_create_one_undo_step() {
     assert!(app.editor.undo());
     assert_eq!(app.editor.text(), "a");
 }
+
+#[test]
+fn autocomplete_overlay_clicks_outside_main_pane_do_not_accept() {
+    use dipi_client::presentation::command_list::{AutocompleteItem, AutocompleteKind};
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let client = {
+        let _guard = rt.enter();
+        let (client, _server) = tokio::io::duplex(64);
+        dipi_client::backend::RemoteSession::from_stream(client)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = TuiApp::new(
+        SessionBackend::Remote(client),
+        PathBuf::from("/tmp"),
+        dir.path().to_path_buf(),
+    );
+    app.current_session_id = "s1".into();
+    app.layout_prefs.sidebar_width = Some(20);
+    app.editor.set_text("/he");
+    app.set_autocomplete(
+        AutocompleteKind::Slash,
+        0,
+        "he",
+        vec![AutocompleteItem {
+            value: "help".into(),
+            label: "help".into(),
+            description: "Show help".into(),
+            is_dir: false,
+        }],
+    );
+    app.render(&mut String::new());
+    let (y, _) = app
+        .autocomplete_hit_rows
+        .iter()
+        .next()
+        .map(|(row, idx)| (*row, *idx))
+        .expect("autocomplete overlay row");
+    app.handle_click(1, y);
+    assert_eq!(app.editor.text(), "/he");
+    assert!(!app.autocomplete_items.is_empty());
+    let (cols, _) = terminal_size();
+    let (sidebar_w, main_w) = app.layout_widths(cols.max(20));
+    let main_x = if sidebar_w > 0 { sidebar_w + 1 } else { 0 };
+    app.handle_click(main_x + 1, y);
+    let _ = main_w;
+    assert_eq!(app.editor.text(), "/help ");
+    assert!(app.autocomplete_items.is_empty());
+}

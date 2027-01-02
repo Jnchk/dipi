@@ -2037,3 +2037,8 @@
 ## 2027-01-02 One undo snapshot per autocomplete/Tab action
 
 - Call `editor.record_undo()` before autocomplete line splice and replace two `insert_char` calls for Tab with `insert_str("  ")`.
+
+
+## 2027-01-02 Restrict autocomplete overlay clicks to main content
+
+- Check main-content column bounds before handling `autocomplete_hit_rows`; out-of-pane clicks fall through to sidebar/right panel handling.

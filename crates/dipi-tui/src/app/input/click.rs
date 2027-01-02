@@ -47,7 +47,14 @@ impl TuiApp {
             self.status_message = "Jumped to latest output".into();
             return;
         }
-        if let Some(idx) = self.autocomplete_hit_rows.get(&y).copied() {
+        let (cols, _) = terminal_size();
+        let cols = cols.max(20);
+        let (sidebar_w, main_w) = self.layout_widths(cols);
+        let main_x = if sidebar_w > 0 { sidebar_w + 1 } else { 0 };
+        if x > main_x
+            && x <= main_x + main_w
+            && let Some(idx) = self.autocomplete_hit_rows.get(&y).copied()
+        {
             if idx < self.autocomplete_items.len() {
                 self.autocomplete_selected = idx;
                 self.accept_autocomplete();
@@ -57,8 +64,6 @@ impl TuiApp {
         if self.place_editor_cursor_from_click(x, y) {
             return;
         }
-        let cols = terminal_size().0.max(20);
-        let (sidebar_w, _) = self.layout_widths(cols);
         if sidebar_w > 0 && x <= sidebar_w + 1 {
             if let Some((row, start, end)) = self.new_session_hit
                 && y == row

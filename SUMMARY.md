@@ -1824,3 +1824,8 @@
 ## 2027-01-02 Audit fix: undo restores state before completion/Tab
 
 - Ctrl+Z now undoes a completion or Tab insertion in one step instead of popping older snapshots.
+
+
+## 2027-01-02 Audit fix: autocomplete overlay clicks respect panes
+
+- Clicking a sidebar row aligned with the autocomplete popup no longer inserts a completion.
