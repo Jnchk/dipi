@@ -1150,3 +1150,7 @@
 ## 2027-01-02 Fifth whole-repository audit plan
 
 - Full-repository audit scheduled 2027-01-02; 20 findings planned across provider retry/budget/stop-reason correctness, HTTP abort handling, edit/grep/limits correctness, path/session safety, session replacement isolation, queue/control policy and cancellation semantics, watch inbox durability, active request slots, and MCP stdio shutdown. Each finding will be fixed in its own commit with unit/functional tests and documentation sync before final verification and deployment.
+
+## 2027-01-02 Audit fix: structured provider retry flag
+
+- The agent loop now retries only when the structured provider error flag is set, so permanent HTTP 400/validation errors with transient-looking text fail immediately without duplicate requests. Added a core mock-provider regression; docs synced.

@@ -177,7 +177,9 @@ without emitting a duplicate assistant message), and emit retry notifications/ev
 events are returned as provider errors rather than treated as successful partial
 replies. Permanent errors such as
 missing API keys, invalid configuration, unsupported API types, and HTTP 4xx (except
-408/409/425/429) fail immediately without pointless retries. MCP HTTP transport calls
+408/409/425/429) fail immediately without pointless retries; the loop trusts the
+structured `ProviderError.retryable` classification and never re-derives it from
+error text. MCP HTTP transport calls
 also retry send/status/body/SSE-read failures (3 attempts with 100ms delay). Retry
 backoff is `baseDelayMs * 2^(attempt-1)` capped at `maxAgentDelayMs` (never below the
 base delay), and `Retry-After` is honored up to the same cap.

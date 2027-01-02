@@ -1079,6 +1079,101 @@ mod audit_regression_tests {
             .join("\n");
         assert!(!joined.contains("SHOULD NOT RUN"), "{joined}");
     }
+
+    #[tokio::test]
+    async fn permanent_provider_error_is_not_retried_from_message_text() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        let cwd = root.path().join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let settings = Settings {
+            retry: Some(RetrySettings {
+                enabled: Some(true),
+                max_retries: Some(3),
+                base_delay_ms: Some(5),
+                max_agent_delay_ms: Some(20),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, Some("test-key".into())));
+        let model = ModelRegistry::load(&agent_dir, Some("test-key".into()))
+            .find("openai", "gpt-5.1")
+            .expect("builtin model");
+        let session = SessionManager::create(&cwd, &agent_dir, None, false, None, None).unwrap();
+        let resources = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: cwd.clone(),
+            agent_dir: agent_dir.clone(),
+            ..Default::default()
+        });
+        let agent = AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir,
+                cwd,
+                session_dir: None,
+                no_session: true,
+            },
+            settings,
+            registry,
+            resources,
+            session,
+            model,
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::default(),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+        })
+        .await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let requests_server = requests.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                requests_server.fetch_add(1, Ordering::SeqCst);
+                let body = r#"{"error":{"message":"model temporarily unavailable for this project"}}"#;
+                let response = format!(
+                    "HTTP/1.1 400 Bad Request
+content-type: application/json
+content-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        let mut model = agent.model().await;
+        model.provider = "mock".into();
+        model.id = "mock-model".into();
+        model.api = "openai-completions".into();
+        model.base_url = format!("http://{addr}");
+        *agent.model.write().await = model;
+        let result = agent.prompt("hello".into(), Vec::new()).await;
+        server.abort();
+        assert!(
+            result.error.as_deref().is_some_and(|e| e.contains("temporarily unavailable")),
+            "{:?}",
+            result.error
+        );
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            1,
+            "permanent HTTP 400 must not be retried even when its message text looks transient"
+        );
+    }
 }
 
 #[cfg(test)]

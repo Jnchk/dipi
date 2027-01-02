@@ -1032,12 +1032,10 @@ impl AgentSession {
             }
             if assistant.stop_reason == StopReason::Error {
                 let message = assistant.error_message.clone().unwrap_or_default();
-                let lower = message.to_lowercase();
-                let retryable = assistant.retryable
-                    || dipi_ai::errors::looks_retryable(&message)
-                    || lower.contains("overloaded")
-                    || lower.contains("timeout")
-                    || (!lower.contains("aborted") && lower.contains("stream"));
+                // Provider errors carry an explicit retryable flag propagated
+                // from ProviderError; never re-enable retries from message text
+                // so permanent 4xx/validation failures fail immediately.
+                let retryable = assistant.retryable;
                 if self.auto_retry_enabled.load(Ordering::SeqCst)
                     && retryable
                     && !cancel.is_cancelled()
