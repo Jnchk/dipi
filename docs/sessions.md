@@ -41,3 +41,5 @@ HTML export refuses to overwrite the active session JSONL file and renders the c
 Branch creation reloads pruned history fail-closed before writing a branch file, updates the manager's `session_dir` after cwd changes, and a successful `persist_snapshot` migration rewrite clears the pending migration flag.
 
 Live streaming state derives only from run/turn boundaries (not standalone persistence-error assistant events). Fatal assistant/tool persistence failures stop the run instead of continuing queued prompts, and queued prompts that fail to append are re-queued in order rather than dropped.
+
+A failed `session_set_cwd`/`cd` (for example snapshot persistence failure) rolls back the in-memory cwd, session header cwd, resource loader cwd, and rebuilt system prompt so memory never diverges from disk.

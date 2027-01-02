@@ -3415,3 +3415,99 @@ mod eleventh_persistence_consistency_tests {
         assert_eq!(texts, vec!["first", "second"]);
     }
 }
+
+#[cfg(test)]
+mod eleventh_cwd_rollback_tests {
+    use super::*;
+    use crate::config::RetrySettings;
+    use crate::context::ResourceLoaderOptions;
+    use crate::extensions::NoopExtensionHost;
+
+    #[tokio::test]
+    async fn failed_set_cwd_rolls_back_memory_and_system_prompt() {
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        let old_cwd = root.path().join("old");
+        let new_cwd = root.path().join("new");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&old_cwd).unwrap();
+        std::fs::create_dir_all(&new_cwd).unwrap();
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, Some("k".into())));
+        let model: Model = serde_json::from_value(json!({
+            "id": "mock-model", "name": "Mock", "api": "openai-completions",
+            "provider": "mock", "baseUrl": "http://127.0.0.1:1/v1"
+        }))
+        .unwrap();
+        let mut session =
+            SessionManager::create(&old_cwd, &agent_dir, None, true, None, None).unwrap();
+        session
+            .append_message(&AgentMessage::System(SystemMessage::with_text(
+                "old system",
+            )))
+            .unwrap();
+        let file = session.session_file.clone().unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let resources = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: old_cwd.clone(),
+            agent_dir: agent_dir.clone(),
+            ..Default::default()
+        });
+        let agent = AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir,
+                cwd: old_cwd.clone(),
+                session_dir: None,
+                no_session: false,
+            },
+            settings: Settings {
+                retry: Some(RetrySettings {
+                    enabled: Some(false),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            registry,
+            resources,
+            session,
+            model,
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::default(),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+            no_mcp: false,
+        })
+        .await;
+        let err = agent.set_cwd(&new_cwd).await.unwrap_err();
+        assert!(!err.is_empty());
+        assert_eq!(agent.cwd().await, old_cwd);
+        {
+            let session = agent.session.lock().await;
+            assert_eq!(session.cwd, old_cwd);
+            assert_eq!(session.header.cwd, old_cwd.to_string_lossy());
+        }
+        assert_eq!(agent.resources.lock().await.options.cwd, old_cwd);
+        let context = agent.session.lock().await.build_session_context(None);
+        let system_text = context
+            .messages
+            .iter()
+            .find_map(|m| match m {
+                AgentMessage::System(s) => Some(crate::messages::system_message_text(s)),
+                _ => None,
+            })
+            .unwrap_or_default();
+        assert!(
+            system_text.contains(&old_cwd.to_string_lossy().to_string()),
+            "{system_text}"
+        );
+        assert!(
+            !system_text.contains(&new_cwd.to_string_lossy().to_string()),
+            "{system_text}"
+        );
+    }
+}

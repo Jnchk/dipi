@@ -196,3 +196,4 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 eleventh audit fix completed: HTTP/WS/local incoming request validation.
 - 2027-01-02 eleventh audit fix completed: serve agent dir/init cwd resolution.
 - 2027-01-02 eleventh audit fix completed: persistence failure/LiveState consistency.
+- 2027-01-02 eleventh audit fix completed: cwd rollback on persist failure.

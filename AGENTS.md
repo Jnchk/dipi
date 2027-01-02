@@ -1948,3 +1948,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Serve directory resolution (2027-01-02 eleventh audit)**: serve resolves the effective agent directory once (`--agent-dir` non-empty, else `DIPI_AGENT_DIR`, else default) and uses it for hub, settings/policy, and debug logs; `--agent-dir ""` is rejected; `init_client` normalizes relative cwd against the server current directory exactly once.
 
 - **Persistence failure settlement consistency (2027-01-02 eleventh audit)**: `LiveState.streaming` is driven only by `AgentStart`/`TurnStart`/settlement (never assistant `MessageStart`/`MessageUpdate`), so standalone persistence-error assistants do not leave streaming stuck; fatal assistant/tool persistence failures skip settlement continuation, and `append_queued_prompts` re-queues the failing plus unprocessed prompts in order instead of dropping them.
+
+- **Cwd change rollback (2027-01-02 eleventh audit)**: `AgentSession::set_cwd` must restore the previous cwd (self, session header, resources loader, and rebuilt system prompt) if applying the system prompt or persisting the session snapshot fails.

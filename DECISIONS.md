@@ -2324,3 +2324,7 @@
 ## 2027-01-02 Separate run streaming state from standalone error messages
 
 - Streaming flags come from AgentStart/TurnStart/AgentSettled; persistence failures are fatal to the current run's continuation and preserve queued prompts by requeueing.
+
+## 2027-01-02 Transactional cwd updates
+
+- Persist failure after cwd mutation rolls back header/self/resources and rebuilds the system prompt from the old cwd.

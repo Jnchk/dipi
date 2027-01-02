@@ -2096,3 +2096,7 @@
 ## 2027-01-02 Eleventh audit fix: persistence failure consistency
 
 - Persistence errors no longer leave live state falsely streaming, do not continue queued work after fatal write failures, and re-queue unappended prompts instead of dropping them.
+
+## 2027-01-02 Eleventh audit fix: cwd rollback
+
+- Failed working-directory changes no longer leave memory and system prompt diverged from the persisted session.

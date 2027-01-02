@@ -116,18 +116,39 @@ impl AgentSession {
                 normalized.display()
             ));
         }
-        *self.cwd.write().await = normalized.clone();
+        let previous_header_cwd = {
+            let session = self.session.lock().await;
+            session.header.cwd.clone()
+        };
         {
             let mut session = self.session.lock().await;
             session.set_cwd(&normalized)?;
         }
+        *self.cwd.write().await = normalized.clone();
         {
             let mut resources = self.resources.lock().await;
             resources.options.cwd = normalized.clone();
             resources.reload();
         }
-        self.apply_current_system_message().await?;
-        self.session.lock().await.persist_snapshot()?;
+        let failed = match self.apply_current_system_message().await {
+            Ok(_) => self.session.lock().await.persist_snapshot().err(),
+            Err(err) => Some(err),
+        };
+        if let Some(err) = failed {
+            {
+                let mut session = self.session.lock().await;
+                session.cwd = current.clone();
+                session.header.cwd = previous_header_cwd;
+            }
+            *self.cwd.write().await = current.clone();
+            {
+                let mut resources = self.resources.lock().await;
+                resources.options.cwd = current;
+                resources.reload();
+            }
+            let _ = self.apply_current_system_message().await;
+            return Err(err);
+        }
         self.emit(SessionEvent::CwdChanged {
             cwd: normalized.to_string_lossy().to_string(),
         });

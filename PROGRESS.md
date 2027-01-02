@@ -2804,3 +2804,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: persistence failure settlement and LiveState consistency
 
 - LiveState streaming is no longer toggled by assistant MessageStart/Update events; fatal assistant/tool persistence failures block settlement continuation; append_queued_prompts re-queues failing/remaining prompts; updated/added core regressions and synced docs.
+
+## 2027-01-02 Eleventh audit fix: roll back in-memory cwd on persist failure
+
+- `AgentSession::set_cwd` now restores cwd/session header/resources/system prompt when applying or persisting the snapshot fails; added agent regression and synced docs.
