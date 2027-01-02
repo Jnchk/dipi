@@ -1920,3 +1920,7 @@
 ## 2027-01-02 Audit fix: ensure_live_target verifies opened session id
 
 - Pending requests/watches can no longer target a different session when a stored session file belongs to another id.
+
+## 2027-01-02 Audit fix: idempotent request replay preserves group mode
+
+- Replaying a stored idempotency key returns the original request group mode even when the retried request spec specifies another mode.

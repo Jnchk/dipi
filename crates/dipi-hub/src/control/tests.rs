@@ -718,11 +718,17 @@ mod idempotent_replay_tests {
             .expect("initial request");
         hub.delete_live_by_session(&target).await;
         assert!(hub.resolve_live(&target).await.is_none());
+        // A replay with a different requested mode must return the recorded
+        // group's original mode rather than echoing the new spec.
+        let mut replay_spec = spec;
+        replay_spec.mode = AggregateMode::Any;
         let replay = hub
-            .request(&Requester::agent(requester), spec)
+            .request(&Requester::agent(requester), replay_spec)
             .await
             .expect("replay after target removal");
         assert_eq!(replay.group_id, first.group_id);
+        assert_eq!(replay.mode, first.mode);
+        assert_eq!(replay.mode, AggregateMode::All);
         hub.shutdown();
         drop(hub);
         let _ = std::fs::remove_dir_all(root.path());

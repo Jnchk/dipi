@@ -2596,3 +2596,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: ensure_live_target verifies opened session id
 
 - `Hub::ensure_live_target` now requires the opened entry's `sessionId` to equal the requested target id; a session file belonging to another session is rejected, and a newly opened mismatched entry is evicted from the live index (an already-live other session is left untouched). Added hub regression; docs synced.
+
+## 2027-01-02 Audit fix: idempotent request replay preserves group mode
+
+- Durable request replay now returns the recorded request group's aggregate mode (parsed from `group.mode`) instead of echoing the caller's new `spec.mode`; added regression replaying a stored key with a different mode; docs synced.

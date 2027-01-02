@@ -2142,3 +2142,8 @@
 ## 2027-01-02 Verify target session id when lazily opening a file
 
 - `ensure_live_target` checks the opened entry state id against the requested id, logs a redacted mismatch diagnostic, and removes only entries opened by that mismatched call.
+
+
+## 2027-01-02 Replay stored request group mode
+
+- On idempotency hits (early snapshot and transactional recheck), parse `group.mode` and return it, falling back to `spec.mode` only if the stored value is invalid.

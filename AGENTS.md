@@ -1868,3 +1868,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Lease entry identity (2027-01-02 tenth audit)**: `sync_leases` must keep/replace session lease guards based on the resolved `SessionEntry` identity (not just map key), so an evicted/reopened session under the same id cannot leave a stale guard on the old entry while the new entry is unleased.
 
 - **Target id verification (2027-01-02 tenth audit)**: `ensure_live_target` must verify the lazily opened entry's session id matches the requested target id and must not return or keep a mismatched new entry in the live index.
+
+- **Idempotent request replay mode (2027-01-02 tenth audit)**: idempotency replay must return the recorded group's aggregate mode, not the retried `spec.mode`.

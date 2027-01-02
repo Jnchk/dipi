@@ -29,7 +29,7 @@ impl Hub {
                     .collect();
                 return Ok(RequestReceipt {
                     group_id: group.group_id.clone(),
-                    mode: spec.mode,
+                    mode: AggregateMode::parse(Some(group.mode.as_str())).unwrap_or(spec.mode),
                     status: "accepted".into(),
                     requests,
                     created_at: group.created_at,
@@ -190,7 +190,7 @@ impl Hub {
                     .collect();
                 return Ok(RequestReceipt {
                     group_id: group.group_id.clone(),
-                    mode: spec.mode,
+                    mode: AggregateMode::parse(Some(group.mode.as_str())).unwrap_or(spec.mode),
                     status: "accepted".into(),
                     requests,
                     created_at: group.created_at,
