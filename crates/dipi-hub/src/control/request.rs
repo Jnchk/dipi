@@ -338,24 +338,11 @@ impl Hub {
                 r.failure_reason = Some("cancelled".into());
                 r.finished_at = Some(now_ms());
                 let gid = r.group_id.clone();
-                let mut aggregate = false;
-                if let Some(g) = state.groups.get_mut(&gid) {
-                    let all_cancelled = g.request_ids.iter().all(|id| {
-                        state
-                            .requests
-                            .get(id)
-                            .is_some_and(|rr| rr.status == "cancelled")
-                    });
-                    if g.status == "pending" && all_cancelled {
-                        g.status = "cancelled".into();
-                        g.finished_at = Some(now_ms());
-                        g.cancelled = true;
-                        g.notified = true;
-                    } else if g.status == "pending" {
-                        aggregate = true;
-                    }
-                }
-                if aggregate {
+                if state
+                    .groups
+                    .get(&gid)
+                    .is_some_and(|g| g.status == "pending")
+                {
                     crate::engine::aggregate_group_in_state(state, &self.inner.policy, &gid);
                 }
                 Ok(true)
@@ -403,13 +390,12 @@ impl Hub {
                         affected.push(id);
                     }
                 }
-                if let Some(g) = state.groups.get_mut(group_id)
-                    && g.status == "pending"
+                if state
+                    .groups
+                    .get(group_id)
+                    .is_some_and(|g| g.status == "pending")
                 {
-                    g.status = "cancelled".into();
-                    g.finished_at = Some(now_ms());
-                    g.cancelled = true;
-                    g.notified = true;
+                    crate::engine::aggregate_group_in_state(state, &self.inner.policy, group_id);
                 }
                 Ok(affected)
             })?;

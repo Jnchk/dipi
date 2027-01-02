@@ -1214,3 +1214,7 @@
 ## 2027-01-02 Audit fix: notify=none watch inbox durability
 
 - Watch fail-fast and continue-mode abnormal notice paths now always record durable inbox entries even with `notify:none` (stored with `deliveryStatus: none`, no model wake) and fail-fast stores the watch inbox id. Added hub watch regressions for both modes; docs synced.
+
+## 2027-01-02 Audit fix: cancelled request group aggregation
+
+- Request cancellation now always re-aggregates the group instead of bypassing `result`/inbox generation, and all-cancelled groups finalize as `cancelled` in any/all/quorum modes. Added aggregation and hub control regressions; docs synced.

@@ -105,9 +105,12 @@ pub(crate) fn aggregate_group_in_state(
 
     let mode = AggregateMode::parse(Some(&group.mode)).unwrap_or_default();
     let quorum = group.quorum.unwrap_or(1);
+    let all_cancelled = terminal == reqs.len() && cancelled == reqs.len();
     let mut terminal_status: Option<&'static str> = None;
     let mut cancel_rest = false;
-    if on_error == OnTargetError::FailFast && reqs.len() > 1 && any_failure.is_some() {
+    if all_cancelled {
+        terminal_status = Some("cancelled");
+    } else if on_error == OnTargetError::FailFast && reqs.len() > 1 && any_failure.is_some() {
         terminal_status = Some("failed");
         cancel_rest = true;
     } else {

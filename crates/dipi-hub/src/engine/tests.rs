@@ -315,3 +315,32 @@ async fn request_result_uses_matching_origin_summary_not_latest_run() {
     hub.shutdown();
     drop(hub);
 }
+
+
+#[test]
+fn any_and_quorum_all_cancelled_finalize_as_cancelled_with_result_and_inbox() {
+    let policy = SessionControlPolicy::default();
+    for (mode, quorum, ids) in [
+        ("any", None, vec!["r1", "r2"]),
+        ("quorum", Some(2), vec!["r1", "r2"]),
+    ] {
+        let mut state = StoreState::default();
+        state.groups.insert(
+            "g".into(),
+            group("g", mode, quorum, &ids),
+        );
+        for id in &ids {
+            state
+                .requests
+                .insert((*id).into(), request(id, "g", "cancelled"));
+        }
+        aggregate_group_in_state(&mut state, &policy, "g");
+        let g = &state.groups["g"];
+        assert_eq!(g.status, "cancelled", "{mode}: {g:?}");
+        assert!(g.cancelled, "{mode}");
+        assert!(g.result.is_some(), "{mode}");
+        assert!(g.result_text.is_some(), "{mode}");
+        assert!(g.inbox_id.is_some(), "{mode}");
+        assert_eq!(state.inbox.len(), 1, "{mode}");
+    }
+}

@@ -1335,3 +1335,7 @@
 ## 2027-01-02 Watch notify=none inbox records
 
 - `NotifyMode::None` is a wake policy, not an inbox suppression: `create_watch_inbox` always creates the owner record and delivery_status handles no-wake semantics.
+
+## 2027-01-02 All-cancelled group status
+
+- Check all-cancelled before mode-specific aggregation so any/all/quorum groups report `cancelled` with a complete group result, result text, and inbox notification.

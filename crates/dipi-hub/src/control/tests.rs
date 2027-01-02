@@ -198,6 +198,57 @@ mod concurrency_tests {
     }
 
     #[tokio::test]
+    async fn cancelling_sole_request_finalizes_group_with_result_inbox() {
+        let (hub, root) = test_hub(SessionControlPolicy::default()).await;
+        let target = create_live(&hub, root.path()).await;
+        let owner = create_live(&hub, root.path()).await;
+        let receipt = hub
+            .request(
+                &Requester::User,
+                RequestSpec {
+                    requests: vec![RequestTarget {
+                        session_id: target,
+                        message: "delegate".into(),
+                    }],
+                    mode: dipi_session_api::AggregateMode::Any,
+                    quorum: None,
+                    timeout_ms: Some(5_000),
+                    notify: NotifyMode::None,
+                    on_target_error: None,
+                    idempotency_key: None,
+                    owner_session_id: Some(owner),
+                },
+            )
+            .await
+            .unwrap();
+        let request_id = receipt.requests[0].request_id.clone();
+        hub.request_cancel(
+            &Requester::User,
+            RequestStatusQuery {
+                request_id: Some(request_id),
+                group_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        let snapshot = hub.control_store().snapshot();
+        let group = &snapshot.groups[&receipt.group_id];
+        assert_eq!(group.status, "cancelled");
+        assert!(group.result.is_some());
+        assert!(group.result_text.is_some());
+        let inbox_id = group.inbox_id.clone().expect("group inbox record");
+        assert!(snapshot.inbox.iter().any(|m| {
+            m.inbox_id == inbox_id
+                && m.kind == "group_reply"
+                && m.status == "cancelled"
+                && m.delivery_status == "none"
+        }));
+        hub.shutdown();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
+    }
+
+    #[tokio::test]
     async fn notify_none_abnormal_watches_record_durable_inbox_notices() {
         let (hub, root) = test_hub(SessionControlPolicy::default()).await;
         let target = create_live(&hub, root.path()).await;
