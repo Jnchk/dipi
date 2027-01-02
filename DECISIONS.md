@@ -2312,3 +2312,7 @@
 ## 2027-01-02 Chain handshake leftovers into WebSocket readers
 
 - Reuse bounded buffered bytes instead of discarding them: server reads via chained Cursor+socket, client wraps streams with a prefix cursor.
+
+## 2027-01-02 Reject invalid UTF-8 and bound/merge HTTP headers
+
+- Parse local/WS frames with `from_utf8`, close WS text violations with 1007, enforce post-terminator header size, and merge duplicate headers except Content-Length.

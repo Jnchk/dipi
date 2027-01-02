@@ -95,6 +95,9 @@ pub(crate) async fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequ
         }
         buf.extend_from_slice(&tmp[..n]);
         if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            if pos > 64 * 1024 {
+                return Err("HTTP headers too large".into());
+            }
             break pos;
         }
         if buf.len() > 64 * 1024 {
@@ -114,7 +117,17 @@ pub(crate) async fn read_http_request(stream: &mut TcpStream) -> Result<HttpRequ
             break;
         }
         if let Some((name, value)) = line.split_once(':') {
-            headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
+            let name = name.trim().to_ascii_lowercase();
+            let value = value.trim();
+            if let Some(existing) = headers.get(&name).cloned() {
+                if name == "content-length" {
+                    return Err("duplicate Content-Length header".into());
+                }
+                let sep = if name == "cookie" { "; " } else { ", " };
+                headers.insert(name, format!("{existing}{sep}{value}"));
+            } else {
+                headers.insert(name, value.to_string());
+            }
         }
     }
     Ok(HttpRequest {
@@ -478,6 +491,106 @@ mod eleventh_ws_prefix_tests {
         assert_eq!(opcode, 0x1);
         let value: serde_json::Value = serde_json::from_slice(&payload).unwrap();
         assert_eq!(value["id"], 7, "{value}");
+        drop(stream);
+        server.abort();
+        let _ = server.await;
+        hub.shutdown();
+        hub.release_store_lock();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
+    }
+}
+
+#[cfg(test)]
+mod eleventh_request_validation_tests {
+    use super::*;
+
+    async fn request(raw: Vec<u8>) -> Result<HttpRequest, String> {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            read_http_request(&mut stream).await
+        });
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        client.write_all(&raw).await.unwrap();
+        client.shutdown().await.ok();
+        server.await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn duplicate_headers_are_combined_and_content_length_rejected() {
+        let raw = b"GET /ws HTTP/1.1\r\nHost: x\r\nCookie: dipi_session=abc\r\nCookie: theme=dark\r\nUpgrade: websocket\r\nConnection: keep-alive\r\nConnection: Upgrade\r\n\r\n".to_vec();
+        let req = request(raw).await.unwrap();
+        assert_eq!(
+            req.headers.get("cookie").map(String::as_str),
+            Some("dipi_session=abc; theme=dark")
+        );
+        assert!(header_has_token(&req.headers, "connection", "upgrade"));
+        let raw = b"POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n"
+            .to_vec();
+        let err = request(raw).await.err().unwrap();
+        assert!(err.contains("duplicate Content-Length"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn header_block_over_limit_is_rejected_even_with_terminator() {
+        let mut raw = b"GET /ws HTTP/1.1\r\nHost: x\r\nX-Long: ".to_vec();
+        raw.extend(std::iter::repeat_n(b'a', 64 * 1024));
+        raw.extend_from_slice(b"\r\n\r\n");
+        let err = request(raw).await.err().unwrap();
+        assert!(err.contains("HTTP headers too large"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn websocket_invalid_utf8_text_closes_with_1007() {
+        let root = tempfile::tempdir().unwrap();
+        let hub = Hub::new(dipi_hub::HubConfig {
+            default_agent_dir: Some(root.path().join("agent")),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_hub = hub.clone();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            handle_http_connection(stream, server_hub, "tok".into(), Arc::new(AuthState::new()))
+                .await;
+        });
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let frame = dipi_client::ws::ws_frame_masked(0x1, &[0xff, 0xfe]);
+        let mut req = b"GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer tok\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n".to_vec();
+        req.extend_from_slice(&frame);
+        client.write_all(&req).await.unwrap();
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 1024];
+        let header_end = loop {
+            let n = tokio::time::timeout(std::time::Duration::from_secs(2), client.read(&mut tmp))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(n > 0);
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        let mut stream = tokio::io::AsyncReadExt::chain(
+            std::io::Cursor::new(buf[header_end..].to_vec()),
+            client,
+        );
+        let (_, opcode, payload) = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            dipi_client::ws::read_ws_frame_with_mask(&mut stream, Some(false)),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+        assert_eq!(opcode, 0x8);
+        assert_eq!(&payload[..2], &1007u16.to_be_bytes());
         drop(stream);
         server.abort();
         let _ = server.await;

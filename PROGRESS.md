@@ -2792,3 +2792,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: preserve WebSocket bytes buffered with handshake
 
 - Server `/ws` upgrade now chains request body-prefix bytes into the frame reader and the remote client feeds handshake leftover bytes through a prefixed stream; added server/client regressions and synced docs.
+
+## 2027-01-02 Eleventh audit fix: strict HTTP/WebSocket/local incoming validation
+
+- Enforced strict 64 KiB HTTP header cap, merged duplicate headers safely (reject duplicate Content-Length), rejected invalid UTF-8 in local IPC frames (parse error) and WebSocket text frames (1007 close) instead of lossy replacement; added serve regressions and synced docs.

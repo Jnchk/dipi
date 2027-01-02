@@ -193,3 +193,4 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 eleventh audit fix completed: inbox ack vs delivery race.
 - 2027-01-02 eleventh audit fix completed: serve graceful shutdown HTTP/SIGINT/connections.
 - 2027-01-02 eleventh audit fix completed: WebSocket handshake leftover bytes.
+- 2027-01-02 eleventh audit fix completed: HTTP/WS/local incoming request validation.

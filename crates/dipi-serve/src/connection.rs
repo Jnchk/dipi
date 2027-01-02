@@ -676,11 +676,25 @@ where
             }
             Some(Ok(_)) => {}
         }
-        let trimmed = String::from_utf8_lossy(&line);
-        let trimmed = trimmed.trim();
-        if trimmed.is_empty() {
+        let trimmed_bytes = {
+            let mut end = line.len();
+            while end > 0 && line[end - 1].is_ascii_whitespace() {
+                end -= 1;
+            }
+            let mut start = 0;
+            while start < end && line[start].is_ascii_whitespace() {
+                start += 1;
+            }
+            &line[start..end]
+        };
+        if trimmed_bytes.is_empty() {
             continue;
         }
+        let Ok(trimmed) = std::str::from_utf8(trimmed_bytes) else {
+            let response = response_error(None, "parse", "Failed to parse request: invalid UTF-8");
+            let _ = handler.out.send_high(response).await;
+            continue;
+        };
         match serde_json::from_str::<Value>(trimmed) {
             Ok(value) => route_connection_value(&handler, &normal_tx, value).await,
             Err(e) => {
@@ -724,5 +738,50 @@ mod control_command_tests {
         assert!(!is_control_command("session_view_unsubscribe"));
         assert!(is_control_command("session_view_request_snapshot"));
         assert!(is_control_command("session_abort"));
+    }
+}
+
+#[cfg(test)]
+mod eleventh_local_utf8_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn invalid_utf8_local_frame_returns_parse_error_without_corrupting_request() {
+        let root = tempfile::tempdir().unwrap();
+        let hub = Hub::new(dipi_hub::HubConfig {
+            default_agent_dir: Some(root.path().join("agent")),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let (mut client, server) = tokio::io::duplex(4096);
+        let hub_server = hub.clone();
+        let task = tokio::spawn(async move { run_local_connection(server, hub_server).await });
+        client
+            .write_all(b"{\"type\":\"ping\",\"id\":1,\"x\":\"\xff\"}\n")
+            .await
+            .unwrap();
+        let mut reader = BufReader::new(&mut client);
+        let mut line = String::new();
+        let read = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            tokio::io::AsyncBufReadExt::read_line(&mut reader, &mut line),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(read > 0, "expected parse error response");
+        let value: Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(value["success"], false);
+        assert!(
+            value["error"].as_str().unwrap().contains("UTF-8"),
+            "{value}"
+        );
+        drop(client);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), task).await;
+        hub.shutdown();
+        hub.release_store_lock();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
     }
 }

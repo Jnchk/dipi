@@ -2084,3 +2084,7 @@
 ## 2027-01-02 Eleventh audit fix: WebSocket handshake leftover bytes
 
 - First frames sent or received alongside handshake headers are no longer lost.
+
+## 2027-01-02 Eleventh audit fix: incoming request validation
+
+- Serve HTTP headers are strictly bounded and duplicate-safe, and invalid UTF-8 frames are rejected rather than silently corrupted.

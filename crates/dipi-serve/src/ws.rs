@@ -127,7 +127,14 @@ pub(crate) async fn run_ws_connection<R>(
             0xA => {}
             0x1 | 0x2 => {
                 if fin && opcode == 0x1 {
-                    let text = String::from_utf8_lossy(&payload);
+                    let Ok(text) = std::str::from_utf8(&payload) else {
+                        let mut write = write_half.lock().await;
+                        let _ = write
+                            .write_all(&dipi_client::ws::ws_frame(0x8, &1007u16.to_be_bytes()))
+                            .await;
+                        let _ = write.flush().await;
+                        break;
+                    };
                     if let Ok(value) = serde_json::from_str::<Value>(text.trim()) {
                         route_connection_value(&handler, &normal_tx, value).await;
                     } else {
@@ -162,7 +169,14 @@ pub(crate) async fn run_ws_connection<R>(
                 }
                 fragmented.extend_from_slice(&payload);
                 if fin {
-                    let text = String::from_utf8_lossy(&fragmented);
+                    let Ok(text) = std::str::from_utf8(&fragmented) else {
+                        let mut write = write_half.lock().await;
+                        let _ = write
+                            .write_all(&dipi_client::ws::ws_frame(0x8, &1007u16.to_be_bytes()))
+                            .await;
+                        let _ = write.flush().await;
+                        break;
+                    };
                     if let Ok(value) = serde_json::from_str::<Value>(text.trim()) {
                         route_connection_value(&handler, &normal_tx, value).await;
                     }
