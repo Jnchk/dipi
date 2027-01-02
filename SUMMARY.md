@@ -2128,3 +2128,7 @@
 ## 2027-01-02 Eleventh audit fix: CSI-u Enter parsing
 
 - Plain kitty/CSI-u Enter now steers/submits instead of being misread as Ctrl+Enter queue.
+
+## 2027-01-02 Eleventh audit follow-up: shutdown response delivery
+
+- Shutdown RPC responses are flushed before hub shutdown cancels the connection.

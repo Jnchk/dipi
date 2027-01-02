@@ -2356,3 +2356,7 @@
 ## 2027-01-02 Require explicit modifier for Ctrl+Enter CSI-u
 
 - Missing modifier means plain Enter; `13;1u` also maps to Enter; Ctrl modifier bit must be present for Ctrl+Enter.
+
+## 2027-01-02 Flush shutdown response before connection cancellation
+
+- Send shutdown response, wait for outbox drain (bounded 1s), then cancel hub/connections so graceful shutdown is observable by callers.

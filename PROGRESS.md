@@ -2836,3 +2836,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: distinguish plain CSI-u Enter from Ctrl+Enter
 
 - `is_ctrl_enter_csi` now requires an explicit modifier containing Ctrl, and plain CSI-u/kitty Enter sequences map to `Key::Enter`; added parser regression and synced docs.
+
+## 2027-01-02 Eleventh audit follow-up: flush shutdown response before cancelling connection
+
+- The RPC `shutdown` handler now waits for its response frame to drain before cancelling the hub/connection shutdown bridge, so clients reliably receive the shutdown response before EOF; run pending integration tests after this fix.

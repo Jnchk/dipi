@@ -315,6 +315,7 @@ impl ConnHandler {
                 dipi_client::debug_log::log_event("serve", "shutdown_requested", json!({}));
                 self.send_rpc(command, started, response_success(id, "shutdown", None))
                     .await;
+                self.out.wait_drained(Duration::from_millis(1000)).await;
                 self.hub.shutdown();
                 self.hub.notify_control();
             }
