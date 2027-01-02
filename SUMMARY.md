@@ -1874,3 +1874,8 @@
 ## 2027-01-02 Audit fix: in-memory sessions do not claim fork files
 
 - Fork/clone of `--no-session` sessions returns an explicit error instead of a non-existent path.
+
+
+## 2027-01-02 Audit fix: attached remote sessions send init_client
+
+- Remote clients now set their launch cwd/options on the server before creating/opening a session, fixing later relative-path/session listing resolution.

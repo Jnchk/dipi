@@ -2548,3 +2548,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: non-persisted sessions reject branching
 
 - `create_branched_session` now errors clearly for `persist=false` sessions instead of claiming a phantom JSONL path. Added store regression asserting no state mutation; docs synced.
+
+
+## 2027-01-02 Audit fix: attached remote connections initialize launch context
+
+- `create_remote_session` now sends `init_client` with options/cwd before `session_create`, matching unattached connect and reconnect behavior. Updated backend mock tests and added cwd/options assertions; docs synced.

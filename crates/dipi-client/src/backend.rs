@@ -728,6 +728,7 @@ async fn create_remote_session(
     options: &CliArgs,
     cwd: &Path,
 ) -> Result<RemoteInit, String> {
+    init_remote_client(&remote, options, cwd).await?;
     let options_value =
         serde_json::to_value(options).map_err(|e| format!("serialize options: {e}"))?;
     let data = remote
@@ -780,11 +781,11 @@ async fn create_remote_session(
     })
 }
 
-async fn init_remote_unattached(
-    remote: Arc<RemoteSession>,
+async fn init_remote_client(
+    remote: &Arc<RemoteSession>,
     options: &CliArgs,
     cwd: &Path,
-) -> Result<RemoteInit, String> {
+) -> Result<(), String> {
     let options_value =
         serde_json::to_value(options).map_err(|e| format!("serialize options: {e}"))?;
     remote
@@ -796,6 +797,15 @@ async fn init_remote_unattached(
             }),
         )
         .await?;
+    Ok(())
+}
+
+async fn init_remote_unattached(
+    remote: Arc<RemoteSession>,
+    options: &CliArgs,
+    cwd: &Path,
+) -> Result<RemoteInit, String> {
+    init_remote_client(&remote, options, cwd).await?;
     Ok(RemoteInit {
         backend: SessionBackend::Remote(remote),
         diagnostics: Vec::new(),
@@ -1038,23 +1048,24 @@ mod tests {
             let (client, server) = tokio::io::duplex(4096);
             let remote = RemoteSession::from_stream(client);
             let cwd = tempfile::tempdir().unwrap();
+            let expected_cwd = cwd.path().to_string_lossy().into_owned();
             let server_task = tokio::spawn(async move {
                 let (read_half, mut write_half) = tokio::io::split(server);
                 let mut reader = BufReader::new(read_half);
                 let mut requests = Vec::new();
-                for idx in 0..3 {
+                for idx in 0..4 {
                     let mut line = String::new();
                     let _ = reader.read_line(&mut line).await;
                     let frame: Value = serde_json::from_str(line.trim()).unwrap();
                     requests.push(frame.clone());
-                    let response = if idx == 0 {
+                    let response = if idx == 1 {
                         json!({
                             "type": "response",
                             "id": frame["id"],
                             "success": true,
                             "data": {"sessionId": "created-sid", "state": {"sessionId": "created-sid"}}
                         })
-                    } else if idx == 1 {
+                    } else if idx == 2 {
                         json!({
                             "type": "response",
                             "id": frame["id"],
@@ -1081,11 +1092,14 @@ mod tests {
                 .expect("subscribe failure should error");
             assert!(err.contains("subscribe failed"), "{err}");
             let requests = server_task.await.unwrap();
-            assert_eq!(requests.len(), 3);
-            assert_eq!(requests[0]["type"], "session_create");
-            assert_eq!(requests[1]["type"], "session_view_subscribe");
-            assert_eq!(requests[2]["type"], "session_delete");
-            assert_eq!(requests[2]["sessionId"], "created-sid");
+            assert_eq!(requests.len(), 4);
+            assert_eq!(requests[0]["type"], "init_client");
+            assert_eq!(requests[0]["cwd"], expected_cwd);
+            assert!(requests[0]["options"].is_object());
+            assert_eq!(requests[1]["type"], "session_create");
+            assert_eq!(requests[2]["type"], "session_view_subscribe");
+            assert_eq!(requests[3]["type"], "session_delete");
+            assert_eq!(requests[3]["sessionId"], "created-sid");
         });
     }
     #[test]
@@ -1098,12 +1112,19 @@ mod tests {
                 let (read_half, mut write_half) = tokio::io::split(server);
                 let mut reader = BufReader::new(read_half);
                 let mut requests = Vec::new();
-                for idx in 0..2 {
+                for idx in 0..3 {
                     let mut line = String::new();
                     let _ = reader.read_line(&mut line).await;
                     let frame: Value = serde_json::from_str(line.trim()).unwrap();
                     requests.push(frame.clone());
                     let response = if idx == 0 {
+                        json!({
+                            "type": "response",
+                            "id": frame["id"],
+                            "success": true,
+                            "data": {}
+                        })
+                    } else if idx == 1 {
                         json!({
                             "type": "response",
                             "id": frame["id"],
@@ -1134,9 +1155,10 @@ mod tests {
                 .expect("subscribe failure should error");
             assert!(err.contains("subscribe failed"), "{err}");
             let requests = server_task.await.unwrap();
-            assert_eq!(requests.len(), 2);
-            assert_eq!(requests[0]["type"], "session_create");
-            assert_eq!(requests[1]["type"], "session_view_subscribe");
+            assert_eq!(requests.len(), 3);
+            assert_eq!(requests[0]["type"], "init_client");
+            assert_eq!(requests[1]["type"], "session_create");
+            assert_eq!(requests[2]["type"], "session_view_subscribe");
         });
     }
 

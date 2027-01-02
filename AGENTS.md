@@ -1850,3 +1850,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Idempotent request replay ordering (2027-01-02 ninth audit)**: `control_request` must compute and check the idempotency ledger before target resolution/chain checks so replaying a stored key returns the existing receipt even when the target is no longer live; retain the transactional recheck inside `mutate`.
 
 - **Non-persisted branch safety (2027-01-02 ninth audit)**: `SessionManager::create_branched_session` must reject non-persisted sessions (`persist == false`) instead of returning/storing a phantom `session_file` path that was never written.
+
+- **Attached remote launch context (2027-01-02 ninth audit)**: attached remote connect paths (`create_remote_session`/host wrappers) must send `init_client {options,cwd}` before `session_create`, matching unattached/reconnect setup so connection launch cwd/options drive later `session_list`/`session_open`/delete resolution.

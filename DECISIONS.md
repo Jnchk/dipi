@@ -2087,3 +2087,8 @@
 ## 2027-01-02 Reject branching non-persisted sessions
 
 - Return an explicit error from `create_branched_session` when `!self.persist`, leaving in-memory state unchanged and avoiding a non-existent `session_file`.
+
+
+## 2027-01-02 Send init_client for attached remote sessions
+
+- Factor `init_remote_client` and call it at the start of `create_remote_session` before `session_create`; unattached init reuses the same helper.
