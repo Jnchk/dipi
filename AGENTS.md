@@ -1968,3 +1968,11 @@ changes in this repository unless the user explicitly overrides them.
 - **Shutdown response drain (2027-01-02 eleventh audit follow-up)**: the `shutdown` RPC must flush its response (`OutQueue::wait_drained` bounded) before `hub.shutdown()` cancels connection bridges.
 
 - **Skill path tilde safety**: `dipi-skills::format::resolve_path` must use shared `dipi_ai::util::expand_tilde` so `~//...`/mixed-separator paths stay under home like other path consumers.
+
+## 2027-01-02 Twelfth whole-repository audit hardening
+
+- **Provider block framing**: Anthropic non-streaming fallback creates each content block once (including `redacted_thinking`); OpenAI Responses streaming refusal deltas accumulate in a single refusal text block closed through the shared open-block path.
+- **MCP transport**: treat JSON-RPC `"error": null` as absent in stdio/HTTP/SSE responses; HTTP notifications retry transport errors and retryable statuses (408/429/5xx) up to 3 attempts with 100ms delay like requests; prune `dipi-mcp-` temp outputs after writing the new file so at most 64 remain.
+- **Control cancellation**: hub RPC `session_wait`/`session_ask` bridge connection `CancelToken` into the control watch channel, and serve waits briefly for `session_bash`/`session_wait`/`session_ask` cancellation cleanup before dropping a canceled worker.
+- **HTTP/WebSocket framing**: reject malformed `Content-Length` headers, count the terminating CRLFCRLF within the 64 KiB HTTP header cap on serve and client handshake, validate text-only/fragment state/UTF-8/JSON on serve WS (1002/1007/parse error), and close invalid client `WsStream` fragmentation with 1002.
+- **Diagnostics/auth/TUI/lifecycle**: `dipi doctor` reports `resolve_servers` diagnostics; blank runtime API keys fall back to configured auth; TUI modals consume mouse events (only mouse-up activates modal clicks); live `session_delete` removes the session file before mutating live queues/abort state so storage failures leave the session untouched.

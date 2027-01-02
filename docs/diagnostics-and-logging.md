@@ -5,7 +5,8 @@
 - `dipi doctor [--agent-dir <dir>] [--socket <path>]` prints `[ok]/[warn]/[fail]/[info]`
   checks for the agent directory (existence/writability), `settings.json`/`models.json`
   parsing, default model resolution and provider credentials (`resolve_for_stream`),
-  MCP config validation/count, local serve listening state, persisted token file,
+  MCP config validation/resolution/count (including unresolved env/command/url/header
+  diagnostics), local serve listening state, persisted token file,
   terminal capabilities, and debug-log status; it exits 1 only when a check fails
   (missing serve or agent dir is a warning/info).
 - `dipi serve status [--socket <path>]` connects to the local daemon and reports

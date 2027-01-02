@@ -2941,3 +2941,9 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Twelfth audit fix: preserve live session on delete file failure
 
 - Live `session_delete` now removes the session JSONL before clearing queues or aborting generation, so a storage error leaves the live session, queued prompts, and active run untouched; added Unix permission-failure regression with active queue and synced docs.
+
+## 2027-01-02 Twelfth whole-repository audit verification
+
+- All 16 twelfth-audit findings are fixed in one-problem commits with focused regressions and synced docs, plus a cleanup commit removing a legacy-brand token from WebSocket test data.
+- Verification passed: `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --offline -- -D warnings`; `cargo test --workspace --offline` (all unit/integration/PTY/golden/performance/doc tests); `bash scripts/check_legacy_brand.sh`; `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu --offline`; `cargo build --release --target x86_64-unknown-linux-musl --offline`.
+- Atomically deployed the static-pie musl binary to `~/.me/bin/dipi` (`--version` reports `0.1.0`); commits pushed to origin master.

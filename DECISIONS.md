@@ -2436,3 +2436,7 @@
 ## 2027-01-02 Commit live delete mutations after file removal
 
 - File removal is the irreversible storage step; only after it succeeds (or the file is already absent) does `session_delete` discard queued prompts, abort the run, and drop the live entry.
+
+## 2027-01-02 Twelfth whole-repository audit verification
+
+- All 16 findings are fixed with focused regression tests and synchronized docs; Windows cross-check, static-musl release build/deployment, legacy-brand check, clippy, and full workspace tests passed.

@@ -30,12 +30,15 @@ return an MCP `response too large` transport error), and SSE responses stop once
 matching JSON-RPC id arrives while ignoring unrelated notifications instead of
 accumulating them. HTTP requests receiving `404` (lost session) clear the session id and
 reinitialize at most once before retrying the request once (concurrent 404 reinitializations
-are serialized and shared); single-object responses must carry the matching JSON-RPC id.
+are serialized and shared); single-object responses must carry the matching JSON-RPC id,
+and JSON-RPC `"error": null` is treated as absent in stdio/HTTP/SSE responses. HTTP
+requests and notifications retry transport failures and statuses 408/429/5xx up to three
+times with 100ms backoff.
 Server `instructions`, prompt catalog labels/argument names, and prompt message roles are
 injected bounded/redacted/sanitized into the MCP system prompt; `resource_link` descriptions
 are preserved. Truncated
-finalized tool/MCP full outputs in the temp directory are pruned to the newest 64 files
-(active bash live files use a distinct prefix and are never pruned);
+finalized tool/MCP full outputs in the temp directory are pruned after each write to the
+newest 64 files (active bash live files use a distinct prefix and are never pruned);
 MCP stdio line caps and serve WebSocket fragment caps are enforced while reading,
 and remote WebSocket transport uses bounded duplex buffers for backpressure.
 
