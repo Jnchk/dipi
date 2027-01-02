@@ -246,3 +246,65 @@ mod timeout_tests {
         assert!(started.elapsed() < Duration::from_secs(1));
     }
 }
+
+#[cfg(test)]
+mod sse_timeout_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn keepalive_sse_stream_hits_overall_request_timeout() {
+        dipi_ai::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                    for _ in 0..1000 {
+                        if socket.write_all(b": keepalive\n\n").await.is_err() {
+                            return;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                });
+            }
+        });
+        let client = McpClient {
+            name: "sse-timeout".into(),
+            transport: Transport::Http(HttpTransport {
+                client: reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .unwrap(),
+                url: format!("http://{addr}/mcp"),
+                headers: Vec::new(),
+                session_id: Arc::new(StdMutex::new(None)),
+                protocol_version: Arc::new(StdMutex::new(LATEST_PROTOCOL_VERSION.to_string())),
+            }),
+            next_id: AtomicU64::new(1),
+            timeout_ms: 120,
+            info: ServerInfo::default(),
+        };
+        let started = std::time::Instant::now();
+        let err = client.call_tool("slow", json!({})).await.unwrap_err();
+        assert!(matches!(err, RpcFailure::Timeout), "{err}");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "SSE request must be bounded by timeout: {:?}",
+            started.elapsed()
+        );
+    }
+}

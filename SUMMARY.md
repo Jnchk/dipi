@@ -1489,3 +1489,8 @@
 ## 2027-01-02 Eighth audit plan addendum 2
 
 - Additional planned fixes: read limit overflow/zero-limit offset, mixed line-ending edit preservation, CRLF grep matching, relative session cwd normalization, session tool message content preservation, session loader/catalog malformed-line consistency, bash partial-line diagnostic length, prompt-template embedded quotes/escapes, context-edit-aware fast token estimate, truncated SSE stream rejection, fresh abort token for post-loop continuations, case-insensitive header merge precedence, persisted/emitted clamped thinking on model change, structured compaction cancellation classification, reserved reasoning sampling keys, CJK-safe overlay, empty-editor prefix copy exclusion, and downward unread cursor rebaseline.
+
+
+## 2027-01-02 Audit fix: bound MCP HTTP SSE requests with an overall timeout
+
+- MCP SSE requests now honor a total timeout so periodic keepalive comments can no longer hang calls indefinitely.

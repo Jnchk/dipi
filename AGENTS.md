@@ -1646,3 +1646,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Failed provider baseUrl resolution skipped (2027-01-02 eighth audit)**: provider-level `models.json` `baseUrl` resolution errors emit diagnostics and leave the built-in/default model URL untouched instead of applying an empty string.
+
+
+- **MCP SSE overall timeout (2027-01-02 eighth audit)**: MCP HTTP SSE requests must be bounded by an overall `timeout_ms` deadline (in addition to the idle timeout) so periodic keepalive comments cannot hang a request; timeouts return `RpcFailure::Timeout`.

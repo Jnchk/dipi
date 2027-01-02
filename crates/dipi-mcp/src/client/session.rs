@@ -342,34 +342,48 @@ impl McpClient {
                 if content_type.contains("text/event-stream") {
                     let cancel = dipi_ai::CancelToken::new();
                     let mut found: Option<Result<Value, RpcFailure>> = None;
-                    let result = dipi_ai::api::sse::consume_sse(
-                        response,
-                        &cancel,
-                        Some(timeout_ms),
-                        |event| {
-                            if found.is_some() {
-                                return Ok(dipi_ai::api::sse::SseFlow::Stop);
-                            }
-                            let data = event.data.trim();
-                            if !data.is_empty()
-                                && data != "[DONE]"
-                                && let Ok(v) = serde_json::from_str::<Value>(data)
-                                && v.get("id").and_then(|i| i.as_u64()) == Some(id)
-                            {
-                                found = Some(if let Some(error) = v.get("error") {
-                                    Err(error_from_value(error))
-                                } else {
-                                    Ok(v.get("result").cloned().unwrap_or(Value::Null))
-                                });
-                                return Ok(dipi_ai::api::sse::SseFlow::Stop);
-                            }
-                            Ok(dipi_ai::api::sse::SseFlow::Continue)
-                        },
+                    let result = tokio::time::timeout(
+                        Duration::from_millis(timeout_ms),
+                        dipi_ai::api::sse::consume_sse(
+                            response,
+                            &cancel,
+                            Some(timeout_ms),
+                            |event| {
+                                if found.is_some() {
+                                    return Ok(dipi_ai::api::sse::SseFlow::Stop);
+                                }
+                                let data = event.data.trim();
+                                if !data.is_empty()
+                                    && data != "[DONE]"
+                                    && let Ok(v) = serde_json::from_str::<Value>(data)
+                                    && v.get("id").and_then(|i| i.as_u64()) == Some(id)
+                                {
+                                    found = Some(if let Some(error) = v.get("error") {
+                                        Err(error_from_value(error))
+                                    } else {
+                                        Ok(v.get("result").cloned().unwrap_or(Value::Null))
+                                    });
+                                    return Ok(dipi_ai::api::sse::SseFlow::Stop);
+                                }
+                                Ok(dipi_ai::api::sse::SseFlow::Continue)
+                            },
+                        ),
                     )
                     .await;
                     if let Some(res) = found {
                         return res;
                     }
+                    let result = match result {
+                        Ok(result) => result,
+                        Err(_) => {
+                            last_error = Some(RpcFailure::Timeout);
+                            if attempt < 2 {
+                                tokio::time::sleep(Duration::from_millis(100)).await;
+                                continue;
+                            }
+                            break;
+                        }
+                    };
                     if let Err(e) = result {
                         last_error = Some(RpcFailure::Transport(format!(
                             "MCP SSE read failed: {}",
