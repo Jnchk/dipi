@@ -1761,3 +1761,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: absolute-root path normalization
 
 - Path normalization no longer pops above `/` (so `/../../etc/passwd` stays `/etc/passwd` instead of becoming relative `etc/passwd`) and preserves relative leading `..` segments. Added normalization unit regressions; docs synced.
+
+## 2027-01-02 Audit fix: session loader line cap
+
+- `load_raw_entries` now streams JSONL through `read_capped_line` with the 32 MiB line cap, skipping oversized lines after the header and rejecting oversized headers instead of buffering unbounded lines. Added a capped-loader regression; docs synced.

@@ -3,7 +3,7 @@ use crate::types::*;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-const MAX_SESSION_LINE_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const MAX_SESSION_LINE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_SESSION_DIR_DEPTH: usize = 32;
 
 pub(crate) fn parse_session_header_limited(path: &Path, max_line: usize) -> Option<SessionHeader> {

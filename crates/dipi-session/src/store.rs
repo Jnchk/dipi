@@ -7,10 +7,24 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 pub fn load_raw_entries(path: &Path) -> Result<Vec<Value>, String> {
+    load_raw_entries_limited(path, crate::catalog::MAX_SESSION_LINE_BYTES)
+}
+
+pub(crate) fn load_raw_entries_limited(path: &Path, max_line: usize) -> Result<Vec<Value>, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut reader = std::io::BufReader::new(file);
     let mut values = Vec::new();
-    for line in std::io::BufRead::lines(std::io::BufReader::new(file)) {
-        let line = line.map_err(|e| format!("{}: {e}", path.display()))?;
+    loop {
+        let next = dipi_ai::util::read_capped_line(&mut reader, max_line)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let Some((bytes, actual_len, _)) = next else {
+            break;
+        };
+        if actual_len > max_line {
+            continue;
+        }
+        let line = String::from_utf8(bytes)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
         let line = line.trim();
         if line.is_empty() {
             continue;
@@ -748,5 +762,36 @@ impl SessionManager {
             pruned_session_name: None,
             pruned_last_assistant_text: None,
         })
+    }
+}
+
+
+#[cfg(test)]
+mod line_cap_tests {
+    use super::*;
+
+    #[test]
+    fn load_raw_entries_skips_oversized_lines_and_rejects_oversized_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let header = json!({"type": "session", "version": 3, "id": "s1", "cwd": "/tmp"});
+        let long_line = format!("{{\"type\":\"message\",\"pad\":\"{}\"}}", "x".repeat(200));
+        let message = json!({"type": "message", "id": "e1", "message": {"role": "user", "content": "ok", "timestamp": 1}});
+        std::fs::write(
+            &path,
+            format!("{header}\n{long_line}\n{message}\n"),
+        )
+        .unwrap();
+        let loaded = load_raw_entries_limited(&path, 120).unwrap();
+        assert_eq!(loaded.len(), 2, "{loaded:?}");
+        assert_eq!(loaded[1]["id"], "e1");
+
+        let header_path = dir.path().join("huge-header.jsonl");
+        std::fs::write(
+            &header_path,
+            format!("{{\"type\":\"session\",\"id\":\"s1\",\"pad\":\"{}\"}}\n", "x".repeat(200)),
+        )
+        .unwrap();
+        assert!(load_raw_entries_limited(&header_path, 120).is_err());
     }
 }

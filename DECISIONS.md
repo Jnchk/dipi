@@ -1315,3 +1315,7 @@
 ## 2027-01-02 Path normalization root clamp
 
 - For `ParentDir`, pop only a preceding normal component; ignore above `RootDir`/`Prefix` and retain `..` when no normal component exists.
+
+## 2027-01-02 Session line cap
+
+- Share `MAX_SESSION_LINE_BYTES` between catalog scanning and session loading; oversized header lines produce an invalid-session error while later oversized lines are skipped like malformed JSON lines.
