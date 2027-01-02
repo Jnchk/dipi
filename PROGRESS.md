@@ -2463,3 +2463,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: compaction credential failure advances error_seq
 
 - Compaction credential resolution failures now increment `error_seq` like other compaction errors. Added a unit regression with a missing-api-key provider; docs synced.
+
+
+## 2027-01-02 Audit fix: OpenAI non-streaming fallback thinking order
+
+- Reordered non-streaming OpenAI-compatible response conversion so thinking precedes answer text. Added JSON-fallback regression asserting block order; docs synced.

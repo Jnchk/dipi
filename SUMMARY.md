@@ -1789,3 +1789,8 @@
 ## 2027-01-02 Audit fix: compaction credential errors count as errors
 
 - Wait/watch baselines now detect compaction failures caused by missing/unresolvable credentials.
+
+
+## 2027-01-02 Audit fix: non-streaming reasoning precedes answer
+
+- OpenAI JSON fallback responses preserve thinking-before-text block order.

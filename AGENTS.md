@@ -1816,3 +1816,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Standalone bash session identity (2027-01-02 ninth audit)**: `run_bash_with_cancel` must capture the starting session id/file and only append the `BashExecutionMessage` when the active `SessionManager` identity still matches, preventing old-command output leaking into switched/new/forked sessions.
 
 - **Compaction credential failure error sequence (2027-01-02 ninth audit)**: `run_compaction_internal_marked` credential-resolution failure must increment `error_seq` before emitting/persisting the error, matching other compaction failures for wait/watch baselines.
+
+- **OpenAI non-streaming block order (2027-01-02 ninth audit)**: the OpenAI-compatible JSON fallback must append `reasoning_content`/`reasoning` thinking before `content` text, matching streaming order.

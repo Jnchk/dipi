@@ -2002,3 +2002,8 @@
 ## 2027-01-02 Count compaction credential failures in error_seq
 
 - Increment `error_seq` in the early `resolve_for_stream` error branch of compaction so observers see the failed compaction.
+
+
+## 2027-01-02 Emit thinking before text in OpenAI fallback
+
+- Process reasoning fields before content in the non-SSE `choices[0].message` conversion to keep `[Thinking, Text]` order.

@@ -593,15 +593,15 @@ pub async fn stream(
             ))
         })?;
         if let Some(message) = value.pointer("/choices/0/message") {
-            if let Some(content) = message.get("content").and_then(|v| v.as_str()) {
-                state.append_text(content, &sink);
-            }
             if let Some(reasoning) = message
                 .get("reasoning_content")
                 .or_else(|| message.get("reasoning"))
                 .and_then(|v| v.as_str())
             {
                 state.append_thinking(reasoning, &sink);
+            }
+            if let Some(content) = message.get("content").and_then(|v| v.as_str()) {
+                state.append_text(content, &sink);
             }
             if let Some(calls) = message.get("tool_calls").and_then(|v| v.as_array()) {
                 for (i, call) in calls.iter().enumerate() {
@@ -996,5 +996,55 @@ mod truncated_stream_tests {
         let err = stream(req, EventSink::new(None)).await.unwrap_err();
         assert!(err.retryable, "{err:?}");
         assert!(err.message.contains("unexpected EOF"), "{err:?}");
+    }
+}
+
+#[cfg(test)]
+mod non_streaming_order_tests {
+    use super::*;
+    use crate::types::{Model, ThinkingLevel};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn non_streaming_fallback_emits_thinking_before_text() {
+        crate::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let body = r#"{"choices":[{"message":{"reasoning_content":"reason","content":"answer"},"finish_reason":"stop"}]}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let model: Model = serde_json::from_value(json!({
+            "id": "test-model",
+            "name": "Test",
+            "api": "openai-completions",
+            "provider": "mock",
+            "baseUrl": format!("http://{addr}"),
+            "reasoning": true
+        }))
+        .unwrap();
+        let mut req = StreamRequest::new(model, vec![]);
+        req.api_key = Some("test-key".into());
+        req.thinking_level = ThinkingLevel::Medium;
+        let message = stream(req, EventSink::new(None)).await.unwrap();
+        assert!(message.content.len() >= 2, "{:?}", message.content);
+        assert!(
+            matches!(&message.content[0], ContentBlock::Thinking { thinking, .. } if thinking == "reason"),
+            "{:?}",
+            message.content
+        );
+        assert!(
+            matches!(&message.content[1], ContentBlock::Text { text, .. } if text == "answer"),
+            "{:?}",
+            message.content
+        );
     }
 }
