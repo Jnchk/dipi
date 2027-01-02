@@ -1464,3 +1464,8 @@
 ## 2027-01-02 Audit fix: retry/overflow recovery emit single failed events
 
 - Failed overflow compaction and retry aborts now emit one assistant error message and one AutoRetryEnd instead of duplicating events/transcript entries.
+
+
+## 2027-01-02 Eighth audit plan addendum
+
+- Additional planned findings: prune race overwriting concurrent sessions; concurrent serve socket ownership race; relative viewed-session delete guard bypass; view subscribe/unsubscribe ordering race; oversized bulk view frame desync; `constant_time_eq` u8 length truncation; stale-lock reclaim/drop ownership races; embedded session-file root widening; missing live `firstMessage`; frame-limit newline off-by-one; unredacted MCP errors; partial MCP stdio writes corrupting the stream; stdio id collision with server requests; embedded RPC blocking abort/control during bash and unbounded stdin frames; MCP protocol version negotiation; FIFO workspace `read_file`; print/JSON stdout write error handling; and Windows drive-prefix path normalization.

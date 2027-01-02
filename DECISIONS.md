@@ -1587,3 +1587,8 @@
 ## 2027-01-02 Single failed-attempt assistant events
 
 - Track whether the current attempt's assistant message events were already opened/closed (`message_closed`); overflow compaction and retry paths reuse that state, and retry abort paths return the original failed assistant with the outcome marked finished and no pending retry notification so outer error handling never emits duplicates.
+
+
+## 2027-01-02 Eighth audit addendum scope
+
+- Additional hardening decisions: evict only specific expired entries under the entries lock; acquire Hub/ControlStore ownership before touching/binding the serve socket; resolve viewed-session delete targets with the connection cwd and non-empty session-id selection; move unsubscribe to the ordered dispatcher; reject oversized bulk frames as undelivered instead of ignored error responses; compare lengths without truncation in constant-time equality; make stale-lock reclaim content/inode-checked and ownership-aware on drop; restrict embedded session validation to configured session roots; include bounded `firstMessage` in live session lists; exclude the trailing newline from bounded frame limits or allow one delimiter byte; redact MCP errors at the boundary; poison/close stdio transport when a partial write cannot complete; ignore server-initiated JSON-RPC requests in response matching; run long embedded RPC commands concurrently so control commands process; use bounded stdin line reads in embedded RPC; store/refresh the negotiated MCP protocol version in HTTP transport; reject non-regular files in workspace `read_file`; propagate print/JSON output failures as non-zero exits; normalize Windows drive/UNC path roots without popping prefixes.
