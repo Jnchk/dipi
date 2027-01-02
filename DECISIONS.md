@@ -1897,3 +1897,8 @@
 ## 2027-01-02 Ignore empty agent/session dir env values
 
 - Add `dipi_core::config::env_path(name)` filtering empty `OsString` values and use it for `DIPI_AGENT_DIR`/`DIPI_SESSION_DIR` resolution in config, hub runtime/hub, CLI, and doctor.
+
+
+## 2027-01-02 Ninth audit addendum decisions
+
+- Install the run cancel token under `dispatch_lock` before spawning; capture the session id/file before standalone bash execution and skip persistence if the session was replaced; increment `error_seq` on compaction credential failures; emit thinking before text in the OpenAI non-streaming fallback; ignore null `error` fields; use saturating `Retry-After` conversion; reconcile TUI optimistic prompts using the sent message text and restore attachments on failure; offset modal/autocomplete/fold hit maps by pane columns and reject zero session indexes; record single undo snapshots for autocomplete/Tab; enforce request status/cancel policy and skip self-owner target checks for watches; reject malformed pre-header session catalog lines; resolve live delete targets with launch cwd, abort/clear matched live sessions, and require both canonicalizations to succeed; check request idempotency before target liveness; keep `session_file = None` for non-persisted branches; send `init_client` before attached remote session creation.
