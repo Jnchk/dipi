@@ -1479,3 +1479,5 @@ changes in this repository unless the user explicitly overrides them.
 - Bash live output must be written asynchronously off the pipe-reader task (capped chunks to async writer); never block an async runtime thread on output file writes.
 
 - Post-compaction hot paths such as `session_list`/`get_last_assistant_text` must not call `load_all_entries()`; `SessionManager` caches pruned preview metadata in memory.
+
+- `ControlStore::mutate` must skip disk writes when the candidate state is unchanged; idle watch/wait evaluations must not fsync the control store.

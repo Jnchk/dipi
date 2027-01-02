@@ -560,7 +560,7 @@ pub struct WatchFilter {
     pub limit: Option<usize>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WatchTargetResult {
     pub session_id: String,
@@ -575,7 +575,7 @@ pub struct WatchTargetResult {
     pub aborted: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FailedTarget {
     pub session_id: String,
@@ -586,7 +586,7 @@ pub struct FailedTarget {
     pub aborted: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WatchResult {
     pub status: String,

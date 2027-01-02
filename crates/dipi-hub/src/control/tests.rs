@@ -129,6 +129,41 @@ mod concurrency_tests {
     }
 
     #[tokio::test]
+    async fn idle_pending_watch_does_not_rewrite_control_store() {
+        let (hub, root) = test_hub(SessionControlPolicy::default()).await;
+        let target = create_live(&hub, root.path()).await;
+        let result = hub
+            .watch(
+                &Requester::User,
+                WatchRequest {
+                    targets: vec![TargetSpec {
+                        session_id: target,
+                        since_revision: None,
+                        since_message_count: None,
+                    }],
+                    mode: dipi_session_api::AggregateMode::All,
+                    quorum: None,
+                    until: dipi_session_api::WaitUntil::RevisionChanged,
+                    timeout_ms: Some(5_000),
+                    notify: NotifyMode::None,
+                    on_target_error: None,
+                    owner_session_id: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(result.watch_id.is_some());
+        let state_path = hub.control_store().state_path().to_path_buf();
+        let before = std::fs::metadata(&state_path).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        let after = std::fs::metadata(&state_path).unwrap().modified().unwrap();
+        assert_eq!(before, after, "idle watch evaluation rewrote control state");
+        hub.shutdown();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
+    }
+
+    #[tokio::test]
     async fn wait_deduplicates_targets_before_quorum_and_aggregation() {
         let (hub, root) = test_hub(SessionControlPolicy::default()).await;
         let target = create_live(&hub, root.path()).await;

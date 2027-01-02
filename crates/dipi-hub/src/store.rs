@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const STORE_VERSION: u32 = 1;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default)]
 pub struct StoreState {
     pub version: u32,
@@ -29,7 +29,7 @@ pub struct StoreState {
 const RETAIN_TERMINAL_MS: i64 = 7 * 24 * 3600 * 1000;
 const MAX_DEDUP_KEYS: usize = 4096;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default)]
 pub struct RequestRecord {
     pub request_id: String,
@@ -81,7 +81,7 @@ impl RequestRecord {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default)]
 pub struct GroupRecord {
     pub group_id: String,
@@ -104,7 +104,7 @@ pub struct GroupRecord {
     pub cancelled: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default)]
 pub struct WatchTargetRecord {
     pub session_id: String,
@@ -125,7 +125,7 @@ pub struct WatchTargetRecord {
     pub abnormal_notified: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default)]
 pub struct WatchRecord {
     pub watch_id: String,
@@ -154,7 +154,7 @@ impl WatchRecord {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default)]
 pub struct InboxRecord {
     pub inbox_id: String,
@@ -300,6 +300,9 @@ impl ControlStore {
         let mut candidate = guard.clone();
         let out = f(&mut candidate)?;
         candidate.version = STORE_VERSION;
+        if candidate == *guard {
+            return Ok(out);
+        }
         write_state_atomic(&self.state_path, &candidate)?;
         *guard = candidate;
         Ok(out)
@@ -759,6 +762,38 @@ mod tests {
         drop(store);
         let reopened = ControlStore::open(&agent).unwrap();
         assert!(reopened.snapshot().requests.is_empty());
+    }
+
+    #[test]
+    fn noop_mutation_does_not_rewrite_state_files() {
+        let root = tempfile::tempdir().unwrap();
+        let agent = root.path().join("agent");
+        std::fs::create_dir_all(&agent).unwrap();
+        let store = ControlStore::open(&agent).unwrap();
+        store
+            .mutate(|state| {
+                state.dedup_idempotency.insert("k".into(), "g".into());
+                Ok(())
+            })
+            .unwrap();
+        let state_path = store.state_path();
+        let backup_path = state_path.with_extension("backup.json");
+        let before_state = std::fs::read(state_path).unwrap();
+        let before_backup = std::fs::read(&backup_path).unwrap();
+        let before_modified = std::fs::metadata(state_path).unwrap().modified().unwrap();
+        let before_backup_modified = std::fs::metadata(&backup_path).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        store.mutate(|_| Ok(())).unwrap();
+        assert_eq!(std::fs::read(state_path).unwrap(), before_state);
+        assert_eq!(std::fs::read(&backup_path).unwrap(), before_backup);
+        assert_eq!(
+            std::fs::metadata(state_path).unwrap().modified().unwrap(),
+            before_modified
+        );
+        assert_eq!(
+            std::fs::metadata(&backup_path).unwrap().modified().unwrap(),
+            before_backup_modified
+        );
     }
 
     #[test]

@@ -1243,3 +1243,7 @@
 ## 2027-01-02 Pruned history preview cache
 
 - Keep `pruned_last_assistant_text` in `SessionManager` during history pruning; live preview lookup walks in-memory entries and falls back to that cache without disk access.
+
+## 2027-01-02 No-op mutation elision
+
+- `ControlStore::mutate` still clones/validates the candidate but only persists when the candidate differs from current state (`StoreState` and records derive `PartialEq`).

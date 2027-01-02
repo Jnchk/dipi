@@ -1682,3 +1682,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: cached last assistant text after compaction
 
 - `SessionManager::prune_history_before` caches the newest pruned assistant text, and `get_last_assistant_text` checks the in-memory path before returning that cache instead of calling `load_all_entries()` (which reread the full JSONL file on every live `session_list` poll). Added a disk-independent regression.
+
+## 2027-01-02 Audit fix: skip no-op control store writes
+
+- `ControlStore::mutate` compares the new state with memory and skips `write_state_atomic` when unchanged, so idle watch evaluation no longer rewrites/fsyncs `state.json` and its backup every 100 ms. Added store and hub watch regressions.

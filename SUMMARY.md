@@ -1118,3 +1118,7 @@
 ## 2027-01-02 Audit fix: cached last assistant text after compaction
 
 - Live session listings no longer reread the whole session file after compaction to show the last assistant preview.
+
+## 2027-01-02 Audit fix: skip no-op control store writes
+
+- Unchanged control store mutations no longer touch disk.
