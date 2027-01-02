@@ -2844,3 +2844,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit correction: CSI-u plain Enter requires no modifier field
 
 - Existing parser compatibility expects explicit modifier sequences like `13;1u` to remain unrecognized; only no-modifier `13u`/`57414u` map to Enter, while Ctrl+Enter still requires an explicit Ctrl modifier.
+
+## 2027-01-02 Eleventh audit cleanup: Windows unused-variable warning
+
+- Guarded `ensure_private_dir`'s existence check with `#[cfg(unix)]` so Windows GNU checks stay warning-free.

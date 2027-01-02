@@ -159,6 +159,7 @@ pub async fn read_capped_line_async<R: tokio::io::AsyncBufRead + Unpin>(
 /// Create `path` and any missing parents, then force owner-private (0700)
 /// directory permissions on Unix. On non-Unix this is plain `create_dir_all`.
 pub fn ensure_private_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
     let existed = path.symlink_metadata().is_ok();
     std::fs::create_dir_all(path)?;
     #[cfg(unix)]
