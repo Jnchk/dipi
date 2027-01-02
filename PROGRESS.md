@@ -1797,3 +1797,9 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: MCP stdio close drains pending requests
 
 - Closing a stdio MCP client now fails every in-flight pending request immediately with `RpcFailure::Closed` before shutting down stdin/process group, so reload/shutdown callers do not hang until timeout. Added a mock-stdio close-while-slow integration regression; docs synced.
+
+
+## 2027-01-02 Fifth whole-repository audit verification
+
+- All 20 planned findings were fixed in focused commits with unit and functional regressions and synced README/AGENTS/DECISIONS/PROGRESS/SUMMARY/TODO notes: structured provider retryability; structured compaction retry metadata; OpenAI Responses stop mapping; Anthropic non-streaming thinking; thinking budget propagation/clamping; Responses affinity compat; HTTP error-body abort propagation; overlapping fuzzy edit duplicates; grep EOF phantom line; find/ls limit clamps; absolute-root path normalization; session JSONL line cap; symlink-safe session-id scan; session replacement derived/live state isolation; pending queue limit enforcement; watch notify=none inbox durability; all-cancelled group aggregation; session_reply policy; active request slot retention/cleanup; MCP stdio close pending drain.
+- Verification: `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --offline -- -D warnings` zero warnings; `cargo test --workspace --offline` all suites green (457 tests passed); `scripts/check_legacy_brand.sh` clean; Windows GNU `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu --offline` passed; static musl release built with `cargo build --release --target x86_64-unknown-linux-musl --offline`; atomic deploy to `~/.me/bin/dipi` verified (`--version` 0.1.0, static-pie musl binary); all commits pushed to origin/master.

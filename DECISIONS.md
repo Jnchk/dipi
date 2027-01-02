@@ -1351,3 +1351,8 @@
 ## 2027-01-02 MCP close pending drain
 
 - Mark `closed` and drain `pending` oneshot senders with a closed error at the start of stdio `close`; reader-task abort cannot notify pending callers by itself.
+
+
+## 2027-01-02 Fifth audit verification
+
+- Verified all 20 audit remediation commits with fmt, clippy `-D warnings`, full offline workspace tests, legacy brand check, Windows GNU all-targets check, static musl release build, atomic deployment to `~/.me/bin/dipi`, and push to origin/master.

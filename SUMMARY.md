@@ -1230,3 +1230,8 @@
 ## 2027-01-02 Audit fix: MCP stdio close drains pending requests
 
 - Closing a stdio MCP client now fails every in-flight pending request immediately with `RpcFailure::Closed` before shutting down stdin/process group, so reload/shutdown callers do not hang until timeout. Added a mock-stdio close-while-slow integration regression; docs synced.
+
+
+## 2027-01-02 Fifth whole-repository audit verification
+
+- All 20 audit findings were fixed in focused commits with unit and functional regressions; docs were synced per fix and final verification passed (fmt, clippy zero warnings, full workspace tests 457 passed, legacy brand check, Windows GNU check, static musl release), the binary was atomically deployed to `~/.me/bin/dipi` (`--version` 0.1.0), and all commits were pushed to origin/master.
