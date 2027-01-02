@@ -328,7 +328,7 @@ impl McpClient {
                         Some(timeout_ms),
                         |event| {
                             if found.is_some() {
-                                return Ok(());
+                                return Ok(dipi_ai::api::sse::SseFlow::Stop);
                             }
                             let data = event.data.trim();
                             if !data.is_empty()
@@ -341,11 +341,9 @@ impl McpClient {
                                 } else {
                                     Ok(v.get("result").cloned().unwrap_or(Value::Null))
                                 });
-                                // Stop reading after the matching response so
-                                // unlimited server notifications cannot accumulate.
-                                cancel.cancel();
+                                return Ok(dipi_ai::api::sse::SseFlow::Stop);
                             }
-                            Ok(())
+                            Ok(dipi_ai::api::sse::SseFlow::Continue)
                         },
                     )
                     .await;

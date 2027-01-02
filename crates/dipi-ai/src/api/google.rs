@@ -1,4 +1,4 @@
-use super::sse::{consume_sse, parse_data_json, truncate};
+use super::sse::{SseFlow, consume_sse, parse_data_json, truncate};
 use super::{
     EventSink, StreamRequest, apply_headers, has_header_ci, request_headers, send_request,
 };
@@ -297,10 +297,11 @@ pub async fn stream(
         consume_sse(response, &signal, idle, |event| {
             let data = event.data.trim();
             if data.is_empty() {
-                return Ok(());
+                return Ok(SseFlow::Continue);
             }
             let value = parse_data_json(data)?;
-            process_google_value(&req, &mut state, &sink, &value)
+            process_google_value(&req, &mut state, &sink, &value)?;
+            Ok(SseFlow::Continue)
         })
         .await?;
     } else {
@@ -354,12 +355,7 @@ fn process_google_value(
     value: &Value,
 ) -> Result<(), ProviderError> {
     if let Some(err) = value.get("error") {
-        let msg = err
-            .get("message")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| err.to_string());
-        return Err(ProviderError::transport(msg));
+        return Err(super::provider_error_from_value(err, "Google stream error"));
     }
     if let Some(feedback) = value.get("promptFeedback")
         && let Some(reason) = feedback.get("blockReason").and_then(|v| v.as_str())

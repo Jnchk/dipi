@@ -281,6 +281,95 @@ async fn read_response_text_limited(
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+fn retryable_stream_label(label: &str) -> Option<bool> {
+    let lower = label.to_ascii_lowercase();
+    if let Ok(code) = lower.parse::<u16>() {
+        return Some(matches!(code, 408 | 409 | 425 | 429 | 500..=599));
+    }
+    for permanent in [
+        "invalid",
+        "authentication",
+        "permission",
+        "not_found",
+        "not found",
+        "failed_precondition",
+        "bad_request",
+        "validation",
+        "unsupported",
+        "content_filter",
+        "safety",
+        "refusal",
+        "cancelled",
+        "canceled",
+        "forbidden",
+        "unauthenticated",
+        "request_too_large",
+        "failed_precondition",
+    ] {
+        if lower.contains(permanent) {
+            return Some(false);
+        }
+    }
+    for retryable in [
+        "rate_limit",
+        "rate limit",
+        "too_many_requests",
+        "too many requests",
+        "overloaded",
+        "overload",
+        "api_error",
+        "server_error",
+        "internal",
+        "unavailable",
+        "deadline_exceeded",
+        "resource_exhausted",
+        "timeout",
+        "retry",
+        "temporarily",
+    ] {
+        if lower.contains(retryable) {
+            return Some(true);
+        }
+    }
+    None
+}
+
+/// Build a provider error from a structured stream error payload, honoring
+/// explicit type/code/status retryability instead of always retrying.
+pub(crate) fn provider_error_from_value(error: &Value, fallback: &str) -> ProviderError {
+    let message = error
+        .get("message")
+        .and_then(Value::as_str)
+        .or_else(|| error.as_str())
+        .unwrap_or(fallback)
+        .to_string();
+    let mut err = ProviderError::new(message);
+    let mut explicit = None;
+    for key in ["type", "code", "status"] {
+        let Some(value) = error.get(key) else {
+            continue;
+        };
+        if let Some(code) = value.as_u64() {
+            if (400..=599).contains(&code) {
+                err.status = Some(code as u16);
+            }
+            if let Some(retryable) = retryable_stream_label(&code.to_string()) {
+                explicit = Some(retryable);
+                break;
+            }
+        } else if let Some(label) = value.as_str() {
+            if let Some(retryable) = retryable_stream_label(label) {
+                explicit = Some(retryable);
+                break;
+            }
+        }
+    }
+    if let Some(retryable) = explicit {
+        err.retryable = retryable;
+    }
+    err
+}
+
 pub fn apply_headers(
     mut builder: reqwest::RequestBuilder,
     headers: &BTreeMap<String, String>,
@@ -519,6 +608,7 @@ pub(crate) fn apply_sampling_params(
 mod tests {
     use super::*;
     use crate::types::{Model, ModelCost, ThinkingLevel};
+    use serde_json::json;
 
     fn custom_model(provider: &str, base_url: &str, api: &str) -> Model {
         Model {
@@ -802,6 +892,34 @@ mod tests {
         assert!(snippet.len() <= 503, "{}", snippet.len());
         assert!(snippet.ends_with("..."), "{snippet}");
         assert!(error_body_snippet("plain error").len() <= 500);
+    }
+
+    #[test]
+    fn structured_stream_errors_classify_explicit_retryability() {
+        let permanent = provider_error_from_value(
+            &json!({"type":"invalid_request_error","message":"max_tokens too large"}),
+            "fallback",
+        );
+        assert!(!permanent.retryable, "{permanent:?}");
+        let auth = provider_error_from_value(
+            &json!({"status":"UNAUTHENTICATED","message":"bad key"}),
+            "fallback",
+        );
+        assert!(!auth.retryable);
+        let rate = provider_error_from_value(
+            &json!({"type":"rate_limit_error","message":"slow down"}),
+            "fallback",
+        );
+        assert!(rate.retryable);
+        let google = provider_error_from_value(
+            &json!({"code":503,"status":"UNAVAILABLE","message":"try later"}),
+            "fallback",
+        );
+        assert!(google.retryable);
+        assert_eq!(google.status, Some(503));
+        let invalid =
+            provider_error_from_value(&json!({"code":400,"message":"bad request"}), "fallback");
+        assert!(!invalid.retryable);
     }
 
     #[tokio::test]

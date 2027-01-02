@@ -1471,3 +1471,8 @@
 ## 2027-01-02 Bounded provider response bodies
 
 - Read non-streaming/error HTTP bodies incrementally with explicit byte caps (16 MiB normal, 64 KiB error) under the existing timeout/abort selection; reject overflow with a non-retryable provider error and keep error snippets bounded to 500 chars.
+
+
+## 2027-01-02 Uniform-run exclusion in opaque token redaction
+
+- Only >=32-char runs containing at least two distinct characters are treated as opaque secrets; uniform runs are ordinary repeated text and remain visible to truncation logic.

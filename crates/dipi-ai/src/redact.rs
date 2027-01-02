@@ -263,7 +263,8 @@ fn redact_line_secrets(line: &str) -> String {
                 end += 1;
             }
             let token_len = end - i;
-            if token_len >= 32 {
+            let varied = chars[i + 1..end].iter().any(|c| *c != chars[i]);
+            if token_len >= 32 && varied {
                 out.push_str(REDACTED);
             } else {
                 out.extend(chars[i..end].iter());
@@ -357,5 +358,9 @@ mod tests {
         let url = "https://example.test/path-with-normal-segments?ok=1";
         let out = redact_sensitive(url);
         assert!(out.contains("https://example.test"), "{out}");
+
+        let uniform = "x".repeat(100);
+        let out = redact_sensitive(&uniform);
+        assert_eq!(out, uniform);
     }
 }

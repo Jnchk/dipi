@@ -1,4 +1,4 @@
-use super::sse::{consume_sse, parse_data_json, truncate};
+use super::sse::{SseFlow, consume_sse, parse_data_json, truncate};
 use super::{
     EventSink, StreamRequest, apply_headers, has_header_ci, request_headers, send_request,
 };
@@ -324,8 +324,11 @@ pub async fn stream(
     let idle = req.timeout_ms;
     let result = consume_sse(response, &signal, idle, |event| {
         let data = event.data.trim();
-        if data.is_empty() || data == "[DONE]" {
-            return Ok(());
+        if data.is_empty() {
+            return Ok(SseFlow::Continue);
+        }
+        if data == "[DONE]" {
+            return Ok(SseFlow::Stop);
         }
         let value = parse_data_json(data)?;
         let kind = value
@@ -458,34 +461,48 @@ pub async fn stream(
                         .pointer("/incomplete_details/reason")
                         .and_then(|v| v.as_str())
                         .map(|s| s.to_string());
-                    if let Some(err) = resp
-                        .get("error")
-                        .and_then(|e| e.get("message"))
-                        .and_then(|v| v.as_str())
-                    {
-                        stream_error = Some(err.to_string());
+                    if let Some(err) = resp.get("error") {
+                        stream_error = Some(
+                            super::provider_error_from_value(err, "OpenAI responses stream error")
+                                .message,
+                        );
                     }
                 }
-                if kind == "response.failed" && stream_error.is_none() {
-                    stream_error = Some("Response failed".into());
+                if kind == "response.failed" {
+                    let error_value = value
+                        .get("response")
+                        .and_then(|resp| resp.get("error"))
+                        .unwrap_or(&value);
+                    return Err(super::provider_error_from_value(
+                        error_value,
+                        "Response failed",
+                    ));
                 }
+                return Ok(SseFlow::Stop);
             }
             "error" | "response.error" => {
-                let msg = value
-                    .pointer("/error/message")
-                    .or_else(|| value.get("message"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("OpenAI responses stream error");
-                stream_error = Some(msg.to_string());
+                let error_value = value.get("error").unwrap_or(&value);
+                return Err(super::provider_error_from_value(
+                    error_value,
+                    "OpenAI responses stream error",
+                ));
             }
             _ => {}
         }
-        Ok(())
+        Ok(SseFlow::Continue)
     })
     .await;
     result?;
     if let Some(err) = stream_error {
-        return Err(ProviderError::transport(err));
+        let mut provider_err = ProviderError::new(err);
+        // Preserve retryability from the final response payload when available.
+        if let Some(resp) = &final_response
+            && let Some(error_value) = resp.get("error")
+        {
+            provider_err =
+                super::provider_error_from_value(error_value, "OpenAI responses stream error");
+        }
+        return Err(provider_err);
     }
 
     if let Some(resp) = &final_response {
@@ -890,6 +907,41 @@ mod stop_reason_tests {
             None,
         );
         assert_eq!(message.stop_reason, StopReason::Length);
+    }
+
+    #[tokio::test]
+    async fn completed_terminal_event_stops_stream_without_eof() {
+        crate::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, head.as_bytes()).await;
+            let event = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, event.as_bytes()).await;
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        });
+        let mut req = StreamRequest::new(
+            model(&format!("http://{addr}")),
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.api_key = Some("test-key".into());
+        req.thinking_level = crate::types::ThinkingLevel::Off;
+        req.timeout_ms = Some(30_000);
+        let message = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            stream(req, EventSink::new(None)),
+        )
+        .await
+        .expect("stream must stop on response.completed")
+        .unwrap();
+        assert_eq!(message.text(), "ok");
     }
 
     #[tokio::test]

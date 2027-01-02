@@ -1349,3 +1349,8 @@
 ## 2027-01-02 Audit fix: bounded provider non-SSE response bodies and error snippets
 
 - Provider non-SSE/error response reads are size-capped incrementally and JSON error messages are truncated so a hostile or broken endpoint cannot exhaust memory or inflate persisted errors.
+
+
+## 2027-01-02 Audit fix follow-up: uniform runs stay readable
+
+- Secret redaction keeps uniform single-character runs so prompt/instruction truncation continues to work.

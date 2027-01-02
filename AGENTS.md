@@ -1574,3 +1574,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Bounded provider bodies (2027-01-02 audit)**: non-SSE provider responses and HTTP error bodies must be read incrementally with explicit byte caps (16 MiB normal, 64 KiB error) under timeout/abort selection; never call unbounded `response.bytes()`, and truncate JSON error messages in `error_body_snippet`.
+
+
+- **Opaque run variety (2027-01-02 audit)**: redaction treats >=32-char varied token/base64 runs as secrets; uniform single-character runs are not secrets and stay intact for normal truncation.

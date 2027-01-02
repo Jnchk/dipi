@@ -1,4 +1,4 @@
-use super::sse::{consume_sse, parse_data_json, truncate};
+use super::sse::{SseFlow, consume_sse, parse_data_json, truncate};
 use super::{
     EventSink, StreamRequest, apply_headers, has_header_ci, request_headers, send_request,
 };
@@ -637,18 +637,17 @@ pub async fn stream(
     let idle = req.timeout_ms;
     let result = consume_sse(response, &signal, idle, |event| {
         let data = event.data.trim();
-        if data.is_empty() || data == "[DONE]" {
-            return Ok(());
+        if data.is_empty() {
+            return Ok(SseFlow::Continue);
+        }
+        if data == "[DONE]" {
+            return Ok(SseFlow::Stop);
         }
         let value = parse_data_json(data)?;
         if let Some(err) = value.get("error") {
-            let msg = err
-                .get("message")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| err.to_string());
-            stream_error = Some(ProviderError::transport(msg));
-            return Err(stream_error.clone().unwrap());
+            let provider_err = super::provider_error_from_value(err, "OpenAI stream error");
+            stream_error = Some(provider_err.clone());
+            return Err(provider_err);
         }
         if let Some(usage) = value.get("usage").filter(|v| v.is_object()) {
             apply_usage(&req, &mut state.message, usage);
@@ -682,7 +681,7 @@ pub async fn stream(
                 }
             }
         }
-        Ok(())
+        Ok(SseFlow::Continue)
     })
     .await;
 

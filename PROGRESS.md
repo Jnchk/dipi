@@ -1922,3 +1922,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: bounded provider non-SSE response bodies and error snippets
 
 - Non-streaming provider JSON bodies now stream through `collect_bounded_body` with a 16 MiB cap and error bodies with a 64 KiB cap, suspending on timeout/abort without buffering unbounded data; oversized bodies fail with a non-retryable provider error. `error_body_snippet` truncates JSON `message`/`error` strings to 500 chars as well as raw bodies. Added a local HTTP regression for oversized-body rejection and a snippet-truncation unit test; docs synced.
+
+
+## 2027-01-02 Audit fix follow-up: uniform runs stay readable
+
+- Long runs made of a single repeated character are not opaque secrets, so the redactor keeps them intact (allowing truncation/cleanup paths to report long uniform text as before) while still redacting varied >=32-character token runs. Added a unit assertion; docs synced.

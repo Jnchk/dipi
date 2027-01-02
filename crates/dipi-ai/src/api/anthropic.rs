@@ -1,4 +1,4 @@
-use super::sse::{consume_sse, parse_data_json, truncate};
+use super::sse::{SseFlow, consume_sse, parse_data_json, truncate};
 use super::{
     EventSink, StreamRequest, apply_headers, has_header_ci, request_headers, send_request,
 };
@@ -663,7 +663,7 @@ pub async fn stream(
     let result = consume_sse(response, &signal, idle, |event| {
         let data = event.data.trim();
         if data.is_empty() {
-            return Ok(());
+            return Ok(SseFlow::Continue);
         }
         let value = parse_data_json(data)?;
         let kind = value
@@ -711,18 +711,18 @@ pub async fn stream(
                     apply_anthropic_usage(&req, &mut state.message, usage, false);
                 }
             }
-            "message_stop" => {}
+            "message_stop" => return Ok(SseFlow::Stop),
             "error" => {
-                let msg = value
-                    .pointer("/error/message")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("Anthropic stream error");
-                return Err(ProviderError::transport(msg));
+                let error = value.pointer("/error").unwrap_or(&value);
+                return Err(super::provider_error_from_value(
+                    error,
+                    "Anthropic stream error",
+                ));
             }
             "ping" => {}
             _ => {}
         }
-        Ok(())
+        Ok(SseFlow::Continue)
     })
     .await;
     result?;
@@ -812,6 +812,55 @@ mod tests {
             &message.content[0],
             ContentBlock::ToolCall { arguments, .. } if arguments["path"] == "a.txt"
         ));
+    }
+
+    #[tokio::test]
+    async fn permanent_sse_error_stops_stream_without_waiting_for_eof() {
+        crate::install_crypto_provider();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+            let _ = socket.write_all(head.as_bytes()).await;
+            let event = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"max_tokens too large\"}}\n\n";
+            let _ = socket.write_all(event.as_bytes()).await;
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        });
+        let model: Model = serde_json::from_value(json!({
+            "id": "claude-test",
+            "name": "Claude Test",
+            "api": "anthropic-messages",
+            "provider": "anthropic",
+            "baseUrl": format!("http://{addr}")
+        }))
+        .unwrap();
+        let mut req = StreamRequest::new(
+            model,
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.api_key = Some("test-key".into());
+        req.timeout_ms = Some(30_000);
+        let started = std::time::Instant::now();
+        let err = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            stream(req, EventSink::new(None)),
+        )
+        .await
+        .expect("stream must stop on error event")
+        .unwrap_err();
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert!(
+            err.message.contains("max_tokens too large"),
+            "{}",
+            err.message
+        );
+        assert!(!err.retryable, "{err:?}");
     }
 
     #[tokio::test]

@@ -18,6 +18,12 @@ fn protocol_error(message: impl Into<String>) -> ProviderError {
     err
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SseFlow {
+    Continue,
+    Stop,
+}
+
 #[derive(Default)]
 struct SseAccumulator {
     event_name: Option<String>,
@@ -115,7 +121,7 @@ pub async fn consume_sse<F>(
     mut on_event: F,
 ) -> Result<(), ProviderError>
 where
-    F: FnMut(SseEvent) -> Result<(), ProviderError>,
+    F: FnMut(SseEvent) -> Result<SseFlow, ProviderError>,
 {
     let mut buf: Vec<u8> = Vec::new();
     let mut state = SseAccumulator::default();
@@ -175,7 +181,9 @@ where
                 start = next_i;
                 i = next_i;
                 if let Some(event) = state.apply_line(&line)? {
-                    on_event(event)?;
+                    if on_event(event)? == SseFlow::Stop {
+                        return Ok(());
+                    }
                 }
             } else {
                 i += 1;
@@ -207,7 +215,7 @@ where
         }
     }
     if let Some(event) = state.take_event() {
-        on_event(event)?;
+        let _ = on_event(event)?;
     }
     Ok(())
 }
@@ -306,9 +314,11 @@ mod tests {
             .send()
             .await
             .unwrap();
-        let err = consume_sse(response, &CancelToken::new(), Some(5000), |_| Ok(()))
-            .await
-            .unwrap_err();
+        let err = consume_sse(response, &CancelToken::new(), Some(5000), |_| {
+            Ok(SseFlow::Continue)
+        })
+        .await
+        .unwrap_err();
         assert!(
             err.message.contains("SSE line exceeds maximum"),
             "{}",
