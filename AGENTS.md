@@ -1676,3 +1676,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Viewed-session delete guard resolution (2027-01-02 eighth audit)**: `session_delete` target selection must skip empty/null `sessionId` before falling back to `sessionPath`/`path`, and the viewed-session guard must resolve relative targets with the connection launch dirs/cwd and canonicalize before comparing, matching actual deletion resolution.
+
+
+- **Windows path normalization roots (2027-01-02 eighth audit)**: `normalize_modified_path` must detect Windows drive (`C:`) and UNC (`//server/share`) roots as absolute and never pop them with `..`.

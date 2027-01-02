@@ -224,7 +224,12 @@ impl Hub {
                     "streaming".into(),
                     live.get("isStreaming").cloned().unwrap_or(json!(false)),
                 );
-                obj.insert("firstMessage".into(), json!(""));
+                obj.insert(
+                    "firstMessage".into(),
+                    live.get("firstMessage")
+                        .cloned()
+                        .unwrap_or_else(|| json!("")),
+                );
                 obj.insert(
                     "isCompacting".into(),
                     live.get("isCompacting").cloned().unwrap_or(json!(false)),

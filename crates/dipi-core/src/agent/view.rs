@@ -309,6 +309,10 @@ impl AgentSession {
         self.session.lock().await.get_last_assistant_text()
     }
 
+    pub async fn get_first_user_message(&self) -> Option<String> {
+        self.session.lock().await.get_first_user_message()
+    }
+
     pub async fn set_session_name(&self, name: &str) -> Result<(), String> {
         let trimmed = name.trim();
         if trimmed.is_empty() {

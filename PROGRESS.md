@@ -2118,3 +2118,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: viewed-session delete guard resolves relative targets
 
 - `session_delete` RPC target selection now ignores empty/null `sessionId` and falls back to `sessionPath`/`path`; the connection viewed-session guard resolves the target with launch cwd/session dirs and compares canonical paths, closing relative-path bypasses. Extended the served viewed-delete prefix regression with a relative `sessionPath` + empty `sessionId`; docs synced.
+
+
+## 2027-01-02 Audit fix: modified-path normalization preserves Windows roots
+
+- `normalize_modified_path` now recognizes drive (`C:`) and UNC prefixes as absolute roots and clamps `..` without dropping them. Added unit regressions for drive and UNC traversal; docs synced.

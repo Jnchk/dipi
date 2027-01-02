@@ -53,7 +53,6 @@ pub(crate) fn is_control_command(command: &str) -> bool {
             | "session_queue"
             | "session_compact"
             | "session_view_request_snapshot"
-            | "session_view_unsubscribe"
             | "shutdown"
     )
 }
@@ -697,5 +696,17 @@ where
         .is_err()
     {
         writer.abort();
+    }
+}
+
+#[cfg(test)]
+mod control_command_tests {
+    use super::*;
+
+    #[test]
+    fn view_unsubscribe_runs_on_orderered_normal_dispatcher() {
+        assert!(!is_control_command("session_view_unsubscribe"));
+        assert!(is_control_command("session_view_request_snapshot"));
+        assert!(is_control_command("session_abort"));
     }
 }

@@ -247,3 +247,81 @@ fn rpc_steer_and_follow_up_enforce_pending_limit() {
         assert_eq!(mock.requests().len(), 6, "initial + 5 queued turns");
     });
 }
+
+#[test]
+fn rpc_mode_processes_abort_bash_while_bash_is_running() {
+    run_async(async {
+        let env = TestEnv::new("rpc_abort_bash");
+        env.write_models("http://127.0.0.1:1/v1", "openai-completions");
+        env.default_settings();
+        let mut rpc = RpcClient::start(&env, &[]).await;
+        let started = std::time::Instant::now();
+        rpc.send(json!({"id": 1, "type": "bash", "command": "sleep 10"}))
+            .await;
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        rpc.send(json!({"id": 2, "type": "abort_bash"})).await;
+        let mut abort_seen = false;
+        let mut bash_response = None;
+        for _ in 0..20 {
+            let value = tokio::time::timeout(std::time::Duration::from_secs(2), rpc.recv())
+                .await
+                .expect("abort_bash response timed out");
+            if value["type"] == "response" && value["id"] == 2 {
+                assert_eq!(value["success"], true, "{value}");
+                abort_seen = true;
+            }
+            if value["type"] == "response" && value["id"] == 1 {
+                bash_response = Some(value);
+            }
+            if abort_seen && bash_response.is_some() {
+                break;
+            }
+        }
+        assert!(abort_seen, "abort_bash did not respond while bash ran");
+        let bash = bash_response.expect("bash response missing");
+        assert_eq!(bash["data"]["cancelled"], true, "{bash}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(4),
+            "bash was not aborted promptly: {:?}",
+            started.elapsed()
+        );
+        drop(rpc.stdin);
+        let _ = rpc.child.wait().await;
+    });
+}
+
+#[test]
+fn rpc_mode_rejects_oversized_frame_and_continues() {
+    run_async(async {
+        let env = TestEnv::new("rpc_oversized_frame");
+        env.write_models("http://127.0.0.1:1/v1", "openai-completions");
+        env.default_settings();
+        let huge = format!(
+            "{{\"id\":1,\"type\":\"get_state\",\"pad\":\"{}\"}}\n",
+            "x".repeat(dipi_client::framing::MAX_WIRE_FRAME_BYTES + 1024)
+        );
+        let mut script = huge;
+        script.push_str("{\"id\":2,\"type\":\"get_state\"}\n");
+        let (code, stdout, stderr) = env.run_cli(&["--mode", "rpc"], Some(&script)).await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        let responses: Vec<Value> = stdout
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|v| v["type"] == "response")
+            .collect();
+        assert!(
+            responses.iter().any(|v| v["id"].is_null()
+                && v["success"] == false
+                && v["error"]
+                    .as_str()
+                    .is_some_and(|e| e.contains("Frame too large"))),
+            "{responses:?}"
+        );
+        assert!(
+            responses
+                .iter()
+                .any(|v| v["id"] == 2 && v["success"] == true),
+            "{responses:?}"
+        );
+    });
+}

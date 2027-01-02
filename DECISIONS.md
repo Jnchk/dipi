@@ -1662,3 +1662,8 @@
 ## 2027-01-02 Resolve delete targets for viewed guard
 
 - Skip empty/null id fields when selecting delete target; resolve target through `resolve_session_path_unique` using connection launch dirs and canonicalize both target and viewed file before comparison.
+
+
+## 2027-01-02 Preserve Windows drive/UNC roots in path normalization
+
+- Parse drive/UNC prefixes separately from path segments; `..` clamps at the root and output reattaches the prefix.

@@ -737,6 +737,24 @@ impl SessionManager {
         Ok(())
     }
 
+    pub fn get_first_user_message(&self) -> Option<String> {
+        if let Some(text) = &self.pruned_first_user_message {
+            return Some(text.clone());
+        }
+        let path = self.build_path_refs(None);
+        for entry in &path {
+            if entry.kind == "message"
+                && let Some(AgentMessage::User(u)) = entry.message()
+            {
+                let text = u.content.text();
+                if !text.trim().is_empty() {
+                    return Some(text);
+                }
+            }
+        }
+        None
+    }
+
     pub fn get_last_assistant_text(&self) -> Option<String> {
         let path = self.build_path_refs(None);
         for entry in path.iter().rev() {

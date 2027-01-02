@@ -200,9 +200,21 @@ pub fn normalize_modified_path(raw: &str) -> Option<String> {
     if unified.is_empty() {
         return None;
     }
-    let absolute = unified.starts_with('/');
+    let bytes = unified.as_bytes();
+    let unc = unified.starts_with("//");
+    let drive = if !unc && bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        Some(unified[..2].to_string())
+    } else {
+        None
+    };
+    let absolute = unified.starts_with('/') || unc || drive.is_some();
+    let body = if unc || drive.is_some() {
+        &unified[2..]
+    } else {
+        &unified[..]
+    };
     let mut parts: Vec<&str> = Vec::new();
-    for part in unified.split('/') {
+    for part in body.split('/') {
         match part {
             "" | "." => {}
             ".." => {
@@ -217,10 +229,24 @@ pub fn normalize_modified_path(raw: &str) -> Option<String> {
             other => parts.push(other),
         }
     }
-    if parts.is_empty() {
+    let joined = parts.join("/");
+    if let Some(drive) = drive {
+        return Some(if joined.is_empty() {
+            format!("{drive}/")
+        } else {
+            format!("{drive}/{joined}")
+        });
+    }
+    if unc {
+        return Some(if joined.is_empty() {
+            "//".into()
+        } else {
+            format!("//{joined}")
+        });
+    }
+    if joined.is_empty() {
         return Some(if absolute { "/".into() } else { ".".into() });
     }
-    let joined = parts.join("/");
     Some(if absolute {
         format!("/{joined}")
     } else {
@@ -249,5 +275,27 @@ mod control_tests {
         assert_eq!(lines, vec!["a␛[1Ab"]);
         assert_eq!(wrap_text("a\tb", 12), vec!["a    b"]);
         assert_eq!(truncate_chars("ab\x1bcd", 10), "ab␛cd");
+    }
+}
+
+#[cfg(test)]
+mod normalize_modified_path_tests {
+    use super::normalize_modified_path;
+
+    #[test]
+    fn windows_drive_roots_are_preserved() {
+        assert_eq!(
+            normalize_modified_path("C:\\project\\..\\..\\Windows\\x.txt").as_deref(),
+            Some("C:/Windows/x.txt")
+        );
+        assert_eq!(normalize_modified_path("C:/../x").as_deref(), Some("C:/x"));
+        assert_eq!(
+            normalize_modified_path("C:/a/../../x").as_deref(),
+            Some("C:/x")
+        );
+        assert_eq!(
+            normalize_modified_path("//server/share/../x").as_deref(),
+            Some("//server/x")
+        );
     }
 }

@@ -115,11 +115,11 @@ fn new_ticket() -> String {
 
 /// Length-aware constant-time byte comparison.
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    let mut diff = (a.len() ^ b.len()) as u8;
+    let mut diff = a.len() ^ b.len();
     let max = a.len().max(b.len());
     for i in 0..max {
-        let x = a.get(i).copied().unwrap_or(0);
-        let y = b.get(i).copied().unwrap_or(0);
+        let x = a.get(i).copied().unwrap_or(0) as usize;
+        let y = b.get(i).copied().unwrap_or(0) as usize;
         diff |= x ^ y;
     }
     diff == 0
@@ -234,6 +234,10 @@ mod tests {
         assert!(constant_time_eq(b"secret-token", b"secret-token"));
         assert!(!constant_time_eq(b"secret-token", b"secret-tokeN"));
         assert!(!constant_time_eq(b"secret-token", b"secret-token-longer"));
+        let base = b"token";
+        let mut extended = base.to_vec();
+        extended.extend(std::iter::repeat_n(0u8, 256));
+        assert!(!constant_time_eq(base, &extended));
         assert!(constant_time_eq(b"", b""));
         assert!(!constant_time_eq(b"", b"x"));
     }

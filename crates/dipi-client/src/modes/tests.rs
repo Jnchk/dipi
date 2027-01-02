@@ -1,6 +1,5 @@
-use super::*;
 use super::response::*;
-
+use super::*;
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -98,7 +97,10 @@ fn workspace_listing_and_tree_are_bounded_and_sorted() {
     let files = root["files"].as_array().unwrap();
     assert_eq!(files.len(), MAX_FILE_ENTRIES);
     assert_eq!(files[0], "f00000.txt");
-    assert_eq!(files[MAX_FILE_ENTRIES - 1], format!("f{:05}.txt", MAX_FILE_ENTRIES - 1));
+    assert_eq!(
+        files[MAX_FILE_ENTRIES - 1],
+        format!("f{:05}.txt", MAX_FILE_ENTRIES - 1)
+    );
     let tree = search_workspace_files(&dir);
     assert_eq!(tree["files"].as_array().unwrap().len(), MAX_FILE_ENTRIES);
     assert_eq!(tree["truncated"], true);
@@ -164,13 +166,11 @@ fn file_args_use_shared_attachment_limits() {
     let huge_image = dir.join("huge.png");
     let file = std::fs::File::create(&huge_image).unwrap();
     file.set_len(10 * 1024 * 1024 + 1).unwrap();
-    let err =
-        process_file_args(&[huge_image.to_string_lossy().into_owned()], &dir).unwrap_err();
+    let err = process_file_args(&[huge_image.to_string_lossy().into_owned()], &dir).unwrap_err();
     assert!(err.contains("image too large"), "{err}");
     let big_text = dir.join("big.txt");
     std::fs::write(&big_text, vec![b'a'; 600 * 1024]).unwrap();
-    let (text, _) =
-        process_file_args(&[big_text.to_string_lossy().into_owned()], &dir).unwrap();
+    let (text, _) = process_file_args(&[big_text.to_string_lossy().into_owned()], &dir).unwrap();
     assert!(text.len() < 600 * 1024, "text attachment must be capped");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -192,13 +192,40 @@ pub struct StoreCandidate {
 
 struct StoreLock {
     path: PathBuf,
+    #[cfg(unix)]
+    file: File,
+    #[cfg(not(unix))]
     file: File,
 }
 
 impl Drop for StoreLock {
     fn drop(&mut self) {
         let _ = self.file.flush();
-        let _ = std::fs::remove_file(&self.path);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let same_file = match (std::fs::metadata(&self.path), self.file.metadata()) {
+                (Ok(path_meta), Ok(file_meta)) => {
+                    path_meta.dev() == file_meta.dev() && path_meta.ino() == file_meta.ino()
+                }
+                _ => false,
+            };
+            if same_file {
+                let _ = std::fs::remove_file(&self.path);
+            }
+            // Dropping `file` releases the advisory lunch; keep it last so the
+            // path is unlinked while we still own the lock.
+        }
+        #[cfg(not(unix))]
+        {
+            let ours = std::fs::read_to_string(&self.path)
+                .ok()
+                .and_then(|raw| raw.trim().parse::<u32>().ok())
+                == Some(std::process::id());
+            if ours {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
     }
 }
 
@@ -395,6 +422,63 @@ impl ControlStore {
     }
 }
 
+#[cfg(unix)]
+fn acquire_lock(path: &Path) -> Result<StoreLock, ControlError> {
+    use std::io::{Seek, SeekFrom};
+    use std::os::fd::AsRawFd;
+    for _ in 0..8 {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .map_err(|e| ControlError::storage(format!("open control lock: {e}")))?;
+        set_file_mode(path);
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc != 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
+                return Err(ControlError::storage(format!(
+                    "session-control store locked by another serve process ({})",
+                    path.display()
+                )));
+            }
+            return Err(ControlError::storage(format!("flock control lock: {err}")));
+        }
+        // After acquiring the advisory lock, ensure the path still points to
+        // this exact file; otherwise another owner unlinked/replaced it.
+        let same_file = match (std::fs::metadata(path), file.metadata()) {
+            (Ok(path_meta), Ok(file_meta)) => {
+                use std::os::unix::fs::MetadataExt;
+                path_meta.dev() == file_meta.dev() && path_meta.ino() == file_meta.ino()
+            }
+            (Err(e), _) if e.kind() == std::io::ErrorKind::NotFound => false,
+            _ => true,
+        };
+        if !same_file {
+            drop(file);
+            continue;
+        }
+        let raw = std::process::id().to_string();
+        file.seek(SeekFrom::Start(0))
+            .and_then(|_| file.set_len(0))
+            .and_then(|_| file.write_all(raw.as_bytes()))
+            .and_then(|_| file.sync_all())
+            .map_err(|e| ControlError::storage(format!("write control lock: {e}")))?;
+        // Keep file handle; drop closes the descriptor and releases flock.
+        return Ok(StoreLock {
+            path: path.to_path_buf(),
+            file,
+        });
+    }
+    Err(ControlError::storage(format!(
+        "cannot acquire session-control store lock at {}",
+        path.display()
+    )))
+}
+
+#[cfg(not(unix))]
 fn acquire_lock(path: &Path) -> Result<StoreLock, ControlError> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static SEQ: AtomicU64 = AtomicU64::new(1);
@@ -449,6 +533,7 @@ fn acquire_lock(path: &Path) -> Result<StoreLock, ControlError> {
     created
 }
 
+#[cfg(not(unix))]
 /// Atomically move a stale lock out of the way before creating a new one.
 /// Re-checking the moved file closes the check/remove race where another
 /// process replaced the stale lock with a fresh one in between.
@@ -484,6 +569,7 @@ fn reclaim_stale_lock(path: &Path) -> bool {
     }
 }
 
+#[cfg(not(unix))]
 fn lock_is_stale(path: &Path) -> bool {
     let Ok(raw) = std::fs::read_to_string(path) else {
         return true;
@@ -492,29 +578,7 @@ fn lock_is_stale(path: &Path) -> bool {
         return true;
     };
     if pid == std::process::id() {
-        // A same-process stale lock from a panicked/dropped test store cannot
-        // be distinguished from a live concurrent store; require explicit
-        // Drop cleanup and treat it as active.
         return false;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            && let Some(rest) = stat.rsplit_once(')').map(|(_, r)| r.trim_start())
-            && rest.starts_with('Z')
-        {
-            return true;
-        }
-    }
-    #[cfg(unix)]
-    {
-        let rc = unsafe { libc::kill(pid as i32, 0) };
-        if rc == 0 {
-            return false;
-        }
-        // EPERM means the process exists but belongs to another user; any
-        // other error (typically ESRCH) means the lock owner is gone.
-        std::io::Error::last_os_error().raw_os_error() != Some(libc::EPERM)
     }
     #[cfg(windows)]
     {
@@ -912,6 +976,20 @@ mod tests {
                 .parse::<u32>()
                 .is_ok()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn store_lock_drop_only_removes_its_own_lock_file() {
+        let root = tempfile::tempdir().unwrap();
+        let agent = root.path().join("agent");
+        std::fs::create_dir_all(&agent).unwrap();
+        let store = ControlStore::open(&agent).unwrap();
+        let lock_path = agent.join("session-control/control.lock");
+        std::fs::remove_file(&lock_path).unwrap();
+        std::fs::write(&lock_path, b"replacement").unwrap();
+        drop(store);
+        assert_eq!(std::fs::read(&lock_path).unwrap(), b"replacement");
     }
 
     #[test]

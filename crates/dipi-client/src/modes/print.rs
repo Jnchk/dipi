@@ -102,6 +102,11 @@ pub fn build_prompt_plan(
         additional_messages: messages,
     })
 }
+fn write_print_output_to<W: Write>(writer: &mut W, text: &str) -> std::io::Result<()> {
+    writeln!(writer, "{text}")?;
+    writer.flush()
+}
+
 pub async fn run_print_mode(session: Arc<AgentSession>, plan: PromptPlan) -> i32 {
     let mut last_assistant: Option<AssistantMessage> = None;
     if let Some(initial) = plan.initial_message {
@@ -133,11 +138,16 @@ pub async fn run_print_mode(session: Arc<AgentSession>, plan: PromptPlan) -> i32
         _ => {
             let mut stdout = std::io::stdout();
             for block in &assistant.content {
-                if let ContentBlock::Text { text, .. } = block {
-                    let _ = writeln!(stdout, "{text}");
+                if let ContentBlock::Text { text, .. } = block
+                    && let Err(e) = write_print_output_to(&mut stdout, text)
+                {
+                    eprintln!(
+                        "Failed to write output: {}",
+                        dipi_ai::redact::redact_sensitive(&e.to_string())
+                    );
+                    return 1;
                 }
             }
-            let _ = stdout.flush();
             if assistant.stop_reason == StopReason::Length {
                 eprintln!("Response was truncated: the model reached its output token limit.");
                 return 1;
@@ -150,3 +160,31 @@ pub async fn run_print_mode(session: Arc<AgentSession>, plan: PromptPlan) -> i32
 // ============================================================================
 // RPC mode
 // ============================================================================
+
+#[cfg(test)]
+mod output_failure_tests {
+    use super::*;
+
+    struct FailingWriter;
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "closed",
+            ))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "closed",
+            ))
+        }
+    }
+
+    #[test]
+    fn print_output_write_failure_is_propagated() {
+        let mut writer = FailingWriter;
+        assert!(write_print_output_to(&mut writer, "hello").is_err());
+    }
+}

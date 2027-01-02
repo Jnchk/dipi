@@ -36,6 +36,20 @@ pub(crate) fn serialize_server_frame(frame: Value) -> Option<String> {
     serde_json::to_string(&error).ok()
 }
 
+fn serialize_bulk_frame(frame: Value) -> Option<String> {
+    let line = serde_json::to_string(&frame).ok()?;
+    if line.len() <= MAX_WIRE_FRAME_BYTES {
+        return Some(line);
+    }
+    let frame_type = frame.get("type").and_then(|v| v.as_str()).unwrap_or("bulk");
+    dipi_client::debug_log::log_event(
+        "serve",
+        "frame_too_large",
+        json!({"bytes": line.len(), "limit": MAX_WIRE_FRAME_BYTES, "command": frame_type}),
+    );
+    None
+}
+
 pub(crate) const OUT_HIGH_BUDGET_BYTES: usize = MAX_WIRE_FRAME_BYTES + 4 * 1024 * 1024;
 pub(crate) const OUT_BULK_BUDGET_BYTES: usize = MAX_WIRE_FRAME_BYTES + 4 * 1024 * 1024;
 pub(crate) const OUT_SEND_TIMEOUT: Duration = Duration::from_secs(5);
@@ -167,7 +181,7 @@ impl OutQueue {
         if self.is_closed() {
             return false;
         }
-        let Some(line) = serialize_server_frame(frame) else {
+        let Some(line) = serialize_bulk_frame(frame) else {
             return false;
         };
         let bytes = line.len();

@@ -10,6 +10,21 @@ pub(crate) enum Transport {
     Http(HttpTransport),
 }
 
+fn poison_stdio_transport(s: &StdioTransport, reason: &str) {
+    let mut closed = s.closed.lock().unwrap();
+    if closed.is_none() {
+        *closed = Some(reason.to_string());
+    }
+    drop(closed);
+    for (_, tx) in s.pending.lock().unwrap().drain() {
+        let _ = tx.send(Err(RpcFailure::Closed(reason.to_string())));
+    }
+    if let Some(pid) = s.pid {
+        kill_process_group(pid, Signal::Kill);
+    }
+    s.reader_task.abort();
+}
+
 async fn write_stdio_line(
     s: &StdioTransport,
     line: &[u8],
@@ -24,17 +39,28 @@ async fn write_stdio_line(
             Err(_) => return Err(RpcFailure::Timeout),
         },
     };
-    tokio::select! {
-        _ = wait_cancel(cancel) => Err(RpcFailure::Cancelled),
+    let result = tokio::select! {
+        _ = wait_cancel(cancel) => Err((RpcFailure::Cancelled, "MCP stdio write cancelled")),
         result = tokio::time::timeout(duration, async {
             stdin.write_all(line).await?;
             stdin.flush().await
         }) => match result {
             Ok(Ok(())) => Ok(()),
-            Ok(Err(e)) => Err(RpcFailure::Closed(format!("MCP stdio write failed: {e}"))),
-            Err(_) => Err(RpcFailure::Timeout),
+            Ok(Err(e)) => Err((
+                RpcFailure::Closed(format!("MCP stdio write failed: {e}")),
+                "MCP stdio write failed",
+            )),
+            Err(_) => Err((RpcFailure::Timeout, "MCP stdio write timed out")),
         },
+    };
+    if let Err((err, reason)) = result {
+        // `write_all` is not cancel-safe: a partial JSON-RPC line may remain on
+        // the child's stdin, so poison/close the transport instead of allowing
+        // later writes to interleave into a corrupt stream.
+        poison_stdio_transport(s, reason);
+        return Err(err);
     }
+    Ok(())
 }
 
 pub struct McpClient {
@@ -142,6 +168,9 @@ impl McpClient {
             .get("instructions")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
+        if let Transport::Http(h) = &client.transport {
+            *h.protocol_version.lock().unwrap() = protocol_version.clone();
+        }
         client.info = ServerInfo {
             name: info_name,
             version,
@@ -467,7 +496,7 @@ impl McpClient {
         timeout_ms: u64,
     ) -> Result<(), RpcFailure> {
         *h.session_id.lock().unwrap() = None;
-        let _ = Box::pin(self.http_request(
+        let result = Box::pin(self.http_request(
             h,
             "initialize",
             Some(json!({
@@ -478,6 +507,13 @@ impl McpClient {
             timeout_ms,
         ))
         .await?;
+        if let Some(version) = result
+            .get("protocolVersion")
+            .and_then(|v| v.as_str())
+            .filter(|v| !v.trim().is_empty())
+        {
+            *h.protocol_version.lock().unwrap() = version.to_string();
+        }
         self.notify_http(h, "notifications/initialized", None).await
     }
 

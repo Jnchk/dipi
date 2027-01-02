@@ -48,7 +48,14 @@ pub async fn read_bounded_line<R: tokio::io::AsyncBufRead + Unpin>(
         }
         let newline = available.iter().position(|b| *b == b'\n');
         let take = newline.map(|idx| idx + 1).unwrap_or(available.len());
-        if total.saturating_add(take) > limit {
+        // The sending side caps the JSON line payload at `limit` and appends a
+        // newline delimiter; exclude that delimiter from the size check.
+        let payload_take = if newline.is_some() {
+            take.saturating_sub(1)
+        } else {
+            take
+        };
+        if total.saturating_add(payload_take) > limit {
             return Err(BoundedLineError::TooLarge { limit });
         }
         buf.extend_from_slice(&available[..take]);
@@ -96,6 +103,22 @@ mod tests {
                 .unwrap_err();
             assert!(matches!(err, BoundedLineError::TooLarge { limit: 5 }));
             assert!(buf.len() <= 5);
+
+            let mut reader = BufReader::new(&b"abcde\n"[..]);
+            let mut buf = Vec::new();
+            assert_eq!(
+                read_bounded_line(&mut reader, &mut buf, 5).await.unwrap(),
+                6
+            );
+            assert_eq!(buf, b"abcde\n");
+            let mut reader = BufReader::new(&b"abcdef\n"[..]);
+            let mut buf = Vec::new();
+            assert!(matches!(
+                read_bounded_line(&mut reader, &mut buf, 5)
+                    .await
+                    .unwrap_err(),
+                BoundedLineError::TooLarge { limit: 5 }
+            ));
         });
     }
 }

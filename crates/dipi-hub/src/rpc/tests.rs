@@ -508,3 +508,61 @@ async fn session_open_prefers_exact_live_id_and_rejects_ambiguous_prefix() {
     hub.shutdown();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn live_session_list_includes_first_user_message() {
+    let root = std::env::temp_dir().join(format!(
+        "dipi-hub-first-message-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let agent_dir = root.join("agent");
+    let cwd = root.join("cwd");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    write_live_test_config(&agent_dir);
+    let hub = Hub::new(crate::HubConfig {
+        default_agent_dir: Some(agent_dir.clone()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let (entry, _, _) = hub
+        .build_entry(
+            live_test_args(&agent_dir, Some("first-live"), None),
+            cwd.clone(),
+        )
+        .await
+        .unwrap();
+    {
+        let mut manager = entry.session.session.lock().await;
+        manager
+            .append_message(&dipi_ai::types::AgentMessage::User(
+                dipi_ai::types::UserMessage::text("first live prompt"),
+            ))
+            .unwrap();
+    }
+    let launch = RpcLaunchContext {
+        options: Some(live_test_args(&agent_dir, None, None)),
+        cwd: Some(cwd.clone()),
+    };
+    let response = dispatch_rpc(
+        &hub,
+        &Requester::User,
+        &launch,
+        json!({"type": "session_list", "liveOnly": true, "id": 1}),
+    )
+    .await;
+    let sessions = response["data"]["sessions"].as_array().unwrap();
+    let live = sessions
+        .iter()
+        .find(|s| s["sessionId"] == "first-live")
+        .expect("live session listed");
+    assert_eq!(live["firstMessage"], "first live prompt", "{live}");
+    hub.shutdown();
+    hub.release_store_lock();
+    let _ = std::fs::remove_dir_all(&root);
+}

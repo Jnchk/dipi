@@ -1539,3 +1539,8 @@
 ## 2027-01-02 Audit fix: viewed-session delete guard resolves relative targets
 
 - Relative session paths and empty sessionId fallbacks can no longer bypass the viewed-session delete guard.
+
+
+## 2027-01-02 Audit fix: modified-path normalization preserves Windows roots
+
+- Windows drive and UNC path roots are preserved during path normalization.

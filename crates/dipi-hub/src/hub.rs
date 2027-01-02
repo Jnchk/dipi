@@ -709,6 +709,12 @@ impl Hub {
                 .get_last_assistant_text()
                 .await
                 .map(|text| crate::hub::truncate_text(&text, 2048));
+            let first_message = entry
+                .session
+                .get_first_user_message()
+                .await
+                .map(|text| crate::hub::truncate_text(&text, 2048))
+                .unwrap_or_default();
             out.push(json!({
                 "sessionId": state.get("sessionId"),
                 "sessionName": state.get("sessionName"),
@@ -725,6 +731,7 @@ impl Hub {
                 "compaction": state.get("compaction"),
                 "revision": revision,
                 "lastAssistantTextPreview": last_assistant_preview,
+                "firstMessage": first_message,
             }));
         }
         out

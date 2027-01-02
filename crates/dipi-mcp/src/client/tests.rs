@@ -94,6 +94,11 @@ mod timeout_tests {
             .unwrap_err();
         assert!(matches!(err, RpcFailure::Timeout), "{err}");
         assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        let err2 = client
+            .call_tool_with_cancel("echo", json!({"message": "again"}), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err2, RpcFailure::Closed(_)), "{err2}");
         let close_started = std::time::Instant::now();
         tokio::time::timeout(std::time::Duration::from_secs(2), client.close())
             .await
@@ -365,6 +370,127 @@ mod redirect_tests {
             hits.load(Ordering::SeqCst),
             0,
             "redirect target was contacted"
+        );
+    }
+}
+
+#[cfg(test)]
+mod redaction_tests {
+    use super::*;
+
+    #[test]
+    fn rpc_failure_display_redacts_url_and_body_secrets() {
+        let err = RpcFailure::Transport(
+            "MCP HTTP request failed for url (https://example.test/mcp?api_key=SUPERSECRETTOKEN1234567890)"
+                .into(),
+        );
+        let text = err.to_string();
+        assert!(!text.contains("SUPERSECRETTOKEN1234567890"), "{text}");
+        assert!(text.contains("<redacted>"), "{text}");
+        let server = RpcFailure::Server {
+            code: -1,
+            message: "Authorization: Bearer topsecret".into(),
+            data: None,
+        };
+        let text = server.to_string();
+        assert!(!text.contains("topsecret"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod protocol_version_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn negotiated_protocol_version_is_sent_on_later_http_requests() {
+        dipi_ai::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(StdMutex::new(Vec::<String>::new()));
+        let captured_server = captured.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let captured = captured_server.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 16 * 1024];
+                    let mut pending = String::new();
+                    loop {
+                        let n = match socket.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => n,
+                        };
+                        pending.push_str(&String::from_utf8_lossy(&buf[..n]));
+                        let Some(pos) = pending.find("\r\n\r\n") else {
+                            continue;
+                        };
+                        let head = pending[..pos].to_string();
+                        let len = head
+                            .lines()
+                            .find_map(|line| {
+                                let (k, v) = line.split_once(':')?;
+                                k.eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())?
+                            })
+                            .unwrap_or(0);
+                        while pending.len() < pos + 4 + len {
+                            let n = match socket.read(&mut buf).await {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => n,
+                            };
+                            pending.push_str(&String::from_utf8_lossy(&buf[..n]));
+                        }
+                        let body = pending[pos + 4..pos + 4 + len].to_string();
+                        pending = pending[pos + 4 + len..].to_string();
+                        let msg: Value = serde_json::from_str(&body).unwrap();
+                        let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+                        if method == "tools/list" {
+                            captured.lock().unwrap().push(head.clone());
+                        }
+                        if let Some(id) = msg.get("id").cloned() {
+                            let result = if method == "initialize" {
+                                json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"old","version":"1"}})
+                            } else {
+                                json!({"tools":[]})
+                            };
+                            let text = json!({"jsonrpc":"2.0","id":id,"result":result}).to_string();
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                                text.len(),
+                                text
+                            );
+                            let _ = socket.write_all(resp.as_bytes()).await;
+                        } else {
+                            let _ = socket
+                                .write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n")
+                                .await;
+                        }
+                    }
+                });
+            }
+        });
+        let transport = ResolvedTransport::Http {
+            url: format!("http://{addr}/mcp"),
+            headers: Vec::new(),
+        };
+        let client = McpClient::connect("oldproto", &transport, 2000)
+            .await
+            .unwrap();
+        client.list_tools().await.unwrap();
+        let heads = captured.lock().unwrap().clone();
+        let tools_head = heads
+            .iter()
+            .find(|h| h.to_ascii_lowercase().contains("tools/list"))
+            .or_else(|| heads.last())
+            .expect("captured request");
+        assert!(
+            tools_head
+                .to_ascii_lowercase()
+                .contains("mcp-protocol-version: 2024-11-05"),
+            "{heads:?}"
         );
     }
 }

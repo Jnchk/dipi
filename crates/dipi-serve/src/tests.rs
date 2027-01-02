@@ -529,3 +529,27 @@ fn failed_serve_startup_does_not_remove_existing_socket_before_acquiring_store()
         let _ = std::fs::remove_dir_all(&root);
     });
 }
+
+#[test]
+fn oversized_bulk_view_frame_is_not_counted_as_delivered() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let cancel = CancelToken::new();
+        let (out, _high_rx, mut bulk_rx) = OutQueue::new(cancel);
+        let oversized = json!({
+            "type": "patch",
+            "sessionId": "s",
+            "revision": 1,
+            "patch": {"data": "x".repeat(MAX_WIRE_FRAME_BYTES + 1)}
+        });
+        assert!(!out.try_send_bulk(oversized));
+        assert!(
+            bulk_rx.try_recv().is_err(),
+            "oversized bulk frame must not enqueue"
+        );
+        assert_eq!(out.pending.load(Ordering::SeqCst), 0);
+    });
+}

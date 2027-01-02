@@ -266,6 +266,9 @@ pub fn read_workspace_file(cwd: &Path, requested: &str) -> Result<Value, String>
     if metadata.is_dir() {
         return Err(format!("{requested} is a directory"));
     }
+    if !metadata.is_file() {
+        return Err(format!("{requested} is not a regular file"));
+    }
     use std::io::Read;
     let mut file =
         std::fs::File::open(&real).map_err(|e| format!("Cannot open {requested}: {e}"))?;
@@ -337,6 +340,22 @@ pub fn read_attachment_payload(cwd: &Path, requested: &str) -> Result<Value, Str
     }
 }
 
+pub(crate) fn session_validation_roots(
+    session_dir: Option<&Path>,
+    agent_dir: &Path,
+) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(dir) = session_dir
+        && let Ok(root) = std::fs::canonicalize(dir)
+    {
+        roots.push(root);
+    }
+    if let Ok(root) = std::fs::canonicalize(agent_dir.join("sessions")) {
+        roots.push(root);
+    }
+    roots
+}
+
 pub(crate) async fn validate_session_file(
     session: &AgentSession,
     requested: &str,
@@ -351,22 +370,11 @@ pub(crate) async fn validate_session_file(
     } else {
         cwd.join(requested)
     };
-    let mut roots = Vec::new();
-    if let Some(dir) = &session.paths.session_dir
-        && let Ok(root) = std::fs::canonicalize(dir)
-    {
-        roots.push(root);
-    }
-    let agent_sessions = session.paths.agent_dir.join("sessions");
-    if let Ok(root) = std::fs::canonicalize(&agent_sessions) {
-        roots.push(root);
-    }
-    if let Some(current) = session.session_file().await
-        && let Some(parent) = Path::new(&current).parent()
-        && let Ok(root) = std::fs::canonicalize(parent)
-    {
-        roots.push(root);
-    }
+    let _ = session.session_file().await;
+    let roots = session_validation_roots(
+        session.paths.session_dir.as_deref(),
+        &session.paths.agent_dir,
+    );
     dipi_session::validate_session_file_path(&candidate, &roots)
 }
 
@@ -442,4 +450,65 @@ pub fn session_list_values(
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod session_root_tests {
+    use super::*;
+
+    #[test]
+    fn session_validation_roots_exclude_active_session_parent_directory() {
+        let root = std::env::temp_dir().join(format!(
+            "dipi-client-session-roots-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let agent = root.join("agent");
+        let other = root.join("other");
+        std::fs::create_dir_all(agent.join("sessions")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let outside_session = other.join("other-session.jsonl");
+        std::fs::write(
+            &outside_session,
+            "{\"type\":\"session\",\"version\":3,\"id\":\"outside\",\"cwd\":\"/tmp\"}\n",
+        )
+        .unwrap();
+        let roots = session_validation_roots(None, &agent);
+        assert!(
+            roots
+                .iter()
+                .all(|r| r != &std::fs::canonicalize(&other).unwrap())
+        );
+        assert!(dipi_session::validate_session_file_path(&outside_session, &roots).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(unix)]
+#[cfg(test)]
+mod fifo_tests {
+    use super::*;
+
+    #[test]
+    fn read_workspace_file_rejects_fifo_without_blocking() {
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-client-fifo-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("pipe");
+        let cpath = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+        let rc = unsafe { libc::mkfifo(cpath.as_ptr(), 0o600) };
+        assert_eq!(rc, 0);
+        let err = read_workspace_file(&dir, "pipe").unwrap_err();
+        assert!(err.contains("not a regular file"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

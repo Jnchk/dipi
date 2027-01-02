@@ -88,13 +88,14 @@ pub enum RpcFailure {
 
 impl std::fmt::Display for RpcFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            RpcFailure::Server { code, message, .. } => write!(f, "MCP error {code}: {message}"),
-            RpcFailure::Transport(m) => write!(f, "{m}"),
-            RpcFailure::Timeout => write!(f, "MCP request timed out"),
-            RpcFailure::Closed(m) => write!(f, "{m}"),
-            RpcFailure::Cancelled => write!(f, "Operation aborted"),
-        }
+        let text = match self {
+            RpcFailure::Server { code, message, .. } => format!("MCP error {code}: {message}"),
+            RpcFailure::Transport(m) => m.clone(),
+            RpcFailure::Timeout => "MCP request timed out".to_string(),
+            RpcFailure::Closed(m) => m.clone(),
+            RpcFailure::Cancelled => "Operation aborted".to_string(),
+        };
+        write!(f, "{}", dipi_ai::redact::redact_sensitive(&text))
     }
 }
 impl std::error::Error for RpcFailure {}

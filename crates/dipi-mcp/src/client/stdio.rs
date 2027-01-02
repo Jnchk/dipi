@@ -50,6 +50,22 @@ pub(crate) fn kill_process_group(pid: u32, signal: Signal) {
     let _ = pid;
 }
 
+pub(crate) fn parse_stdio_response(line: &str) -> Option<(u64, Result<Value, RpcFailure>)> {
+    let value = serde_json::from_str::<Value>(line).ok()?;
+    if value.get("method").is_some()
+        || (value.get("result").is_none() && value.get("error").is_none())
+    {
+        return None;
+    }
+    let id = value.get("id")?.as_u64()?;
+    let outcome = if let Some(error) = value.get("error") {
+        Err(error_from_value(error))
+    } else {
+        Ok(value.get("result").cloned().unwrap_or(Value::Null))
+    };
+    Some((id, outcome))
+}
+
 pub(crate) fn spawn_stdio(
     name: &str,
     command: &str,
@@ -108,19 +124,11 @@ pub(crate) fn spawn_stdio(
                     if line.is_empty() {
                         continue;
                     }
-                    let Ok(value) = serde_json::from_str::<Value>(line) else {
-                        continue;
-                    };
-                    let Some(id) = value.get("id").and_then(|v| v.as_u64()) else {
+                    let Some((id, outcome)) = parse_stdio_response(line) else {
                         continue;
                     };
                     let sender = pending_reader.lock().unwrap().remove(&id);
                     if let Some(tx) = sender {
-                        let outcome = if let Some(error) = value.get("error") {
-                            Err(error_from_value(error))
-                        } else {
-                            Ok(value.get("result").cloned().unwrap_or(Value::Null))
-                        };
                         let _ = tx.send(outcome);
                     }
                 }
@@ -158,3 +166,25 @@ pub(crate) fn spawn_stdio(
 // ============================================================================
 // Model-facing result conversion
 // ============================================================================
+
+#[cfg(test)]
+mod response_parsing_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn server_initiated_requests_with_colliding_id_are_not_responses() {
+        let request = json!({"jsonrpc":"2.0","id":1,"method":"roots/list"}).to_string();
+        assert!(parse_stdio_response(&request).is_none());
+        let notification = json!({"jsonrpc":"2.0","method":"notifications/progress"}).to_string();
+        assert!(parse_stdio_response(&notification).is_none());
+        let response = json!({"jsonrpc":"2.0","id":1,"result":{"ok":true}}).to_string();
+        let (id, outcome) = parse_stdio_response(&response).expect("valid response");
+        assert_eq!(id, 1);
+        assert_eq!(outcome.unwrap()["ok"], true);
+        let error = json!({"jsonrpc":"2.0","id":2,"error":{"code":-1,"message":"bad"}}).to_string();
+        let (id, outcome) = parse_stdio_response(&error).expect("error response");
+        assert_eq!(id, 2);
+        assert!(matches!(outcome, Err(RpcFailure::Server { .. })));
+    }
+}

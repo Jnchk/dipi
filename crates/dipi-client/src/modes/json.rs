@@ -9,8 +9,12 @@ pub async fn run_json_mode(session: Arc<AgentSession>, plan: PromptPlan) -> i32 
         eprintln!("Failed to write session header: {e}");
         return 1;
     }
-    session.set_events(EventBus::callback(Arc::new(|event: SessionEvent| {
-        let _ = write_json_line(&event.to_json());
+    let write_failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let write_failed_events = write_failed.clone();
+    session.set_events(EventBus::callback(Arc::new(move |event: SessionEvent| {
+        if write_json_line(&event.to_json()).is_err() {
+            write_failed_events.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
     })));
     let mut last_result: Option<dipi_core::agent::PromptRunResult> = None;
     if let Some(initial) = plan.initial_message {
@@ -18,6 +22,10 @@ pub async fn run_json_mode(session: Arc<AgentSession>, plan: PromptPlan) -> i32 
     }
     for message in plan.additional_messages {
         last_result = Some(session.prompt(message, Vec::new()).await);
+    }
+    if write_failed.load(std::sync::atomic::Ordering::SeqCst) {
+        eprintln!("Failed to write JSON event output");
+        return 1;
     }
     json_mode_exit_code(last_result.as_ref())
 }
