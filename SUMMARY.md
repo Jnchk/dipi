@@ -2152,3 +2152,5 @@
 - 2027-01-02 twelfth audit fix completed: MCP ignores null error fields across stdio/HTTP JSON/SSE.
 
 - 2027-01-02 twelfth audit fix completed: MCP HTTP notifications retry transient failures.
+
+- 2027-01-02 twelfth audit fix completed: MCP temp output pruning keeps newest 64 files.

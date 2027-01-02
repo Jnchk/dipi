@@ -299,17 +299,9 @@ pub fn call_result_to_content(
     let removed_chars = combined[head_end..tail_start].chars().count();
     let truncated = format!("{head}…{removed_chars} chars truncated…{tail}");
     let total_lines = combined.lines().count();
-    let temp_dir = std::env::temp_dir();
-    dipi_ai::util::prune_temp_outputs(&temp_dir, "dipi-mcp-", 64);
-    let path = temp_dir.join(format!(
-        "dipi-mcp-{}-{}.txt",
-        std::process::id(),
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
-    ));
-    let save_result = dipi_ai::util::write_private_file(&path, combined.as_bytes());
-    let saved = save_result.is_ok();
+    let save_result = save_mcp_temp_output(&std::env::temp_dir(), &combined);
     let where_msg = match &save_result {
-        Ok(()) => format!(
+        Ok(path) => format!(
             "\n\n[Full output: {} (read it with offset/limit)]",
             path.display()
         ),
@@ -325,12 +317,49 @@ pub fn call_result_to_content(
             new_content.push(block);
         }
     }
-    let full_path = if saved {
-        Some(path.to_string_lossy().into_owned())
-    } else {
-        None
-    };
+    let full_path = save_result
+        .ok()
+        .map(|path| path.to_string_lossy().into_owned());
     (new_content, full_path)
+}
+
+fn save_mcp_temp_output(
+    temp_dir: &std::path::Path,
+    combined: &str,
+) -> std::io::Result<std::path::PathBuf> {
+    let path = temp_dir.join(format!(
+        "dipi-mcp-{}-{}.txt",
+        std::process::id(),
+        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    ));
+    dipi_ai::util::write_private_file(&path, combined.as_bytes())?;
+    dipi_ai::util::prune_temp_outputs(temp_dir, "dipi-mcp-", 64);
+    Ok(path)
+}
+
+#[cfg(test)]
+mod temp_output_tests {
+    use super::*;
+
+    #[test]
+    fn pruning_after_write_keeps_at_most_64_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-mcp-prune-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..64 {
+            std::fs::write(dir.join(format!("dipi-mcp-old-{i:02}.txt")), "old").unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let saved = save_mcp_temp_output(&dir, "new output").unwrap();
+        let files: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert_eq!(files.len(), 64);
+        assert!(saved.exists());
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), "new output");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]

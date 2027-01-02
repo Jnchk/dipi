@@ -2392,3 +2392,7 @@
 ## 2027-01-02 Retry MCP HTTP notifications like requests
 
 - Notification POSTs share the request retry policy for transport errors and retryable statuses without changing timeout/error classification, and rebuild headers per attempt so session/protocol state stays current.
+
+## 2027-01-02 Prune temp outputs after creating the new file
+
+- Write the new truncated output first and then prune to the 64-newest cap so the freshly created file is included in the retained set and the directory never retains 65 files.
