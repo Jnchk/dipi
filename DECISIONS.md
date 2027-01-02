@@ -1511,3 +1511,8 @@
 ## 2027-01-02 Fail-closed pruned rewrites
 
 - `SessionManager::rewrite_file` reloads pruned history via `try_load_all_entries` and propagates errors instead of writing a partial file. `persist_entry` only clears `migrated` after `rewrite_file` succeeds.
+
+
+## 2027-01-02 Exact-first session resolution
+
+- `resolve_session_path` ranks exact header-ID matches before prefix matches and continues to ID scanning when a direct path exists but is not a valid session file. `find_session_by_id` matches only exact IDs; create a fresh session when an explicit `--session-id` has no exact persisted match.

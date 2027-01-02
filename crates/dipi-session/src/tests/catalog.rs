@@ -198,3 +198,45 @@ fn validate_session_file_rejects_arbitrary_and_escaped_files() {
     assert!(resolve_session_path("", &agent, None, &cwd).is_none());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn session_resolution_prefers_exact_id_and_falls_through_non_session_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let agent_dir = dir.path().join("agent");
+    let cwd = dir.path().join("cwd");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    let exact = SessionManager::create(&cwd, &agent_dir, None, true, Some("abc"), None).unwrap();
+    let exact_path = exact.session_file.clone().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    let newer = SessionManager::create(&cwd, &agent_dir, None, true, Some("abcdef"), None).unwrap();
+    let newer_path = newer.session_file.clone().unwrap();
+    assert_ne!(exact_path, newer_path);
+    assert_eq!(
+        resolve_session_path("abc", &agent_dir, None, &cwd),
+        Some(exact_path.clone()),
+        "exact id must win over a newer prefix match"
+    );
+    assert_eq!(
+        resolve_session_path("abcd", &agent_dir, None, &cwd),
+        Some(newer_path),
+        "prefix fallback still resolves when no exact id exists"
+    );
+    let non_session = cwd.join("abc.jsonl");
+    std::fs::write(&non_session, "not a session\n").unwrap();
+    assert_eq!(
+        resolve_session_path("abc", &agent_dir, None, &cwd),
+        Some(exact_path.clone()),
+        "non-session direct file must not block id lookup"
+    );
+    let plain_file = cwd.join("abc");
+    std::fs::write(&plain_file, "executable\n").unwrap();
+    assert_eq!(
+        resolve_session_path("abc", &agent_dir, None, &cwd),
+        Some(exact_path.clone())
+    );
+    assert_eq!(
+        crate::resolve_session_path_unique("abc", &agent_dir, None, &cwd).unwrap(),
+        Some(exact_path)
+    );
+}

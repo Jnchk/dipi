@@ -1389,3 +1389,8 @@
 ## 2027-01-02 Audit fix: pruned-session rewrites fail closed and migration retries
 
 - Pruned sessions refuse metadata rewrites if full history reload fails, and session migration stays pending until its rewrite succeeds.
+
+
+## 2027-01-02 Audit fix: exact session IDs and session resolution fallthrough
+
+- Session lookup prefers exact IDs over newer prefix matches, ignores non-session workspace files for direct-path probing, and explicit `--session-id` requires an exact ID match.

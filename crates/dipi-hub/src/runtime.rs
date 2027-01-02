@@ -54,7 +54,7 @@ fn find_session_by_id(
     let candidates = resolve_session_path(id, agent_dir, custom_session_dir, cwd);
     if let Some(path) = candidates
         && let Some(info) = dipi_session::parse_session_info(&path)
-        && (info.id == id || info.id.starts_with(id))
+        && info.id == id
     {
         return Some(path);
     }
@@ -350,5 +350,27 @@ mod tests {
         }
         let found = find_session_by_id(&agent_dir, None, &cwd, "abc123").expect("session path");
         assert_eq!(found, expected);
+    }
+}
+
+#[cfg(test)]
+mod exact_id_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_session_id_lookup_rejects_prefix_matches() {
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        let cwd = root.path().join("project");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let session =
+            SessionManager::create(&cwd, &agent_dir, None, true, Some("abc123"), None).unwrap();
+        let expected = session.session_file.clone().unwrap();
+        assert!(find_session_by_id(&agent_dir, None, &cwd, "abc").is_none());
+        assert_eq!(
+            find_session_by_id(&agent_dir, None, &cwd, "abc123"),
+            Some(expected)
+        );
     }
 }

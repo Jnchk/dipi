@@ -246,13 +246,11 @@ pub fn resolve_session_path(
         return None;
     }
     let direct = normalize_path(Path::new(query), cwd);
-    if direct.is_file() {
-        if direct.extension().and_then(|ext| ext.to_str()) == Some("jsonl")
-            && parse_session_header(&direct).is_some()
-        {
-            return Some(direct);
-        }
-        return None;
+    if direct.is_file()
+        && direct.extension().and_then(|ext| ext.to_str()) == Some("jsonl")
+        && parse_session_header(&direct).is_some()
+    {
+        return Some(direct);
     }
     let mut roots = Vec::new();
     if let Some(custom) = custom_session_dir {
@@ -260,29 +258,39 @@ pub fn resolve_session_path(
     } else {
         roots.push(agent_dir.join("sessions"));
     }
-    let mut candidates = Vec::new();
+    let mut exact = Vec::new();
+    let mut prefix = Vec::new();
     for root in roots {
         for path in list_jsonl_files(&root, true) {
             let Some(header) = parse_session_header(&path) else {
                 continue;
             };
-            if header.id == query || header.id.starts_with(query) {
-                let modified_ms = parse_session_info(&path)
-                    .map(|info| info.modified_ms)
-                    .or_else(|| {
-                        std::fs::metadata(&path)
-                            .and_then(|m| m.modified())
-                            .ok()
-                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                            .map(|d| d.as_millis() as i64)
-                    })
-                    .unwrap_or(0);
-                candidates.push((modified_ms, path));
+            if header.id != query && !header.id.starts_with(query) {
+                continue;
+            }
+            let modified_ms = parse_session_info(&path)
+                .map(|info| info.modified_ms)
+                .or_else(|| {
+                    std::fs::metadata(&path)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis() as i64)
+                })
+                .unwrap_or(0);
+            if header.id == query {
+                exact.push((modified_ms, path));
+            } else {
+                prefix.push((modified_ms, path));
             }
         }
     }
-    candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
-    candidates.into_iter().next().map(|(_, p)| p)
+    exact.sort_by_key(|a| std::cmp::Reverse(a.0));
+    if let Some((_, path)) = exact.into_iter().next() {
+        return Some(path);
+    }
+    prefix.sort_by_key(|a| std::cmp::Reverse(a.0));
+    prefix.into_iter().next().map(|(_, p)| p)
 }
 
 /// Resolve a session path for destructive operations: an exact id wins,
@@ -297,13 +305,11 @@ pub fn resolve_session_path_unique(
         return Ok(None);
     }
     let direct = normalize_path(Path::new(query), cwd);
-    if direct.is_file() {
-        if direct.extension().and_then(|ext| ext.to_str()) == Some("jsonl")
-            && parse_session_header(&direct).is_some()
-        {
-            return Ok(Some(direct));
-        }
-        return Ok(None);
+    if direct.is_file()
+        && direct.extension().and_then(|ext| ext.to_str()) == Some("jsonl")
+        && parse_session_header(&direct).is_some()
+    {
+        return Ok(Some(direct));
     }
     let mut roots = Vec::new();
     if let Some(custom) = custom_session_dir {

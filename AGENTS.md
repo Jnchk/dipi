@@ -1598,3 +1598,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Pruned session rewrite safety (2027-01-02 audit)**: rewriting a pruned session must reload full history via a fallible path and fail closed if any entry cannot be loaded; never replace the file with only the in-memory post-compaction working set. Clear the `migrated` flag only after the migration rewrite succeeds.
+
+
+- **Exact session ID resolution (2027-01-02 audit)**: `resolve_session_path` must prefer exact header-ID matches over newer prefix matches, fall through non-session direct files to ID scanning, and explicit `--session-id` lookup must accept exact IDs only.

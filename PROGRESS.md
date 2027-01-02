@@ -1962,3 +1962,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: pruned-session rewrites fail closed and migration retries
 
 - `rewrite_file` now uses fallible `try_load_all_entries` and returns an error when the pruned session's on-disk history cannot be loaded, instead of silently rewriting the file with only the post-compaction working set; read-only fallback remains for query APIs. `persist_entry` clears `migrated` only after the rewrite succeeds so a transient failure retries the full migration rewrite instead of appending migrated entries to an unmigrated file. Added regressions for missing-history rewrite refusal and migration retry after a failed write; docs synced.
+
+
+## 2027-01-02 Audit fix: exact session IDs and session resolution fallthrough
+
+- `resolve_session_path` now collects exact and prefix matches separately and always prefers the newest exact ID; non-session direct files (for example a workspace binary or invalid `.jsonl`) fall through to session ID scanning instead of falsely reporting not found, and `resolve_session_path_unique` uses the same fallthrough. Hub `find_session_by_id` accepts only exact matches so explicit `--session-id abc` never opens `abc123`. Added catalog and hub-runtime regressions; docs synced.
