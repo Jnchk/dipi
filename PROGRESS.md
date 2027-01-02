@@ -1753,3 +1753,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: grep phantom trailing line
 
 - Grep now stops at EOF without synthesizing an extra empty line, so `^$`/empty patterns no longer report a phantom final line for empty or newline-terminated files while unterminated final lines still match. Added a file/EOF regression; docs synced.
+
+## 2027-01-02 Audit fix: clamp find/ls limits
+
+- `find` and `ls` now clamp model-supplied `limit` arguments to 10,000 before building their top-K heaps, preventing unbounded directory materialization. Added a >10,000-entry functional regression; docs synced.

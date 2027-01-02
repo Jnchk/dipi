@@ -10,6 +10,8 @@ use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
+const MAX_LIST_LIMIT: usize = 10_000;
+
 fn resolve_existing(raw: &str, cwd: &Path) -> Result<PathBuf, String> {
     let p = crate::write::resolve_to_cwd(raw, cwd);
     if p.exists() {
@@ -441,7 +443,8 @@ impl crate::Tool for FindTool {
             .get("limit")
             .and_then(|v| v.as_f64())
             .map(|n| (n.floor().max(1.0)) as usize)
-            .unwrap_or(1000);
+            .unwrap_or(1000)
+            .min(MAX_LIST_LIMIT);
         let cwd = if ctx.cwd.as_os_str().is_empty() {
             std::env::current_dir().unwrap_or_else(|_| ".".into())
         } else {
@@ -599,7 +602,8 @@ impl crate::Tool for LsTool {
             .get("limit")
             .and_then(|v| v.as_f64())
             .map(|n| (n.floor().max(1.0)) as usize)
-            .unwrap_or(500);
+            .unwrap_or(500)
+            .min(MAX_LIST_LIMIT);
         let cwd = if ctx.cwd.as_os_str().is_empty() {
             std::env::current_dir().unwrap_or_else(|_| ".".into())
         } else {
@@ -851,6 +855,68 @@ mod grep_eof_tests {
             .unwrap();
         let text = result.content[0].as_text().unwrap();
         assert!(text.contains("unterminated.txt:1: omega"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+
+#[cfg(test)]
+mod list_limit_tests {
+    use super::*;
+    use crate::Tool;
+    use crate::types::ToolContext;
+
+    #[tokio::test]
+    async fn find_and_ls_clamp_huge_model_limits() {
+        let dir = std::env::temp_dir().join(format!(
+            "dipi-list-limit-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..(MAX_LIST_LIMIT + 2) {
+            std::fs::write(dir.join(format!("f{i:05}.txt")), "").unwrap();
+        }
+        let ctx = ToolContext {
+            cwd: dir.clone(),
+            ..Default::default()
+        };
+        let find = FindTool
+            .execute(
+                json!({"pattern": "*.txt", "limit": 1e30}),
+                &ctx,
+                CancelToken::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            find.details
+                .as_ref()
+                .and_then(|d| d.get("resultLimitReached"))
+                .and_then(Value::as_u64),
+            Some(MAX_LIST_LIMIT as u64),
+            "{:?}",
+            find.details
+        );
+        let ls = LsTool
+            .execute(
+                json!({"limit": 1e30}),
+                &ctx,
+                CancelToken::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            ls.details
+                .as_ref()
+                .and_then(|d| d.get("entryLimitReached"))
+                .and_then(Value::as_u64),
+            Some(MAX_LIST_LIMIT as u64),
+            "{:?}",
+            ls.details
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

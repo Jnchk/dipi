@@ -1307,3 +1307,7 @@
 ## 2027-01-02 Grep EOF handling
 
 - Treat `read_capped_line` `None` as EOF directly; the unterminated final line is already processed in the `Some(had_newline=false)` iteration.
+
+## 2027-01-02 Find/ls limit clamp
+
+- Share a 10,000 cap for model-supplied `find`/`ls` limits; defaults remain 1000/500 and results still truncate at 50KB.

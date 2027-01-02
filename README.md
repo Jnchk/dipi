@@ -354,8 +354,8 @@ MCP prompts:
 Default tools are `read`, `bash`, `edit`, `write`, `cd`, `ask_user`, and `mcp_get_prompt`. Built-in
 output limits: `read` head and `bash` tail 2000 lines or 50KB; `grep` 100 matches or
 50KB (long lines cut at 500 chars; model-supplied `context` is clamped to 100 lines and
-`limit` to 10,000 matches); `find` 1000 results or 50KB; `ls` 500 entries or
-50KB (includes dotfiles, directories end in `/`). Mutating tools (`write`, `edit`, `cd`,
+`limit` to 10,000 matches); `find` 1000 results or 50KB (model limit clamped to
+10,000); `ls` 500 entries or 50KB (model limit clamped to 10,000) (includes dotfiles, directories end in `/`). Mutating tools (`write`, `edit`, `cd`,
 commands, and side-effecting tools) execute in request order even within one tool-call
 batch, while read-only tools remain parallel. A successful `cd` updates the working directory for later tools in the same batch. `write`/`edit` replace files atomically
 via a same-directory temp file + fsync + rename (preserving target permissions where
