@@ -1646,3 +1646,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: linear tail truncation
 
 - `truncate_tail` uses a `VecDeque` instead of inserting at index 0, removing quadratic vector shifts from bash preview updates. Added an ordering regression.
+
+## 2027-01-02 Audit fix: deduplicate wait targets
+
+- `session_wait` deduplicates target session ids before quorum validation, evaluation, and aggregation, matching watch/request behaviour. Added a hub concurrency/protocol regression.

@@ -1082,3 +1082,7 @@
 ## 2027-01-02 Audit fix: linear tail truncation
 
 - Tail truncation no longer shifts the whole output vector per line.
+
+## 2027-01-02 Audit fix: deduplicate wait targets
+
+- `session_wait` counts each target session at most once so quorum cannot be satisfied by duplicates.

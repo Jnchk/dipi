@@ -127,4 +127,52 @@ mod concurrency_tests {
         drop(hub);
         let _ = std::fs::remove_dir_all(root.path());
     }
+
+    #[tokio::test]
+    async fn wait_deduplicates_targets_before_quorum_and_aggregation() {
+        let (hub, root) = test_hub(SessionControlPolicy::default()).await;
+        let target = create_live(&hub, root.path()).await;
+        let spec = TargetSpec {
+            session_id: target.clone(),
+            since_revision: None,
+            since_message_count: None,
+        };
+        let err = hub
+            .wait(
+                &Requester::User,
+                WaitRequest {
+                    targets: vec![spec.clone(), spec.clone()],
+                    mode: dipi_session_api::AggregateMode::Quorum,
+                    quorum: Some(2),
+                    until: dipi_session_api::WaitUntil::Idle,
+                    timeout_ms: Some(1_000),
+                    on_target_error: None,
+                },
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "invalid_argument", "{err:?}");
+        let result = hub
+            .wait(
+                &Requester::User,
+                WaitRequest {
+                    targets: vec![spec.clone(), spec],
+                    mode: dipi_session_api::AggregateMode::All,
+                    quorum: None,
+                    until: dipi_session_api::WaitUntil::Idle,
+                    timeout_ms: Some(1_000),
+                    on_target_error: None,
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.status, "satisfied");
+        assert_eq!(result.targets.len(), 1);
+        assert_eq!(result.satisfied_count, 1);
+        hub.shutdown();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
+    }
 }

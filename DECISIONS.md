@@ -1207,3 +1207,7 @@
 ## 2027-01-02 Linear tail truncation
 
 - `truncate_tail` collects lines into a `VecDeque` with `push_front` so 2,000-line previews stay linear and cheap during streaming.
+
+## 2027-01-02 Wait target deduplication
+
+- `control_wait` deduplicates targets by session id before parsing quorum and evaluating conditions; duplicate quorum targets now return `invalid_argument` when the requested quorum exceeds the unique target count.

@@ -21,8 +21,19 @@ impl Hub {
                 format!("Too many wait targets (max {max_targets})"),
             ));
         }
-        let (_, quorum) =
-            parse_aggregate_targets(&wait.targets, wait.mode, wait.quorum, wait.targets.len())?;
+        let mut unique_targets = Vec::new();
+        let mut seen_targets = HashSet::new();
+        for target in &wait.targets {
+            if seen_targets.insert(target.session_id.clone()) {
+                unique_targets.push(target.clone());
+            }
+        }
+        let (_, quorum) = parse_aggregate_targets(
+            &unique_targets,
+            wait.mode,
+            wait.quorum,
+            unique_targets.len(),
+        )?;
         let timeout_ms = parse_timeout(
             wait.timeout_ms,
             dipi_session_api::SESSION_WAIT_DEFAULT_TIMEOUT_MS,
@@ -34,11 +45,11 @@ impl Hub {
                 OnTargetError::FailFast => "fail_fast",
                 OnTargetError::Continue => "continue",
             }),
-            wait.targets.len(),
+            unique_targets.len(),
         )?;
         let mut targets = Vec::new();
         let mut guards: Vec<crate::hub::LeaseGuard> = Vec::new();
-        for target in &wait.targets {
+        for target in &unique_targets {
             let (entry, state) = self
                 .check_target(req, "wait", &target.session_id, true)
                 .await?;

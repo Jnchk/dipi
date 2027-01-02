@@ -1461,3 +1461,5 @@ changes in this repository unless the user explicitly overrides them.
 - `grep` must clamp model-supplied `context` (100 lines) and `limit` (10,000 matches) values before buffering or scanning.
 
 - Bash tail previews / `truncate_tail` must stay linear (use `VecDeque::push_front` or reverse once), never quadratic front insertion.
+
+- `session_wait` must deduplicate targets by session id before quorum parsing, evaluation, and aggregation (same as watch/request duplicate handling).
