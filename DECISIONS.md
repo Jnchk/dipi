@@ -1867,3 +1867,8 @@
 ## 2027-01-02 Remove orphaned modes test file
 
 - Delete unreferenced `crates/dipi-client/src/modes/tests.rs`; current modes tests live with their modules.
+
+
+## 2027-01-02 Eighth audit verification
+
+- Full verification matrix and static-musl deployment completed; all findings are addressed with regression coverage and synchronized docs.

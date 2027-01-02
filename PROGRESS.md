@@ -2323,3 +2323,10 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit cleanup: remove orphaned modes test file
 
 - Removed unreferenced `crates/dipi-client/src/modes/tests.rs` that was not declared by `modes/mod.rs` and referenced removed APIs. Docs synced.
+
+
+## 2027-01-02 Eighth whole-repository audit verification
+
+- All 56 planned findings (19 original + 19 addendum + 18 addendum 2) plus removal of the orphaned `modes/tests.rs` file are fixed with focused regressions and synced docs.
+- Verification passed: `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets --offline -- -D warnings`; `cargo test --workspace --offline` (153 dipi-tui tests including perf, full integration/PTY suite); `bash scripts/check_legacy_brand.sh`; `cargo check --workspace --all-targets --target x86_64-pc-windows-gnu --offline`; `cargo build --release --target x86_64-pc-windows-gnu --offline`; `cargo build --release --target x86_64-unknown-linux-musl --offline`.
+- Deployed static musl binary atomically to `~/.me/bin/dipi` and verified `dipi --version` reports `0.1.0` (static-pie ELF).

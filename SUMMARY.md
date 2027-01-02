@@ -1654,3 +1654,8 @@
 ## 2027-01-02 Audit cleanup: remove orphaned modes test file
 
 - Deleted an unreferenced stale test module from dipi-client modes.
+
+
+## 2027-01-02 Eighth whole-repository audit verification
+
+- Fixed and documented all 56 eighth-audit findings, removed the orphaned modes test file, passed fmt/clippy/full workspace tests/brand check/Windows GNU check+release/musl release, and deployed the static binary to `~/.me/bin/dipi` (`0.1.0`).
