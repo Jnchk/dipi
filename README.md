@@ -235,7 +235,9 @@ rendering (including the 200-line result cap). This is independent of phase-leve
 folding: even short one-line commands such as `echo hi` stay folded until explicitly
 expanded.
 
-API keys resolve in order: `--api-key` > `auth.json` > `models.json` `apiKey` >
+Provider/model `baseUrl` and `headers` (including `modelOverrides`) support the
+same `$VAR`/`!command` reference resolution as credentials, with resolution
+failures reported as diagnostics. API keys resolve in order: `--api-key` > `auth.json` > `models.json` `apiKey` >
 provider environment variables (e.g. `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
 `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, etc.). Auth-header configurations also satisfy
 auth checks when `Authorization`, `x-api-key`, `x-goog-api-key`, or `api-key` is set in

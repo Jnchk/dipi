@@ -1829,3 +1829,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: auth.json access token resolution
 
 - `auth.json` OAuth/access token fields now resolve `$VAR`/`!command` helpers through the same checked server-owned resolver as API keys, and failures record a sanitized diagnostic instead of sending the literal command/value as a bearer token. Added model-registry unit regressions (success + failure diagnostics) and an end-to-end CLI `-p` access-token command regression; docs synced.
+
+
+## 2027-01-02 Audit fix: models.json reference resolution and diagnostics
+
+- Model-level `baseUrl`/`headers` and `modelOverrides` `baseUrl`/`headers` now resolve `$VAR`/`!command` through the checked server-owned resolver, with diagnostics for failures and invalid shapes; unresolved environment variables (including `${VAR}`) now fail resolution instead of silently vanishing or staying literal. Added model-registry unit regressions and an end-to-end CLI `-p` model-override resolution regression; docs synced.

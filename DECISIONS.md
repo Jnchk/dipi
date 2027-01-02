@@ -1380,3 +1380,8 @@
 ## 2027-01-02 Shared provider secret resolution
 
 - API keys and access tokens in `auth.json` both go through `resolve_provider_secret` so command/env resolution, diagnostics, and `api_key_errors` behavior stay identical.
+
+
+## 2027-01-02 Model config reference resolution
+
+- Resolve model and override `baseUrl`/`headers` with `resolve_value_checked` and report context-tagged diagnostics; skip failed override fields rather than applying raw helper text. `resolve_value_checked` returns an error for undefined environment variables so callers surface actionable diagnostics instead of empty strings.

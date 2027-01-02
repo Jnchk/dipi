@@ -461,3 +461,59 @@ fn auth_json_access_token_command_resolves_end_to_end() {
         );
     });
 }
+
+#[test]
+fn model_override_config_references_resolve_end_to_end() {
+    run_async(async {
+        let env = TestEnv::new("model_override_refs");
+        let mock = MockLlm::start(vec![Scenario::text("override reply")]).await;
+        env.default_settings();
+        std::fs::write(env.agent_dir.join("base-url.txt"), &mock.addr).unwrap();
+        std::fs::write(env.agent_dir.join("header.txt"), "override-secret").unwrap();
+        let base_command = if cfg!(windows) {
+            "!type base-url.txt"
+        } else {
+            "!cat base-url.txt"
+        };
+        let header_command = if cfg!(windows) {
+            "!type header.txt"
+        } else {
+            "!cat header.txt"
+        };
+        std::fs::write(
+            env.agent_dir.join("models.json"),
+            json!({
+                "providers": {
+                    "mock": {
+                        "baseUrl": "http://127.0.0.1:1",
+                        "api": "openai-completions",
+                        "apiKey": "test-key",
+                        "models": [{
+                            "id": "mock-model",
+                            "name": "Mock Model",
+                            "maxTokens": 1024
+                        }],
+                        "modelOverrides": {
+                            "mock-model": {
+                                "baseUrl": base_command,
+                                "headers": {"x-override-header": header_command}
+                            }
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (code, stdout, stderr) = env.run_cli(&["-p", "hello"], None).await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("override reply"), "stdout: {stdout}");
+        let headers = mock.headers();
+        assert_eq!(
+            headers[0].get("x-override-header").map(String::as_str),
+            Some("override-secret"),
+            "{:?}",
+            headers[0]
+        );
+    });
+}

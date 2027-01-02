@@ -1526,3 +1526,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **auth.json secret references (2027-01-02 audit)**: `auth.json` `access`/`access_token`/`token` values resolve `$VAR`/`!command` through the same checked server-owned resolver as API keys; failures produce sanitized diagnostics via `api_key_errors` and never leak the raw helper text.
+
+
+- **models.json reference resolution (2027-01-02 audit)**: model-level and `modelOverrides` `baseUrl`/`headers` resolve `$VAR`/`!command` through the checked resolver; failed references emit diagnostics and are skipped rather than applied raw, and undefined `$VAR`/`${VAR}` references error instead of silently disappearing.

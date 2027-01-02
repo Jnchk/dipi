@@ -55,6 +55,15 @@ fn lookup_config_env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
+fn valid_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// Strip control sequences and redact likely secrets from diagnostic text.
 fn redact_diagnostic(input: &str) -> String {
     let cleaned: String = input
@@ -326,28 +335,77 @@ impl ModelRegistry {
                     let Some(obj) = over.as_object() else {
                         continue;
                     };
-                    if let Some(model) = self
+                    let Some(pos) = self
                         .models
-                        .iter_mut()
-                        .find(|m| &m.provider == provider && &m.id == id)
-                    {
-                        let mut base = serde_json::to_value(&*model).unwrap_or(json!({}));
-                        if let Some(base_obj) = base.as_object_mut() {
-                            for (k, v) in obj {
-                                if k == "cost" || k == "headers" || k == "compat" {
-                                    if let Some(existing) = base_obj.get_mut(k) {
-                                        crate::config::deep_merge(existing, v);
-                                    } else {
-                                        base_obj.insert(k.clone(), v.clone());
+                        .iter()
+                        .position(|m| &m.provider == provider && &m.id == id)
+                    else {
+                        continue;
+                    };
+                    let mut base = serde_json::to_value(&self.models[pos]).unwrap_or(json!({}));
+                    if let Some(base_obj) = base.as_object_mut() {
+                        for (k, v) in obj {
+                            if k == "baseUrl" {
+                                let Some(raw) = v.as_str() else {
+                                    self.diagnostics.push(format!(
+                                        "models.json provider \"{provider}\": model override \"{id}\" baseUrl must be a string"
+                                    ));
+                                    continue;
+                                };
+                                match self.resolve_value_checked(raw) {
+                                    Ok(resolved) => {
+                                        base_obj.insert(k.clone(), json!(resolved));
                                     }
+                                    Err(error) => self.diagnostics.push(format!(
+                                        "models.json provider \"{provider}\": model override \"{id}\" baseUrl resolution failed: {error}"
+                                    )),
+                                }
+                            } else if k == "headers" {
+                                let Some(headers) = v.as_object() else {
+                                    self.diagnostics.push(format!(
+                                        "models.json provider \"{provider}\": model override \"{id}\" headers must be an object"
+                                    ));
+                                    continue;
+                                };
+                                let mut resolved = Map::new();
+                                for (header, raw) in headers {
+                                    let Some(raw) = raw.as_str() else {
+                                        self.diagnostics.push(format!(
+                                            "models.json provider \"{provider}\": model override \"{id}\" header \"{header}\" must be a string"
+                                        ));
+                                        continue;
+                                    };
+                                    match self.resolve_value_checked(raw) {
+                                        Ok(value) => {
+                                            resolved.insert(header.clone(), json!(value));
+                                        }
+                                        Err(error) => self.diagnostics.push(format!(
+                                            "models.json provider \"{provider}\": model override \"{id}\" header \"{header}\" resolution failed: {error}"
+                                        )),
+                                    }
+                                }
+                                let resolved = Value::Object(resolved);
+                                if let Some(existing) = base_obj.get_mut("headers") {
+                                    crate::config::deep_merge(existing, &resolved);
+                                } else {
+                                    base_obj.insert(k.clone(), resolved);
+                                }
+                            } else if k == "cost" || k == "compat" {
+                                if let Some(existing) = base_obj.get_mut(k) {
+                                    crate::config::deep_merge(existing, v);
                                 } else {
                                     base_obj.insert(k.clone(), v.clone());
                                 }
+                            } else {
+                                base_obj.insert(k.clone(), v.clone());
                             }
                         }
-                        if let Ok(updated) = serde_json::from_value::<Model>(base) {
-                            *model = updated;
-                        }
+                    }
+                    match serde_json::from_value::<Model>(base) {
+                        Ok(updated) => self.models[pos] = updated,
+                        Err(error) => self.diagnostics.push(format!(
+                            "models.json provider \"{provider}\": model override \"{id}\" is invalid: {error}"
+                        )),
                     }
                 }
             }
@@ -356,7 +414,7 @@ impl ModelRegistry {
 
     #[allow(clippy::too_many_arguments)]
     fn apply_model_fields(
-        &self,
+        &mut self,
         model: &mut Model,
         obj: &Map<String, Value>,
         provider: &str,
@@ -374,7 +432,13 @@ impl ModelRegistry {
             model.api = a.to_string();
         }
         if let Some(v) = obj.get("baseUrl").and_then(|v| v.as_str()) {
-            model.base_url = self.resolve_value(v);
+            match self.resolve_value_checked(v) {
+                Ok(resolved) => model.base_url = resolved,
+                Err(error) => self.diagnostics.push(format!(
+                    "models.json provider \"{provider}\": model \"{}\" baseUrl resolution failed: {error}",
+                    model.id
+                )),
+            }
         } else if let Some(b) = provider_base_url {
             model.base_url = b.to_string();
         }
@@ -440,22 +504,30 @@ impl ModelRegistry {
             }
         }
         let mut headers = provider_headers.clone();
-        let h = parse_headers(obj.get("headers"), |v| self.resolve_value(v));
-        for (k, v) in h {
-            headers.insert(k, v);
+        if let Some(map) = obj.get("headers").and_then(|v| v.as_object()) {
+            for (key, value) in map {
+                let Some(raw) = value.as_str() else {
+                    continue;
+                };
+                match self.resolve_value_checked(raw) {
+                    Ok(resolved) => {
+                        headers.insert(key.clone(), resolved);
+                    }
+                    Err(error) => self.diagnostics.push(format!(
+                        "models.json provider \"{provider}\": model \"{}\" header \"{key}\" resolution failed: {error}",
+                        model.id
+                    )),
+                }
+            }
         }
         if !headers.is_empty() {
             model.headers = Some(headers);
         }
-        if let Some(extra_obj) = obj.get("extra") {
-            let _ = extra_obj;
-        }
-        if let Some(Value::Object(map)) = obj.get("extra").or(None) {
+        if let Some(Value::Object(map)) = obj.get("extra") {
             for (k, v) in map {
                 model.extra.insert(k.clone(), v.clone());
             }
         }
-        let _ = provider;
     }
 
     /// Resolve a config value against the server-owned configuration context.
@@ -524,8 +596,14 @@ impl ModelRegistry {
                 if let Some(rel) = chars[i + 2..].iter().position(|c| *c == '}') {
                     let end = i + 2 + rel;
                     let name: String = chars[i + 2..end].iter().collect();
-                    if let Some(v) = lookup_config_env(&name) {
-                        out.push_str(&v);
+                    if valid_env_name(&name) {
+                        let Some(value) = lookup_config_env(&name) else {
+                            return Err(format!("environment variable {name} is not set"));
+                        };
+                        out.push_str(&value);
+                    } else {
+                        let literal: String = chars[i..=end].iter().collect();
+                        out.push_str(&literal);
                     }
                     i = end + 1;
                     continue;
@@ -541,13 +619,10 @@ impl ModelRegistry {
                     end += 1;
                 }
                 let name: String = chars[i + 1..end].iter().collect();
-                if let Some(v) = lookup_config_env(&name) {
-                    out.push_str(&v);
-                } else {
-                    // Preserve unresolved reference like the config resolver (undefined causes failure).
-                    let literal: String = chars[i..end].iter().collect();
-                    out.push_str(&literal);
-                }
+                let Some(value) = lookup_config_env(&name) else {
+                    return Err(format!("environment variable {name} is not set"));
+                };
+                out.push_str(&value);
                 i = end;
                 continue;
             }
@@ -824,21 +899,6 @@ fn headers_have_auth(headers: &BTreeMap<String, String>) -> bool {
             || k.eq_ignore_ascii_case("x-goog-api-key")
             || k.eq_ignore_ascii_case("api-key")
     })
-}
-
-fn parse_headers(
-    value: Option<&Value>,
-    resolve: impl Fn(&str) -> String,
-) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    if let Some(obj) = value.and_then(|v| v.as_object()) {
-        for (k, v) in obj {
-            if let Some(s) = v.as_str() {
-                out.insert(k.clone(), resolve(s));
-            }
-        }
-    }
-    out
 }
 
 fn split_thinking_suffix(pattern: &str) -> (&str, Option<ThinkingLevel>) {
@@ -1184,6 +1244,137 @@ mod auth_token_resolution_tests {
         assert!(
             err.contains("Failed to resolve access token") && err.contains("exit status 4"),
             "{err}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod model_override_resolution_tests {
+    use super::*;
+
+    #[test]
+    fn model_and_override_base_url_and_headers_resolve_references() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent_dir = dir.path().join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::write(
+            agent_dir.join("models.json"),
+            json!({
+                "providers": {
+                    "mock": {
+                        "api": "openai-completions",
+                        "apiKey": "key",
+                        "baseUrl": "http://127.0.0.1:1",
+                        "headers": {"x-provider": "provider-value"},
+                        "models": [{
+                            "id": "m1",
+                            "baseUrl": "$MODEL_BASE_URL",
+                            "headers": {"x-model": "$MODEL_HEADER"}
+                        }],
+                        "modelOverrides": {
+                            "m1": {
+                                "baseUrl": "$OVERRIDE_BASE_URL",
+                                "headers": {"x-override": "$OVERRIDE_HEADER"}
+                            }
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let registry = ModelRegistry {
+            models: builtin_models(),
+            provider_settings: BTreeMap::new(),
+            auth: BTreeMap::new(),
+            diagnostics: Vec::new(),
+            runtime_api_key: None,
+            config_dir: agent_dir.clone(),
+            api_key_errors: BTreeMap::new(),
+        };
+        // SAFETY: single-threaded test setup before registry load uses env.
+        unsafe {
+            std::env::set_var("MODEL_BASE_URL", "http://127.0.0.1:2");
+            std::env::set_var("MODEL_HEADER", "model-header-value");
+            std::env::set_var("OVERRIDE_BASE_URL", "http://127.0.0.1:3");
+            std::env::set_var("OVERRIDE_HEADER", "override-header-value");
+        }
+        let registry = {
+            let mut reg = registry;
+            reg.load_models_file(&agent_dir.join("models.json"));
+            reg
+        };
+        unsafe {
+            std::env::remove_var("MODEL_BASE_URL");
+            std::env::remove_var("MODEL_HEADER");
+            std::env::remove_var("OVERRIDE_BASE_URL");
+            std::env::remove_var("OVERRIDE_HEADER");
+        }
+        assert!(
+            registry.diagnostics.is_empty(),
+            "{:?}",
+            registry.diagnostics
+        );
+        let model = registry.find("mock", "m1").unwrap();
+        assert_eq!(model.base_url, "http://127.0.0.1:3");
+        let headers = model.headers.as_ref().unwrap();
+        assert_eq!(
+            headers.get("x-provider").map(String::as_str),
+            Some("provider-value")
+        );
+        assert_eq!(
+            headers.get("x-model").map(String::as_str),
+            Some("model-header-value")
+        );
+        assert_eq!(
+            headers.get("x-override").map(String::as_str),
+            Some("override-header-value")
+        );
+    }
+
+    #[test]
+    fn unresolved_model_override_references_produce_diagnostics() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent_dir = dir.path().join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::write(
+            agent_dir.join("models.json"),
+            json!({
+                "providers": {
+                    "mock": {
+                        "api": "openai-completions",
+                        "apiKey": "key",
+                        "baseUrl": "http://127.0.0.1:1",
+                        "models": [{
+                            "id": "m1",
+                            "headers": {"x-model": "$DIPI_MODEL_UNDEFINED_TEST"}
+                        }],
+                        "modelOverrides": {
+                            "m1": {
+                                "baseUrl": "$DIPI_OVERRIDE_UNDEFINED_TEST",
+                                "headers": {"x-override": "$DIPI_HEADER_UNDEFINED_TEST"}
+                            }
+                        }
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut reg = ModelRegistry::load(&agent_dir, None);
+        reg.diagnostics.clear();
+        reg.load_models_file(&agent_dir.join("models.json"));
+        let joined = reg.diagnostics.join("\n");
+        assert!(joined.contains("x-model"), "{joined}");
+        assert!(joined.contains("baseUrl"), "{joined}");
+        assert!(joined.contains("x-override"), "{joined}");
+        let model = reg.find("mock", "m1").unwrap();
+        assert_eq!(model.base_url, "http://127.0.0.1:1");
+        assert!(
+            !model
+                .headers
+                .as_ref()
+                .is_some_and(|h| h.contains_key("x-model"))
         );
     }
 }
