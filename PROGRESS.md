@@ -2893,3 +2893,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Twelfth audit fix: ignore null JSON-RPC error fields in MCP
 
 - MCP stdio parsing and HTTP JSON/SSE response handling now treat `"error": null` as absent, so successful responses with a null error field are not converted into failures or dropped; added stdio and HTTP/SSE mock regressions and synced docs.
+
+## 2027-01-02 Twelfth audit fix: retry MCP HTTP notifications
+
+- MCP HTTP notifications now use the same three-attempt/100ms retry policy as requests for transport errors and retryable statuses (408/429/5xx), while permanent statuses fail immediately; added mock-server regression and synced docs.

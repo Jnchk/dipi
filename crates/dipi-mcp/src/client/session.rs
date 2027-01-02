@@ -544,33 +544,59 @@ impl McpClient {
         if let Some(p) = params {
             message["params"] = p;
         }
-        let mut builder = h
-            .client
-            .post(&h.url)
-            .header("content-type", "application/json")
-            .header("accept", "application/json, text/event-stream")
-            .header(
-                "mcp-protocol-version",
-                h.protocol_version.lock().unwrap().clone(),
-            )
-            .json(&message);
-        if let Some(session) = h.session_id.lock().unwrap().clone() {
-            builder = builder.header("mcp-session-id", session);
-        }
-        for (k, v) in &h.headers {
-            builder = builder.header(k.as_str(), v.as_str());
-        }
-        match tokio::time::timeout(Duration::from_millis(self.timeout_ms), builder.send()).await {
-            Ok(Ok(resp)) if resp.status().is_success() || resp.status().as_u16() == 202 => Ok(()),
-            Ok(Ok(resp)) => Err(RpcFailure::Transport(format!(
+        let mut last_error = None;
+        for attempt in 0..3 {
+            let mut builder = h
+                .client
+                .post(&h.url)
+                .header("content-type", "application/json")
+                .header("accept", "application/json, text/event-stream")
+                .header(
+                    "mcp-protocol-version",
+                    h.protocol_version.lock().unwrap().clone(),
+                )
+                .json(&message);
+            if let Some(session) = h.session_id.lock().unwrap().clone() {
+                builder = builder.header("mcp-session-id", session);
+            }
+            for (k, v) in &h.headers {
+                builder = builder.header(k.as_str(), v.as_str());
+            }
+            let response =
+                match tokio::time::timeout(Duration::from_millis(self.timeout_ms), builder.send())
+                    .await
+                {
+                    Ok(Ok(resp)) => resp,
+                    Ok(Err(e)) => {
+                        last_error = Some(RpcFailure::Transport(format!(
+                            "MCP HTTP notification failed: {e}"
+                        )));
+                        if attempt < 2 {
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                            continue;
+                        }
+                        break;
+                    }
+                    Err(_) => return Err(RpcFailure::Timeout),
+                };
+            let status = response.status();
+            if status.is_success() || status.as_u16() == 202 {
+                return Ok(());
+            }
+            let retryable =
+                status.as_u16() == 408 || status.as_u16() == 429 || status.as_u16() >= 500;
+            last_error = Some(RpcFailure::Transport(format!(
                 "MCP HTTP notification failed with status {}",
-                resp.status().as_u16()
-            ))),
-            Ok(Err(e)) => Err(RpcFailure::Transport(format!(
-                "MCP HTTP notification failed: {e}"
-            ))),
-            Err(_) => Err(RpcFailure::Timeout),
+                status.as_u16()
+            )));
+            if retryable && attempt < 2 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+            break;
         }
+        Err(last_error
+            .unwrap_or_else(|| RpcFailure::Transport("MCP HTTP notification failed".into())))
     }
 
     async fn notify(&self, method: &str, params: Option<Value>) -> Result<(), RpcFailure> {

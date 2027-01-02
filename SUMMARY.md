@@ -2150,3 +2150,5 @@
 - 2027-01-02 twelfth audit fix completed: skill path tilde expansion keeps paths under home.
 
 - 2027-01-02 twelfth audit fix completed: MCP ignores null error fields across stdio/HTTP JSON/SSE.
+
+- 2027-01-02 twelfth audit fix completed: MCP HTTP notifications retry transient failures.

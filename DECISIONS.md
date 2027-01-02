@@ -2388,3 +2388,7 @@
 ## 2027-01-02 Treat null JSON-RPC error as absent in MCP
 
 - Shared non-null error checks across stdio and HTTP/SSE keep successful responses accepted when servers serialize `"error": null`, while only `error` without `result` stays ignored as a notification/invalid frame.
+
+## 2027-01-02 Retry MCP HTTP notifications like requests
+
+- Notification POSTs share the request retry policy for transport errors and retryable statuses without changing timeout/error classification, and rebuild headers per attempt so session/protocol state stays current.
