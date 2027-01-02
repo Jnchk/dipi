@@ -1565,3 +1565,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **MCP config resolution (2027-01-02 audit)**: MCP server `cwd` resolution failures skip the server with a diagnostic (never fall back to the workspace cwd); server `timeout` must be positive finite and fit `u64` milliseconds.
+
+
+- **Redaction fidelity (2027-01-02 audit)**: `redact_json_fields` must copy raw input spans for non-sensitive JSON strings (never decode/re-encode escapes), and line/JSON redaction must cover `x-goog-api-key`, `client_secret`, and `secret` keys plus every >=32-character opaque token/base64 run regardless of digits or `sk-` prefix.

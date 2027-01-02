@@ -199,7 +199,8 @@ mod tests {
                 "socket": "/tmp/serve.sock",
                 "authorization": "Bearer secret-token-123",
                 "apiKey": "sk-1234567890abcdef",
-                "note": "plain message"
+                "note": "plain message",
+                "escaped": "line1\n\"quoted\" \\ path"
             }),
         );
         let raw = std::fs::read_to_string(&expected_path).unwrap();
@@ -210,6 +211,7 @@ mod tests {
         assert_eq!(parsed["event"], "started");
         assert_eq!(parsed["level"], "debug");
         assert_eq!(parsed["note"], "plain message");
+        assert_eq!(parsed["escaped"], "line1\n\"quoted\" \\ path");
         assert!(parsed["ts"].as_str().unwrap().contains('T'));
         assert!(!raw.contains("secret-token-123"), "{raw}");
         assert!(!raw.contains("sk-1234567890abcdef"), "{raw}");

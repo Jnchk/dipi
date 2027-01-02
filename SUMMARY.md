@@ -1334,3 +1334,8 @@
 ## 2027-01-02 Seventh whole-repository audit plan
 
 - Planned 20 findings covering secret redaction and provider HTTP/SSE safety, Anthropic header auth, provider/compaction error redaction, bash environment handling, symlink-safe file writes, session header ID validation, pruned-session rewrite safety, session ID resolution, duplicate live-session open safety, server-owned config roots, canonical validation for live metadata mutations, compaction start races, stranded pending prompts, `--no-mcp` propagation, empty compaction summaries, TUI footer terminal-safety, and MCP stdio write cancellation. Each finding will be fixed in a focused commit with unit/functional regressions and synced docs, then full verification, deployment, and push.
+
+
+## 2027-01-02 Audit fix: redaction preserves JSON escapes and covers opaque secrets
+
+- Secret redaction preserves escaped JSON text and redacts digit-free opaque runs plus Google/client-secret keys without corrupting JSONL.

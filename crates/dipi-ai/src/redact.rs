@@ -11,6 +11,7 @@ fn is_sensitive_field(name: &str) -> bool {
         name.to_ascii_lowercase().as_str(),
         "authorization"
             | "x-api-key"
+            | "x-goog-api-key"
             | "api-key"
             | "api_key"
             | "apikey"
@@ -66,9 +67,7 @@ fn redact_json_fields(input: &str) -> String {
             continue;
         };
         if !is_sensitive_field(&key) {
-            out.push('"');
-            out.push_str(&key);
-            out.push('"');
+            out.extend(&chars[i..after_key]);
             i = after_key;
             continue;
         }
@@ -77,9 +76,7 @@ fn redact_json_fields(input: &str) -> String {
             j += 1;
         }
         if chars.get(j) != Some(&':') {
-            out.push('"');
-            out.push_str(&key);
-            out.push('"');
+            out.extend(&chars[i..after_key]);
             i = after_key;
             continue;
         }
@@ -87,9 +84,7 @@ fn redact_json_fields(input: &str) -> String {
         while j < chars.len() && chars[j].is_whitespace() {
             j += 1;
         }
-        out.push('"');
-        out.push_str(&key);
-        out.push('"');
+        out.extend(&chars[i..after_key]);
         // Preserve spacing between key and colon/value.
         for c in &chars[after_key..j] {
             out.push(*c);
@@ -140,12 +135,15 @@ fn redact_line_secrets(line: &str) -> String {
         for key in [
             "authorization",
             "x-api-key",
+            "x-goog-api-key",
             "api-key",
             "api_key",
             "apikey",
             "access_token",
+            "client_secret",
             "token",
             "password",
+            "secret",
         ] {
             if starts_with_ignore_case(&chars, i, key) {
                 let boundary_before = i == 0
@@ -174,7 +172,15 @@ fn redact_line_secrets(line: &str) -> String {
             let quote = chars.get(end).copied();
             let header_like = matches!(
                 key,
-                "authorization" | "x-api-key" | "api-key" | "api_key" | "apikey" | "password"
+                "authorization"
+                    | "x-api-key"
+                    | "x-goog-api-key"
+                    | "api-key"
+                    | "api_key"
+                    | "apikey"
+                    | "client_secret"
+                    | "password"
+                    | "secret"
             );
             if quoted {
                 end += 1;
@@ -256,10 +262,8 @@ fn redact_line_secrets(line: &str) -> String {
             {
                 end += 1;
             }
-            let token: String = chars[i..end].iter().collect();
-            let long_token = token.len() >= 32
-                && (token.chars().any(|c| c.is_ascii_digit()) || token.starts_with("sk-"));
-            if long_token && !token.contains("http") {
+            let token_len = end - i;
+            if token_len >= 32 {
                 out.push_str(REDACTED);
             } else {
                 out.extend(chars[i..end].iter());
@@ -318,5 +322,40 @@ mod tests {
 
         let normal = "normal log message with /tmp/path and 123 tokens";
         assert_eq!(redact_sensitive(normal), normal);
+    }
+
+    #[test]
+    fn preserves_json_escapes_and_valid_json() {
+        let json = r#"{"note":"line1\n\"quoted\" and \\ path","nested":{"name":"demo"}}"#;
+        let out = redact_sensitive(json);
+        assert_eq!(out, json);
+        let parsed: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
+        assert_eq!(parsed["nested"]["name"], "demo");
+
+        let secret = r#"{"message":"provider \"opencode\" failed","apiKey":"sk-secret-value"}"#;
+        let out = redact_sensitive(secret);
+        let parsed: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
+        assert!(!out.contains("sk-secret-value"), "{out}");
+        assert_eq!(parsed["apiKey"], "<redacted>");
+        assert_eq!(parsed["message"], "provider \"opencode\" failed");
+    }
+
+    #[test]
+    fn redacts_digit_free_opaque_tokens_and_extra_headers() {
+        let alpha = "QWERTYUIOPASDFGHJKLZXCVBNMqwertyui";
+        let out = redact_sensitive(&format!("credential {alpha}"));
+        assert!(!out.contains(alpha), "{out}");
+        assert!(out.contains("<redacted>"), "{out}");
+
+        let out = redact_sensitive("x-goog-api-key: AIzaShortValue");
+        assert!(!out.contains("AIzaShortValue"), "{out}");
+        let out = redact_sensitive("client_secret=short-secret");
+        assert!(!out.contains("short-secret"), "{out}");
+        let out = redact_sensitive("secret: topsecret");
+        assert!(!out.contains("topsecret"), "{out}");
+
+        let url = "https://example.test/path-with-normal-segments?ok=1";
+        let out = redact_sensitive(url);
+        assert!(out.contains("https://example.test"), "{out}");
     }
 }
