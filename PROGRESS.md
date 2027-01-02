@@ -2925,3 +2925,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Twelfth audit fix: isolate TUI modal mouse input
 
 - TUI modal key handling now consumes mouse down/drag/move/wheel events while a delete/question modal is open and routes mouse-up to modal click handling, preventing transcript selection, scrollbar drags, or divider resizes underneath the modal; added modal mouse regression and synced docs.
+
+## 2027-01-02 Twelfth audit fix: enforce client WebSocket handshake header cap
+
+- Remote client WebSocket handshake parsing now checks the 64 KiB header block cap including the terminating CRLFCRLF even when terminators arrive in the same chunk as the headers; added oversized single-chunk regression and synced docs.

@@ -601,7 +601,10 @@ where
             return Err("Remote serve closed connection during WebSocket handshake".into());
         }
         buf.extend_from_slice(&tmp[..n]);
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            if pos + 4 > 64 * 1024 {
+                return Err("Remote serve sent oversized WebSocket handshake headers".into());
+            }
             break;
         }
         if buf.len() > 64 * 1024 {
@@ -816,6 +819,35 @@ mod tests {
 #[cfg(test)]
 mod eleventh_handshake_prefix_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn handshake_rejects_oversized_headers_in_one_chunk() {
+        let (mut client, mut server) = tokio::io::duplex(256 * 1024);
+        let server_task = tokio::spawn(async move {
+            let mut buf = [0u8; 4096];
+            let n = server.read(&mut buf).await.unwrap();
+            let key_line = String::from_utf8_lossy(&buf[..n])
+                .lines()
+                .find_map(|line| line.strip_prefix("Sec-WebSocket-Key: "))
+                .unwrap()
+                .trim()
+                .to_string();
+            let accept = ws_accept_key(&key_line);
+            let mut response = format!(
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nX-Pad: "
+            )
+            .into_bytes();
+            response.extend(std::iter::repeat_n(b'a', 70 * 1024));
+            response.extend_from_slice(b"\r\n\r\n");
+            server.write_all(&response).await.unwrap();
+        });
+        let target = parse_host_url("127.0.0.1:1").unwrap();
+        let err = websocket_handshake(&mut client, &target, None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("oversized"), "{err}");
+        server_task.await.unwrap();
+    }
 
     #[tokio::test]
     async fn handshake_returns_bytes_after_header_terminator() {

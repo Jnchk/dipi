@@ -2166,3 +2166,5 @@
 - 2027-01-02 twelfth audit fix completed: blank runtime API key falls back to configured auth.
 
 - 2027-01-02 twelfth audit fix completed: TUI modals consume mouse input without underlying selection/drag.
+
+- 2027-01-02 twelfth audit fix completed: client WS handshake rejects oversized header blocks.

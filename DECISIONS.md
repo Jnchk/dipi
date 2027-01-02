@@ -2420,3 +2420,7 @@
 ## 2027-01-02 Modals own mouse input
 
 - While a modal is open, only mouse-up activates modal controls through `handle_click`; all other mouse events are swallowed so overlay state cannot mutate transcript selection or layout drags behind it.
+
+## 2027-01-02 Cap client WebSocket handshake headers before parsing
+
+- Check total header bytes including terminator immediately when the terminator is found, matching serve-side HTTP request limits instead of checking only before header completion.

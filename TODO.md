@@ -234,3 +234,5 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 twelfth audit fix completed: blank runtime API key handling.
 
 - 2027-01-02 twelfth audit fix completed: TUI modal mouse isolation.
+
+- 2027-01-02 twelfth audit fix completed: client WS handshake header cap.
