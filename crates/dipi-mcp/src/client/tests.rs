@@ -71,6 +71,37 @@ mod timeout_tests {
         assert!(err.to_string().contains("too large"), "{err}");
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_write_times_out_and_close_does_not_block_on_stdin_lock() {
+        let script = concat!(
+            "IFS= read -r line; ",
+            "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"serverInfo\":{\"name\":\"slow\",\"version\":\"1\"}}}'; ",
+            "sleep 30"
+        );
+        let transport = ResolvedTransport::Stdio {
+            command: "sh".into(),
+            args: vec!["-c".into(), script.into()],
+            env: Default::default(),
+            cwd: None,
+        };
+        let client = McpClient::connect("slow", &transport, 100).await.unwrap();
+        let big = "x".repeat(256 * 1024);
+        let started = std::time::Instant::now();
+        let err = client
+            .call_tool_with_cancel("echo", json!({"message": big}), None)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, RpcFailure::Timeout), "{err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        let close_started = std::time::Instant::now();
+        tokio::time::timeout(std::time::Duration::from_secs(2), client.close())
+            .await
+            .expect("close must not block on stdin lock")
+            .unwrap();
+        assert!(close_started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
     #[tokio::test]
     async fn sse_stops_once_matching_response_arrives() {
         dipi_ai::install_crypto_provider();

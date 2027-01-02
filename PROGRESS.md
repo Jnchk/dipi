@@ -2008,3 +2008,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: TUI footer sanitizes cwd and model text
 
 - Input-footer content construction and rendering now pass cwd, model, thinking, and context fields through `sanitize_control_chars` with newlines shown as `␊`, and `truncate_left_with_ellipsis` sanitizes its input as well, preventing raw ESC/OSC/newline injection from session cwd or model display names. Added footer unit regressions and a TUI render functional test with malicious cwd/model control sequences; docs synced.
+
+
+## 2027-01-02 Audit fix: MCP stdio writes honor timeout/cancel and close kills first
+
+- MCP stdio requests/notifications now write through `write_stdio_line`, bounding both the stdin-lock wait and write/flush with the configured timeout and cancel token (returning `Timeout`/`Cancelled` and removing the pending entry on failure). `McpClient::close` marks closed, drains pending, sends SIGTERM to the process group before attempting a bounded 100ms stdin shutdown, and bounds the child-lock/exit wait so an unresponsive server cannot block shutdown. Added a Unix mock-stdio regression that blocks a large write, asserts timeout, and verifies `close()` returns promptly; docs synced.

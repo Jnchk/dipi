@@ -1434,3 +1434,8 @@
 ## 2027-01-02 Audit fix: TUI footer sanitizes cwd and model text
 
 - The input footer sanitizes control characters in cwd/model/thinking/context fields before fitting and rendering, blocking terminal escape injection.
+
+
+## 2027-01-02 Audit fix: MCP stdio writes honor timeout/cancel and close kills first
+
+- MCP stdio write/flush and stdin-lock waits are timeout/cancel bounded, and `close()` terminates the child before taking the possibly-blocked stdin lock.

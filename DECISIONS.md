@@ -1556,3 +1556,8 @@
 ## 2027-01-02 Footer terminal-safety boundary
 
 - Sanitize footer fields (`cwd`, `model`, `thinking`, `context_full`/`compact`) with `sanitize_control_chars` and map newline to `␊` in both app content construction and footer render/fit/truncate helpers; never emit raw user/config control bytes.
+
+
+## 2027-01-02 Bounded MCP stdio writes and close ordering
+
+- Wrap stdio stdin lock acquisition and write/flush in timeout + cancel selection; clean pending entries on failure. In `McpClient::close`, mark closed and SIGTERM the process group before bounded stdin shutdown, then bounded child lock/wait/kill.

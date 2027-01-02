@@ -1625,3 +1625,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Footer terminal safety (2027-01-02 audit)**: every input-footer field (cwd/model/thinking/context) must pass through `sanitize_control_chars` (newlines rendered as `␊`) before width fitting/rendering; `truncate_left_with_ellipsis` must sanitize its input.
+
+
+- **MCP stdio write/close bounds (2027-01-02 audit)**: MCP stdio writes must bound stdin-lock acquisition and write/flush with `timeout_ms` and cancel selection, removing pending entries on failure; `close()` must terminate the child process group before taking the stdin lock and bound the shutdown wait.

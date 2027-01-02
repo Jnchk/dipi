@@ -10,6 +10,33 @@ pub(crate) enum Transport {
     Http(HttpTransport),
 }
 
+async fn write_stdio_line(
+    s: &StdioTransport,
+    line: &[u8],
+    timeout_ms: u64,
+    cancel: Option<&dipi_ai::CancelToken>,
+) -> Result<(), RpcFailure> {
+    let duration = Duration::from_millis(timeout_ms);
+    let mut stdin = tokio::select! {
+        _ = wait_cancel(cancel) => return Err(RpcFailure::Cancelled),
+        result = tokio::time::timeout(duration, s.stdin.lock()) => match result {
+            Ok(guard) => guard,
+            Err(_) => return Err(RpcFailure::Timeout),
+        },
+    };
+    tokio::select! {
+        _ = wait_cancel(cancel) => Err(RpcFailure::Cancelled),
+        result = tokio::time::timeout(duration, async {
+            stdin.write_all(line).await?;
+            stdin.flush().await
+        }) => match result {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => Err(RpcFailure::Closed(format!("MCP stdio write failed: {e}"))),
+            Err(_) => Err(RpcFailure::Timeout),
+        },
+    }
+}
+
 pub struct McpClient {
     pub(crate) name: String,
     pub(crate) transport: Transport,
@@ -170,16 +197,9 @@ impl McpClient {
                 let line = format!("{}\n", message);
                 let (tx, rx) = oneshot::channel();
                 s.pending.lock().unwrap().insert(id, tx);
-                {
-                    let mut stdin = s.stdin.lock().await;
-                    if let Err(e) = stdin.write_all(line.as_bytes()).await {
-                        s.pending.lock().unwrap().remove(&id);
-                        return Err(RpcFailure::Closed(format!("MCP stdio write failed: {e}")));
-                    }
-                    if let Err(e) = stdin.flush().await {
-                        s.pending.lock().unwrap().remove(&id);
-                        return Err(RpcFailure::Closed(format!("MCP stdio flush failed: {e}")));
-                    }
+                if let Err(err) = write_stdio_line(s, line.as_bytes(), timeout_ms, cancel).await {
+                    s.pending.lock().unwrap().remove(&id);
+                    return Err(err);
                 }
                 let mut wait =
                     Box::pin(tokio::time::timeout(Duration::from_millis(timeout_ms), rx));
@@ -491,16 +511,7 @@ impl McpClient {
                     message["params"] = p;
                 }
                 let line = format!("{}\n", message);
-                let mut stdin = s.stdin.lock().await;
-                stdin
-                    .write_all(line.as_bytes())
-                    .await
-                    .map_err(|e| RpcFailure::Closed(format!("MCP stdio write failed: {e}")))?;
-                stdin
-                    .flush()
-                    .await
-                    .map_err(|e| RpcFailure::Closed(format!("MCP stdio flush failed: {e}")))?;
-                Ok(())
+                write_stdio_line(s, line.as_bytes(), self.timeout_ms, None).await
             }
             Transport::Http(h) => self.notify_http(h, method, params).await,
         }
@@ -732,14 +743,26 @@ impl McpClient {
                 for (_, tx) in s.pending.lock().unwrap().drain() {
                     let _ = tx.send(Err(RpcFailure::Closed("MCP client closed".into())));
                 }
-                {
-                    let mut stdin = s.stdin.lock().await;
-                    let _ = stdin.shutdown().await;
-                }
                 if let Some(pid) = s.pid {
                     kill_process_group(pid, Signal::Term);
                 }
-                let mut child = s.child.lock().await;
+                let _ = tokio::time::timeout(Duration::from_millis(100), async {
+                    let mut stdin = s.stdin.lock().await;
+                    let _ = stdin.shutdown().await;
+                })
+                .await;
+                let mut child =
+                    match tokio::time::timeout(Duration::from_millis(500), s.child.lock()).await {
+                        Ok(child) => child,
+                        Err(_) => {
+                            if let Some(pid) = s.pid {
+                                kill_process_group(pid, Signal::Kill);
+                            }
+                            s.reaped.store(true, std::sync::atomic::Ordering::SeqCst);
+                            s.reader_task.abort();
+                            return Ok(());
+                        }
+                    };
                 let exited = tokio::time::timeout(Duration::from_millis(500), child.wait())
                     .await
                     .ok()
