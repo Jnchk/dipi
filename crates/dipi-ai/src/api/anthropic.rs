@@ -667,8 +667,6 @@ pub async fn stream(
                             &sink,
                         );
                     }
-                } else if b.get("type").and_then(|v| v.as_str()) == Some("redacted_thinking") {
-                    state.on_start(i as u64, b, &sink);
                 } else if b.get("type").and_then(|v| v.as_str()) == Some("tool_use") {
                     let input = b.get("input").cloned().unwrap_or_else(|| json!({}));
                     let text = serde_json::to_string(&input).unwrap_or_default();
@@ -1258,6 +1256,47 @@ mod redacted_thinking_tests {
         let (_, messages) = build_messages(&req);
         assert_eq!(messages[0]["content"][0]["type"], "redacted_thinking");
         assert_eq!(messages[0]["content"][0]["data"], "opaque-data");
+    }
+
+    #[tokio::test]
+    async fn non_streaming_redacted_thinking_creates_one_block() {
+        crate::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = json!({
+            "content": [{"type": "redacted_thinking", "data": "opaque"}],
+            "stop_reason": "end_turn"
+        })
+        .to_string();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, response.as_bytes()).await;
+        });
+        let req = StreamRequest::new(
+            serde_json::from_value(json!({
+                "id": "m", "name": "m", "api": "anthropic-messages",
+                "provider": "mock", "baseUrl": format!("http://{addr}"), "reasoning": true
+            }))
+            .unwrap(),
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        let message = stream(req, EventSink::new(None)).await.unwrap();
+        assert_eq!(message.content.len(), 1, "{:?}", message.content);
+        assert!(matches!(
+            &message.content[0],
+            ContentBlock::Thinking { thinking_signature, redacted, .. }
+                if thinking_signature.as_deref() == Some("opaque") && *redacted == Some(true)
+        ));
     }
 
     #[test]

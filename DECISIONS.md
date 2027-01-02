@@ -2372,3 +2372,7 @@
 ## 2027-01-02 Twelfth whole-repository audit scope
 
 - Audited the whole workspace with the twelfth pass list kept to concrete reproducible cases across provider parsing, path helpers, MCP transport/retention, hub control cancellation/delete ordering, serve HTTP/WS framing, doctor diagnostics, model auth resolution, client WebSocket state, and TUI modal input. Each finding is fixed as a separate commit with a focused regression.
+
+## 2027-01-02 Start each Anthropic block once
+
+- The non-streaming fallback runs the normal block setup for every content item, so `redacted_thinking` relies on that shared path instead of starting a second block.

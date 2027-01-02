@@ -2877,3 +2877,7 @@ Manual/PTY smoke tests performed:
   14. `WsStream` accepts invalid WebSocket fragmentation sequences without protocol error.
   15. Serve WebSocket accepts binary frames with lossy UTF-8 and silently drops invalid JSON/invalid fragments.
   16. Live `session_delete` aborts and clears queues before file removal, so a removal failure still mutates the session.
+
+## 2027-01-02 Twelfth audit fix: single Anthropic redacted-thinking block
+
+- Anthropic non-streaming fallback now lets the common `on_start` create each content block and no longer invokes it twice for `redacted_thinking`, so one opaque thinking block is preserved; added fallback regression and synced docs.
