@@ -2342,3 +2342,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: publish retry abort token before retry events
 
 - `run_assistant_with_retries` now installs the retry cancel token in `abort_retry_slot` before emitting `AgentEnd`/`AutoRetryStart`, and clears it after the retry wait completes. Added a deterministic core regression whose event callback calls `abort_retry` synchronously on `AutoRetryStart`; the existing retry-abort integration regression no longer races. Docs synced.
+
+
+## 2027-01-02 Audit fix: emit AutoRetryEnd exactly once
+
+- Retry loop now owns every `AutoRetryEnd` emission, including resolve-for-stream failures and aborted retried attempts, and the outer run loop no longer duplicates it. Added an exhausted-retry mock-HTTP regression asserting one failure event; docs synced.

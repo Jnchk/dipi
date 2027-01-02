@@ -2486,6 +2486,56 @@ mod retry_event_tests {
         let (_, _, retry_ends, _) = counts(&captured);
         assert_eq!(retry_ends, 1, "{captured:?}");
     }
+
+    #[tokio::test]
+    async fn exhausted_retry_emits_single_auto_retry_end() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let body = r#"{"error":{"message":"temporary overload","type":"server_error"}}"#;
+                let response = format!(
+                    "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.flush().await;
+            }
+        });
+        let root = tempfile::tempdir().unwrap();
+        let events = Arc::new(StdMutex::new(Vec::new()));
+        let agent = make_agent_with_config(
+            root.path(),
+            format!("http://{addr}/v1"),
+            RetrySettings {
+                enabled: Some(true),
+                max_retries: Some(1),
+                base_delay_ms: Some(1),
+                max_agent_delay_ms: Some(1),
+                provider: Some(RetryProviderSettings::default()),
+            },
+            events.clone(),
+        )
+        .await;
+        let result = agent.prompt("hello".into(), Vec::new()).await;
+        assert!(result.error.is_some());
+        let captured = events.lock().unwrap().clone();
+        let retry_ends: Vec<_> = captured
+            .iter()
+            .filter_map(|event| match event {
+                SessionEvent::AutoRetryEnd {
+                    success, attempt, ..
+                } => Some((*success, *attempt)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(retry_ends, vec![(false, 1)], "{captured:?}");
+    }
 }
 
 #[cfg(test)]

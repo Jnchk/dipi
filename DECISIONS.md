@@ -1882,3 +1882,8 @@
 ## 2027-01-02 Publish retry cancel token before retry events
 
 - Create `retry_cancel` and store it in `abort_retry_slot` before emitting `AgentEnd`/`AutoRetryStart`, and clear the slot once the retry delay finishes without cancellation. A synchronous event-bus callback calling `abort_retry` now cancels immediately instead of waiting out the full backoff.
+
+
+## 2027-01-02 Single AutoRetryEnd authority
+
+- Remove `AttemptOutcome.retried_attempt` and the outer `AutoRetryEnd` emission; the retry loop now emits exactly one terminal event for exhausted errors, resolve failures, aborts during a retried request, and successes.

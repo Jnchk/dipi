@@ -1669,3 +1669,8 @@
 ## 2027-01-02 Audit fix: retry abort token published before retry events
 
 - Immediate `abort_retry` reactions to retry start events cancel the backoff instead of racing a not-yet-installed token.
+
+
+## 2027-01-02 Audit fix: single terminal AutoRetryEnd
+
+- Exhausted retries and aborted retried attempts emit one `AutoRetryEnd` with the right success flag.

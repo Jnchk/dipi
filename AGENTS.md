@@ -1770,3 +1770,5 @@ changes in this repository unless the user explicitly overrides them.
 - **No orphaned test files (2027-01-02 eighth audit)**: remove uncompiled/unreferenced test modules instead of leaving stale code that references removed APIs.
 
 - **Retry abort token publication (2027-01-02 ninth audit)**: publish the retry cancel token in `abort_retry_slot` before emitting `AgentEnd { will_retry: true }` / `AutoRetryStart`, and clear it after the retry wait completes, so an immediate `abort_retry` reaction cannot be lost.
+
+- **Single terminal retry event (2027-01-02 ninth audit)**: `run_assistant_with_retries` owns every `AutoRetryEnd` emission (failure, abort, or success); the outer run loop must not emit a second one, and an aborted retried attempt is reported as a failed retry.

@@ -452,13 +452,6 @@ impl AgentSession {
                         message: AgentMessage::Assistant(assistant_message),
                         tool_results: vec![],
                     });
-                    if let Some(attempt) = attempt_outcome.retried_attempt {
-                        self.emit(SessionEvent::AutoRetryEnd {
-                            success: false,
-                            attempt,
-                            final_error: result.error.clone(),
-                        });
-                    }
                     if !self.is_compacting.load(Ordering::SeqCst) {
                         let continuation = self.drain_continuation_queue().await;
                         if !continuation.is_empty() {
@@ -974,7 +967,6 @@ impl AgentSession {
                 return (
                     None,
                     AttemptOutcome {
-                        retried_attempt: None,
                         started: false,
                         finished: false,
                     },
@@ -993,10 +985,16 @@ impl AgentSession {
                         &model,
                         dipi_ai::redact::redact_sensitive(&e.message),
                     );
+                    if let Some(attempt) = retried_attempt.take() {
+                        self.emit(SessionEvent::AutoRetryEnd {
+                            success: false,
+                            attempt,
+                            final_error: assistant.error_message.clone(),
+                        });
+                    }
                     return (
                         Some(assistant),
                         AttemptOutcome {
-                            retried_attempt,
                             started: false,
                             finished: false,
                         },
@@ -1129,7 +1127,6 @@ impl AgentSession {
                         return (
                             Some(assistant),
                             AttemptOutcome {
-                                retried_attempt: None,
                                 started,
                                 finished: true,
                             },
@@ -1139,14 +1136,27 @@ impl AgentSession {
                     self.emit(SessionEvent::AgentStart);
                     self.emit(SessionEvent::TurnStart);
                     continue;
-                } else if retried_attempt.is_some() {
+                } else if let Some(attempt) = retried_attempt.take() {
                     self.emit(SessionEvent::AutoRetryEnd {
                         success: false,
                         attempt,
                         final_error: Some(message.clone()),
                     });
                 }
-            } else if retried_attempt.is_some() {
+            } else if assistant.stop_reason == StopReason::Aborted {
+                if let Some(attempt) = retried_attempt.take() {
+                    self.emit(SessionEvent::AutoRetryEnd {
+                        success: false,
+                        attempt,
+                        final_error: Some(
+                            assistant
+                                .error_message
+                                .clone()
+                                .unwrap_or_else(|| "Request was aborted".into()),
+                        ),
+                    });
+                }
+            } else if let Some(attempt) = retried_attempt.take() {
                 self.emit(SessionEvent::AutoRetryEnd {
                     success: true,
                     attempt,
@@ -1156,7 +1166,6 @@ impl AgentSession {
             return (
                 Some(assistant),
                 AttemptOutcome {
-                    retried_attempt,
                     started,
                     finished: message_closed,
                 },
