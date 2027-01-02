@@ -1741,3 +1741,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: Responses session affinity compat
 
 - OpenAI Responses header assembly now applies `compat.sendSessionAffinityHeaders` and `compat.sessionAffinityFormat` (defaulting to OpenRouter-only affinity) instead of always sending session headers. Added header unit regressions; docs synced.
+
+## 2027-01-02 Audit fix: abort during HTTP error body read
+
+- Non-success provider response body reads now propagate cancellation as `ProviderError::aborted()` instead of falling back to an HTTP status error that could be retried. Added a stalled-500-body cancellation regression; docs synced.

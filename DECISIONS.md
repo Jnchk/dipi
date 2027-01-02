@@ -1295,3 +1295,7 @@
 ## 2027-01-02 Responses session affinity
 
 - Align OpenAI Responses affinity header behavior with OpenAI-compatible requests: OpenRouter sends `x-session-id`, explicit compat enables `session-id`/`x-client-request-id`, and non-OpenRouter defaults send none.
+
+## 2027-01-02 Error-body abort propagation
+
+- Retain the aborted error from `read_response_text` on non-success responses; only timeout/read failures fall back to an empty error snippet while preserving the HTTP status classification.

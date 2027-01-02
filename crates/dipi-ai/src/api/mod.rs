@@ -159,9 +159,13 @@ pub async fn send_request(
     let status = result.status();
     if !status.is_success() {
         let headers = result.headers().clone();
-        let body = read_response_text(result, signal, timeout_ms, "Reading error response")
+        let body = match read_response_text(result, signal, timeout_ms, "Reading error response")
             .await
-            .unwrap_or_default();
+        {
+            Ok(body) => body,
+            Err(err) if err.aborted => return Err(err),
+            Err(_) => String::new(),
+        };
         let msg = sse::error_body_snippet(&body);
         return Err(ProviderError::status(
             status.as_u16(),
@@ -557,6 +561,36 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         });
         format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn abort_during_error_body_read_returns_aborted_not_http_status() {
+        crate::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await;
+            let _ = tokio::io::AsyncWriteExt::write_all(
+                &mut socket,
+                b"HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{",
+            )
+            .await;
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        });
+        let client = reqwest::Client::new();
+        let builder = client.get(format!("http://{addr}/"));
+        let cancel = CancelToken::new();
+        let cancel_clone = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            cancel_clone.cancel();
+        });
+        let err = send_request(builder, &cancel, Some(5_000))
+            .await
+            .unwrap_err();
+        assert!(err.aborted, "{}", err.message);
     }
 
     #[tokio::test]
