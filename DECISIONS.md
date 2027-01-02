@@ -2072,3 +2072,8 @@
 ## 2027-01-02 Require both canonical paths before live-file match
 
 - Replace `Option` canonicalization equality with an explicit `(Ok(a), Ok(b)) => a == b` match plus exact string equality.
+
+
+## 2027-01-02 Resolve session_delete paths before live lookup
+
+- If `find_live_unique(&target)` misses, resolve the target with launch dirs/cwd via `resolve_session_path_unique` and retry live lookup by resolved path. Also abort/clear matched live entries inside `remove_live_by_file`.

@@ -1844,3 +1844,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Session catalog pre-header validation (2027-01-02 ninth audit)**: `parse_session_info_limited` must skip only blank lines before the first non-empty line and return `None` for invalid UTF-8/JSON or non-session headers, matching `load_raw_entries_limited`/`parse_session_header_limited`.
 
 - **Live session file matching (2027-01-02 ninth audit)**: `remove_live_by_file` must match by exact path string or when both canonicalizations succeed and are equal; two failed canonicalizations (`None == None`) must never count as a match.
+
+- **Live delete relative paths (2027-01-02 ninth audit)**: `session_delete` must resolve path queries against the connection launch cwd before `find_live_unique` so a relative `sessionPath` reaches the live abort/queue-clear branch; `remove_live_by_file` defensively clears queues, aborts matched sessions, and removes them.

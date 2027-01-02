@@ -1859,3 +1859,8 @@
 ## 2027-01-02 Audit fix: remove_live_by_file no longer matches missing files
 
 - Unrelated live sessions with missing files are not evicted when deleting another missing path.
+
+
+## 2027-01-02 Audit fix: relative-path live delete cleans up live session
+
+- Deleting a live session by relative path no longer bypasses abort/queue clearing or leaves the live entry running.

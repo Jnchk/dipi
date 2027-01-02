@@ -2533,3 +2533,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: missing live-session files do not cross-match
 
 - `remove_live_by_file` now requires successful canonicalization on both sides (or exact string equality). Added a hub test with a deleted live file and unrelated missing path asserting the live entry remains; docs synced.
+
+
+## 2027-01-02 Audit fix: relative live session delete aborts and removes live entry
+
+- Session delete now resolves relative path targets against connection launch cwd before live lookup, and `remove_live_by_file` defensively aborts/clears matched live sessions. Added a hub RPC regression using `../agent/...` relative path; docs synced.

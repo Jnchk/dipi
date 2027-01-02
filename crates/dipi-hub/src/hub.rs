@@ -677,6 +677,11 @@ impl Hub {
         if matched.is_empty() {
             return;
         }
+        for entry in &matched {
+            let _ = entry.session.clear_queue().await;
+            let _ = entry.session.abort().await;
+            let _ = entry.session.clear_queue().await;
+        }
         let mut entries = self.inner.entries.lock().unwrap();
         entries.retain(|entry| !matched.iter().any(|m| Arc::ptr_eq(m, entry)));
     }

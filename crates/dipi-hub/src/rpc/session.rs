@@ -268,10 +268,23 @@ pub(crate) async fn handle(
             let (agent_dir, custom_session_dir, cwd) =
                 hub.launch_dirs(launch.options.as_ref(), launch.cwd.as_deref());
             let roots = session_file_roots(&agent_dir, custom_session_dir.as_deref());
-            let live = match hub.find_live_unique(&target).await {
+            let mut live = match hub.find_live_unique(&target).await {
                 Ok(live) => live,
                 Err(e) => return err("invalid_argument", e),
             };
+            if live.is_none()
+                && let Ok(Some(path)) = dipi_session::resolve_session_path_unique(
+                    &target,
+                    &agent_dir,
+                    custom_session_dir.as_deref(),
+                    &cwd,
+                )
+            {
+                live = match hub.find_live_unique(&path.to_string_lossy()).await {
+                    Ok(live) => live,
+                    Err(e) => return err("invalid_argument", e),
+                };
+            }
             if let Some((entry, state)) = live {
                 let sid = state
                     .get("sessionId")

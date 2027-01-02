@@ -566,3 +566,57 @@ async fn live_session_list_includes_first_user_message() {
     hub.release_store_lock();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn session_delete_relative_live_path_takes_live_branch() {
+    let root = std::env::temp_dir().join(format!(
+        "dipi-hub-rpc-delete-rel-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let agent_dir = root.join("agent");
+    let cwd = root.join("cwd");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    write_live_test_config(&agent_dir);
+    let hub = Hub::new(crate::HubConfig {
+        default_agent_dir: Some(agent_dir.clone()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let launch = RpcLaunchContext {
+        options: Some(live_test_args(&agent_dir, None, None)),
+        cwd: Some(cwd.clone()),
+    };
+    let (_, state, _) = hub
+        .build_entry(
+            live_test_args(&agent_dir, Some("live-rel"), None),
+            cwd.clone(),
+        )
+        .await
+        .unwrap();
+    let file = PathBuf::from(state["sessionFile"].as_str().unwrap());
+    let relative = format!(
+        "../agent/{}",
+        file.strip_prefix(&agent_dir)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/")
+    );
+    let response = dispatch_rpc(
+        &hub,
+        &Requester::User,
+        &launch,
+        json!({"type": "session_delete", "sessionPath": relative, "id": 1}),
+    )
+    .await;
+    assert_eq!(response["success"], true, "{response}");
+    assert!(!file.exists());
+    assert!(hub.resolve_live("live-rel").await.is_none());
+    hub.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
+}
