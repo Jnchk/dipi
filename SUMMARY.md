@@ -1714,3 +1714,8 @@
 ## 2027-01-02 Audit fix: session tool array IDs are trimmed
 
 - Watch/wait/request arrays accept padded session IDs consistently with scalar `sessionId`.
+
+
+## 2027-01-02 Audit fix: YAML frontmatter comments parse correctly
+
+- `disable-model-invocation: true # note` and quoted values with trailing comments parse as intended.

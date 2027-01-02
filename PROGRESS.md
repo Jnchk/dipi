@@ -2388,3 +2388,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: trim session tool array target IDs
 
 - Array targets and request entries now trim session IDs and reject blank string targets consistently with scalar IDs. Added unit regressions; docs synced.
+
+
+## 2027-01-02 Audit fix: YAML frontmatter inline comments
+
+- Frontmatter scalars now strip unquoted inline comments respecting quotes/escapes before boolean/null/quoted parsing. Added regression covering commented boolean, double-quoted description, and unquoted `#` values; docs synced.

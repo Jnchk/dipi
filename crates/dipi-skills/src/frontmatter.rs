@@ -62,7 +62,7 @@ pub fn parse_yaml_subset(yaml: &str) -> Map<String, Value> {
             continue;
         };
         let key = key.trim().trim_matches('"').trim_matches('\'').to_string();
-        let value = value.trim();
+        let value = strip_yaml_comment(value).trim();
         if value.is_empty() {
             // Nested map or block list; retained as empty string/map placeholder.
             map.insert(key, Value::Object(Map::new()));
@@ -74,8 +74,48 @@ pub fn parse_yaml_subset(yaml: &str) -> Map<String, Value> {
     map
 }
 
+fn strip_yaml_comment(value: &str) -> &str {
+    let mut chars = value.char_indices();
+    let mut quote: Option<char> = None;
+    while let Some((idx, c)) = chars.next() {
+        if let Some(q) = quote {
+            if q == '"' && c == '\\' {
+                let _ = chars.next();
+                continue;
+            }
+            if q == '\'' && c == '\'' {
+                if chars.clone().next().is_some_and(|(_, next)| next == '\'') {
+                    let _ = chars.next();
+                } else {
+                    quote = None;
+                }
+                continue;
+            }
+            if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        if c == '"' || c == '\'' {
+            quote = Some(c);
+            continue;
+        }
+        if c == '#' {
+            let boundary = idx == 0
+                || value[..idx]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_whitespace);
+            if boundary {
+                return value[..idx].trim_end();
+            }
+        }
+    }
+    value
+}
+
 fn parse_yaml_scalar(value: &str) -> Value {
-    let v = value.trim();
+    let v = strip_yaml_comment(value).trim();
     if let Some(stripped) = v.strip_prefix('"')
         && let Some(inner) = stripped.strip_suffix('"')
     {
@@ -110,10 +150,7 @@ fn parse_yaml_scalar(value: &str) -> Value {
         "true" | "True" | "TRUE" => Value::Bool(true),
         "false" | "False" | "FALSE" => Value::Bool(false),
         "null" | "Null" | "NULL" | "~" => Value::Null,
-        _ => {
-            let without_comment = v.split(" #").next().unwrap_or(v).trim();
-            Value::String(without_comment.to_string())
-        }
+        _ => Value::String(v.to_string()),
     }
 }
 

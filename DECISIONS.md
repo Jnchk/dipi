@@ -1927,3 +1927,8 @@
 ## 2027-01-02 Trim session tool array target IDs
 
 - Trim string/object entries in `parse_targets` and `parse_request_targets`, rejecting blank string targets; message content remains untrimmed.
+
+
+## 2027-01-02 Strip YAML inline comments before scalar parsing
+
+- Add quote-aware `strip_yaml_comment`; apply before empty-value detection and inside `parse_yaml_scalar`, so `true # comment` is boolean true and `"text" # comment` yields unquoted text.

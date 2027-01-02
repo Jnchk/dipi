@@ -78,6 +78,22 @@ description: "literal\\nstays"
     );
 }
 
+#[test]
+fn frontmatter_inline_comments_preserve_booleans_and_quotes() {
+    let (fm, _) = parse_frontmatter(
+        "---\nname: \"my-skill\" # quoted name\ndescription: \"Use carefully\" # important\ndisable-model-invocation: true # do not expose\nplain: value # trailing\nhashed: a#b\n---\nBody\n",
+    )
+    .unwrap();
+    assert_eq!(fm.get("name").unwrap(), "my-skill");
+    assert_eq!(fm.get("description").unwrap(), "Use carefully");
+    assert_eq!(
+        fm.get("disable-model-invocation").unwrap(),
+        &Value::Bool(true)
+    );
+    assert_eq!(fm.get("plain").unwrap(), "value");
+    assert_eq!(fm.get("hashed").unwrap(), "a#b");
+}
+
 #[cfg(unix)]
 #[test]
 fn discovery_symlinks_collisions_and_commands() {
