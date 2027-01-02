@@ -1654,3 +1654,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: RemoteSession timeout covers enqueue
 
 - `RemoteSession::request_with_timeout` now applies its deadline to both enqueueing onto the bounded outgoing queue and waiting for the response; a full queue no longer hangs past the timeout. Added a blocked-queue regression.
+
+## 2027-01-02 Audit fix: atomic control store lock
+
+- `ControlStore` now writes the PID into a private temp file and publishes the lock with an atomic hard link, so a concurrent reader can never observe an empty lock as stale. Added a concurrent-open regression.

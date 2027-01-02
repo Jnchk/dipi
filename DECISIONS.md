@@ -1215,3 +1215,7 @@
 ## 2027-01-02 Remote request deadline scope
 
 - The per-request timeout wraps the whole send+response exchange, including `tx.send`, so slow/full outgoing queues fail within the requested deadline.
+
+## 2027-01-02 Control lock publication
+
+- Publish `control.lock` by writing/syncing a temp file containing the PID and then hard-linking it into place; `AlreadyExists` is the only contention result, preventing two serve processes from both reclaiming an empty lock.

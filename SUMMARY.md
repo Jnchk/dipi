@@ -1090,3 +1090,7 @@
 ## 2027-01-02 Audit fix: RemoteSession timeout covers enqueue
 
 - Remote requests time out even when the outgoing queue is full.
+
+## 2027-01-02 Audit fix: atomic control store lock
+
+- Control store lock acquisition is atomic with the PID already present.

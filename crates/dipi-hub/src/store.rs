@@ -379,27 +379,57 @@ impl ControlStore {
 }
 
 fn acquire_lock(path: &Path) -> Result<StoreLock, ControlError> {
-    match OpenOptions::new().write(true).create_new(true).open(path) {
-        Ok(mut file) => {
-            let _ = write!(file, "{}", std::process::id());
-            let _ = file.sync_all();
-            set_file_mode(path);
-            Ok(StoreLock {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("control.lock");
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = parent.join(format!(
+        ".{file_name}.tmp-{}-{nanos}-{seq}",
+        std::process::id()
+    ));
+    let created = (|| -> Result<StoreLock, ControlError> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| ControlError::storage(format!("create control lock temp: {e}")))?;
+        write!(file, "{}", std::process::id())
+            .map_err(|e| ControlError::storage(format!("write control lock: {e}")))?;
+        file.sync_all()
+            .map_err(|e| ControlError::storage(format!("sync control lock: {e}")))?;
+        set_file_mode(&tmp);
+        match std::fs::hard_link(&tmp, path) {
+            Ok(()) => Ok(StoreLock {
                 path: path.to_path_buf(),
                 file,
-            })
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            if lock_is_stale(path) && reclaim_stale_lock(path) {
-                return acquire_lock(path);
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let _ = std::fs::remove_file(&tmp);
+                if lock_is_stale(path) && reclaim_stale_lock(path) {
+                    drop(file);
+                    return acquire_lock(path);
+                }
+                Err(ControlError::storage(format!(
+                    "session-control store locked by another serve process ({})",
+                    path.display()
+                )))
             }
-            Err(ControlError::storage(format!(
-                "session-control store locked by another serve process ({})",
-                path.display()
-            )))
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                Err(ControlError::storage(format!("acquire control lock: {e}")))
+            }
         }
-        Err(e) => Err(ControlError::storage(format!("acquire control lock: {e}"))),
-    }
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    created
 }
 
 /// Atomically move a stale lock out of the way before creating a new one.
@@ -763,6 +793,44 @@ mod tests {
         std::fs::remove_file(control_dir.join("state.json")).unwrap();
         let store = ControlStore::open(&agent).unwrap();
         assert!(store.snapshot().requests.is_empty());
+    }
+
+    #[test]
+    fn concurrent_open_allows_exactly_one_writer_with_pid_present() {
+        use std::sync::{Arc, Barrier};
+        let root = tempfile::tempdir().unwrap();
+        let agent = root.path().join("agent");
+        std::fs::create_dir_all(&agent).unwrap();
+        let barrier = Arc::new(Barrier::new(8));
+        let mut threads = Vec::new();
+        for _ in 0..8 {
+            let agent = agent.clone();
+            let barrier = barrier.clone();
+            threads.push(std::thread::spawn(move || {
+                barrier.wait();
+                ControlStore::open(&agent).inspect(|_| {
+                    let lock = std::fs::read_to_string(agent.join("session-control/control.lock"))
+                        .unwrap();
+                    assert_eq!(lock.trim().parse::<u32>().unwrap(), std::process::id());
+                })
+            }));
+        }
+        let mut ok = 0usize;
+        let mut held = 0usize;
+        let mut stores = Vec::new();
+        for thread in threads {
+            match thread.join().unwrap() {
+                Ok(store) => {
+                    ok += 1;
+                    stores.push(store);
+                }
+                Err(e) if e.code == "storage_error" => held += 1,
+                Err(e) => panic!("unexpected error: {e:?}"),
+            }
+        }
+        assert_eq!(ok, 1);
+        assert_eq!(held, 7);
+        drop(stores);
     }
 
     #[test]

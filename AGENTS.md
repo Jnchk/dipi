@@ -1465,3 +1465,5 @@ changes in this repository unless the user explicitly overrides them.
 - `session_wait` must deduplicate targets by session id before quorum parsing, evaluation, and aggregation (same as watch/request duplicate handling).
 
 - `RemoteSession` request timeouts must cover the outgoing queue send as well as the response wait; timed-out requests must clean up their pending entry.
+
+- `ControlStore` lock acquisition must publish the PID atomically (temp file + hard link); concurrent openers must observe exactly one writer.
