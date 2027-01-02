@@ -281,6 +281,10 @@ fn app_paste_cjk_emoji_and_shift_enter_newline_regression() {
     let mut out = String::new();
     app.render(&mut out);
     assert!(!out.is_empty());
+    // An empty bracketed paste must not clear existing editor content.
+    app.editor.set_text("keep me");
+    app.handle_key(Key::Paste(String::new()));
+    assert_eq!(app.editor.text(), "keep me");
 }
 #[test]
 fn terminal_key_compatibility_matrix_parses_csi_ss3_and_variants() {

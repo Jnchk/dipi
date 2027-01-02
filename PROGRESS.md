@@ -2103,3 +2103,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: nested gitignore matching and pruning
 
 - Replaced flat `GitIgnore` loading with `GitIgnoreMatcher` caching per-directory `.gitignore` rules, preserving leading `/` anchors, matching directory/component patterns at any depth, applying nested `.gitignore` overrides in order, and pruning ignored directories via `filter_entry` in both `grep` and `find`. Added a regression covering anchored root patterns, nested `target/`/`node_modules` dirs, and a nested `.gitignore`; docs synced.
+
+
+## 2027-01-02 Audit fix: empty bracketed paste no longer clears editor
+
+- `handle_key(Key::Paste(text))` only inserts non-empty pastes, leaving existing input intact for empty bracketed paste sequences. Extended the paste regression; docs synced.

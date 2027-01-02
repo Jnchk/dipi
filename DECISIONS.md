@@ -1647,3 +1647,8 @@
 ## 2027-01-02 Directory-aware gitignore matching
 
 - Replace the flat pattern list with a cached per-directory rule matcher that evaluates ancestor and nested `.gitignore` files in order, handles anchored/dir-only/no-slash rules against path components, and is used in `WalkDir::filter_entry` to prune ignored directories.
+
+
+## 2027-01-02 Ignore empty bracketed pastes
+
+- Empty paste events do nothing; only non-empty pastes insert into the editor.

@@ -420,9 +420,7 @@ impl TuiApp {
             Key::Newline => self.editor.newline(),
             Key::Char(c) => self.editor.insert_char(c),
             Key::Paste(text) => {
-                if text.is_empty() {
-                    self.editor.clear();
-                } else {
+                if !text.is_empty() {
                     self.editor.insert_str(&text);
                 }
             }

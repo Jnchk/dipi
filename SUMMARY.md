@@ -1524,3 +1524,8 @@
 ## 2027-01-02 Audit fix: nested gitignore matching and pruning
 
 - Grep/find now honor nested `.gitignore` files, anchored patterns, and directory ignores at any depth while pruning ignored directories.
+
+
+## 2027-01-02 Audit fix: empty bracketed paste no longer clears editor
+
+- Empty paste events are ignored instead of wiping the draft.

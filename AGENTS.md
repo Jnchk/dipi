@@ -1667,3 +1667,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Nested gitignore matching and pruning (2027-01-02 eighth audit)**: `grep`/`find` must load `.gitignore` files per directory (including ancestors and nested directories), preserve leading `/` anchoring, match directory patterns at any depth, and prune ignored directories during traversal instead of descending and filtering afterwards.
+
+
+- **Empty bracketed paste is a no-op (2027-01-02 eighth audit)**: `Key::Paste("")` must leave the editor content unchanged instead of clearing it.
