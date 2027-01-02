@@ -2160,3 +2160,5 @@
 - 2027-01-02 twelfth audit fix completed: serve rejects malformed Content-Length headers.
 
 - 2027-01-02 twelfth audit fix completed: HTTP header cap includes CRLFCRLF terminator.
+
+- 2027-01-02 twelfth audit fix completed: doctor reports MCP resolve_servers diagnostics.

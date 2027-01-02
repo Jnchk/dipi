@@ -2913,3 +2913,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Twelfth audit fix: include terminator in HTTP header cap
 
 - Serve HTTP request header limit now counts the terminating `\r\n\r\n` bytes (`pos + 4 <= 64 KiB`), so a header block stopping just before the terminator can no longer exceed the documented 64 KiB cap; added exact-boundary regression and synced docs.
+
+## 2027-01-02 Twelfth audit fix: report MCP resolution diagnostics in doctor
+
+- `dipi doctor` now runs MCP config resolution (`resolve_servers`) in addition to loading, reporting unresolved env/command/url/header references as `[fail] MCP:` checks and exiting nonzero; added integration regression and synced docs.

@@ -169,25 +169,31 @@ pub async fn run_doctor(args: &[String]) -> i32 {
         }
     }
 
-    // 3. MCP configuration.
+    // 3. MCP configuration (load plus value/reference resolution).
     let mcp = dipi_mcp::load_mcp_config(&agent_dir, &cwd, false);
+    let (resolved_servers, mcp_diagnostics) =
+        dipi_mcp::resolve_servers(&mcp, &cwd, &std::collections::BTreeMap::new());
     let enabled_servers: Vec<String> = mcp.servers.keys().cloned().collect();
-    if mcp.diagnostics.is_empty() {
+    if mcp_diagnostics.is_empty() {
+        let names: Vec<String> = resolved_servers
+            .iter()
+            .map(|server| server.name.clone())
+            .collect();
         line(
             "ok",
             format!(
                 "MCP: {} configured server(s){}",
                 enabled_servers.len(),
-                if enabled_servers.is_empty() {
+                if names.is_empty() {
                     String::new()
                 } else {
-                    format!(" ({})", enabled_servers.join(", "))
+                    format!(" ({})", names.join(", "))
                 }
             ),
         );
     } else {
         failed = true;
-        for diag in &mcp.diagnostics {
+        for diag in &mcp_diagnostics {
             line(
                 "fail",
                 format!("MCP: {}", dipi_ai::redact::redact_sensitive(diag)),

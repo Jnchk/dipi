@@ -228,3 +228,5 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 twelfth audit fix completed: malformed Content-Length rejection.
 
 - 2027-01-02 twelfth audit fix completed: HTTP header cap terminator accounting.
+
+- 2027-01-02 twelfth audit fix completed: doctor MCP resolve diagnostics.

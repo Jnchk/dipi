@@ -234,6 +234,37 @@ fn doctor_subcommand_checks_config_provider_mcp_terminal_and_debug_log() {
 }
 
 #[test]
+fn doctor_reports_mcp_resolution_failures() {
+    run_async(async {
+        let env = TestEnv::new("doctor_mcp_resolve");
+        env.write_models("http://127.0.0.1:1", "openai-completions");
+        env.default_settings();
+        std::fs::write(
+            env.agent_dir.join("mcp.json"),
+            r#"{"mcpServers":{"broken":{"command":"$DIPI_DOCTOR_MISSING_VAR"}}}"#,
+        )
+        .unwrap();
+        let socket = env.root.join("missing.sock");
+        let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_dipi"));
+        cmd.arg("doctor")
+            .arg("--agent-dir")
+            .arg(&env.agent_dir)
+            .arg("--socket")
+            .arg(&socket)
+            .env("HOME", &env.home)
+            .env_remove("DIPI_AGENT_DIR")
+            .env_remove("DIPI_SESSION_DIR")
+            .env_remove("DIPI_DOCTOR_MISSING_VAR")
+            .stdin(Stdio::null());
+        let output = cmd.output().await.unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(!output.status.success(), "{stdout}");
+        assert!(stdout.contains("[fail] MCP:"), "{stdout}");
+        assert!(stdout.contains("failed to resolve command"), "{stdout}");
+    });
+}
+
+#[test]
 fn rpc_steer_and_follow_up_enforce_pending_limit() {
     run_async(async {
         let env = TestEnv::new("rpc_pending_limit");

@@ -2408,3 +2408,7 @@
 ## 2027-01-02 Count terminator in HTTP header cap
 
 - Enforce the 64 KiB header block cap against total bytes including the terminating CRLFCRLF so the boundary is unambiguous and exact.
+
+## 2027-01-02 Doctor checks MCP resolution, not just parsing
+
+- The MCP check consumes `resolve_servers` diagnostics and displays resolved server names, matching startup behavior so invalid references fail the check instead of printing `[ok] MCP`.
