@@ -2097,3 +2097,8 @@
 ## 2027-01-02 Ninth audit verification
 
 - Full verification matrix and static-musl deployment completed; all 42 distinct findings are addressed with regression coverage and synchronized documentation.
+
+
+## 2027-01-02 Tenth whole-repository audit plan
+
+- Adopt focused commits for the 20 planned findings and 4 addendum findings: preserve local user prompts without cross-session headers and reconcile optimistic entries by `clientOpId`; clear/hide pre-`/clear` view items; avoid chmod on existing shared directories; match `/model` exact identifiers before substrings; inherit current model/thinking/cwd for delete-current fallback sessions; replace stale hub lease guards; verify opened target session ids; replay original request group mode; resolve relative rename paths before live lookup; keep redacted JSON valid; clamp configured per-model thinking levels; propagate abort status from retry entry; sanitize MCP command metadata; reject conflicting MCP transports; reject idle embedded steer/follow_up; report any failed multi-message print/JSON prompt; signal grep boundary omissions; accept case-insensitive Bearer; build session trees iteratively; and addendum items for `WsStream` teardown, workspace-name rollback, HTTP startup cleanup, and MCP stdio EOF ordering.

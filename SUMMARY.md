@@ -1884,3 +1884,7 @@
 ## 2027-01-02 Ninth whole-repository audit verification
 
 - All 42 ninth-audit findings were fixed in focused commits with unit/functional regressions and synced docs; README updated for user-facing behavior. Verification passed (fmt, clippy `-D warnings`, full offline workspace tests, legacy brand check, Windows GNU all-targets check and release build, static musl release); the binary was atomically deployed to `~/.me/bin/dipi` (`0.1.0`, static-pie musl) and all commits were pushed to origin/master.
+
+## 2027-01-02 Tenth whole-repository audit plan
+
+- Documented 20 planned findings plus 4 addendum findings covering local user prompt identity/optimistic reconciliation, TUI clear/model/delete flows, serve directory permissions and HTTP cleanup, hub lease/target/idempotency/rename correctness, redaction JSON safety, thinking clamp, abort status, MCP metadata/transport/stdio lifecycle, embedded steer/queue semantics, print/JSON exit codes, grep boundary notice, `/ws` auth parsing, session tree traversal, workspace-name rollback, and `WsStream` cancellation; fixes will land as focused commits with regressions and docs sync.
