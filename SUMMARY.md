@@ -1944,3 +1944,7 @@
 ## 2027-01-02 Audit fix: MCP command metadata uses sanitized prompt catalog
 
 - MCP slash-command listings no longer expose raw/secret/control-laden MCP prompt server, name, title, description, or argument fields.
+
+## 2027-01-02 Audit fix: reject conflicting MCP command+url servers
+
+- MCP servers combining `command` and `url` are rejected rather than resolving to stdio unexpectedly.

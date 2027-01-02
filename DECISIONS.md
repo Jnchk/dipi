@@ -2172,3 +2172,8 @@
 ## 2027-01-02 Sanitize MCP command metadata through prompt catalog
 
 - `get_commands` consumes `McpManager::prompts_json()` as the single sanitized representation for MCP prompt command names/descriptions/sourceInfo/arguments.
+
+
+## 2027-01-02 Reject MCP configs with both transports
+
+- `validate_server` rejects entries with both non-empty `command` and `url`; `resolve_servers` defensively skips such configs with a diagnostic so transport selection is unambiguous.

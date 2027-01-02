@@ -150,6 +150,11 @@ pub fn validate_server(name: &str, raw: &Value) -> Result<McpServerConfig, Strin
     }
     let has_url = obj.get("url").and_then(|v| v.as_str()).is_some();
     let has_command = obj.get("command").and_then(|v| v.as_str()).is_some();
+    if has_url && has_command {
+        return Err(format!(
+            "server \"{name}\": specify either \"command\" (stdio) or \"url\" (streamable HTTP), not both"
+        ));
+    }
     if has_url {
         let url = obj.get("url").and_then(|v| v.as_str()).unwrap_or("");
         if !(url.starts_with("http://") || url.starts_with("https://")) {
@@ -437,6 +442,12 @@ pub fn resolve_servers(
         if !config.enabled {
             continue;
         }
+        if config.command.is_some() && config.url.is_some() {
+            diagnostics.push(format!(
+                "server \"{name}\": specify either \"command\" (stdio) or \"url\" (streamable HTTP), not both"
+            ));
+            continue;
+        }
         let mut env = extra_env.clone();
         for (k, v) in &config.env {
             match resolve_config_value(v, &env) {
@@ -642,5 +653,36 @@ mod resolution_tests {
             "{diagnostics:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod transport_conflict_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn dual_command_and_url_config_is_rejected() {
+        let raw = json!({
+            "command": "echo",
+            "url": "https://example.test/mcp"
+        });
+        let err = validate_server("dual", &raw).unwrap_err();
+        assert!(err.contains("not both"), "{err}");
+        let mut loaded = LoadedMcpConfig::default();
+        loaded.servers.insert(
+            "dual".into(),
+            McpServerConfig {
+                command: Some("echo".into()),
+                url: Some("https://example.test/mcp".into()),
+                ..Default::default()
+            },
+        );
+        let (servers, diagnostics) = resolve_servers(&loaded, Path::new("."), &BTreeMap::new());
+        assert!(servers.is_empty(), "{servers:?}");
+        assert!(
+            diagnostics.iter().any(|d| d.contains("not both")),
+            "{diagnostics:?}"
+        );
     }
 }

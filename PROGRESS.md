@@ -2620,3 +2620,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: MCP command metadata uses sanitized prompt catalog
 
 - `AgentSession::get_commands` now builds MCP prompt commands from `McpManager::prompts_json` so `/mcp:server:prompt` entries, source info, argument labels, and descriptions inherit redaction, control-stripping, and length bounds instead of exposing raw server metadata. Added agent regression; docs synced.
+
+## 2027-01-02 Audit fix: reject conflicting MCP command+url servers
+
+- MCP config validation now rejects entries specifying both `command` and `url` instead of letting validation accept one transport while resolution silently picked stdio; `resolve_servers` also skips manually constructed dual-transport configs with a diagnostic. Added config regression; docs synced.
