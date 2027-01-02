@@ -1226,3 +1226,7 @@
 ## 2027-01-02 Audit fix: active request slot retention
 
 - Timeout finalization no longer passes `clear_slot=true` for active requests (they hold the target slot until settle), and deleted-target cleanup now explicitly clears the slot. Added hub engine regressions for timeout retention/settle clearing and cleanup clearing; docs synced.
+
+## 2027-01-02 Audit fix: MCP stdio close drains pending requests
+
+- Closing a stdio MCP client now fails every in-flight pending request immediately with `RpcFailure::Closed` before shutting down stdin/process group, so reload/shutdown callers do not hang until timeout. Added a mock-stdio close-while-slow integration regression; docs synced.

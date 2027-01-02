@@ -1347,3 +1347,7 @@
 ## 2027-01-02 Request slot clear semantics
 
 - Rename/interpret the finalize flag strictly as `clear_slot`: active timeout keeps it false until the terminal-slot pass at settle; target-cleanup fails closed and clears it true.
+
+## 2027-01-02 MCP close pending drain
+
+- Mark `closed` and drain `pending` oneshot senders with a closed error at the start of stdio `close`; reader-task abort cannot notify pending callers by itself.

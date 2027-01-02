@@ -743,3 +743,35 @@ fn stdio_close_marks_disconnected_and_manager_shutdown_closes_clients() {
         );
     });
 }
+
+
+#[test]
+fn stdio_close_fails_pending_requests_promptly() {
+    run_async(async {
+        let (transport, _, timeout, _) = mock_stdio_transport(3000, "close-pending");
+        let client = McpClient::connect("close-pending", &transport, timeout)
+            .await
+            .expect("connect");
+        let started = std::time::Instant::now();
+        let (call_outcome, close_outcome) = tokio::join!(
+            async {
+                let result = client.call_tool("slow", json!({"ms": 5000})).await;
+                (result, started.elapsed())
+            },
+            async {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                client.close().await
+            }
+        );
+        close_outcome.unwrap();
+        let (result, elapsed) = call_outcome;
+        assert!(
+            matches!(result, Err(RpcFailure::Closed(_))),
+            "pending call should fail closed: {result:?}"
+        );
+        assert!(
+            elapsed < std::time::Duration::from_millis(800),
+            "pending call waited {elapsed:?} instead of failing on close"
+        );
+    });
+}

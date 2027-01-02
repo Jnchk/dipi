@@ -731,6 +731,9 @@ impl McpClient {
         match &self.transport {
             Transport::Stdio(s) => {
                 *s.closed.lock().unwrap() = Some("MCP client closed".into());
+                for (_, tx) in s.pending.lock().unwrap().drain() {
+                    let _ = tx.send(Err(RpcFailure::Closed("MCP client closed".into())));
+                }
                 {
                     let mut stdin = s.stdin.lock().await;
                     let _ = stdin.shutdown().await;
