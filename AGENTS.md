@@ -1894,3 +1894,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Iterative session tree building (2027-01-02 tenth audit)**: `SessionManager::get_tree_value` must construct deep session trees iteratively (explicit stack) so long linear parent chains cannot overflow the stack.
 
 - **WsStream teardown (2027-01-02 tenth audit)**: `WsStream` must cancel and release its reader/writer bridge tasks on drop via a cancel token so blocked socket reads/writes cannot leak tasks or keep the connection open.
+
+- **Workspace-name rollback (2027-01-02 tenth audit)**: `AgentSession::set_workspace_name` must restore the previous in-memory header `workspaceName` (including absence) if persistence fails.

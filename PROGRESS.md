@@ -2648,3 +2648,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: WsStream drop cancels bridge tasks
 
 - `WsStream` now owns a cancel token that its reader/writer bridge tasks select on; dropping the stream cancels both tasks (including blocked socket reads/pong/writes) so underlying split socket halves are released and the peer sees EOF instead of a leaked reader task. Added client regression; docs synced.
+
+## 2027-01-02 Audit fix: workspace-name header rolls back on persist failure
+
+- `AgentSession::set_workspace_name` now restores the previous in-memory `workspaceName` header value (including absent) when `persist_snapshot` fails, so failed persistence cannot leave memory diverging from disk. Added agent persistence-failure regression; docs synced.

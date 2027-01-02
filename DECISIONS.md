@@ -2207,3 +2207,8 @@
 ## 2027-01-02 Cancel WebSocket bridge tasks on drop
 
 - `WsStream` stores a `CancelToken` passed to reader/writer tasks; each blocking read/write selects on cancellation and `Drop` signals it (writer skips close frame when cancelled).
+
+
+## 2027-01-02 Roll back workspace label on write failure
+
+- Capture the prior header extra before mutating; on `persist_snapshot` error restore it (or remove the key) and return the persistence error.

@@ -1972,3 +1972,7 @@
 ## 2027-01-02 Audit fix: WsStream drop cancels bridge tasks
 
 - Dropping a WebSocket stream now stops its background bridge tasks and releases the socket promptly.
+
+## 2027-01-02 Audit fix: workspace-name header rolls back on persist failure
+
+- A failed workspace-name save no longer leaves the new label stuck in memory.

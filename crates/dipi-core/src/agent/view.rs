@@ -371,8 +371,20 @@ impl AgentSession {
             .map(str::to_string);
         {
             let mut session = self.session.lock().await;
+            let previous = session.header.extra.get("workspaceName").cloned();
             session.set_workspace_name(normalized.as_deref())?;
-            session.persist_snapshot()?;
+            if let Err(err) = session.persist_snapshot() {
+                // Persistence failed: keep in-memory header consistent with disk.
+                match previous {
+                    Some(value) => {
+                        session.header.extra.insert("workspaceName".into(), value);
+                    }
+                    None => {
+                        session.header.extra.remove("workspaceName");
+                    }
+                }
+                return Err(err);
+            }
         }
         Ok(normalized)
     }

@@ -1107,6 +1107,37 @@ mod audit_regression_tests {
     }
 
     #[tokio::test]
+    async fn workspace_name_persistence_failure_rolls_back_header() {
+        let root = tempfile::tempdir().unwrap();
+        let (agent, _) = make_agent(root.path(), true).await;
+        agent
+            .set_workspace_name(Some("original"))
+            .await
+            .expect("initial workspace name");
+        {
+            let mut session = agent.session.lock().await;
+            let blocker = session.cwd.join("not-a-dir");
+            std::fs::write(&blocker, "file").unwrap();
+            session.session_file = Some(blocker.join("session.jsonl"));
+        }
+        let err = agent.set_workspace_name(Some("changed")).await.unwrap_err();
+        assert!(!err.is_empty(), "{err}");
+        assert_eq!(
+            agent.get_workspace_name().await.as_deref(),
+            Some("original")
+        );
+        let session = agent.session.lock().await;
+        assert_eq!(
+            session
+                .header
+                .extra
+                .get("workspaceName")
+                .and_then(|v| v.as_str()),
+            Some("original")
+        );
+    }
+
+    #[tokio::test]
     async fn wait_until_idle_and_abort_finish_when_completion_races() {
         let root = tempfile::tempdir().unwrap();
         let (agent, _) = make_agent(root.path(), false).await;
