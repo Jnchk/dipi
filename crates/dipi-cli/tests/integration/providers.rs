@@ -409,3 +409,55 @@ fn header_only_auth_works_end_to_end() {
         );
     });
 }
+
+#[test]
+fn auth_json_access_token_command_resolves_end_to_end() {
+    run_async(async {
+        let env = TestEnv::new("auth_access_token");
+        let mock = MockLlm::start(vec![Scenario::text("token auth reply")]).await;
+        env.default_settings();
+        std::fs::write(
+            env.agent_dir.join("access-token.txt"),
+            "oauth-token-from-cmd\n",
+        )
+        .unwrap();
+        let command = if cfg!(windows) {
+            "!type access-token.txt"
+        } else {
+            "!cat access-token.txt"
+        };
+        std::fs::write(
+            env.agent_dir.join("auth.json"),
+            json!({"mock": {"access": command}}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            env.agent_dir.join("models.json"),
+            json!({
+                "providers": {
+                    "mock": {
+                        "baseUrl": mock.addr,
+                        "api": "openai-completions",
+                        "models": [{
+                            "id": "mock-model",
+                            "name": "Mock Model",
+                            "maxTokens": 1024
+                        }]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (code, stdout, stderr) = env.run_cli(&["-p", "hello"], None).await;
+        assert_eq!(code, 0, "stderr: {stderr}");
+        assert!(stdout.contains("token auth reply"), "stdout: {stdout}");
+        let headers = mock.headers();
+        assert_eq!(
+            headers[0].get("authorization").map(String::as_str),
+            Some("Bearer oauth-token-from-cmd"),
+            "{:?}",
+            headers[0]
+        );
+    });
+}

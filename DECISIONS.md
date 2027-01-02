@@ -1375,3 +1375,8 @@
 ## 2027-01-02 Shared provider auth header acceptance
 
 - Provider clients share `has_auth_header` covering the same four auth header names as `ModelRegistry`; an absent API key errors only when no auth header is present, and bearer/key injection still respects existing headers case-insensitively.
+
+
+## 2027-01-02 Shared provider secret resolution
+
+- API keys and access tokens in `auth.json` both go through `resolve_provider_secret` so command/env resolution, diagnostics, and `api_key_errors` behavior stay identical.

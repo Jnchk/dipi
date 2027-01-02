@@ -95,6 +95,10 @@ impl ModelRegistry {
     }
 
     fn resolve_provider_api_key(&mut self, provider: &str, raw: &str) -> Option<String> {
+        self.resolve_provider_secret(provider, "API key", raw)
+    }
+
+    fn resolve_provider_secret(&mut self, provider: &str, kind: &str, raw: &str) -> Option<String> {
         match self.resolve_value_checked(raw) {
             Ok(resolved) => {
                 let resolved = resolved.trim().to_string();
@@ -106,7 +110,7 @@ impl ModelRegistry {
             }
             Err(error) => {
                 let diagnostic =
-                    format!("Failed to resolve API key for provider \"{provider}\": {error}");
+                    format!("Failed to resolve {kind} for provider \"{provider}\": {error}");
                 self.diagnostics.push(diagnostic.clone());
                 self.api_key_errors.insert(provider.to_string(), diagnostic);
                 None
@@ -147,7 +151,8 @@ impl ModelRegistry {
                         .or_else(|| map.get("token"))
                         .and_then(|v| v.as_str())
                     {
-                        auth.access_token = Some(token.to_string());
+                        auth.access_token =
+                            self.resolve_provider_secret(provider, "access token", token);
                     }
                     if let Some(base) = map.get("baseUrl").and_then(|v| v.as_str()) {
                         auth.base_url = Some(base.to_string());
@@ -1128,5 +1133,57 @@ mod tests {
                 Some("Bearer model-key")
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod auth_token_resolution_tests {
+    use super::*;
+
+    #[test]
+    fn auth_json_access_token_resolves_command_helper() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent_dir = dir.path().join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::write(agent_dir.join("token.txt"), "oauth-from-command\n").unwrap();
+        let command = if cfg!(windows) {
+            "!type token.txt"
+        } else {
+            "!cat token.txt"
+        };
+        std::fs::write(
+            agent_dir.join("auth.json"),
+            json!({"test-provider": {"access": command}}).to_string(),
+        )
+        .unwrap();
+        let registry = ModelRegistry::load(&agent_dir, None);
+        assert_eq!(
+            registry.provider_api_key("test-provider").as_deref(),
+            Some("oauth-from-command")
+        );
+        assert!(
+            registry.diagnostics.is_empty(),
+            "{:?}",
+            registry.diagnostics
+        );
+    }
+
+    #[test]
+    fn auth_json_access_token_failure_is_reported_in_diagnostics() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent_dir = dir.path().join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::write(
+            agent_dir.join("auth.json"),
+            json!({"test-provider": {"access": "!exit 4"}}).to_string(),
+        )
+        .unwrap();
+        let registry = ModelRegistry::load(&agent_dir, None);
+        assert!(registry.provider_api_key("test-provider").is_none());
+        let err = registry.api_key_errors.get("test-provider").unwrap();
+        assert!(
+            err.contains("Failed to resolve access token") && err.contains("exit status 4"),
+            "{err}"
+        );
     }
 }

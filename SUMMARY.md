@@ -1254,3 +1254,8 @@
 ## 2027-01-02 Audit fix: provider header-only auth
 
 - Provider streaming now proceeds when merged request headers already carry authentication, matching registry availability checks without adding a bearer header over configured auth.
+
+
+## 2027-01-02 Audit fix: auth.json access token resolution
+
+- `auth.json` access tokens now support `$VAR`/`!command` references and report resolution failures in diagnostics.

@@ -1824,3 +1824,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: provider header-only auth
 
 - OpenAI-compatible, OpenAI Responses, and Google provider clients now accept header-only auth using the same header names as `ModelRegistry` (`Authorization`, `x-api-key`, `x-goog-api-key`, `api-key`) instead of requiring an explicit API key field or only one provider-specific header. Added mock HTTP unit regressions for all three providers and an end-to-end CLI `-p` header-only auth regression; docs synced.
+
+
+## 2027-01-02 Audit fix: auth.json access token resolution
+
+- `auth.json` OAuth/access token fields now resolve `$VAR`/`!command` helpers through the same checked server-owned resolver as API keys, and failures record a sanitized diagnostic instead of sending the literal command/value as a bearer token. Added model-registry unit regressions (success + failure diagnostics) and an end-to-end CLI `-p` access-token command regression; docs synced.

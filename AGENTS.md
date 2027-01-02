@@ -1523,3 +1523,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Provider header-only auth (2027-01-02 audit)**: OpenAI-compatible, OpenAI Responses, and Google streaming must accept merged `Authorization`/`x-api-key`/`x-goog-api-key`/`api-key` headers as authentication without an explicit API key field (matching `ModelRegistry`), and must not override configured auth headers.
+
+
+- **auth.json secret references (2027-01-02 audit)**: `auth.json` `access`/`access_token`/`token` values resolve `$VAR`/`!command` through the same checked server-owned resolver as API keys; failures produce sanitized diagnostics via `api_key_errors` and never leak the raw helper text.

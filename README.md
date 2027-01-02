@@ -99,7 +99,7 @@ loaded unless `--no-approve` is passed.
 | `tui.json` | TUI client configuration: local serve auto-start switches, remote `host`, optional `token` (`$VAR`/`!command`/`@path` token-file supported) |
 | `tui-state.json` | Auto-written TUI runtime state (layout, per-session unread/seen cursors); not user configuration |
 | `models.json` | Providers (`baseUrl`, `api`, `apiKey`, `headers`, `compat`), chat model definitions, `modelOverrides` |
-| `auth.json` | Provider API keys / OAuth access tokens (simple static keys; browser login flows are out of scope) |
+| `auth.json` | Provider API keys / OAuth access tokens (supports `$VAR`/`!command` references; browser login flows are out of scope) |
 | `mcp.json` | `mcpServers` stdio/Streamable HTTP server definitions |
 | `skills/` | Agent Skills directories containing `SKILL.md` (symlinks followed) |
 | `prompts/` | Markdown prompt templates with optional frontmatter (empty/unclosed frontmatter is handled safely) |
