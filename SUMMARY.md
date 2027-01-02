@@ -1844,3 +1844,8 @@
 ## 2027-01-02 Audit fix: request status/cancel respect policy
 
 - Agent callers can no longer inspect or cancel durable requests when session control is disabled or the action is not in `allowedActions`.
+
+
+## 2027-01-02 Audit fix: allowedTargets watches work for agent callers
+
+- Agent watches targeting allowed sessions are no longer rejected because their own session is not in `allowedTargets`.

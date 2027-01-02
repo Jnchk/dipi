@@ -586,3 +586,84 @@ mod request_policy_tests {
         let _ = std::fs::remove_dir_all(root.path());
     }
 }
+
+#[cfg(test)]
+mod watch_owner_policy_tests {
+    use super::*;
+    use dipi_session_api::{NotifyMode, SessionControlPolicy, TargetSpec, WaitUntil, WatchRequest};
+
+    #[tokio::test]
+    async fn agent_watch_allowed_target_is_not_rejected_for_self_owner() {
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        let cwd = root.path().join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let target_mgr = dipi_session::SessionManager::create(
+            &cwd,
+            &agent_dir,
+            None,
+            true,
+            Some("target1"),
+            None,
+        )
+        .unwrap();
+        let target_file = target_mgr.session_file.clone().unwrap();
+        drop(target_mgr);
+        let caller_mgr = dipi_session::SessionManager::create(
+            &cwd,
+            &agent_dir,
+            None,
+            true,
+            Some("caller1"),
+            None,
+        )
+        .unwrap();
+        let caller_file = caller_mgr.session_file.clone().unwrap();
+        drop(caller_mgr);
+        let hub = crate::HubBuilder::new()
+            .agent_dir(Some(agent_dir))
+            .policy(SessionControlPolicy {
+                allowed_targets: vec!["target1".into()],
+                ..Default::default()
+            })
+            .build()
+            .await
+            .unwrap();
+        hub.create_session(
+            serde_json::json!({"session": target_file.to_string_lossy()}),
+            cwd.to_string_lossy().into_owned(),
+        )
+        .await
+        .unwrap();
+        hub.create_session(
+            serde_json::json!({"session": caller_file.to_string_lossy()}),
+            cwd.to_string_lossy().into_owned(),
+        )
+        .await
+        .unwrap();
+        let result = hub
+            .watch(
+                &Requester::agent("caller1"),
+                WatchRequest {
+                    targets: vec![TargetSpec {
+                        session_id: "target1".into(),
+                        since_revision: None,
+                        since_message_count: None,
+                    }],
+                    mode: dipi_session_api::AggregateMode::All,
+                    quorum: None,
+                    until: WaitUntil::Idle,
+                    timeout_ms: Some(1_000),
+                    notify: NotifyMode::None,
+                    on_target_error: None,
+                    owner_session_id: None,
+                },
+            )
+            .await;
+        assert!(result.is_ok(), "{result:?}");
+        hub.shutdown();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
+    }
+}

@@ -2057,3 +2057,8 @@
 ## 2027-01-02 Enforce policy on request status and cancel
 
 - Add `policy_action_allowed` checks at the start of both control methods; `enabled:false` and action allowlists now forbid them like other control actions.
+
+
+## 2027-01-02 Skip target policy for implicit Agent watch owner
+
+- Only apply `policy_target_allowed` to the notify owner for non-Agent requesters; Agent self-ownership is not a watched target.

@@ -2518,3 +2518,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: request status/cancel enforce sessionControl policy
 
 - Added action-policy checks to `control_request_status` and `control_request_cancel`. Added hub unit regressions for disabled and allowlisted policies; docs synced.
+
+
+## 2027-01-02 Audit fix: watch allowedTargets does not reject self owner
+
+- Watch creation no longer applies allowedTargets to an Agent caller's own notify owner session while still enforcing target policy. Added a restricted-policy watch regression; docs synced.

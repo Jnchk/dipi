@@ -1838,3 +1838,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Stale autocomplete on session switch (2027-01-02 ninth audit)**: when a view snapshot changes session identity, clear autocomplete items/selection/start so old-session completion state cannot be accepted into the new session draft.
 
 - **Request status/cancel policy (2027-01-02 ninth audit)**: `control_request_status` and `control_request_cancel` must call `policy_action_allowed` with `request_status`/`request_cancel` before accessing request records for Agent requesters.
+
+- **Watch notify-owner policy (2027-01-02 ninth audit)**: for Agent requesters, the implicit notify owner is the caller's own session and must not be rejected by `allowedTargets`; watched targets are already validated via `check_target`.

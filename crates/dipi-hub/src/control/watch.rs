@@ -59,7 +59,10 @@ impl Hub {
         if let Some(owner_id) = owner.as_deref() {
             if let Some((_, st)) = self.resolve_live(owner_id).await {
                 let cwd = st.get("cwd").and_then(Value::as_str).unwrap_or("");
-                if !self.policy_target_allowed(req, owner_id, cwd) {
+                // An Agent's implicit notify owner is its own session; the
+                // allowedTargets policy applies to watched targets (checked
+                // below), not to self-notification.
+                if !req.is_agent() && !self.policy_target_allowed(req, owner_id, cwd) {
                     return Err(ControlError::forbidden("Notify session is not allowed"));
                 }
             } else if request.owner_session_id.is_some() {
