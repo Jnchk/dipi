@@ -461,7 +461,7 @@ pub async fn stream(
                         .pointer("/incomplete_details/reason")
                         .and_then(|v| v.as_str())
                         .map(|s| s.to_string());
-                    if let Some(err) = resp.get("error") {
+                    if let Some(err) = resp.get("error").filter(|v| !v.is_null()) {
                         stream_error = Some(
                             super::provider_error_from_value(err, "OpenAI responses stream error")
                                 .message,
@@ -502,7 +502,7 @@ pub async fn stream(
         let mut provider_err = ProviderError::new(err);
         // Preserve retryability from the final response payload when available.
         if let Some(resp) = &final_response
-            && let Some(error_value) = resp.get("error")
+            && let Some(error_value) = resp.get("error").filter(|v| !v.is_null())
         {
             provider_err =
                 super::provider_error_from_value(error_value, "OpenAI responses stream error");
@@ -1137,5 +1137,53 @@ mod sampling_param_tests {
         assert_eq!(body["model"], "test-model");
         assert_eq!(body["stream"], true);
         assert_eq!(body["top_p"], 0.6);
+    }
+}
+
+#[cfg(test)]
+mod null_error_tests {
+    use super::*;
+    use crate::types::{Model, ThinkingLevel};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn test_model(base_url: &str) -> Model {
+        serde_json::from_value(json!({
+            "id": "test-model",
+            "name": "Test",
+            "api": "openai-responses",
+            "provider": "mock",
+            "baseUrl": base_url
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn null_error_field_does_not_abort_completed_stream() {
+        crate::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let body = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"error\":null}}\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let mut req = StreamRequest::new(
+            test_model(&format!("http://{addr}")),
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.api_key = Some("test-key".into());
+        req.thinking_level = ThinkingLevel::Off;
+        let message = stream(req, EventSink::new(None)).await.unwrap();
+        assert_eq!(message.text(), "ok");
     }
 }

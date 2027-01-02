@@ -363,7 +363,7 @@ fn process_google_value(
     sink: &EventSink,
     value: &Value,
 ) -> Result<(), ProviderError> {
-    if let Some(err) = value.get("error") {
+    if let Some(err) = value.get("error").filter(|v| !v.is_null()) {
         return Err(super::provider_error_from_value(err, "Google stream error"));
     }
     if let Some(feedback) = value.get("promptFeedback")
@@ -944,5 +944,44 @@ mod sampling_param_tests {
         );
         assert_eq!(body["generationConfig"]["temperature"], 0.7);
         assert!(body.get("stream").is_none());
+    }
+}
+
+#[cfg(test)]
+mod null_error_tests {
+    use super::*;
+    use crate::types::{Model, ThinkingLevel};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn null_error_field_does_not_abort_successful_stream() {
+        crate::install_crypto_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let body = "data: {\"error\":null,\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let model: Model = serde_json::from_value(json!({
+            "id": "gemini-test",
+            "name": "Gemini Test",
+            "api": "google-generative-ai",
+            "provider": "google",
+            "baseUrl": format!("http://{addr}")
+        }))
+        .unwrap();
+        let mut req = StreamRequest::new(model, vec![]);
+        req.api_key = Some("test-key".into());
+        req.thinking_level = ThinkingLevel::Off;
+        let message = stream(req, EventSink::new(None)).await.unwrap();
+        assert_eq!(message.text(), "ok");
     }
 }

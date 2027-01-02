@@ -2468,3 +2468,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: OpenAI non-streaming fallback thinking order
 
 - Reordered non-streaming OpenAI-compatible response conversion so thinking precedes answer text. Added JSON-fallback regression asserting block order; docs synced.
+
+
+## 2027-01-02 Audit fix: ignore present-but-null provider error fields
+
+- OpenAI-compatible, Google, and OpenAI Responses stream parsing now ignores `"error": null` instead of raising synthetic retryable errors. Added per-provider null-error streaming regressions; docs synced.

@@ -1818,3 +1818,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Compaction credential failure error sequence (2027-01-02 ninth audit)**: `run_compaction_internal_marked` credential-resolution failure must increment `error_seq` before emitting/persisting the error, matching other compaction failures for wait/watch baselines.
 
 - **OpenAI non-streaming block order (2027-01-02 ninth audit)**: the OpenAI-compatible JSON fallback must append `reasoning_content`/`reasoning` thinking before `content` text, matching streaming order.
+
+- **Null provider error fields (2027-01-02 ninth audit)**: OpenAI-compatible, Google, and OpenAI Responses stream handlers must ignore present `"error": null` fields and proceed with successful chunks/terminal events.

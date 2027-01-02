@@ -1794,3 +1794,8 @@
 ## 2027-01-02 Audit fix: non-streaming reasoning precedes answer
 
 - OpenAI JSON fallback responses preserve thinking-before-text block order.
+
+
+## 2027-01-02 Audit fix: null provider error fields are ignored
+
+- Successful streams containing `"error": null` are no longer aborted as errors.

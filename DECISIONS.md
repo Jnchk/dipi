@@ -2007,3 +2007,8 @@
 ## 2027-01-02 Emit thinking before text in OpenAI fallback
 
 - Process reasoning fields before content in the non-SSE `choices[0].message` conversion to keep `[Thinking, Text]` order.
+
+
+## 2027-01-02 Ignore null provider error fields
+
+- Filter `.get("error")` values with `!v.is_null()` in OpenAI-compatible, Google, and OpenAI Responses streaming paths so `"error": null` never becomes a synthetic provider error.
