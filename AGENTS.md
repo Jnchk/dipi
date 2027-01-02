@@ -1892,3 +1892,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Case-insensitive `/ws` Bearer auth (2027-01-02 tenth audit)**: serve `/ws` Authorization parsing must match the Bearer scheme case-insensitively with trimmed/whitespace-tolerant scheme-token separation.
 
 - **Iterative session tree building (2027-01-02 tenth audit)**: `SessionManager::get_tree_value` must construct deep session trees iteratively (explicit stack) so long linear parent chains cannot overflow the stack.
+
+- **WsStream teardown (2027-01-02 tenth audit)**: `WsStream` must cancel and release its reader/writer bridge tasks on drop via a cancel token so blocked socket reads/writes cannot leak tasks or keep the connection open.

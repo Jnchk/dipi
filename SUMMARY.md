@@ -1968,3 +1968,7 @@
 ## 2027-01-02 Audit fix: iterative session tree building
 
 - Very deep session parent chains no longer overflow the stack when producing the session tree JSON.
+
+## 2027-01-02 Audit fix: WsStream drop cancels bridge tasks
+
+- Dropping a WebSocket stream now stops its background bridge tasks and releases the socket promptly.

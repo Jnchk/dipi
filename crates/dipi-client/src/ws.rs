@@ -328,6 +328,7 @@ const MAX_WS_FRAGMENTED_BYTES: usize = 32 * 1024 * 1024;
 pub struct WsStream {
     incoming: DuplexStream,
     outgoing: DuplexStream,
+    cancel: dipi_ai::CancelToken,
 }
 
 impl WsStream {
@@ -339,12 +340,27 @@ impl WsStream {
         let (in_read, in_write) = tokio::io::duplex(WS_IO_BUFFER_BYTES);
         let (out_read, out_write) = tokio::io::duplex(WS_IO_BUFFER_BYTES);
         let shared_write = Arc::new(AsyncMutex::new(write_half));
-        tokio::spawn(ws_reader_task(read_half, in_write, shared_write.clone()));
-        tokio::spawn(ws_writer_task(out_read, shared_write));
+        let cancel = dipi_ai::CancelToken::new();
+        tokio::spawn(ws_reader_task(
+            read_half,
+            in_write,
+            shared_write.clone(),
+            cancel.clone(),
+        ));
+        tokio::spawn(ws_writer_task(out_read, shared_write, cancel.clone()));
         Self {
             incoming: in_read,
             outgoing: out_write,
+            cancel,
         }
+    }
+}
+
+impl Drop for WsStream {
+    fn drop(&mut self) {
+        // Stop the bridge tasks so the underlying socket halves are dropped
+        // even when the reader task is blocked waiting for peer frames.
+        self.cancel.cancel();
     }
 }
 
@@ -366,14 +382,17 @@ async fn ws_reader_task<S>(
     mut read_half: ReadHalf<S>,
     mut in_write: DuplexStream,
     out_write: Arc<AsyncMutex<WriteHalf<S>>>,
+    cancel: dipi_ai::CancelToken,
 ) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let mut fragmented: Vec<u8> = Vec::new();
     loop {
-        let Ok(Some((fin, opcode, payload))) =
-            read_ws_frame_with_mask(&mut read_half, Some(false)).await
-        else {
+        let frame = tokio::select! {
+            _ = cancel.cancelled() => break,
+            frame = read_ws_frame_with_mask(&mut read_half, Some(false)) => frame,
+        };
+        let Ok(Some((fin, opcode, payload))) = frame else {
             break;
         };
         match opcode {
@@ -410,11 +429,17 @@ async fn ws_reader_task<S>(
                 }
             }
             0x8 => {
-                let _ = write_ws_frame(&out_write, 0x8, &[]).await;
+                let _ = tokio::select! {
+                    _ = cancel.cancelled() => Ok::<(), io::Error>(()),
+                    res = write_ws_frame(&out_write, 0x8, &[]) => res,
+                };
                 break;
             }
             0x9 => {
-                let _ = write_ws_frame(&out_write, 0xA, &payload).await;
+                let _ = tokio::select! {
+                    _ = cancel.cancelled() => Ok::<(), io::Error>(()),
+                    res = write_ws_frame(&out_write, 0xA, &payload) => res,
+                };
             }
             0xA => {}
             _ => {}
@@ -422,15 +447,22 @@ async fn ws_reader_task<S>(
     }
 }
 
-async fn ws_writer_task<S>(out_read: DuplexStream, out_write: Arc<AsyncMutex<WriteHalf<S>>>)
-where
+async fn ws_writer_task<S>(
+    out_read: DuplexStream,
+    out_write: Arc<AsyncMutex<WriteHalf<S>>>,
+    cancel: dipi_ai::CancelToken,
+) where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let mut reader = BufReader::new(out_read);
     let mut line = Vec::new();
     loop {
         line.clear();
-        match reader.read_until(b'\n', &mut line).await {
+        let read = tokio::select! {
+            _ = cancel.cancelled() => break,
+            read = reader.read_until(b'\n', &mut line) => read,
+        };
+        match read {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
@@ -446,13 +478,19 @@ where
         if line.len() > MAX_WS_FRAGMENTED_BYTES {
             break;
         }
-        if write_ws_frame(&out_write, 0x1, &line).await.is_err() {
+        let write = tokio::select! {
+            _ = cancel.cancelled() => break,
+            write = write_ws_frame(&out_write, 0x1, &line) => write,
+        };
+        if write.is_err() {
             break;
         }
     }
     // Mirror AsyncWrite shutdown/EOF with a close frame; ignore failures if the
-    // peer already closed.
-    let _ = write_ws_frame(&out_write, 0x8, &[]).await;
+    // peer already closed or the stream was dropped.
+    if !cancel.is_cancelled() {
+        let _ = write_ws_frame(&out_write, 0x8, &[]).await;
+    }
 }
 
 impl AsyncRead for WsStream {
@@ -620,6 +658,19 @@ pub async fn connect_ws(raw_host: &str, token: Option<&str>) -> Result<WsStream,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn dropping_ws_stream_cancels_bridge_tasks_and_closes_socket() {
+        let (client, mut server) = tokio::io::duplex(64);
+        let ws = WsStream::new(client);
+        drop(ws);
+        let mut buf = [0u8; 1];
+        let n = tokio::time::timeout(std::time::Duration::from_secs(1), server.read(&mut buf))
+            .await
+            .expect("bridge tasks should release the underlying stream")
+            .unwrap();
+        assert_eq!(n, 0, "peer should observe EOF after WsStream drop");
+    }
 
     #[test]
     fn parse_host_variants() {

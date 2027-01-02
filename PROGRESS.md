@@ -2644,3 +2644,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: iterative session tree building
 
 - `SessionManager::get_tree_value` now builds nodes with an explicit stack instead of recursion, avoiding stack overflow on very long linear session chains. Added 25k-entry linear-chain regression; docs synced.
+
+## 2027-01-02 Audit fix: WsStream drop cancels bridge tasks
+
+- `WsStream` now owns a cancel token that its reader/writer bridge tasks select on; dropping the stream cancels both tasks (including blocked socket reads/pong/writes) so underlying split socket halves are released and the peer sees EOF instead of a leaked reader task. Added client regression; docs synced.

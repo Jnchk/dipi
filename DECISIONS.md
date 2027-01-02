@@ -2202,3 +2202,8 @@
 ## 2027-01-02 Iterative session tree traversal
 
 - `get_tree_value` uses an explicit frame stack to build child arrays bottom-up and move each finished node into its parent, preserving order/fields/labels with linear memory and no recursion depth limit.
+
+
+## 2027-01-02 Cancel WebSocket bridge tasks on drop
+
+- `WsStream` stores a `CancelToken` passed to reader/writer tasks; each blocking read/write selects on cancellation and `Drop` signals it (writer skips close frame when cancelled).
