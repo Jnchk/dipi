@@ -2108,3 +2108,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: empty bracketed paste no longer clears editor
 
 - `handle_key(Key::Paste(text))` only inserts non-empty pastes, leaving existing input intact for empty bracketed paste sequences. Extended the paste regression; docs synced.
+
+
+## 2027-01-02 Audit fix: permanent provider error metadata overrides retryable labels
+
+- `provider_error_from_value` now scans all explicit type/code/status metadata and gives any permanent classification precedence over retryable labels, so e.g. `type: api_error` + `status: 401` is non-retryable. Added a unit regression; docs synced.

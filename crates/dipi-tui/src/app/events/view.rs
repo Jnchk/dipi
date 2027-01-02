@@ -107,15 +107,11 @@ impl TuiApp {
         if !meta.cwd.trim().is_empty() && self.workspace_cwd != meta.cwd {
             self.workspace_cwd = meta.cwd.clone();
         }
-        if !meta.session_file.is_empty() {
-            self.current_session_file = meta.session_file.clone();
-        }
+        self.current_session_file = meta.session_file.clone();
         if !meta.session_id.is_empty() && self.current_session_id != meta.session_id {
             self.current_session_id = meta.session_id.clone();
         }
-        if let Some(name) = &meta.session_name {
-            self.current_session_label = name.clone();
-        }
+        self.current_session_label = meta.session_name.clone().unwrap_or_default();
         self.pending_prompts = merge_pending_prompts(
             &self.pending_prompts,
             &meta.steering_items,

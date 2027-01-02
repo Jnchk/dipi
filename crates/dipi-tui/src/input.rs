@@ -185,22 +185,49 @@ pub(crate) fn parse_csi_sequence(seq: &str) -> Option<Key> {
         "5D" => Some(Key::CtrlLeft),
         "Z" => Some(Key::ShiftTab),
         "200~" => {
-            let mut bytes: Vec<u8> = Vec::new();
-            let marker = b"\x1b[201~";
-            while let Some(b) = read_byte_timeout(2000) {
-                bytes.push(b);
-                if bytes.ends_with(marker) {
-                    bytes.truncate(bytes.len() - marker.len());
-                    break;
-                }
-                if bytes.len() > 10 * 1024 * 1024 {
-                    break;
-                }
-            }
+            let bytes = read_bracketed_paste_with(10 * 1024 * 1024, || read_byte_timeout(2000));
             Some(Key::Paste(String::from_utf8_lossy(&bytes).into_owned()))
         }
         _ => None,
     }
+}
+
+/// Read bracketed-paste payload until `ESC[201~`, storing at most `max_bytes`
+/// and continuing to drain the remainder so overflow bytes never leak back into
+/// the keyboard input stream.
+fn read_bracketed_paste_with(
+    max_bytes: usize,
+    mut next_byte: impl FnMut() -> Option<u8>,
+) -> Vec<u8> {
+    const MARKER: &[u8] = b"\x1b[201~";
+    let mut bytes = Vec::new();
+    let mut pending: Vec<u8> = Vec::new();
+    let store = |data: &[u8], bytes: &mut Vec<u8>| {
+        let room = max_bytes.saturating_sub(bytes.len());
+        bytes.extend_from_slice(&data[..room.min(data.len())]);
+    };
+    while let Some(b) = next_byte() {
+        if !pending.is_empty() {
+            if b == MARKER[pending.len()] {
+                pending.push(b);
+                if pending.len() == MARKER.len() {
+                    return bytes;
+                }
+                continue;
+            }
+            store(&pending, &mut bytes);
+            pending.clear();
+        }
+        if b == MARKER[0] {
+            pending.push(b);
+        } else {
+            store(&[b], &mut bytes);
+        }
+    }
+    if !pending.is_empty() {
+        store(&pending, &mut bytes);
+    }
+    bytes
 }
 
 pub(crate) fn parse_modified_arrow(seq: &str) -> Option<Key> {
@@ -292,4 +319,32 @@ pub(crate) fn is_ctrl_enter_csi(seq: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod paste_tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    #[test]
+    fn oversized_paste_drains_until_terminator_without_leaking() {
+        let mut input: VecDeque<u8> = b"abcdef\x1b[201~XYZ".iter().copied().collect();
+        let out = read_bracketed_paste_with(4, || input.pop_front());
+        assert_eq!(out, b"abcd");
+        let remaining: Vec<u8> = input.into_iter().collect();
+        assert_eq!(remaining, b"XYZ");
+    }
+
+    #[test]
+    fn paste_marker_split_and_unterminated_timeout_are_handled() {
+        let mut input: VecDeque<u8> = b"hi\x1b[20".iter().copied().collect();
+        input.extend(b"1~");
+        let out = read_bracketed_paste_with(100, || input.pop_front());
+        assert_eq!(out, b"hi");
+        let out = read_bracketed_paste_with(100, || None);
+        assert!(out.is_empty());
+        let mut partial: VecDeque<u8> = b"abc".iter().copied().collect();
+        let out = read_bracketed_paste_with(100, || partial.pop_front());
+        assert_eq!(out, b"abc");
+    }
 }

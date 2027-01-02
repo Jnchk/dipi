@@ -1670,3 +1670,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Empty bracketed paste is a no-op (2027-01-02 eighth audit)**: `Key::Paste("")` must leave the editor content unchanged instead of clearing it.
+
+
+- **Provider error classification precedence (2027-01-02 eighth audit)**: structured provider error classification must inspect all `type`/`code`/`status` fields and let any explicit permanent classification override a retryable label (e.g. `type: api_error` with `status: 401` is non-retryable).

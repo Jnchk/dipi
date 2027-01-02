@@ -388,6 +388,10 @@ impl TuiApp {
                     if !result.context_messages.is_empty() {
                         self.entries.clear();
                         self.view_entry_indices.clear();
+                        self.optimistic_pending.clear();
+                        self.optimistic_entry_indices.clear();
+                        self.selection = None;
+                        self.clear_search();
                         self.current_assistant = None;
                         self.fold_overrides.clear();
                         self.tool_overrides.clear();

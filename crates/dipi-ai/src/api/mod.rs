@@ -344,24 +344,28 @@ pub(crate) fn provider_error_from_value(error: &Value, fallback: &str) -> Provid
         .unwrap_or(fallback)
         .to_string();
     let mut err = ProviderError::new(message);
-    let mut explicit = None;
+    let mut explicit: Option<bool> = None;
     for key in ["type", "code", "status"] {
         let Some(value) = error.get(key) else {
             continue;
         };
-        if let Some(code) = value.as_u64() {
+        let classified = if let Some(code) = value.as_u64() {
             if (400..=599).contains(&code) {
                 err.status = Some(code as u16);
             }
-            if let Some(retryable) = retryable_stream_label(&code.to_string()) {
-                explicit = Some(retryable);
-                break;
-            }
-        } else if let Some(label) = value.as_str()
-            && let Some(retryable) = retryable_stream_label(label)
-        {
-            explicit = Some(retryable);
-            break;
+            retryable_stream_label(&code.to_string())
+        } else if let Some(label) = value.as_str() {
+            retryable_stream_label(label)
+        } else {
+            None
+        };
+        if let Some(retryable) = classified {
+            explicit = Some(match (explicit, retryable) {
+                // Permanent explicit metadata always wins over a retryable
+                // label (e.g. type "api_error" with status/code 401).
+                (Some(false), _) | (_, false) => false,
+                _ => true,
+            });
         }
     }
     if let Some(retryable) = explicit {
@@ -722,6 +726,20 @@ mod tests {
         );
         let headers = request_headers(&or, Some("s2"), &BTreeMap::new());
         assert_eq!(headers.get("x-session-id").map(String::as_str), Some("s2"));
+    }
+
+    #[test]
+    fn permanent_status_overrides_retryable_type_label() {
+        let err = provider_error_from_value(
+            &json!({
+                "message": "invalid request timeout",
+                "type": "api_error",
+                "status": 401
+            }),
+            "fallback",
+        );
+        assert!(!err.retryable, "{err:?}");
+        assert_eq!(err.status, Some(401));
     }
 
     #[test]

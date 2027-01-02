@@ -348,7 +348,12 @@ impl ControlStore {
                     || r.created_at.saturating_add(RETAIN_TERMINAL_MS) > now
             });
             state.groups.retain(|_, g| {
-                g.status == "pending" || g.created_at.saturating_add(RETAIN_TERMINAL_MS) > now
+                g.status == "pending"
+                    || g.finished_at
+                        .unwrap_or(g.created_at)
+                        .max(g.created_at)
+                        .saturating_add(RETAIN_TERMINAL_MS)
+                        > now
             });
             // Drop idempotency keys that cannot reference a retained group, then
             // cap the ledger to the newest MAX_DEDUP_KEYS by timestamp.
@@ -961,6 +966,16 @@ mod tests {
                         ..Default::default()
                     },
                 );
+                state.groups.insert(
+                    "long-finished-group".into(),
+                    GroupRecord {
+                        group_id: "long-finished-group".into(),
+                        status: "completed".into(),
+                        created_at: old,
+                        finished_at: Some(now - 1000),
+                        ..Default::default()
+                    },
+                );
                 state.watches.insert(
                     "old-watch".into(),
                     WatchRecord {
@@ -996,6 +1011,7 @@ mod tests {
         assert!(!snap.dedup_idempotency.contains_key("old-key"));
         assert!(snap.requests.contains_key("active"));
         assert!(snap.groups.contains_key("active-group"));
+        assert!(snap.groups.contains_key("long-finished-group"));
         assert!(!snap.watches.contains_key("old-watch"));
         assert_eq!(snap.dedup_idempotency.len(), MAX_DEDUP_KEYS);
         assert!(!snap.dedup_idempotency.contains_key("k-0"));

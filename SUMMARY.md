@@ -1529,3 +1529,8 @@
 ## 2027-01-02 Audit fix: empty bracketed paste no longer clears editor
 
 - Empty paste events are ignored instead of wiping the draft.
+
+
+## 2027-01-02 Audit fix: permanent provider error metadata overrides retryable labels
+
+- Structured provider errors treat permanent status/code/type metadata as authoritative over retryable type labels.

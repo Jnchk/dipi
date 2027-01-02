@@ -1210,6 +1210,14 @@ fn view_snapshot_and_patch_update_model_and_thinking_meta() {
     assert_eq!(app.current_model_label, "GPT X");
     assert_eq!(app.current_thinking, "high");
     assert_eq!(app.current_session_label, "Named session");
+    app.current_session_file = "old-file".into();
+    app.current_session_label = "Old label".into();
+    app.view.meta.session_file.clear();
+    app.view.meta.session_name = None;
+    app.apply_view_meta(false, None);
+    assert!(app.current_session_file.is_empty());
+    assert!(app.current_session_label.is_empty());
+    assert_eq!(app.current_session_id, "s-model");
     assert!(
         app.active_skills.is_empty(),
         "session switch must clear stale right-panel skills before state refresh"
@@ -1608,4 +1616,56 @@ fn failed_normal_prompt_clears_streaming_and_restores_draft() {
     );
     assert_eq!(app.editor.text(), "hello");
     assert!(app.needs_snapshot);
+}
+
+#[test]
+fn compaction_rebuild_clears_optimistic_prompt_state() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (client, _server) = tokio::io::duplex(64);
+    let remote = {
+        let _guard = rt.enter();
+        dipi_client::backend::RemoteSession::from_stream(client)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = TuiApp::new(
+        SessionBackend::Remote(remote),
+        PathBuf::from("/tmp"),
+        dir.path().to_path_buf(),
+    );
+    app.current_session_id = "s".into();
+    app.entries.push(Entry::User {
+        text: "optimistic".into(),
+        image_count: 0,
+    });
+    app.optimistic_pending
+        .push(("op-1".into(), "optimistic".into()));
+    app.optimistic_entry_indices.insert("op-1".into(), 0);
+    app.handle_event(SessionEvent::CompactionEnd {
+        reason: "manual".into(),
+        result: Some(dipi_core::compaction::CompactionResult {
+            summary: "summary".into(),
+            first_kept_entry_id: "e".into(),
+            tokens_before: 100,
+            estimated_tokens_after: Some(10),
+            usage: None,
+            details: None,
+            context_messages: vec![AgentMessage::CompactionSummary(
+                dipi_ai::types::CompactionSummaryMessage {
+                    summary: "summary".into(),
+                    tokens_before: 100,
+                    timestamp: 1,
+                },
+            )],
+        }),
+        aborted: false,
+        will_retry: false,
+        error_message: None,
+    });
+    assert!(app.optimistic_pending.is_empty());
+    assert!(app.optimistic_entry_indices.is_empty());
+    assert_eq!(app.entries.len(), 1);
+    assert!(matches!(app.entries[0], Entry::CompactionSummary { .. }));
 }

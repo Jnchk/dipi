@@ -1652,3 +1652,8 @@
 ## 2027-01-02 Ignore empty bracketed pastes
 
 - Empty paste events do nothing; only non-empty pastes insert into the editor.
+
+
+## 2027-01-02 Permanent metadata wins in provider errors
+
+- `provider_error_from_value` collects explicit classifications across type/code/status with permanent false dominating retryable labels.
