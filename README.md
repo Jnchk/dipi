@@ -460,7 +460,8 @@ session in the launch cwd, `Ctrl+R` resume latest, or click a session in the sid
 and the editor is disabled until a session is selected. New sessions default to the
 launch cwd; existing sessions keep their persisted cwd. Explicit session flags
 (`--session`, `--session-id`, `--fork`, `-c/--continue`, `-r/--resume`, `--no-session`,
-`--name`) or an initial prompt still attach/create immediately. Compatible with dipi session v3 entries:
+`--name`) or an initial prompt still attach/create immediately, both locally and over a
+remote TUI endpoint. Compatible with dipi session v3 entries:
 `session` header, `message`, `model_change`, `thinking_level_change`,
 `compaction`, `branch_summary`, `custom`, `custom_message`, `context_edit`,
 `label`, `session_info`, `usage`. v1/v2 sessions are migrated on load. Supported
@@ -529,7 +530,10 @@ are intentionally removed rather than kept as a compatibility layer. Embedded
   view first; deletes clean up ControlStore requests/watches/inbox even for non-live
   saved sessions), `session_rename` (same destructive id/file guards),
   `session_set_workspace_name`, `session_set_cwd`.
-  `session_create` merges partial `options` over the connection launch options. `session_list`
+  `session_create` merges partial `options` over the connection launch options; explicit
+  request selection fields (`session`, `continue_session`, `resume`, `fork`, `session_id`,
+  `no_session`, `name`) keep the embedded CLI startup semantics (open/continue/fork/ephemeral/
+  name), while fresh calls drop launch selection defaults. `session_list`
   live entries include `lastAssistantTextPreview`.
 - Per-target session operations: `session_inspect`, `session_messages`,
   `session_stats`, `session_entries`, `session_tree`, `session_fork_messages`,

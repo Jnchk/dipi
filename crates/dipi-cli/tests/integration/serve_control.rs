@@ -4906,3 +4906,219 @@ fn compaction_while_streaming_runs_queued_prompt_after_compaction() {
         let _ = child.start_kill();
     });
 }
+
+#[test]
+fn remote_session_create_honors_explicit_selection_options() {
+    run_async(async {
+        let env = TestEnv::new("remote_startup_selection");
+        let mock = MockLlm::start(vec![
+            Scenario::text("seeded reply"),
+            Scenario::text("forked reply"),
+        ])
+        .await;
+        env.write_models(&mock.addr, "openai-completions");
+        env.default_settings();
+        let socket = env.root.join("selection.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_client::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+
+        // Connection launch defaults must not leak into later fresh session_create calls.
+        let init = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({
+                "type": "init_client",
+                "options": {
+                    "provider": "mock",
+                    "model": "mock-model",
+                    "session": "missing-session",
+                    "continue_session": true,
+                    "no_session": true,
+                    "name": "leaked-launch-name"
+                },
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(init["success"], true, "{init}");
+
+        let create_a = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock", "model": "mock-model", "name": "Alpha"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(create_a["success"], true, "{create_a}");
+        let sid_a = create_a["data"]["sessionId"].as_str().unwrap().to_string();
+        let file_a = create_a["data"]["state"]["sessionFile"]
+            .as_str()
+            .expect("launch selection leaked: fresh session must have a session file")
+            .to_string();
+        assert_eq!(create_a["data"]["state"]["sessionName"], "Alpha");
+        assert!(std::path::Path::new(&file_a).exists());
+
+        // Seed A with a message so fork copying can be observed.
+        let send = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            3,
+            json!({"type": "session_send", "sessionId": sid_a, "message": "seed", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(send["success"], true, "{send}");
+        for _ in 0..100 {
+            let msgs = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                4,
+                json!({"type": "session_messages", "sessionId": sid_a, "limit": 20}),
+            )
+            .await;
+            if msgs.to_string().contains("seeded reply") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+
+        // Opening an explicit session selection attaches the existing session.
+        let open_a = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            5,
+            json!({
+                "type": "session_create",
+                "options": {"session": sid_a},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(open_a["success"], true, "{open_a}");
+        assert_eq!(open_a["data"]["sessionId"], sid_a, "{open_a}");
+        assert_eq!(open_a["data"]["state"]["sessionFile"], file_a, "{open_a}");
+
+        // --continue opens the most recently modified saved session.
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let create_b = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            6,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(create_b["success"], true, "{create_b}");
+        let sid_b = create_b["data"]["sessionId"].as_str().unwrap().to_string();
+        assert_ne!(sid_a, sid_b);
+        let cont = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            7,
+            json!({
+                "type": "session_create",
+                "options": {"continue_session": true},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(cont["success"], true, "{cont}");
+        assert_eq!(cont["data"]["sessionId"], sid_b, "{cont}");
+
+        // --fork creates a new persisted session containing the copied history.
+        let fork = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            8,
+            json!({
+                "type": "session_create",
+                "options": {"fork": sid_a},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(fork["success"], true, "{fork}");
+        let fork_sid = fork["data"]["sessionId"].as_str().unwrap().to_string();
+        assert_ne!(fork_sid, sid_a);
+        assert_ne!(fork_sid, sid_b);
+        let fork_file = fork["data"]["state"]["sessionFile"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_ne!(fork_file, file_a);
+        assert!(std::path::Path::new(&fork_file).exists());
+        let fork_messages = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            9,
+            json!({"type": "session_messages", "sessionId": fork_sid, "limit": 20}),
+        )
+        .await;
+        assert!(
+            fork_messages.to_string().contains("seed"),
+            "fork did not copy history: {fork_messages}"
+        );
+
+        // --session-id opens/creates the requested id.
+        let fixed = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            10,
+            json!({
+                "type": "session_create",
+                "options": {"session_id": "fixed-startup-id"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(fixed["success"], true, "{fixed}");
+        assert_eq!(fixed["data"]["sessionId"], "fixed-startup-id");
+        let fixed_again = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            11,
+            json!({
+                "type": "session_create",
+                "options": {"session_id": "fixed-startup-id"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(fixed_again["success"], true, "{fixed_again}");
+        assert_eq!(fixed_again["data"]["sessionId"], "fixed-startup-id");
+        assert_eq!(
+            fixed_again["data"]["state"]["sessionFile"],
+            fixed["data"]["state"]["sessionFile"]
+        );
+
+        // --no-session creates an in-memory session without a session file.
+        let ephemeral = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            12,
+            json!({
+                "type": "session_create",
+                "options": {"no_session": true},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        assert_eq!(ephemeral["success"], true, "{ephemeral}");
+        assert!(
+            ephemeral["data"]["state"].get("sessionFile").is_none(),
+            "ephemeral session unexpectedly has a session file: {ephemeral}"
+        );
+
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}

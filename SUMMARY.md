@@ -1239,3 +1239,8 @@
 ## 2027-01-02 Sixth whole-repository audit plan
 
 - Full-repository audit scheduled 2027-01-02; 17 findings planned covering TUI remote startup selection and async session isolation, live session deletion queue ordering, provider header-only auth and request-parameter correctness, model/auth/MCP config resolution, TUI prompt reconciliation and `/compact` feedback, inbox resume/busy/truncation policy, workspace-name validation, derived model prompt/view updates, remote token resolution, and oversized client frame handling. Each finding will be fixed in its own commit with tests and documentation sync.
+
+
+## 2027-01-02 Audit fix: remote TUI startup session selection
+
+- `session_create` keeps explicit request selection options (`--session`, `-c/-r`, `--fork`, `--session-id`, `--no-session`, `--name`) and drops inherited launch selection on fresh sessions, so remote TUI startup and subsequent new-session actions behave like embedded CLI startup.

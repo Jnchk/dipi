@@ -747,10 +747,17 @@ async fn create_remote_session(
         .await
     {
         // A created session must not remain orphaned when the follow-up view
-        // subscription fails.
-        let _ = remote
-            .request("session_delete", json!({"sessionId": session_id}))
-            .await;
+        // subscription fails, but explicit open/continue/session-id selection
+        // may have attached an existing session that must never be deleted.
+        let may_exist_already = options.session.is_some()
+            || options.continue_session
+            || options.resume
+            || options.session_id.is_some();
+        if !may_exist_already {
+            let _ = remote
+                .request("session_delete", json!({"sessionId": session_id}))
+                .await;
+        }
         return Err(err);
     }
     let diagnostics = data
@@ -1077,6 +1084,58 @@ mod tests {
             assert_eq!(requests[2]["sessionId"], "created-sid");
         });
     }
+    #[test]
+    fn create_remote_session_does_not_delete_selected_existing_session_on_subscribe_failure() {
+        block_on(async {
+            let (client, server) = tokio::io::duplex(4096);
+            let remote = RemoteSession::from_stream(client);
+            let cwd = tempfile::tempdir().unwrap();
+            let server_task = tokio::spawn(async move {
+                let (read_half, mut write_half) = tokio::io::split(server);
+                let mut reader = BufReader::new(read_half);
+                let mut requests = Vec::new();
+                for idx in 0..2 {
+                    let mut line = String::new();
+                    let _ = reader.read_line(&mut line).await;
+                    let frame: Value = serde_json::from_str(line.trim()).unwrap();
+                    requests.push(frame.clone());
+                    let response = if idx == 0 {
+                        json!({
+                            "type": "response",
+                            "id": frame["id"],
+                            "success": true,
+                            "data": {"sessionId": "existing-sid"}
+                        })
+                    } else {
+                        json!({
+                            "type": "response",
+                            "id": frame["id"],
+                            "success": false,
+                            "error": "subscribe failed"
+                        })
+                    };
+                    let line = serde_json::to_string(&response).unwrap() + "\n";
+                    let _ = write_half.write_all(line.as_bytes()).await;
+                    let _ = write_half.flush().await;
+                }
+                requests
+            });
+            let options = CliArgs {
+                session: Some("existing-sid".into()),
+                ..Default::default()
+            };
+            let err = create_remote_session(remote, &options, cwd.path())
+                .await
+                .err()
+                .expect("subscribe failure should error");
+            assert!(err.contains("subscribe failed"), "{err}");
+            let requests = server_task.await.unwrap();
+            assert_eq!(requests.len(), 2);
+            assert_eq!(requests[0]["type"], "session_create");
+            assert_eq!(requests[1]["type"], "session_view_subscribe");
+        });
+    }
+
     #[test]
     fn remote_request_times_out_and_drops_pending_entry() {
         block_on(async {

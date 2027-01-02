@@ -138,15 +138,34 @@ pub(crate) async fn handle(
                 Ok(args) => args,
                 Err(e) => return err("invalid_argument", format!("Invalid options: {e}")),
             };
-            args.session = None;
-            args.session_id = None;
-            args.fork = None;
-            args.continue_session = false;
-            args.resume = false;
-            args.name = None;
+            // Session selection belongs to this request only: connection launch
+            // defaults must not make later "new session" requests reopen/fork an
+            // old session, while explicit request options (used by attached TUI
+            // startup) keep the embedded CLI selection semantics.
+            let explicit = |key: &str| options.as_object().is_some_and(|obj| obj.contains_key(key));
+            if !explicit("session") {
+                args.session = None;
+            }
+            if !explicit("session_id") {
+                args.session_id = None;
+            }
+            if !explicit("fork") {
+                args.fork = None;
+            }
+            if !explicit("continue_session") {
+                args.continue_session = false;
+            }
+            if !explicit("resume") {
+                args.resume = false;
+            }
+            if !explicit("name") {
+                args.name = None;
+            }
+            if !explicit("no_session") {
+                args.no_session = false;
+            }
             args.messages.clear();
             args.file_args.clear();
-            args.no_session = false;
             if args.agent_dir.is_none() {
                 args.agent_dir = hub.inner.config.default_agent_dir.clone();
             }

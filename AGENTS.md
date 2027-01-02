@@ -1512,3 +1512,8 @@ changes in this repository unless the user explicitly overrides them.
 - **Reply policy enforcement (2027-01-02 audit)**: `control_reply` starts with `policy_action_allowed(req, "reply")` so `sessionControl.enabled:false` and `allowedActions` allowlists govern agent `session_reply` like every other control action.
 - **Active request slot retention (2027-01-02 audit)**: timed-out active requests keep `slot_active=true` until the target settles (cleared in `process_requests`), while requests for a deleted target clear their slot immediately during cleanup (`finalize_request_in_state(..., clear_slot=true)`).
 - **MCP stdio close drains pending (2027-01-02 audit)**: `McpClient::close` marks stdio closed and drains its pending request map with `RpcFailure::Closed("MCP client closed")` so reload/shutdown never leaves in-flight callers waiting for timeout.
+
+
+## 2027-01-02 Audit fix: remote TUI startup session selection
+
+- Serve `session_create` merges request `options` over connection launch options, then clears session-selection fields (`session`, `continue_session`, `resume`, `fork`, `session_id`, `no_session`, `name`) that were not present in the request's own `options` object. Explicit request selection fields keep embedded startup semantics (open/continue/resume/fork/session-id/no-session/name); plain fresh `session_create` calls never inherit launch selection. Remote TUI subscribe-failure cleanup deletes only sessions that cannot pre-exist (not explicit session/continue/resume/session-id selections).

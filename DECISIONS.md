@@ -1360,3 +1360,8 @@
 ## 2027-01-02 Sixth whole-repository audit scope
 
 - Audit focuses on cross-layer consistency gaps left after the first five passes: server-owned session selection options versus remote TUI startup, destructive-session queue ordering, registry-vs-provider auth acceptance, config reference resolution in model/auth/MCP entries, provider request parameter precedence, TUI session-scoped async results and optimistic prompt reconciliation, inbox wake/busy/truncation policy, derived system/view state on model changes, token resolver parity, and client frame-limit error handling. One commit per finding with unit/functional tests and synced docs.
+
+
+## 2027-01-02 Explicit session selection in session_create
+
+- Connection launch options describe defaults for new sessions, so selection fields (`session`, `continue_session`, `resume`, `fork`, `session_id`, `no_session`, `name`) are cleared unless present in the request's own `options`. Attached TUI startup sends its full launch args as request options and thus preserves embedded setup selection semantics; subscribe-failure cleanup deletes only sessions that cannot have pre-existed.
