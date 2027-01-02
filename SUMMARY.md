@@ -2124,3 +2124,7 @@
 ## 2027-01-02 Eleventh audit fix: TUI rendered metadata/style
 
 - OSC 8 links stay aligned after prefixes, search rows keep copy semantics, and the sidebar filter no longer shows a literal color code.
+
+## 2027-01-02 Eleventh audit fix: CSI-u Enter parsing
+
+- Plain kitty/CSI-u Enter now steers/submits instead of being misread as Ctrl+Enter queue.

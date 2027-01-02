@@ -203,3 +203,4 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 eleventh audit fix completed: attachment empty image and NUL validation.
 - 2027-01-02 eleventh audit fix completed: TUI delete ambiguity/stale rename target.
 - 2027-01-02 eleventh audit fix completed: TUI rendered metadata/style preservation.
+- 2027-01-02 eleventh audit fix completed: plain CSI-u Enter parsing.

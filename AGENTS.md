@@ -1962,3 +1962,5 @@ changes in this repository unless the user explicitly overrides them.
 - **TUI session target safety (2027-01-02 eleventh audit)**: `/delete <prefix>` must resolve exact id/path first and reject ambiguous prefixes instead of deleting an arbitrary match; `rename_target` must be cleared on new/switch/snapshot identity changes so stale sidebar rename targets cannot rename a previous session.
 
 - **Rendered line metadata/style preservation (2027-01-02 eleventh audit)**: prepending transcript prefixes must shift every `RenderedLine.links` column span by the prefix display width; search highlighting must preserve `copy_skip`, `source`, and other copy metadata; sidebar filter row must use an ANSI style constant (never emit literal `38;5;215`).
+
+- **CSI-u Enter parsing (2027-01-02 eleventh audit)**: plain CSI-u/kitty Enter (`13u`, `13;1u`, `57414u`) maps to Enter; Ctrl+Enter requires an explicit modifier field with Ctrl (`13;5u`); Shift+Enter remains `13;2u`.

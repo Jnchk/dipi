@@ -164,6 +164,9 @@ pub(crate) fn parse_csi_sequence(seq: &str) -> Option<Key> {
     if is_ctrl_enter_csi(seq) {
         return Some(Key::CtrlEnter);
     }
+    if is_plain_enter_csi(seq) {
+        return Some(Key::Enter);
+    }
     if let Some(key) = parse_modified_arrow(seq) {
         return Some(key);
     }
@@ -228,6 +231,20 @@ fn read_bracketed_paste_with(
         store(&pending, &mut bytes);
     }
     bytes
+}
+
+fn is_plain_enter_csi(seq: &str) -> bool {
+    let Some(body) = seq.strip_suffix('u') else {
+        return false;
+    };
+    let fields: Vec<&str> = body.split(';').collect();
+    let Some(code) = fields.first().and_then(|v| v.parse::<u32>().ok()) else {
+        return false;
+    };
+    if !matches!(code, 13 | 57414) {
+        return false;
+    }
+    matches!(fields.get(1), None | Some(&"1"))
 }
 
 pub(crate) fn parse_modified_arrow(seq: &str) -> Option<Key> {
@@ -296,12 +313,10 @@ pub(crate) fn is_ctrl_enter_csi(seq: &str) -> bool {
         if !matches!(code, 13 | 57414) {
             return false;
         }
-        if let Some(modifier) = fields.get(1).and_then(|v| v.parse::<u32>().ok())
-            && !csi_modifier_has_ctrl(modifier)
-        {
+        let Some(modifier) = fields.get(1).and_then(|v| v.parse::<u32>().ok()) else {
             return false;
-        }
-        return true;
+        };
+        return csi_modifier_has_ctrl(modifier);
     }
     if let Some(body) = seq.strip_suffix('~') {
         let fields: Vec<&str> = body.split(';').collect();
@@ -346,5 +361,23 @@ mod paste_tests {
         let mut partial: VecDeque<u8> = b"abc".iter().copied().collect();
         let out = read_bracketed_paste_with(100, || partial.pop_front());
         assert_eq!(out, b"abc");
+    }
+}
+
+#[cfg(test)]
+mod eleventh_csi_enter_tests {
+    use super::*;
+
+    #[test]
+    fn plain_csi_u_enter_is_enter_not_ctrl_enter() {
+        assert!(!is_ctrl_enter_csi("13u"));
+        assert!(!is_ctrl_enter_csi("57414u"));
+        assert!(!is_ctrl_enter_csi("13;1u"));
+        assert!(is_ctrl_enter_csi("13;5u"));
+        assert!(is_ctrl_enter_csi("57414;5u"));
+        assert!(matches!(parse_csi_sequence("13u"), Some(Key::Enter)));
+        assert!(matches!(parse_csi_sequence("57414u"), Some(Key::Enter)));
+        assert!(matches!(parse_csi_sequence("13;1u"), Some(Key::Enter)));
+        assert!(matches!(parse_csi_sequence("13;5u"), Some(Key::CtrlEnter)));
     }
 }

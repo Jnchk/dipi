@@ -59,3 +59,5 @@
 - `Esc`/`Ctrl+C` cancel generation while streaming; when idle `Esc` does nothing
   (it no longer clears the draft, avoiding accidental follow-up aborts), `Ctrl+C`
   clears a non-empty draft, and `Ctrl+Q` or empty `Ctrl+C` quits
+
+Plain CSI-u/kitty Enter (`13u`, `13;1u`, `57414u`) is Enter (steer while streaming), not Ctrl+Enter; Ctrl+Enter requires an explicit Ctrl modifier (`13;5u`/`57414;5u`).

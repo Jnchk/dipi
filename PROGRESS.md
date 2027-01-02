@@ -2832,3 +2832,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: preserve TUI rendered-line metadata and filter styling
 
 - Prepend now shifts OSC 8 link spans, search highlight wrapping preserves copy/source metadata, and sidebar filter uses LIGHT_ORANGE ANSI style; added TUI regressions and synced docs.
+
+## 2027-01-02 Eleventh audit fix: distinguish plain CSI-u Enter from Ctrl+Enter
+
+- `is_ctrl_enter_csi` now requires an explicit modifier containing Ctrl, and plain CSI-u/kitty Enter sequences map to `Key::Enter`; added parser regression and synced docs.
