@@ -2600,3 +2600,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: idempotent request replay preserves group mode
 
 - Durable request replay now returns the recorded request group's aggregate mode (parsed from `group.mode`) instead of echoing the caller's new `spec.mode`; added regression replaying a stored key with a different mode; docs synced.
+
+## 2027-01-02 Audit fix: relative sessionPath rename targets live session
+
+- `session_rename` now resolves relative `sessionPath` strings against the connection launch cwd before live lookup (and before disk resolution), so a live session addressed by relative path is renamed in memory/JSONL instead of opening a duplicate disk handle. Added hub RPC regression; docs synced.

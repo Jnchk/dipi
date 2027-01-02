@@ -1924,3 +1924,7 @@
 ## 2027-01-02 Audit fix: idempotent request replay preserves group mode
 
 - Replaying a stored idempotency key returns the original request group mode even when the retried request spec specifies another mode.
+
+## 2027-01-02 Audit fix: relative sessionPath rename targets live session
+
+- Renaming a live session by relative `sessionPath` now updates the live session rather than only rewriting the file on disk.

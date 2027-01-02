@@ -620,3 +620,65 @@ async fn session_delete_relative_live_path_takes_live_branch() {
     hub.shutdown();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn session_rename_relative_path_targets_live_session() {
+    let root = std::env::temp_dir().join(format!(
+        "dipi-hub-rpc-rename-rel-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let agent_dir = root.join("agent");
+    let cwd = root.join("cwd");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    write_live_test_config(&agent_dir);
+    let hub = Hub::new(crate::HubConfig {
+        default_agent_dir: Some(agent_dir.clone()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let session = SessionManager::create(&cwd, &agent_dir, None, true, None, None).unwrap();
+    let session_path = session.session_file.clone().unwrap();
+    let sid = session.session_id.clone();
+    drop(session);
+    let entry = hub
+        .build_entry(
+            live_test_args(
+                &agent_dir,
+                None,
+                Some(session_path.to_string_lossy().into_owned()),
+            ),
+            cwd.clone(),
+        )
+        .await
+        .unwrap()
+        .0;
+    let launch_dir = session_path.parent().unwrap().to_path_buf();
+    let relative = session_path
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let launch = RpcLaunchContext {
+        options: Some(live_test_args(&agent_dir, None, None)),
+        cwd: Some(launch_dir),
+    };
+    let response = dispatch_rpc(
+        &hub,
+        &Requester::User,
+        &launch,
+        json!({"type": "session_rename", "sessionPath": relative, "name": "relative-name", "id": 1}),
+    )
+    .await;
+    assert_eq!(response["success"], true, "{response}");
+    assert_eq!(response["data"]["sessionId"], sid);
+    let state = entry.session.get_state().await;
+    assert_eq!(state["sessionName"], "relative-name", "{state}");
+    hub.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
+}

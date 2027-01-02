@@ -2147,3 +2147,8 @@
 ## 2027-01-02 Replay stored request group mode
 
 - On idempotency hits (early snapshot and transactional recheck), parse `group.mode` and return it, falling back to `spec.mode` only if the stored value is invalid.
+
+
+## 2027-01-02 Resolve relative rename paths against launch cwd
+
+- `session_rename` path-only lookup normalizes relative queries against the connection launch cwd before `find_live_unique` and `resolve_session_path_unique`, matching delete/open path resolution.

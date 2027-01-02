@@ -375,7 +375,15 @@ pub(crate) async fn handle(
                     let (agent_dir, custom_session_dir, cwd) =
                         hub.launch_dirs(launch.options.as_ref(), launch.cwd.as_deref());
                     let roots = session_file_roots(&agent_dir, custom_session_dir.as_deref());
-                    let live = match hub.find_live_unique(path).await {
+                    let base_cwd = launch.cwd.clone().unwrap_or_else(|| cwd.clone());
+                    let candidate = std::path::Path::new(path);
+                    let resolved_query = if candidate.is_absolute() {
+                        candidate.to_path_buf()
+                    } else {
+                        base_cwd.join(candidate)
+                    };
+                    let resolved_query = resolved_query.to_string_lossy().into_owned();
+                    let live = match hub.find_live_unique(&resolved_query).await {
                         Ok(live) => live,
                         Err(e) => return err("invalid_argument", e),
                     };
@@ -397,10 +405,10 @@ pub(crate) async fn handle(
                         };
                     }
                     let real = match dipi_session::resolve_session_path_unique(
-                        path,
+                        &resolved_query,
                         &agent_dir,
                         custom_session_dir.as_deref(),
-                        &cwd,
+                        &base_cwd,
                     ) {
                         Ok(Some(real)) => real,
                         Ok(None) => return err("invalid_argument", "sessionId is required".into()),

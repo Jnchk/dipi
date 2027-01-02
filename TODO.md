@@ -152,3 +152,4 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 tenth audit fix completed: sync_leases replaces stale entry lease guards.
 - 2027-01-02 tenth audit fix completed: ensure_live_target verifies opened session id.
 - 2027-01-02 tenth audit fix completed: idempotent request replay preserves recorded group mode.
+- 2027-01-02 tenth audit fix completed: relative sessionPath rename targets live session.

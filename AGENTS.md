@@ -1870,3 +1870,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Target id verification (2027-01-02 tenth audit)**: `ensure_live_target` must verify the lazily opened entry's session id matches the requested target id and must not return or keep a mismatched new entry in the live index.
 
 - **Idempotent request replay mode (2027-01-02 tenth audit)**: idempotency replay must return the recorded group's aggregate mode, not the retried `spec.mode`.
+
+- **Live delete/rename relative path resolution (2027-01-02 tenth audit)**: `session_rename` with a relative `sessionPath` must resolve it against the connection launch cwd before live lookup so the live session is renamed instead of a duplicate disk open.
