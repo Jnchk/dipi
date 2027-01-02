@@ -434,6 +434,44 @@ pub struct SummarizationOutcome {
     pub usage: Usage,
 }
 
+#[derive(Debug, Clone)]
+pub struct SummarizationError {
+    pub message: String,
+    pub retryable: bool,
+    pub retry_after_ms: Option<u64>,
+}
+
+impl SummarizationError {
+    pub fn new(message: impl Into<String>, retryable: bool, retry_after_ms: Option<u64>) -> Self {
+        Self {
+            message: message.into(),
+            retryable,
+            retry_after_ms,
+        }
+    }
+}
+
+impl std::fmt::Display for SummarizationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+/// Compaction retry delay: exponential backoff capped at `max_delay` and never
+/// below `base_delay`, with provider `Retry-After` honored up to the same cap.
+pub(crate) fn compaction_retry_delay_ms(
+    attempt: u32,
+    base_delay: u64,
+    max_delay: u64,
+    retry_after_ms: Option<u64>,
+) -> u64 {
+    let cap = max_delay.max(base_delay);
+    let backoff = base_delay
+        .saturating_mul(1u64 << (attempt.saturating_sub(1)).min(10))
+        .min(cap);
+    backoff.max(retry_after_ms.unwrap_or(0).min(cap))
+}
+
 pub async fn generate_summary(
     preparation: &CompactionPreparation,
     model: &Model,
@@ -442,7 +480,7 @@ pub async fn generate_summary(
     custom_instructions: Option<&str>,
     cancel: dipi_ai::CancelToken,
     session_id: Option<&str>,
-) -> Result<SummarizationOutcome, String> {
+) -> Result<SummarizationOutcome, SummarizationError> {
     let llm_messages = convert_to_llm(&preparation.messages_to_summarize);
     let conversation_text = serialize_conversation(&llm_messages);
     let mut prompt = format!("<conversation>\n{conversation_text}\n</conversation>\n\n");
@@ -486,21 +524,28 @@ pub async fn generate_summary(
     let response: AssistantMessage = stream_model(request, sink).await;
     match response.stop_reason {
         StopReason::Error => {
-            return Err(format!(
-                "Compaction failed: {}",
-                response
-                    .error_message
-                    .clone()
-                    .unwrap_or_else(|| "Unknown error".into())
+            return Err(SummarizationError::new(
+                format!(
+                    "Compaction failed: {}",
+                    response
+                        .error_message
+                        .clone()
+                        .unwrap_or_else(|| "Unknown error".into())
+                ),
+                response.retryable,
+                response.retry_after_ms,
             ));
         }
         StopReason::Length => {
-            return Err(
-                "Compaction failed: generation hit the token cap and the summary is incomplete"
-                    .into(),
-            );
+            return Err(SummarizationError::new(
+                "Compaction failed: generation hit the token cap and the summary is incomplete",
+                false,
+                None,
+            ));
         }
-        StopReason::Aborted => return Err("Compaction cancelled".into()),
+        StopReason::Aborted => {
+            return Err(SummarizationError::new("Compaction cancelled", false, None));
+        }
         _ => {}
     }
     if response
@@ -508,7 +553,11 @@ pub async fn generate_summary(
         .iter()
         .any(|b| matches!(b, ContentBlock::ToolCall { .. }))
     {
-        return Err("Compaction failed: Summarization attempted to call a tool".into());
+        return Err(SummarizationError::new(
+            "Compaction failed: Summarization attempted to call a tool",
+            false,
+            None,
+        ));
     }
     Ok(SummarizationOutcome {
         text: response.text(),
@@ -891,6 +940,28 @@ mod session_projection_token_tests {
         let fast2 = compacted.estimate_context_tokens_fast();
         assert_eq!(regular2, fast2);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod retry_delay_tests {
+    use super::*;
+
+    #[test]
+    fn compaction_retry_delay_honors_backoff_cap_and_retry_after() {
+        assert_eq!(compaction_retry_delay_ms(1, 100, 5000, None), 100);
+        assert_eq!(compaction_retry_delay_ms(2, 100, 5000, None), 200);
+        assert_eq!(compaction_retry_delay_ms(3, 100, 250, None), 250);
+        assert_eq!(
+            compaction_retry_delay_ms(1, 100, 5000, Some(2_000)),
+            2_000
+        );
+        assert_eq!(
+            compaction_retry_delay_ms(1, 100, 500, Some(2_000)),
+            500
+        );
+        // Never below base delay even when Retry-After is smaller.
+        assert_eq!(compaction_retry_delay_ms(2, 100, 5000, Some(10)), 200);
     }
 }
 

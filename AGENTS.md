@@ -1493,3 +1493,4 @@ changes in this repository unless the user explicitly overrides them.
 - Keep turn and compaction cancel tokens in separate slots (`abort_slot`, `compaction_abort_slot`). `signal_abort` cancels both; turn/compaction scoped aborts cancel only their own scope. Re-check the turn token after automatic compaction.
 
 - **Retry classification authority (2027-01-02 audit)**: `AgentSession` retry decisions consume the explicit `AssistantMessage.retryable` flag propagated from `ProviderError` and must not OR in message-text heuristics; permanent 4xx/validation errors whose text mentions transient words still fail immediately.
+- **Compaction retry metadata (2027-01-02 audit)**: compaction summarization failures carry structured `SummarizationError { message, retryable, retry_after_ms }` from the provider response; retries use that explicit flag and `compaction_retry_delay_ms` (backoff capped and `Retry-After` honored up to cap), never a message-text heuristic.

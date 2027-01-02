@@ -1177,6 +1177,112 @@ content-length: {}\r\nconnection: close\r\n\r\n{}",
 }
 
 #[cfg(test)]
+mod compaction_retry_tests {
+    use super::*;
+    use crate::config::RetrySettings;
+    use crate::context::ResourceLoaderOptions;
+    use crate::extensions::NoopExtensionHost;
+    use std::sync::atomic::AtomicUsize;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn compaction_does_not_retry_permanent_provider_error_text() {
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        let cwd = root.path().join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let settings = Settings {
+            retry: Some(RetrySettings {
+                enabled: Some(true),
+                max_retries: Some(3),
+                base_delay_ms: Some(5),
+                max_agent_delay_ms: Some(20),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, Some("test-key".into())));
+        let model = ModelRegistry::load(&agent_dir, Some("test-key".into()))
+            .find("openai", "gpt-5.1")
+            .expect("builtin model");
+        let mut session =
+            SessionManager::create(&cwd, &agent_dir, None, false, None, None).unwrap();
+        session
+            .append_message(&AgentMessage::User(dipi_ai::types::UserMessage::text(
+                "conversation to compact",
+            )))
+            .unwrap();
+        let resources = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: cwd.clone(),
+            agent_dir: agent_dir.clone(),
+            ..Default::default()
+        });
+        let agent = AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir,
+                cwd,
+                session_dir: None,
+                no_session: false,
+            },
+            settings,
+            registry,
+            resources,
+            session,
+            model,
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::default(),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+        })
+        .await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let requests_server = requests.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                requests_server.fetch_add(1, Ordering::SeqCst);
+                let body = r#"{"error":{"message":"model temporarily unavailable"}}"#;
+                let response = format!(
+                    "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        let mut test_model = agent.model().await;
+        test_model.provider = "mock".into();
+        test_model.id = "mock-model".into();
+        test_model.api = "openai-completions".into();
+        test_model.base_url = format!("http://{addr}");
+        *agent.model.write().await = test_model;
+        let err = agent
+            .run_compaction_internal("manual", None, true)
+            .await
+            .unwrap_err();
+        server.abort();
+        assert!(err.contains("temporarily unavailable"), "{err}");
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            1,
+            "permanent 400 summarization failure must not be retried"
+        );
+    }
+}
+
+#[cfg(test)]
 mod system_prompt_refresh_tests {
     use super::*;
     use crate::config::RetrySettings;

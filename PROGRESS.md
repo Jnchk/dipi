@@ -1721,3 +1721,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: structured provider retry flag
 
 - The agent loop now retries only when the structured provider error flag is set, so permanent HTTP 400/validation errors with transient-looking text fail immediately without duplicate requests. Added a core mock-provider regression; docs synced.
+
+## 2027-01-02 Audit fix: compaction retry metadata
+
+- Compaction summarization now carries `retryable` and `Retry-After` metadata from the provider response; permanent failures are not retried from message text and retry delays honor `Retry-After` under the configured cap. Added a compactor retry-delay unit test and a mock-provider functional regression; docs synced.

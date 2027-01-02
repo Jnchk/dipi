@@ -144,17 +144,20 @@ impl AgentSession {
                     if let Some(err) = retryable_error
                         && !cancel.is_cancelled()
                         && retry_attempt < max_retries
-                        && dipi_ai::errors::looks_retryable(&err)
+                        && err.retryable
                     {
                         retry_attempt += 1;
-                        let delay = base_delay
-                            .saturating_mul(1u64 << (retry_attempt - 1).min(10))
-                            .min(max_delay.max(base_delay));
+                        let delay = crate::compaction::compaction_retry_delay_ms(
+                            retry_attempt,
+                            base_delay,
+                            max_delay,
+                            err.retry_after_ms,
+                        );
                         self.emit(SessionEvent::SummarizationRetryScheduled {
                             attempt: retry_attempt,
                             max_attempts: max_retries,
                             delay_ms: delay,
-                            error_message: err.clone(),
+                            error_message: err.message.clone(),
                         });
                         let sleep = tokio::time::sleep(std::time::Duration::from_millis(delay));
                         let cancel_wait = cancel.cancelled();
@@ -164,11 +167,15 @@ impl AgentSession {
                             futures_util::future::select(sleep, cancel_wait).await,
                             futures_util::future::Either::Right((_, _))
                         ) {
-                            break Err("Compaction cancelled".into());
+                            break Err(crate::compaction::SummarizationError::new(
+                                "Compaction cancelled",
+                                false,
+                                None,
+                            ));
                         }
                         self.emit(SessionEvent::SummarizationRetryAttemptStart {
                             source: "compaction".into(),
-                            reason: Some(err),
+                            reason: Some(err.message),
                         });
                         continue;
                     }
@@ -190,7 +197,7 @@ impl AgentSession {
                             finalize_compaction(&mut session, &prep, outcome)
                         }
                     }
-                    Err(e) => Err(e),
+                    Err(e) => Err(e.message),
                 }
             }
         };

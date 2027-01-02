@@ -168,7 +168,7 @@ the current live session without editing settings; `set_auto_compaction` and
 Automatic retries (`retry.enabled`, default true; `maxRetries` default `3`;
 `baseDelayMs` default `2000`; `maxAgentDelayMs` default `60000`) cover transient
 provider/network failures for both normal assistant requests and compaction
-summarization: transport/send errors (`error sending request for url (...)`),
+summarization (using the same structured retryability flag and `Retry-After` handling): transport/send errors (`error sending request for url (...)`),
 DNS/connect/TLS/handshake failures, timeouts, stream read/EOF/JSON errors, HTTP
 408/409/425/429/5xx, and provider `overloaded`/rate-limit/5xx responses. Retries use
 exponential backoff, honor `Retry-After` up to the max delay, are abortable via

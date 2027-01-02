@@ -1275,3 +1275,7 @@
 ## 2027-01-02 Structured provider retry flag
 
 - Agent auto-retry now trusts `AssistantMessage.retryable` only; message-text heuristics are not allowed to re-enable retries for permanent provider errors.
+
+## 2027-01-02 Structured compaction failures
+
+- `generate_summary` returns a structured `SummarizationError` preserving `retryable`/`retry_after_ms`; `compaction_retry_delay_ms` centralizes backoff plus capped `Retry-After` delay for compaction retries.
