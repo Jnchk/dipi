@@ -1057,6 +1057,24 @@ mod audit_regression_tests {
     }
 
     #[tokio::test]
+    async fn early_cancelled_retry_loop_marks_run_aborted() {
+        let root = tempfile::tempdir().unwrap();
+        let (agent, _) = make_agent(root.path(), false).await;
+        let cancel = dipi_ai::CancelToken::new();
+        cancel.cancel();
+        let run_aborted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (message, outcome) = agent
+            .run_assistant_with_retries(&cancel, &run_aborted, &[])
+            .await;
+        assert!(message.is_none());
+        assert!(!outcome.started);
+        assert!(
+            run_aborted.load(std::sync::atomic::Ordering::SeqCst),
+            "early cancel must mark the run aborted"
+        );
+    }
+
+    #[tokio::test]
     async fn wait_until_idle_and_abort_finish_when_completion_races() {
         let root = tempfile::tempdir().unwrap();
         let (agent, _) = make_agent(root.path(), false).await;

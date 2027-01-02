@@ -974,6 +974,7 @@ impl AgentSession {
         let mut retried_attempt: Option<u32> = None;
         loop {
             if cancel.is_cancelled() {
+                run_aborted.store(true, Ordering::SeqCst);
                 if let Some(attempt) = retried_attempt.take() {
                     self.emit(SessionEvent::AutoRetryEnd {
                         success: false,

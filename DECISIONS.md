@@ -2162,3 +2162,8 @@
 ## 2027-01-02 Clamp configured per-model thinking levels
 
 - `resolve_session_model_settings` passes configured per-model levels through `Model::clamp_thinking`, matching the default-level path.
+
+
+## 2027-01-02 Early retry-loop cancellation propagates abort flag
+
+- Both retry-loop entry cancellation paths store `run_aborted = true` before returning, preserving settlement semantics for aborts that race the outer run loop checks.

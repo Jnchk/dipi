@@ -2612,3 +2612,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: per-model thinking levels are clamped
 
 - `resolve_session_model_settings` now applies `model.clamp_thinking` to configured `modelThinkingLevels` values (like default level) so non-reasoning models or maps hiding a level never report an unsupported thinking level. Added model-registry regression; docs synced.
+
+## 2027-01-02 Audit fix: retry-loop early cancel marks run aborted
+
+- `run_assistant_with_retries` now sets `run_aborted` when it observes cancellation at loop entry (including an in-flight retried attempt), so aborting in the window between outer loop checks and retry entry settles with `aborted: true` and still emits the retry-end event. Added agent regression; docs synced.

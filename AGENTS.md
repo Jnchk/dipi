@@ -1876,3 +1876,5 @@ changes in this repository unless the user explicitly overrides them.
 - **JSON-valid redaction (2027-01-02 tenth audit)**: `redact_sensitive` must keep complete JSON inputs valid (including secrets inside escaped JSON string values) while preserving raw escapes/spans for unchanged strings; sensitive JSON keys redact their values structurally.
 
 - **Per-model thinking clamp (2027-01-02 tenth audit)**: `resolve_session_model_settings` must clamp configured `modelThinkingLevels` entries with `Model::clamp_thinking`, matching default-level handling.
+
+- **Early retry-loop abort flag (2027-01-02 tenth audit)**: `run_assistant_with_retries` must mark `run_aborted` when it returns early due to cancellation at loop entry so the run settles `aborted: true`.

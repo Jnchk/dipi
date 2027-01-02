@@ -1936,3 +1936,7 @@
 ## 2027-01-02 Audit fix: per-model thinking levels are clamped
 
 - Configured `modelThinkingLevels` entries are clamped to each model's supported reasoning levels.
+
+## 2027-01-02 Audit fix: retry-loop early cancel marks run aborted
+
+- Cancelling just before the retry loop begins now reports the turn as aborted instead of settling with `aborted: false`.
