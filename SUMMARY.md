@@ -1126,3 +1126,7 @@
 ## 2027-01-02 Audit fix: cheap idle control loop summaries
 
 - Idle control-loop ticks avoid full store clones and full conversation projections; watch polling follows the configured interval unless woken by events.
+
+## 2027-01-02 Audit fix: request group cancellation aggregation
+
+- Request groups correctly finalize when a member is cancelled and never report cancelled work as completed.

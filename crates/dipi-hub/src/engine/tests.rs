@@ -121,6 +121,38 @@ fn group_aggregation_modes_and_cancellation() {
     assert_eq!(state.requests["r2"].status, "cancelled");
 }
 
+#[test]
+fn cancelled_members_are_not_counted_as_success() {
+    let policy = SessionControlPolicy::default();
+    let mut state = StoreState::default();
+    state.groups.insert(
+        "g-partial".into(),
+        group("g-partial", "all", None, &["r1", "r2"]),
+    );
+    state
+        .requests
+        .insert("r1".into(), request("r1", "g-partial", "completed"));
+    state
+        .requests
+        .insert("r2".into(), request("r2", "g-partial", "cancelled"));
+    aggregate_group_in_state(&mut state, &policy, "g-partial");
+    assert_eq!(state.groups["g-partial"].status, "partialFailure");
+
+    let mut state = StoreState::default();
+    state
+        .groups
+        .insert("g-none".into(), group("g-none", "all", None, &["r1", "r2"]));
+    state
+        .requests
+        .insert("r1".into(), request("r1", "g-none", "cancelled"));
+    state
+        .requests
+        .insert("r2".into(), request("r2", "g-none", "cancelled"));
+    aggregate_group_in_state(&mut state, &policy, "g-none");
+    assert_eq!(state.groups["g-none"].status, "cancelled");
+    assert!(state.groups["g-none"].cancelled);
+}
+
 #[tokio::test]
 async fn recovery_cancels_ephemeral_requests_without_dispatch() {
     let root = tempfile::tempdir().unwrap();

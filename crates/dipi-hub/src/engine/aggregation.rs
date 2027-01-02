@@ -89,10 +89,15 @@ pub(crate) fn aggregate_group_in_state(
         .unwrap_or_else(|| on_target_error_for(&None, reqs.len()));
     let terminal = reqs.iter().filter(|r| r.is_terminal()).count();
     let completed = reqs.iter().filter(|r| r.status == "completed").count();
+    let cancelled = reqs
+        .iter()
+        .filter(|r| r.is_terminal() && r.status == "cancelled")
+        .count();
     let failed = reqs
         .iter()
         .filter(|r| r.is_terminal() && r.status != "completed" && r.status != "cancelled")
         .count();
+    let unsuccessful = failed + cancelled;
     let active_or_queued = reqs.len().saturating_sub(terminal);
     let any_failure = reqs
         .iter()
@@ -109,8 +114,10 @@ pub(crate) fn aggregate_group_in_state(
         match mode {
             AggregateMode::All => {
                 if terminal == reqs.len() {
-                    terminal_status = Some(if failed == 0 {
+                    terminal_status = Some(if unsuccessful == 0 {
                         "completed"
+                    } else if completed == 0 && failed == 0 {
+                        "cancelled"
                     } else if completed == 0 {
                         "failed"
                     } else {
@@ -128,7 +135,7 @@ pub(crate) fn aggregate_group_in_state(
             }
             AggregateMode::Quorum => {
                 if completed >= quorum {
-                    terminal_status = Some(if failed == 0 {
+                    terminal_status = Some(if unsuccessful == 0 {
                         "completed"
                     } else {
                         "partialFailure"
@@ -218,6 +225,10 @@ pub(crate) fn aggregate_group_in_state(
     }
     if let Some(g) = state.groups.get_mut(group_id) {
         g.status = status.to_string();
+        if status == "cancelled" {
+            g.cancelled = true;
+            g.notified = true;
+        }
         g.finished_at = Some(now_ms());
         g.result = Some(result_value);
         g.result_text = Some(result_text);

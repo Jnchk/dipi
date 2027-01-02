@@ -1251,3 +1251,7 @@
 ## 2027-01-02 Control loop read paths
 
 - Add `ControlStore::with_state` for targeted reads; request/inbox/watch loops clone only active/pending records. `live_summary` uses `get_state` + cached last assistant text + queue counts/question flag instead of `get_messages_and_live_state`. Watch background polls run at `watch_poll_interval_ms` while event notifications still trigger immediate evaluation.
+
+## 2027-01-02 Group cancellation semantics
+
+- Single-request cancellation triggers `aggregate_group_in_state`; aggregation tracks cancelled separately from errors but treats both as non-success (all mode: partialFailure/cancelled/failed; quorum reaches completed only with no unsuccessful members).

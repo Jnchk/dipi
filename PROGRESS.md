@@ -1690,3 +1690,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: cheap idle control loop summaries
 
 - Control loop watch polling now runs on `watchPollIntervalMs` (or on control notifications), `process_requests`/`process_inbox_delivery`/`process_watches`/`sync_leases` read only the records they need through `ControlStore::with_state` instead of cloning the whole store, and `Hub::live_summary` uses cached state/queue counts/last preview instead of rebuilding full message projections. Watch/wait evaluations no longer scan all messages every 100 ms.
+
+## 2027-01-02 Audit fix: request group cancellation aggregation
+
+- Cancelling an individual request now runs group aggregation; group aggregation counts cancelled members as non-success (mixed completed+cancelled is `partialFailure`, all cancelled is `cancelled`) so groups no longer stay pending or report false `completed`. Added unit and hub control regressions.

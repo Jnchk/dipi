@@ -338,6 +338,7 @@ impl Hub {
                 r.failure_reason = Some("cancelled".into());
                 r.finished_at = Some(now_ms());
                 let gid = r.group_id.clone();
+                let mut aggregate = false;
                 if let Some(g) = state.groups.get_mut(&gid) {
                     let all_cancelled = g.request_ids.iter().all(|id| {
                         state
@@ -350,7 +351,12 @@ impl Hub {
                         g.finished_at = Some(now_ms());
                         g.cancelled = true;
                         g.notified = true;
+                    } else if g.status == "pending" {
+                        aggregate = true;
                     }
+                }
+                if aggregate {
+                    crate::engine::aggregate_group_in_state(state, &self.inner.policy, &gid);
                 }
                 Ok(true)
             })?;

@@ -129,6 +129,75 @@ mod concurrency_tests {
     }
 
     #[tokio::test]
+    async fn cancelling_last_member_aggregates_request_group() {
+        use crate::store::{GroupRecord, RequestRecord};
+        let (hub, root) = test_hub(SessionControlPolicy::default()).await;
+        let now = crate::store::now_ms();
+        hub.control_store()
+            .mutate(|state| {
+                state.groups.insert(
+                    "g".into(),
+                    GroupRecord {
+                        group_id: "g".into(),
+                        mode: "all".into(),
+                        request_ids: vec!["r1".into(), "r2".into()],
+                        status: "pending".into(),
+                        created_at: now,
+                        deadline: now + 10_000,
+                        ..Default::default()
+                    },
+                );
+                state.requests.insert(
+                    "r1".into(),
+                    RequestRecord {
+                        request_id: "r1".into(),
+                        group_id: "g".into(),
+                        target_session_id: "t1".into(),
+                        status: "completed".into(),
+                        result_text: Some("done".into()),
+                        created_at: now,
+                        deadline: now + 10_000,
+                        finished_at: Some(now),
+                        ..Default::default()
+                    },
+                );
+                state.requests.insert(
+                    "r2".into(),
+                    RequestRecord {
+                        request_id: "r2".into(),
+                        group_id: "g".into(),
+                        target_session_id: "t2".into(),
+                        status: "queued".into(),
+                        created_at: now,
+                        deadline: now + 10_000,
+                        ..Default::default()
+                    },
+                );
+                Ok(())
+            })
+            .unwrap();
+        hub.request_cancel(
+            &Requester::User,
+            RequestStatusQuery {
+                request_id: Some("r2".into()),
+                group_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        let snap = hub.control_store().snapshot();
+        assert_eq!(snap.requests["r2"].status, "cancelled");
+        assert_eq!(
+            snap.groups["g"].status, "partialFailure",
+            "one completed + one cancelled must not report completed: {:?}",
+            snap.groups["g"]
+        );
+        hub.shutdown();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
+    }
+
+    #[tokio::test]
     async fn idle_pending_watch_does_not_rewrite_control_store() {
         let policy = SessionControlPolicy {
             watch_poll_interval_ms: Some(50),

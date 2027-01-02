@@ -1483,3 +1483,5 @@ changes in this repository unless the user explicitly overrides them.
 - `ControlStore::mutate` must skip disk writes when the candidate state is unchanged; idle watch/wait evaluations must not fsync the control store.
 
 - Avoid full `ControlStore::snapshot()` clones on hot control-loop paths; use `with_state` to read needed records. `live_summary` must use cheap cached state/queue helpers, not full message projection. Watch background polling uses `watchPollIntervalMs`; event notifications still wake immediately.
+
+- Cancelling a request must aggregate its group. Request-group aggregation treats `cancelled` as non-success for `all`/`quorum` completion checks (all cancelled -> `cancelled`).
