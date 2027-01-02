@@ -2656,3 +2656,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: failed HTTP startup cleans bound local socket
 
 - Serve startup failures while resolving the HTTP token or binding the HTTP listener now drop the local listener, remove the Unix socket path, shut down the hub, and release the store lock instead of returning while leaving a stale socket/lock. Added serve startup-cleanup regression; docs synced.
+
+## 2027-01-02 Audit fix: MCP stdio EOF marks closed before draining pending
+
+- The MCP stdio reader now marks `closed` before draining pending requests while holding the pending lock, and request insertion re-checks `closed` under that lock before inserting; this closes the EOF race where a new request could insert after drain and wait until timeout. Added stdio EOF regression; docs synced.

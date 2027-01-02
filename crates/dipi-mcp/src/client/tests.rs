@@ -502,3 +502,29 @@ mod protocol_version_tests {
         );
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn stdio_eof_after_request_fails_pending_promptly() {
+    let script = concat!(
+        "IFS= read -r line; ",
+        "printf '%s\\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"serverInfo\":{\"name\":\"eof\",\"version\":\"1\"}}}'; ",
+        "IFS= read -r line; ",
+        "exit 0"
+    );
+    let transport = ResolvedTransport::Stdio {
+        command: "sh".into(),
+        args: vec!["-c".into(), script.into()],
+        env: Default::default(),
+        cwd: None,
+    };
+    let client = McpClient::connect("eof", &transport, 1000).await.unwrap();
+    let started = std::time::Instant::now();
+    let err = client
+        .call_tool_with_cancel("echo", json!({"message": "x"}), None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RpcFailure::Closed(_)), "{err}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
+    let _ = client.close().await;
+}

@@ -230,7 +230,13 @@ impl McpClient {
                 }
                 let line = format!("{}\n", message);
                 let (tx, rx) = oneshot::channel();
-                s.pending.lock().unwrap().insert(id, tx);
+                {
+                    let mut pending = s.pending.lock().unwrap();
+                    if let Some(reason) = s.closed.lock().unwrap().clone() {
+                        return Err(RpcFailure::Closed(reason));
+                    }
+                    pending.insert(id, tx);
+                }
                 if let Err(err) = write_stdio_line(s, line.as_bytes(), timeout_ms, cancel).await {
                     s.pending.lock().unwrap().remove(&id);
                     return Err(err);

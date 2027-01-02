@@ -143,12 +143,18 @@ pub(crate) fn spawn_stdio(
             .unwrap()
             .clone()
             .unwrap_or_else(|| "MCP connection closed".to_string());
+        // Hold the pending lock while marking closed, then drain pending
+        // requests. Request insertion re-checks `closed` under the same pending
+        // lock, so no request can be inserted after teardown and wait forever.
         let mut pending = pending_reader.lock().unwrap();
+        {
+            let mut closed = closed_reader.lock().unwrap();
+            if closed.is_none() {
+                *closed = Some(reason.clone());
+            }
+        }
         for (_, tx) in pending.drain() {
             let _ = tx.send(Err(RpcFailure::Closed(reason.clone())));
-        }
-        if closed_reader.lock().unwrap().is_none() {
-            *closed_reader.lock().unwrap() = Some(reason);
         }
     });
 

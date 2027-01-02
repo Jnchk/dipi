@@ -1898,3 +1898,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Workspace-name rollback (2027-01-02 tenth audit)**: `AgentSession::set_workspace_name` must restore the previous in-memory header `workspaceName` (including absence) if persistence fails.
 
 - **Serve startup cleanup (2027-01-02 tenth audit)**: failures resolving the HTTP token or binding the HTTP listener after the local listener is bound must drop the listener, remove the Unix socket, shut down the hub, and release the store lock.
+
+- **MCP stdio EOF ordering (2027-01-02 tenth audit)**: stdio reader teardown must mark `closed` before draining pending requests while holding the pending lock, and request insertion must re-check `closed` under that lock so no request can register after EOF.

@@ -1980,3 +1980,7 @@
 ## 2027-01-02 Audit fix: failed HTTP startup cleans bound local socket
 
 - A serve process that fails to resolve its HTTP token or bind its HTTP listener no longer leaves a stale socket or held store lock.
+
+## 2027-01-02 Audit fix: MCP stdio EOF marks closed before draining pending
+
+- MCP stdio requests issued around server EOF now fail immediately with Closed instead of hanging until timeout.

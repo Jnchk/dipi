@@ -2217,3 +2217,8 @@
 ## 2027-01-02 Centralize serve failed-startup cleanup
 
 - `cleanup_failed_serve_startup` stops the hub, releases the ControlStore lock, and removes the Unix socket; invoked after dropping the local listener on HTTP token/listener startup failures.
+
+
+## 2027-01-02 Serialize stdio pending insertion with EOF teardown
+
+- Reader teardown sets `closed` then drains pending under the pending lock; `request_value` checks `closed` while holding the pending lock immediately before inserting the oneshot sender, preventing post-EOF stranded requests.
