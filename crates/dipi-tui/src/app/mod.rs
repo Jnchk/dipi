@@ -362,30 +362,37 @@ impl TuiApp {
 
 impl TuiApp {
     pub(crate) fn input_footer_content(&self) -> InputFooterContent {
+        let safe = |text: &str| {
+            dipi_client::presentation::session_text::sanitize_control_chars(text).replace('\n', "␊")
+        };
         let cwd = display_cwd(&self.workspace_cwd);
         let cwd = if cwd.trim().is_empty() {
             "-".to_string()
         } else {
-            cwd
+            safe(&cwd)
         };
         let model = if self.current_model_label.trim().is_empty() {
             "-".to_string()
         } else {
-            self.current_model_label.clone()
+            safe(&self.current_model_label)
         };
         let thinking = if self.current_thinking.trim().is_empty() {
             "off".to_string()
         } else {
-            self.current_thinking.clone()
+            safe(&self.current_thinking)
         };
-        let context_full = self
-            .context_usage
-            .header_label()
-            .unwrap_or_else(|| "ctx -".to_string());
-        let context_compact = self
-            .context_usage
-            .compact_label()
-            .unwrap_or_else(|| "ctx -".to_string());
+        let context_full = safe(
+            &self
+                .context_usage
+                .header_label()
+                .unwrap_or_else(|| "ctx -".to_string()),
+        );
+        let context_compact = safe(
+            &self
+                .context_usage
+                .compact_label()
+                .unwrap_or_else(|| "ctx -".to_string()),
+        );
         let context_known = self.context_usage.tokens != 0 || self.context_usage.window != 0;
         let context_style = context_usage_style(self.context_usage.percent, context_known);
         InputFooterContent {

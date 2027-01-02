@@ -10,8 +10,13 @@ use crate::theme::{
 };
 use crate::transcript::ActivityKind;
 use dipi_client::presentation::session_text::display_width;
+use dipi_client::presentation::session_text::sanitize_control_chars;
 use dipi_client::presentation::session_text::truncate_chars;
 use dipi_client::presentation::session_text::wrap_text;
+
+fn footer_safe(text: &str) -> String {
+    sanitize_control_chars(text).replace('\n', "␊")
+}
 
 pub(crate) fn merge_pending_prompts(
     _old: &[PendingPrompt],
@@ -198,7 +203,12 @@ pub(crate) fn input_footer_inner_width(main_w: usize) -> usize {
 }
 
 pub(crate) fn input_footer_right_full(model: &str, thinking: &str, context: &str) -> String {
-    format!("{model} | {thinking} | {context}")
+    format!(
+        "{} | {} | {}",
+        footer_safe(model),
+        footer_safe(thinking),
+        footer_safe(context)
+    )
 }
 
 pub(crate) fn fit_input_footer_right_parts(
@@ -208,6 +218,14 @@ pub(crate) fn fit_input_footer_right_parts(
     context_compact: &str,
     width: usize,
 ) -> (String, Option<String>, Option<String>) {
+    let model = footer_safe(model);
+    let thinking = footer_safe(thinking);
+    let context_full = footer_safe(context_full);
+    let context_compact = footer_safe(context_compact);
+    let model = model.as_str();
+    let thinking = thinking.as_str();
+    let context_full = context_full.as_str();
+    let context_compact = context_compact.as_str();
     for context_field in [context_full, context_compact] {
         let fixed = display_width(thinking) + display_width(context_field) + 6;
         if fixed + 1 > width {
@@ -258,14 +276,17 @@ pub(crate) fn render_input_footer_right_ansi(
     context: Option<&str>,
     context_style: &str,
 ) -> String {
-    let mut out = format!("{INPUT_FOOTER_MODEL_STYLE}{model}{RESET}");
+    let mut out = format!("{INPUT_FOOTER_MODEL_STYLE}{}{RESET}", footer_safe(model));
     if let Some(thinking) = thinking {
         out.push_str(&input_footer_sep_ansi());
-        out.push_str(&format!("{INPUT_FOOTER_THINKING_STYLE}{thinking}{RESET}"));
+        out.push_str(&format!(
+            "{INPUT_FOOTER_THINKING_STYLE}{}{RESET}",
+            footer_safe(thinking)
+        ));
     }
     if let Some(context) = context {
         out.push_str(&input_footer_sep_ansi());
-        out.push_str(&format!("{context_style}{context}{RESET}"));
+        out.push_str(&format!("{context_style}{}{RESET}", footer_safe(context)));
     }
     out
 }
@@ -276,6 +297,8 @@ pub(crate) fn fit_input_footer_left(
     frame: usize,
     width: usize,
 ) -> (String, usize) {
+    let cwd = footer_safe(cwd);
+    let cwd = cwd.as_str();
     let mut include_scanner = kind.is_active();
     loop {
         let status_w = activity_status_visible_width(kind, include_scanner);
@@ -328,7 +351,7 @@ pub(crate) struct InputFooterContent {
 
 pub(crate) fn input_footer_required_rows(main_w: usize, content: &InputFooterContent) -> usize {
     let inner_w = input_footer_inner_width(main_w);
-    let left_w = display_width(&content.cwd) + 3 + max_active_activity_status_width();
+    let left_w = display_width(&footer_safe(&content.cwd)) + 3 + max_active_activity_status_width();
     let right_w = display_width(&input_footer_right_full(
         &content.model,
         &content.thinking,
@@ -364,6 +387,16 @@ pub(crate) fn render_input_footer_rows(
     frame: usize,
     main_w: usize,
 ) -> Vec<String> {
+    let content = InputFooterContent {
+        cwd: footer_safe(&content.cwd),
+        status: content.status,
+        model: footer_safe(&content.model),
+        thinking: footer_safe(&content.thinking),
+        context_full: footer_safe(&content.context_full),
+        context_compact: footer_safe(&content.context_compact),
+        context_style: content.context_style,
+    };
+    let content = &content;
     let inner_w = input_footer_inner_width(main_w);
     if input_footer_required_rows(main_w, content) == 1 {
         let (left_ansi, left_w) =
@@ -413,4 +446,55 @@ pub(crate) fn render_input_footer_rows(
         wrap_input_footer_inner(&left_ansi, main_w),
         wrap_input_footer_inner(&inner_right, main_w),
     ]
+}
+
+#[cfg(test)]
+mod footer_safety_tests {
+    use super::*;
+
+    #[test]
+    fn footer_sanitizes_control_sequences_in_cwd_and_model() {
+        let content = InputFooterContent {
+            cwd: "/tmp/bad\x1b[31mred\nnext".into(),
+            status: ActivityKind::Idle,
+            model: "evil\x1b]52;c;AAAA\x07model".into(),
+            thinking: "high\x1b[2J".into(),
+            context_full: "ctx 1% 1/100".into(),
+            context_compact: "ctx 1%".into(),
+            context_style: "",
+        };
+        let rows = render_input_footer_rows(&content, 0, 120);
+        assert!(!rows.is_empty());
+        for row in &rows {
+            assert!(!row.contains("\x1b[31m"), "{row:?}");
+            assert!(!row.contains("\x1b]52"), "{row:?}");
+            assert!(!row.contains("\x1b[2J"), "{row:?}");
+            assert!(!row.contains('\n'), "{row:?}");
+        }
+        let joined = rows.join("\n");
+        assert!(joined.contains('␛'), "{joined:?}");
+        assert!(joined.contains('␊'), "{joined:?}");
+        let truncated = truncate_left_with_ellipsis("/tmp/\x1b[31mvery-long-path", 12);
+        assert!(!truncated.contains("\x1b[31m"), "{truncated:?}");
+    }
+
+    #[test]
+    fn app_footer_content_sanitizes_fields_before_rendering() {
+        let rows = render_input_footer_rows(
+            &InputFooterContent {
+                cwd: "cwd\x1b[31m".into(),
+                status: ActivityKind::Idle,
+                model: "m\x07".into(),
+                thinking: "off".into(),
+                context_full: "ctx -".into(),
+                context_compact: "ctx -".into(),
+                context_style: "",
+            },
+            0,
+            100,
+        );
+        let joined = rows.join("\n");
+        assert!(!joined.contains("\x1b[31m"), "{joined:?}");
+        assert!(!joined.contains('\x07'), "{joined:?}");
+    }
 }

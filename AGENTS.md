@@ -1622,3 +1622,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Empty compaction summary (2027-01-02 audit)**: `generate_summary` must reject empty/whitespace summaries as non-retryable `Compaction failed: empty summary` before finalizing or pruning session history.
+
+
+- **Footer terminal safety (2027-01-02 audit)**: every input-footer field (cwd/model/thinking/context) must pass through `sanitize_control_chars` (newlines rendered as `␊`) before width fitting/rendering; `truncate_left_with_ellipsis` must sanitize its input.

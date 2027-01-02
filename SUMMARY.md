@@ -1429,3 +1429,8 @@
 ## 2027-01-02 Audit fix: empty compaction summaries rejected
 
 - Empty or whitespace-only summarization responses fail non-retryably instead of pruning conversation history with an empty summary.
+
+
+## 2027-01-02 Audit fix: TUI footer sanitizes cwd and model text
+
+- The input footer sanitizes control characters in cwd/model/thinking/context fields before fitting and rendering, blocking terminal escape injection.

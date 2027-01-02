@@ -1121,3 +1121,35 @@ fn input_footer_context_color_tracks_usage() {
     );
     assert_eq!(context_usage_style(0.0, false), INPUT_FOOTER_IDLE_STYLE);
 }
+
+#[test]
+fn input_footer_content_sanitizes_control_sequences_from_cwd_and_model() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (client, _server) = tokio::io::duplex(64);
+    let remote = {
+        let _guard = rt.enter();
+        dipi_client::backend::RemoteSession::from_stream(client)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = TuiApp::new(
+        SessionBackend::Remote(remote),
+        PathBuf::from("/tmp"),
+        dir.path().to_path_buf(),
+    );
+    app.workspace_cwd = "/tmp/bad\x1b[31mred\nnext".into();
+    app.current_model_label = "evil\x1b]52;c;AAAA\x07model".into();
+    let content = app.input_footer_content();
+    assert!(!content.cwd.contains('\x1b'), "{:?}", content.cwd);
+    assert!(!content.cwd.contains('\n'), "{:?}", content.cwd);
+    assert!(!content.model.contains('\x1b'), "{:?}", content.model);
+    assert!(!content.model.contains('\x07'), "{:?}", content.model);
+    let rows = render_input_footer_rows(&content, 0, 100);
+    let joined = rows.join("\n");
+    assert!(!joined.contains("\x1b[31m"), "{joined:?}");
+    assert!(!joined.contains("\x1b]52"), "{joined:?}");
+    assert!(!joined.contains('\x07'), "{joined:?}");
+    assert!(joined.contains('␛'), "{joined:?}");
+}

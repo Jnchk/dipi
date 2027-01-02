@@ -2,6 +2,7 @@ use crate::selection::strip_ansi_sequences;
 use crate::theme::{RESET, REVERSE};
 use dipi_client::presentation::session_text::char_display_width;
 use dipi_client::presentation::session_text::display_width;
+use dipi_client::presentation::session_text::sanitize_control_chars;
 use dipi_client::presentation::session_text::truncate_chars;
 
 pub(crate) fn pad_display(text: &str, width: usize) -> String {
@@ -36,6 +37,8 @@ pub(crate) fn truncate_left_with_ellipsis(text: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
+    let safe = sanitize_control_chars(text).replace('\n', "␊");
+    let text = safe.as_str();
     if display_width(text) <= width {
         return text.to_string();
     }

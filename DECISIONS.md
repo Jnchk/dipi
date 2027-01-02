@@ -1551,3 +1551,8 @@
 ## 2027-01-02 Reject empty compaction summaries
 
 - Treat empty/whitespace summary text as a non-retryable compaction failure after stop-reason/tool-call validation; do not call `finalize_compaction` or prune history.
+
+
+## 2027-01-02 Footer terminal-safety boundary
+
+- Sanitize footer fields (`cwd`, `model`, `thinking`, `context_full`/`compact`) with `sanitize_control_chars` and map newline to `␊` in both app content construction and footer render/fit/truncate helpers; never emit raw user/config control bytes.

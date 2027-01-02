@@ -2002,3 +2002,9 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: empty compaction summaries rejected
 
 - `generate_summary` now rejects a successful provider response whose text is empty/whitespace with a non-retryable `SummarizationError("Compaction failed: empty summary")` before `finalize_compaction` can append/prune history; added a mock-HTTP regression verifying the empty summary error and that session entries remain unchanged; docs synced.
+
+
+
+## 2027-01-02 Audit fix: TUI footer sanitizes cwd and model text
+
+- Input-footer content construction and rendering now pass cwd, model, thinking, and context fields through `sanitize_control_chars` with newlines shown as `␊`, and `truncate_left_with_ellipsis` sanitizes its input as well, preventing raw ESC/OSC/newline injection from session cwd or model display names. Added footer unit regressions and a TUI render functional test with malicious cwd/model control sequences; docs synced.
