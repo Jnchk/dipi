@@ -150,3 +150,4 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 tenth audit fix completed: `/model` exact identifier priority.
 - 2027-01-02 tenth audit fix completed: delete-current fallback inherits model/thinking/cwd.
 - 2027-01-02 tenth audit fix completed: sync_leases replaces stale entry lease guards.
+- 2027-01-02 tenth audit fix completed: ensure_live_target verifies opened session id.

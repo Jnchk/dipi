@@ -2592,3 +2592,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: sync_leases replaces stale entry guards
 
 - `Hub::sync_leases` now verifies each stored `LeaseGuard` still belongs to the currently resolved `SessionEntry` (by `Arc` identity) and replaces stale guards left after a session is evicted and reopened under the same id, so the reopened entry stays leased and protected from TTL pruning. Added a hub regression covering watch-pinned reopen; docs synced.
+
+## 2027-01-02 Audit fix: ensure_live_target verifies opened session id
+
+- `Hub::ensure_live_target` now requires the opened entry's `sessionId` to equal the requested target id; a session file belonging to another session is rejected, and a newly opened mismatched entry is evicted from the live index (an already-live other session is left untouched). Added hub regression; docs synced.

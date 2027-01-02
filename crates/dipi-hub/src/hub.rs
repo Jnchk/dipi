@@ -643,8 +643,27 @@ impl Hub {
             agent_dir: Some(self.inner.agent_dir.clone()),
             ..Default::default()
         };
+        let preexisting = self.inner.entries.lock().unwrap().clone();
         match self.build_entry(args, cwd_buf).await {
-            Ok((entry, _, _)) => Some(entry),
+            Ok((entry, state, _)) => {
+                let opened_sid = state.get("sessionId").and_then(Value::as_str).unwrap_or("");
+                if opened_sid == session_id {
+                    Some(entry)
+                } else {
+                    // The requested session file belongs to a different
+                    // session. Never treat that entry as the requested target,
+                    // and drop it from the live index if this call opened it.
+                    if !preexisting.iter().any(|e| Arc::ptr_eq(e, &entry)) {
+                        let mut entries = self.inner.entries.lock().unwrap();
+                        entries.retain(|e| !Arc::ptr_eq(e, &entry));
+                    }
+                    crate::debug_log_event(
+                        "ensure_live_target_mismatch",
+                        json!({"sessionId": session_id, "openedSessionId": opened_sid}),
+                    );
+                    None
+                }
+            }
             Err(e) => {
                 crate::debug_log_event(
                     "ensure_live_failed",
@@ -1325,6 +1344,74 @@ mod lease_replacement_tests {
         let _ = hub
             .watch_cancel(&Requester::User, &watch.watch_id.unwrap())
             .await;
+        hub.shutdown();
+        hub.release_store_lock();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
+    }
+}
+
+#[cfg(test)]
+mod ensure_live_target_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn mismatched_session_file_is_rejected_and_not_indexed() {
+        let root = tempfile::tempdir().unwrap();
+        let agent = root.path().join("agent");
+        let cwd = root.path().join("cwd");
+        std::fs::create_dir_all(&agent).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let other = dipi_session::SessionManager::create(
+            &cwd,
+            &agent,
+            None,
+            true,
+            Some("other-session"),
+            None,
+        )
+        .unwrap();
+        let other_path = other
+            .session_file
+            .clone()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        drop(other);
+        let hub = Hub::new(HubConfig {
+            default_agent_dir: Some(agent.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let result = hub
+            .ensure_live_target("requested-sid", Some(&other_path), &cwd.to_string_lossy())
+            .await;
+        assert!(result.is_none(), "wrong session id must not be returned");
+        assert!(
+            hub.inner.entries.lock().unwrap().is_empty(),
+            "wrong file opened for target must not stay indexed"
+        );
+
+        // When the wrong session is already live for its own id, reject without evicting it.
+        let live = hub
+            .create_session(
+                json!({"session": other_path}),
+                cwd.to_string_lossy().into_owned(),
+            )
+            .await
+            .unwrap()
+            .0;
+        let result = hub
+            .ensure_live_target("requested-sid", Some(&other_path), &cwd.to_string_lossy())
+            .await;
+        assert!(result.is_none());
+        let entries = hub.inner.entries.lock().unwrap();
+        assert!(
+            entries.iter().any(|e| Arc::ptr_eq(e, &live)),
+            "existing live session for another id must remain indexed"
+        );
+        drop(entries);
         hub.shutdown();
         hub.release_store_lock();
         drop(hub);

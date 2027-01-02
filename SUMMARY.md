@@ -1916,3 +1916,7 @@
 ## 2027-01-02 Audit fix: sync_leases replaces stale entry guards
 
 - Reopening a live session under the same id no longer leaves the lease pinned to the old entry while the new entry can be pruned.
+
+## 2027-01-02 Audit fix: ensure_live_target verifies opened session id
+
+- Pending requests/watches can no longer target a different session when a stored session file belongs to another id.

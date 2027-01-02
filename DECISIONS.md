@@ -2137,3 +2137,8 @@
 ## 2027-01-02 Lease guards track entry identity
 
 - `LeaseGuard::is_for` compares the guarded entry by `Arc::ptr_eq`; `sync_leases` keeps guards only when they match the resolved entry and otherwise installs a fresh lease.
+
+
+## 2027-01-02 Verify target session id when lazily opening a file
+
+- `ensure_live_target` checks the opened entry state id against the requested id, logs a redacted mismatch diagnostic, and removes only entries opened by that mismatched call.
