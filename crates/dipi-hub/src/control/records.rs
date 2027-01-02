@@ -389,7 +389,12 @@ impl Hub {
                 OnTargetError::FailFast => "fail_fast".into(),
                 OnTargetError::Continue => "continue".into(),
             }),
-            idempotency_key: spec.idempotency_key.clone(),
+            idempotency_key: spec
+                .idempotency_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+                .map(str::to_string),
             request_ids: requests.iter().map(|r| r.request_id.clone()).collect(),
             status: "pending".into(),
             created_at: now,

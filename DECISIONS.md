@@ -2292,3 +2292,7 @@
 ## 2027-01-02 Only cancel watches owned by deleted sessions
 
 - Observed-target deletion marks targetClosed on pending watches instead of cancelling the whole watch, preserving continue-mode behavior and final notices.
+
+## 2027-01-02 Treat blank idempotency keys as absent
+
+- Normalize keys with trim/filter before dedup checks and record storage so callers cannot accidentally coalesce requests.

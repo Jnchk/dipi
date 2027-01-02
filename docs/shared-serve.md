@@ -128,3 +128,5 @@ attachment rules (images up to 10 MiB returned as base64, text truncated at 512 
 binary/directory/missing errors verbatim).
 
 Deleting a session cancels only watches it owns; terminal watch history is never rewritten, and watches observing the deleted target mark that target `targetClosed` (`target_closed`) and continue through normal multi-target `onTargetError`/mode evaluation and notifications.
+
+Empty or whitespace-only `idempotencyKey` values are ignored rather than sharing a global dedup entry; non-empty keys are trimmed.

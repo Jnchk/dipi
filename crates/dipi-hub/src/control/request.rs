@@ -8,10 +8,15 @@ impl Hub {
         spec: RequestSpec,
     ) -> Result<RequestReceipt, ControlError> {
         self.policy_action_allowed(req, "request")?;
-        let idempotency_key = spec.idempotency_key.as_ref().map(|key| match req {
-            Requester::Agent { session_id, .. } => format!("agent:{session_id}:{key}"),
-            Requester::User => format!("user:{key}"),
-        });
+        let idempotency_key = spec
+            .idempotency_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .map(|key| match req {
+                Requester::Agent { session_id, .. } => format!("agent:{session_id}:{key}"),
+                Requester::User => format!("user:{key}"),
+            });
         if let Some(key) = &idempotency_key {
             let snapshot = self.inner.store.snapshot();
             if let Some(group_id) = snapshot.dedup_idempotency.get(key)

@@ -2064,3 +2064,7 @@
 ## 2027-01-02 Eleventh audit fix: watch cleanup semantics
 
 - Deleting a session now preserves completed watch history and handles multi-target watches via normal target-closed semantics.
+
+## 2027-01-02 Eleventh audit fix: blank idempotency keys
+
+- Empty/whitespace idempotency keys no longer cause unrelated requests to reuse the first receipt.

@@ -2772,3 +2772,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: preserve watch cleanup and multi-target semantics
 
 - Session cleanup no longer rewrites terminal watch history, cancels only owned watches, and marks observed deleted targets `targetClosed` so normal aggregation/continue notifications apply; added hub regression and synced docs.
+
+## 2027-01-02 Eleventh audit fix: ignore blank idempotency keys
+
+- Request idempotency now ignores empty/whitespace keys and stores trimmed keys, preventing unrelated requests from aliasing one dedup entry; added hub regression and synced docs.

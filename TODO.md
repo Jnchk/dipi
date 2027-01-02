@@ -188,3 +188,4 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 eleventh audit fix completed: session HTML export overwrite guard and full history.
 - 2027-01-02 eleventh audit fix completed: session branch/persistence integrity.
 - 2027-01-02 eleventh audit fix completed: watch cleanup semantics.
+- 2027-01-02 eleventh audit fix completed: blank idempotency keys ignored.

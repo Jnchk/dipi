@@ -926,3 +926,82 @@ mod ask_quota_tests {
         let _ = std::fs::remove_dir_all(root.path());
     }
 }
+
+#[cfg(test)]
+mod eleventh_idempotency_tests {
+    use super::*;
+    use dipi_session_api::{NotifyMode, RequestSpec, RequestTarget, SessionControlPolicy};
+    use std::sync::Arc;
+
+    async fn test_hub() -> (Arc<Hub>, tempfile::TempDir) {
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        let hub = crate::HubBuilder::new()
+            .agent_dir(Some(agent_dir))
+            .policy(SessionControlPolicy::default())
+            .build()
+            .await
+            .unwrap();
+        (hub, root)
+    }
+
+    async fn create_live(hub: &Arc<Hub>, cwd: &std::path::Path) -> String {
+        let (entry, state, _) = hub
+            .create_session(serde_json::json!({}), cwd.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        let _ = entry;
+        state["sessionId"].as_str().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn empty_and_whitespace_idempotency_keys_do_not_alias_requests() {
+        let (hub, root) = test_hub().await;
+        let requester = create_live(&hub, root.path()).await;
+        let target = create_live(&hub, root.path()).await;
+        let first = hub
+            .request(
+                &Requester::agent(requester),
+                RequestSpec {
+                    requests: vec![RequestTarget {
+                        session_id: target.clone(),
+                        message: "one".into(),
+                    }],
+                    mode: AggregateMode::All,
+                    quorum: None,
+                    timeout_ms: Some(5_000),
+                    notify: NotifyMode::None,
+                    on_target_error: None,
+                    idempotency_key: Some(String::new()),
+                    owner_session_id: None,
+                },
+            )
+            .await
+            .unwrap();
+        let second = hub
+            .request(
+                &Requester::User,
+                RequestSpec {
+                    requests: vec![RequestTarget {
+                        session_id: target,
+                        message: "two".into(),
+                    }],
+                    mode: AggregateMode::All,
+                    quorum: None,
+                    timeout_ms: Some(5_000),
+                    notify: NotifyMode::None,
+                    on_target_error: None,
+                    idempotency_key: Some("   ".into()),
+                    owner_session_id: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_ne!(first.group_id, second.group_id);
+        assert_eq!(hub.control_store().snapshot().groups.len(), 2);
+        hub.shutdown();
+        drop(hub);
+        let _ = std::fs::remove_dir_all(root.path());
+    }
+}
