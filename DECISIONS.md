@@ -1516,3 +1516,8 @@
 ## 2027-01-02 Exact-first session resolution
 
 - `resolve_session_path` ranks exact header-ID matches before prefix matches and continues to ID scanning when a direct path exists but is not a valid session file. `find_session_by_id` matches only exact IDs; create a fresh session when an explicit `--session-id` has no exact persisted match.
+
+
+## 2027-01-02 Reuse live entries before setup
+
+- `Hub::build_entry` checks for an existing live entry matching explicit session/session-id/continue/resume selection before constructing a new AgentSession; explicit names are applied to that entry. System prompt refresh compares serialized values before mutating/persisting.

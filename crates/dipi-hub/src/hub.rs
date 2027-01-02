@@ -239,12 +239,82 @@ impl Hub {
         }))
     }
 
+    fn same_file(a: &str, b: &str) -> bool {
+        if a.is_empty() || b.is_empty() {
+            return false;
+        }
+        match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    async fn find_live_entry_for_selection(
+        &self,
+        args: &CliArgs,
+        cwd_path: &Path,
+    ) -> Option<Arc<SessionEntry>> {
+        if args.no_session || args.fork.is_some() {
+            return None;
+        }
+        let (agent_dir, custom_session_dir, _) = self.launch_dirs(Some(args), Some(cwd_path));
+        let target_file = if let Some(query) = &args.session {
+            dipi_session::resolve_session_path(
+                query,
+                &agent_dir,
+                custom_session_dir.as_deref(),
+                cwd_path,
+            )
+            .map(|path| path.to_string_lossy().to_string())
+        } else if args.session_id.is_none() && (args.continue_session || args.resume) {
+            dipi_session::find_most_recent_session(
+                &agent_dir,
+                custom_session_dir.as_deref(),
+                cwd_path,
+            )
+            .map(|path| path.to_string_lossy().to_string())
+        } else {
+            None
+        };
+        let target_id = args.session_id.as_deref();
+        if target_file.is_none() && target_id.is_none() {
+            return None;
+        }
+        let entries = self.inner.entries.lock().unwrap().clone();
+        for entry in entries {
+            let state = entry.session.get_state().await;
+            let candidate_id = state.get("sessionId").and_then(Value::as_str).unwrap_or("");
+            let candidate_file = state
+                .get("sessionFile")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let id_matches = target_id.is_some_and(|id| candidate_id == id);
+            let file_matches = target_file.as_deref().is_some_and(|file| {
+                candidate_file == file || Self::same_file(candidate_file, file)
+            });
+            if id_matches || file_matches {
+                return Some(entry);
+            }
+        }
+        None
+    }
+
     pub async fn build_entry(
         &self,
         args: CliArgs,
         cwd_path: PathBuf,
     ) -> Result<(Arc<SessionEntry>, Value, Vec<String>), String> {
         let _create_guard = self.inner.create_lock.lock().await;
+        if let Some(existing) = self.find_live_entry_for_selection(&args, &cwd_path).await {
+            if let Some(name) = &args.name {
+                let trimmed = name.trim();
+                if !trimmed.is_empty() {
+                    existing.session.set_session_name(trimmed).await?;
+                }
+            }
+            let state = existing.session.get_state().await;
+            return Ok((existing, state, Vec::new()));
+        }
         let setup = runtime::setup(&args, cwd_path.clone()).await?;
         let new_session = setup.session;
         if let Some(name) = &args.name {

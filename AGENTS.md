@@ -1601,3 +1601,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Exact session ID resolution (2027-01-02 audit)**: `resolve_session_path` must prefer exact header-ID matches over newer prefix matches, fall through non-session direct files to ID scanning, and explicit `--session-id` lookup must accept exact IDs only.
+
+
+- **Duplicate live session open (2027-01-02 audit)**: `Hub::build_entry` must reuse an existing live entry for matching session/session-id/continue/resume selections before calling `runtime::setup`, and `apply_current_system_message` must only mark/rewrite entries when the system prompt value actually changes.

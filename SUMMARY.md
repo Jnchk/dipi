@@ -1394,3 +1394,8 @@
 ## 2027-01-02 Audit fix: exact session IDs and session resolution fallthrough
 
 - Session lookup prefers exact IDs over newer prefix matches, ignores non-session workspace files for direct-path probing, and explicit `--session-id` requires an exact ID match.
+
+
+## 2027-01-02 Audit fix: duplicate live session opens reuse entries without rewriting JSONL
+
+- Reopening an already-live session returns the live entry instead of rewriting its file, and unchanged system-prompt refreshes no longer persist snapshots.

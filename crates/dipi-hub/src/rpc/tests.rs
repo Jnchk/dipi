@@ -262,3 +262,103 @@ async fn session_ask_rejects_oversized_images_like_session_send() {
     hub.shutdown();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn duplicate_live_session_open_reuses_entry_without_rewriting_file() {
+    let root = std::env::temp_dir().join(format!(
+        "dipi-hub-rpc-duplicate-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let agent_dir = root.join("agent");
+    let cwd = root.join("cwd");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    write_live_test_config(&agent_dir);
+    let hub = Hub::new(crate::HubConfig {
+        default_agent_dir: Some(agent_dir.clone()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let (entry, state, _) = hub
+        .build_entry(
+            live_test_args(&agent_dir, Some("dup-live"), None),
+            cwd.clone(),
+        )
+        .await
+        .unwrap();
+    let file = PathBuf::from(state["sessionFile"].as_str().unwrap());
+    {
+        let mut manager = entry.session.session.lock().await;
+        manager
+            .append_message(&dipi_ai::types::AgentMessage::User(
+                dipi_ai::types::UserMessage::text("live message"),
+            ))
+            .unwrap();
+    }
+    let before = std::fs::read_to_string(&file).unwrap();
+    let (second, second_state, _) = hub
+        .build_entry(
+            live_test_args(&agent_dir, Some("dup-live"), None),
+            cwd.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(&entry, &second));
+    assert_eq!(second_state["sessionId"], "dup-live");
+    assert_eq!(hub.inner.entries.lock().unwrap().len(), 1);
+    let after = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(
+        before, after,
+        "duplicate open must not rewrite the live file"
+    );
+    assert!(after.contains("live message"));
+    hub.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn duplicate_live_session_open_by_path_reuses_entry() {
+    let root = std::env::temp_dir().join(format!(
+        "dipi-hub-rpc-duplicate-path-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let agent_dir = root.join("agent");
+    let cwd = root.join("cwd");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    write_live_test_config(&agent_dir);
+    let hub = Hub::new(crate::HubConfig {
+        default_agent_dir: Some(agent_dir.clone()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let (entry, state, _) = hub
+        .build_entry(
+            live_test_args(&agent_dir, Some("dup-path"), None),
+            cwd.clone(),
+        )
+        .await
+        .unwrap();
+    let file = PathBuf::from(state["sessionFile"].as_str().unwrap());
+    let second = hub
+        .build_entry(
+            live_test_args(&agent_dir, None, Some(file.to_string_lossy().into_owned())),
+            cwd.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(Arc::ptr_eq(&entry, &second.0));
+    assert_eq!(hub.inner.entries.lock().unwrap().len(), 1);
+    hub.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
+}

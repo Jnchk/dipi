@@ -1967,3 +1967,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: exact session IDs and session resolution fallthrough
 
 - `resolve_session_path` now collects exact and prefix matches separately and always prefers the newest exact ID; non-session direct files (for example a workspace binary or invalid `.jsonl`) fall through to session ID scanning instead of falsely reporting not found, and `resolve_session_path_unique` uses the same fallthrough. Hub `find_session_by_id` accepts only exact matches so explicit `--session-id abc` never opens `abc123`. Added catalog and hub-runtime regressions; docs synced.
+
+
+## 2027-01-02 Audit fix: duplicate live session opens reuse entries without rewriting JSONL
+
+- `Hub::build_entry` now resolves the requested session selection (`session`, `session_id`, `continue`/`resume`) against live entries under `create_lock` before calling `runtime::setup`, returning the existing live entry (applying an explicit `name` update) instead of opening a second `SessionManager` over the same file; `apply_current_system_message` only marks entries changed when the serialized system message actually differs, preventing identical refreshes from persisting a snapshot. Added a core no-op refresh test and hub regressions for duplicate `session_id` and path opens asserting Arc reuse, single live entry, and unchanged JSONL; docs synced.
