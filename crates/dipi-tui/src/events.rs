@@ -19,6 +19,7 @@ pub(crate) enum TuiMsg {
     Reconnected(Result<SessionBackend, String>),
     AttachLoaded {
         path: String,
+        session_key: String,
         result: Result<LoadedAttachment, String>,
     },
     ConnectionClosed(String),

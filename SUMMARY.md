@@ -1269,3 +1269,8 @@
 ## 2027-01-02 Audit fix: provider sampling parameter precedence and safety
 
 - Sampling params apply consistently (model defaults → thinking-level override → request override) across all providers without clobbering protocol fields.
+
+
+## 2027-01-02 Audit fix: TUI async result session scoping
+
+- Late attachment loads return to the originating session draft, and stale prompt/question RPC results cannot mutate another session's UI.

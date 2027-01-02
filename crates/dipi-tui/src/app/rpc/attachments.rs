@@ -19,12 +19,14 @@ impl TuiApp {
             return;
         };
         let display_path = target.clone();
+        let session_key = self.current_session_key();
         tokio::spawn(async move {
             let result = tokio::task::spawn_blocking(move || load_attachment(&path))
                 .await
                 .unwrap_or_else(|e| Err(format!("attachment task failed: {e}")));
             let _ = tx.send(TuiMsg::AttachLoaded {
                 path: display_path,
+                session_key,
                 result,
             });
         });
@@ -44,6 +46,60 @@ impl TuiApp {
         let path = dipi_core::config::normalize_path(Path::new(&target), &cwd);
         let loaded = load_attachment(&path);
         self.apply_attachment_result(loaded);
+    }
+
+    pub(crate) fn apply_attachment_result_for_session(
+        &mut self,
+        session_key: &str,
+        loaded: Result<LoadedAttachment, String>,
+    ) {
+        if session_key.is_empty() || session_key == self.current_session_key() {
+            self.apply_attachment_result(loaded);
+            return;
+        }
+        let mut draft = self
+            .session_input_drafts
+            .get(session_key)
+            .cloned()
+            .unwrap_or(crate::editor::SessionInputDraft {
+                lines: vec![Vec::new()],
+                row: 0,
+                col: 0,
+                pending_images: Vec::new(),
+                pending_text_files: Vec::new(),
+            });
+        match loaded {
+            Ok(LoadedAttachment::Image(image)) => {
+                let name = image.name.clone();
+                draft
+                    .pending_images
+                    .retain(|existing| existing.name != name);
+                draft
+                    .pending_text_files
+                    .retain(|existing| existing.name != name);
+                let detail = Self::attachment_kind_label_image(&image);
+                draft.pending_images.push(image);
+                self.notify_action(format!("Attached {detail} (previous session)"), "success");
+            }
+            Ok(LoadedAttachment::Text(file)) => {
+                let name = file.name.clone();
+                draft
+                    .pending_text_files
+                    .retain(|existing| existing.name != name);
+                draft
+                    .pending_images
+                    .retain(|existing| existing.name != name);
+                let detail = Self::attachment_kind_label_text(&file);
+                draft.pending_text_files.push(file);
+                self.notify_action(format!("Attached {detail} (previous session)"), "success");
+            }
+            Err(e) => {
+                self.notify_action(format!("Attach failed: {e}"), "error");
+            }
+        }
+        self.session_input_drafts
+            .insert(session_key.to_string(), draft);
+        self.dirty = true;
     }
 
     pub(crate) fn apply_attachment_result(&mut self, loaded: Result<LoadedAttachment, String>) {

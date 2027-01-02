@@ -32,6 +32,8 @@ impl TuiApp {
                 | "slash_reload"
                 | "slash_models"
                 | "slash_set_cwd"
+                | "prompt"
+                | "answer_question"
         );
         if session_scoped && !session_matches {
             return;

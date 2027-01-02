@@ -1532,3 +1532,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Sampling parameter safety (2027-01-02 audit)**: provider request builders apply model `samplingParams`, then `samplingParamsByThinkingLevel`, then request `sampling_params`, but must skip protocol-critical keys (`model`, `messages`/`input`, `instructions`, `stream`/`stream_options`, `store`, `tools`, `tool_choice`, `system`, `contents`, `generationConfig`, thinking/reasoning controls, and max-token fields) so user config cannot corrupt requests.
+
+
+- **TUI async result session scoping (2027-01-02 audit)**: async attachment loads carry the originating session key and apply only to that session's draft when switched away; `prompt` and `answer_question` background RPC results are session-scoped so stale failures never alter another session's editor, streaming flag, or transcript.

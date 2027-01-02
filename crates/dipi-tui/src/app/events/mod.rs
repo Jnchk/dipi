@@ -536,9 +536,13 @@ impl TuiApp {
             }
             TuiMsg::View(frame) => self.handle_view_frame(frame),
             TuiMsg::Rpc { tag, result } => self.handle_rpc_result(&tag, result),
-            TuiMsg::AttachLoaded { path, result } => {
+            TuiMsg::AttachLoaded {
+                path,
+                session_key,
+                result,
+            } => {
                 let _ = path;
-                self.apply_attachment_result(result);
+                self.apply_attachment_result_for_session(&session_key, result);
             }
             TuiMsg::Reconnected(result) => match result {
                 Ok(new_backend) => {

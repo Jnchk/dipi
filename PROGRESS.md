@@ -1839,3 +1839,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: provider sampling parameter precedence and safety
 
 - All providers now apply model defaults, per-thinking-level overrides, then request overrides through a shared filter that refuses to overwrite protocol-critical fields (`model`, `messages`/`input`, tools, streaming, token limits, thinking/reasoning/system fields), and OpenAI Responses/Anthropic/Google now honor per-level and request sampling params like OpenAI-compatible requests. Added per-provider unit regressions and an end-to-end CLI regression proving `samplingParams.stream=false` cannot disable streaming or replace model/messages; docs synced.
+
+
+## 2027-01-02 Audit fix: TUI async result session scoping
+
+- Asynchronous [`/attach`] loads now carry the originating session key: results arriving after a session switch are stored into that session's saved draft instead of mutating the newly viewed session's attachments/editor. Background `prompt` and `answer_question` RPCs are session-scoped so a stale prompt failure can no longer clear the new session's editor, streaming status, or transcript entry. Added TUI regressions for late attachment restore and stale prompt failure; docs synced.

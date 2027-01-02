@@ -1390,3 +1390,8 @@
 ## 2027-01-02 Sampling parameter sandboxing
 
 - Centralize sampling param insertion in `apply_sampling_params`, which skips a reserved list of protocol keys across provider request bodies; apply `samplingParams`, `samplingParamsByThinkingLevel`, and request `sampling_params` in the same precedence order everywhere.
+
+
+## 2027-01-02 Session-keyed TUI async callbacks
+
+- Tag TuiMsg attachment results with `current_session_key()`; if the active session changed, fold the result into `session_input_drafts` for the originating key. Treat prompt/answer_question RPC results as session-scoped alongside other per-session slash responses.
