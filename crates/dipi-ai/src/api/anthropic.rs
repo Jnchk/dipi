@@ -634,6 +634,9 @@ pub async fn stream(
             .iter()
             .any(|b| matches!(b, ContentBlock::ToolCall { .. }));
         state.message.stop_reason = map_stop_reason(state.stop_reason.as_deref(), has_tools);
+        if state.message.stop_reason == StopReason::Error && state.message.error_message.is_none() {
+            state.message.error_message = Some("Model refused the request".into());
+        }
         state.message.timestamp = crate::types::now_ms();
         sink.send(AssistantStreamEvent::Done {
             reason: state.message.stop_reason,
@@ -718,6 +721,9 @@ pub async fn stream(
         .iter()
         .any(|b| matches!(b, ContentBlock::ToolCall { .. }));
     state.message.stop_reason = map_stop_reason(state.stop_reason.as_deref(), has_tools);
+    if state.message.stop_reason == StopReason::Error && state.message.error_message.is_none() {
+        state.message.error_message = Some("Model refused the request".into());
+    }
     state.message.usage.total_tokens = state.message.usage.input
         + state.message.usage.output
         + state.message.usage.cache_read
@@ -793,5 +799,54 @@ mod tests {
             &message.content[0],
             ContentBlock::ToolCall { arguments, .. } if arguments["path"] == "a.txt"
         ));
+    }
+
+    #[tokio::test]
+    async fn refusal_finish_reason_sets_error_message() {
+        crate::install_crypto_provider();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\"}}\n\n",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\"}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+        );
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let model: Model = serde_json::from_value(json!({
+            "id": "claude-test",
+            "name": "Claude Test",
+            "api": "anthropic-messages",
+            "provider": "anthropic",
+            "baseUrl": format!("http://{addr}")
+        }))
+        .unwrap();
+        let mut req = StreamRequest::new(
+            model,
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.api_key = Some("test-key".into());
+        let message = stream(req, EventSink::new(None)).await.unwrap();
+        assert_eq!(message.stop_reason, StopReason::Error);
+        assert!(
+            message
+                .error_message
+                .as_deref()
+                .is_some_and(|m| m.contains("refused")),
+            "{:?}",
+            message.error_message
+        );
     }
 }

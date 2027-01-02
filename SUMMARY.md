@@ -1066,3 +1066,7 @@
 ## 2027-01-02 Audit fix: Anthropic duplicate toolcall_end
 
 - Anthropic tool calls now emit one `toolcall_end` event per stream.
+
+## 2027-01-02 Audit fix: provider refusal/safety errors
+
+- Blocked, refused, or safety-filtered model responses now surface an explicit error message instead of silent empty success.

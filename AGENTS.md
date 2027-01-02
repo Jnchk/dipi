@@ -1453,3 +1453,5 @@ changes in this repository unless the user explicitly overrides them.
 - Removed dead `system_message_written` state and unused `execute_tool_batch` parameter/empty branch.
 
 - **Provider stream finalization**: every provider must emit exactly one `ToolcallEnd` per tool call; Anthropic tracks finalized tool indices so the end-of-stream sweep does not duplicate `content_block_stop`.
+
+- Provider refusal, content-filter, and safety finish reasons must map to `StopReason::Error` with a non-empty `error_message`; provider streaming tests must assert the message.

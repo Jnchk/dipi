@@ -524,6 +524,22 @@ fn map_finish_reason(reason: Option<&str>, has_tools: bool) -> StopReason {
     }
 }
 
+fn apply_finish_reason(message: &mut AssistantMessage, reason: Option<&str>, has_tools: bool) {
+    message.stop_reason = map_finish_reason(reason, has_tools);
+    if message.stop_reason == StopReason::Error
+        && message
+            .error_message
+            .as_deref()
+            .is_none_or(|message| message.trim().is_empty())
+    {
+        message.error_message = Some(match reason {
+            Some("content_filter") => "Response blocked by content filter".into(),
+            Some(other) => format!("Response stopped with finish reason {other}"),
+            None => "Provider returned an error response".into(),
+        });
+    }
+}
+
 pub async fn stream(
     req: StreamRequest,
     sink: EventSink,
@@ -616,7 +632,7 @@ pub async fn stream(
             .pointer("/choices/0/finish_reason")
             .and_then(|v| v.as_str());
         let has_tools = !state.tool_buffers.is_empty();
-        state.message.stop_reason = map_finish_reason(finish, has_tools);
+        apply_finish_reason(&mut state.message, finish, has_tools);
         state.message.timestamp = crate::types::now_ms();
         sink.send(AssistantStreamEvent::Done {
             reason: state.message.stop_reason,
@@ -688,7 +704,7 @@ pub async fn stream(
     state.finalize_tool_fields();
     state.finish_tool_events(&sink);
     let has_tools = !state.tool_buffers.is_empty();
-    state.message.stop_reason = map_finish_reason(finish_reason.as_deref(), has_tools);
+    apply_finish_reason(&mut state.message, finish_reason.as_deref(), has_tools);
     state.message.timestamp = crate::types::now_ms();
     if state.message.usage.total_tokens == 0 {
         state.message.usage.total_tokens =
@@ -746,6 +762,23 @@ mod tests {
             prompt_cache: None,
             extra: Default::default(),
         }
+    }
+
+    #[test]
+    fn content_filter_finish_reason_sets_error_message() {
+        let model = test_model("http://127.0.0.1:1".into());
+        let req = StreamRequest::new(model, vec![]);
+        let mut message = AssistantMessage::empty(&req.model);
+        apply_finish_reason(&mut message, Some("content_filter"), false);
+        assert_eq!(message.stop_reason, StopReason::Error);
+        assert!(
+            message
+                .error_message
+                .as_deref()
+                .is_some_and(|m| m.contains("content filter")),
+            "{:?}",
+            message.error_message
+        );
     }
 
     #[tokio::test]

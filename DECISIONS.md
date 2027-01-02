@@ -1191,3 +1191,7 @@
 ## 2027-01-02 Anthropic tool finalization
 
 - Anthropic streaming state tracks finalized tool indices; `content_block_stop` marks a tool finalized and the end-of-stream sweep only fills in missing ends.
+
+## 2027-01-02 Refusal/safety error messages
+
+- Map provider refusal/safety finish reasons to `StopReason::Error` with a concrete message at the provider boundary, and defensively synthesize a generic error in the agent loop when an error stop carries no message.

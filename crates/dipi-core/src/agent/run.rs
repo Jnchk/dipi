@@ -984,7 +984,15 @@ impl AgentSession {
                 session_id: Some(self.session_id().await),
                 signal: cancel.clone(),
             };
-            let (assistant, started) = self.stream_attempt(request, cancel).await;
+            let (mut assistant, started) = self.stream_attempt(request, cancel).await;
+            if assistant.stop_reason == StopReason::Error
+                && assistant
+                    .error_message
+                    .as_deref()
+                    .is_none_or(|message| message.trim().is_empty())
+            {
+                assistant.error_message = Some("Provider returned an error response".into());
+            }
             // Overflow recovery
             if assistant.stop_reason == StopReason::Error
                 && !overflow_attempted

@@ -330,6 +330,12 @@ pub async fn stream(
         .iter()
         .any(|b| matches!(b, ContentBlock::ToolCall { .. }));
     state.message.stop_reason = map_finish_reason(state.finish_reason.as_deref(), has_tools);
+    if state.message.stop_reason == StopReason::Error && state.message.error_message.is_none() {
+        state.message.error_message = Some(format!(
+            "Response blocked: {}",
+            state.finish_reason.as_deref().unwrap_or("unknown")
+        ));
+    }
     state.message.timestamp = crate::types::now_ms();
     sink.send(AssistantStreamEvent::Done {
         reason: state.message.stop_reason,
@@ -772,5 +778,59 @@ mod streaming_tests {
             }
             let _ = ThinkingLevel::Off;
         }
+    }
+}
+
+#[cfg(test)]
+mod finish_error_tests {
+    use super::*;
+    use crate::types::{Model, ThinkingLevel};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn safety_finish_reason_sets_error_message() {
+        crate::install_crypto_provider();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = "data: {\"candidates\":[{\"finishReason\":\"SAFETY\"}]}\n\n";
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = socket.write_all(response.as_bytes()).await;
+        });
+        let model: Model = serde_json::from_value(json!({
+            "id": "gemini-test",
+            "name": "Gemini Test",
+            "api": "google-generative-ai",
+            "provider": "google",
+            "baseUrl": format!("http://{addr}")
+        }))
+        .unwrap();
+        let mut req = StreamRequest::new(
+            model,
+            vec![LlmMessage::User {
+                content: MessageContent::Text("hi".into()),
+                timestamp: 0,
+            }],
+        );
+        req.api_key = Some("test-key".into());
+        req.thinking_level = ThinkingLevel::Off;
+        let message = stream(req, EventSink::new(None)).await.unwrap();
+        assert_eq!(message.stop_reason, StopReason::Error);
+        assert!(
+            message
+                .error_message
+                .as_deref()
+                .is_some_and(|m| m.contains("SAFETY")),
+            "{:?}",
+            message.error_message
+        );
     }
 }

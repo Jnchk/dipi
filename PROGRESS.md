@@ -1630,3 +1630,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: Anthropic duplicate toolcall_end
 
 - Anthropic streaming now tracks finalized tool content indices so `content_block_stop` and `finalize_open` emit exactly one `ToolcallEnd` per tool call. Added an SSE functional regression.
+
+## 2027-01-02 Audit fix: provider refusal/safety errors
+
+- Provider finish reasons mapped to `StopReason::Error` (`content_filter`, Anthropic `refusal`, Google `SAFETY`/blocked reasons) now set a non-empty `error_message`; the agent loop also fills a generic error message if a provider returns `Error` without text. Added SSE functional regressions.
