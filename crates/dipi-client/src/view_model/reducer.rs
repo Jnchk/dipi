@@ -396,6 +396,10 @@ impl SessionViewModel {
                     level: level.clone(),
                 });
             }
+            SessionEvent::ModelChanged { model } => {
+                self.meta.model = serde_json::to_value(model).ok();
+                self.push_meta(ops);
+            }
             SessionEvent::CompactionStart { reason } => {
                 self.meta.is_compacting = true;
                 self.meta.compaction = Some(CompactionStatus {

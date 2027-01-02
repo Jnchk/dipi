@@ -1553,3 +1553,6 @@ changes in this repository unless the user explicitly overrides them.
 
 
 - **Workspace-name RPC validation (2027-01-02 audit)**: `session_set_workspace_name` requires `name`; string (empty/`-` clears), or `null` clears; missing/non-string returns `invalid_argument` and leaves the header label unchanged.
+
+
+- **Model change system prompt/view meta (2027-01-02 audit)**: `set_model`/`cycle_model` refresh and persist the derived system prompt and emit `SessionEvent::ModelChanged { model }`; view-model meta updates model and TUI model results update local `view.meta.model` immediately so `/new` inherits it.

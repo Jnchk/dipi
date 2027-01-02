@@ -5384,3 +5384,120 @@ fn workspace_name_rpc_requires_explicit_name_and_preserves_label() {
         let _ = child.start_kill();
     });
 }
+
+#[test]
+fn model_change_refreshes_system_prompt_and_broadcasts_view_meta() {
+    run_async(async {
+        let env = TestEnv::new("model_change_view");
+        let mock_a = MockLlm::start(vec![Scenario::text("unused")]).await;
+        let mock_b = MockLlm::start(vec![Scenario::text("unused")]).await;
+        write_multi_mock_models(&env, &[("mock-a", &mock_a.addr), ("mock-b", &mock_b.addr)]);
+        env.write_settings(json!({
+            "defaultProvider": "mock-a",
+            "defaultModel": "mock-model",
+            "compaction": {"enabled": false}
+        }));
+        let socket = env.root.join("model-change.sock");
+        let mut child = spawn_serve_v2(&env, &socket).await;
+        let stream = dipi_client::backend::connect_local(&socket).await.unwrap();
+        let (mut reader, mut writer) = split_local(stream);
+        let create = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            1,
+            json!({
+                "type": "session_create",
+                "options": {"provider": "mock-a", "model": "mock-model"},
+                "cwd": env.cwd.to_string_lossy(),
+            }),
+        )
+        .await;
+        let sid = create["data"]["sessionId"].as_str().unwrap().to_string();
+        let seed = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            20,
+            json!({"type": "session_send", "sessionId": sid, "message": "seed", "mode": "auto"}),
+        )
+        .await;
+        assert_eq!(seed["success"], true, "{seed}");
+        for _ in 0..100 {
+            let msgs = uds_rpc_raw(
+                &mut reader,
+                &mut writer,
+                21,
+                json!({"type": "session_messages", "sessionId": sid, "limit": 10}),
+            )
+            .await;
+            if msgs.to_string().contains("unused") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let sub = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            2,
+            json!({"type": "session_view_subscribe", "sessionId": sid}),
+        )
+        .await;
+        assert_eq!(sub["success"], true, "{sub}");
+        writer
+            .write_all(
+                serde_json::to_string(&json!({
+                    "id": 3,
+                    "type": "session_set_model",
+                    "sessionId": sid,
+                    "provider": "mock-b",
+                    "modelId": "mock-model"
+                }))
+                .unwrap()
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        writer.write_all(b"\n").await.unwrap();
+        writer.flush().await.unwrap();
+        let mut got_response = false;
+        let mut got_meta = false;
+        for _ in 0..50 {
+            let frame = read_json_line(&mut reader).await;
+            if frame.get("type") == Some(&json!("response")) && frame["id"] == json!(3) {
+                assert_eq!(frame["success"], true, "{frame}");
+                assert_eq!(frame["data"]["provider"], "mock-b", "{frame}");
+                got_response = true;
+            }
+            if frame.get("type") == Some(&json!("patch")) {
+                let ops = frame["patch"]["ops"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                if ops
+                    .iter()
+                    .any(|op| op["op"] == "set_meta" && op["meta"]["model"]["provider"] == "mock-b")
+                {
+                    got_meta = true;
+                }
+            }
+            if got_response && got_meta {
+                break;
+            }
+        }
+        assert!(got_response, "missing set_model response");
+        assert!(got_meta, "missing model view meta patch");
+        let msgs = uds_rpc_raw(
+            &mut reader,
+            &mut writer,
+            4,
+            json!({"type": "session_messages", "sessionId": sid, "limit": 10}),
+        )
+        .await;
+        assert!(
+            msgs.to_string().contains("provider: mock-b"),
+            "system prompt was not refreshed: {msgs}"
+        );
+        let _ = uds_rpc_raw(&mut reader, &mut writer, 99, json!({"type": "shutdown"})).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+        let _ = child.start_kill();
+    });
+}

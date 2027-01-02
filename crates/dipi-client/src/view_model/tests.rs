@@ -293,3 +293,27 @@ fn snapshot_roundtrip_preserves_items_and_meta() {
     assert_eq!(restored.session_id, "s2");
     let _ = model;
 }
+
+#[test]
+fn model_changed_event_updates_view_meta_patch() {
+    let model = dipi_ai::models::builtin_models()
+        .into_iter()
+        .find(|m| m.id == "gpt-4o")
+        .unwrap();
+    let mut server = SessionViewModel::new("s1");
+    let mut client = SessionViewModel::from_snapshot(server.snapshot()).unwrap();
+    let (ops, effects) = server.record_event(&SessionEvent::ModelChanged {
+        model: model.clone(),
+    });
+    let patch = SessionPatch {
+        protocol_version: VIEW_PROTOCOL_VERSION,
+        session_id: "s1".into(),
+        base_revision: client.revision,
+        revision: 1,
+        ops,
+        effects,
+    };
+    client.apply_patch(&patch).unwrap();
+    assert_eq!(client.meta.model.as_ref().unwrap()["id"], "gpt-4o");
+    assert_eq!(client.meta.model.as_ref().unwrap()["provider"], "openai");
+}

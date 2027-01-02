@@ -61,6 +61,9 @@ pub enum SessionEvent {
     ThinkingLevelChanged {
         level: String,
     },
+    ModelChanged {
+        model: dipi_ai::types::Model,
+    },
     CompactionStart {
         reason: String,
     },
@@ -331,6 +334,9 @@ impl SessionEvent {
             }
             SessionEvent::ThinkingLevelChanged { level } => {
                 json!({"type": "thinking_level_changed", "level": level})
+            }
+            SessionEvent::ModelChanged { model } => {
+                json!({"type": "model_changed", "model": model})
             }
             SessionEvent::CompactionStart { reason } => {
                 json!({"type": "compaction_start", "reason": reason})

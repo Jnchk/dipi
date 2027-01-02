@@ -1874,3 +1874,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: workspace-name RPC validation
 
 - `session_set_workspace_name` (hub and embedded RPC) now requires an explicit `name` field: string values set/trim (empty or `-` clears), `null` clears, and missing/non-string values return `invalid_argument` without clearing the existing label. Added embedded and serve integration regressions; docs synced.
+
+
+## 2027-01-02 Audit fix: model change system prompt and shared view meta
+
+- `set_model`/`cycle_model` now refresh the derived system prompt (including persisted session snapshot) and emit `SessionEvent::ModelChanged`; the shared view-model reducer updates `ViewMeta.model` and broadcasts it, and the TUI applies model results to its local view meta so immediate `/new` inherits the new model. Added core prompt/event, view-model patch, and serve end-to-end regressions; docs synced.

@@ -25,6 +25,10 @@ impl AgentSession {
         }
         *self.model.write().await = model.clone();
         *self.thinking_level.write().await = clamped;
+        self.refresh_system_message().await?;
+        self.emit(SessionEvent::ModelChanged {
+            model: model.clone(),
+        });
         Ok(model)
     }
 
@@ -46,6 +50,10 @@ impl AgentSession {
         }
         *self.model.write().await = next.clone();
         *self.thinking_level.write().await = thinking;
+        self.refresh_system_message().await?;
+        self.emit(SessionEvent::ModelChanged {
+            model: next.clone(),
+        });
         Ok(Some(json!({
             "model": serde_json::to_value(&next).unwrap_or(Value::Null),
             "thinkingLevel": thinking.as_str(),

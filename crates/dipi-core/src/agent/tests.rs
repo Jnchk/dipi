@@ -1577,6 +1577,32 @@ mod system_prompt_refresh_tests {
         assert!(after.contains("<cwd>"), "{after}");
     }
 
+    #[tokio::test]
+    async fn set_model_refreshes_system_prompt_and_emits_model_changed() {
+        let root = tempfile::tempdir().unwrap();
+        let (agent, _cwd) = make_agent_with_system(root.path(), true).await;
+        let events = Arc::new(StdMutex::new(Vec::new()));
+        let events_cb = events.clone();
+        agent.set_events(EventBus::callback(Arc::new(move |event| {
+            events_cb.lock().unwrap().push(event.to_json());
+        })));
+        let before = first_system_text(&agent).await;
+        assert!(before.contains("OLD SYSTEM PROMPT"), "{before}");
+        agent.set_model("openai", "gpt-4o").await.unwrap();
+        let after = first_system_text(&agent).await;
+        assert!(after.contains("GPT-4o"), "{after}");
+        assert!(!after.contains("OLD SYSTEM PROMPT"), "{after}");
+        let captured = events.lock().unwrap().clone();
+        assert!(
+            captured
+                .iter()
+                .any(|e| e["type"] == "model_changed" && e["model"]["id"] == "gpt-4o"),
+            "{captured:?}"
+        );
+        let persisted = std::fs::read_to_string(session_file_path(&agent).await).unwrap();
+        assert!(persisted.contains("GPT-4o"), "{persisted}");
+    }
+
     async fn session_file_path(agent: &AgentSession) -> std::path::PathBuf {
         std::path::PathBuf::from(agent.session_file().await.unwrap())
     }

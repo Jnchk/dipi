@@ -30,6 +30,9 @@ impl TuiApp {
         let provider = model.get("provider").and_then(Value::as_str).unwrap_or("");
         let model_id = model.get("id").and_then(Value::as_str).unwrap_or("");
         let model_name = model.get("name").and_then(Value::as_str);
+        if !provider.is_empty() || !model_id.is_empty() {
+            self.view.meta.model = Some(model.clone());
+        }
         if let Some(label) = model_display_label(provider, model_id, model_name)
             && self.current_model_label != label
         {
@@ -455,6 +458,11 @@ impl TuiApp {
                 self.sidebar_dirty = true;
                 self.dirty = true;
                 self.status_message = format!("Working directory: {}", display_cwd(&cwd));
+            }
+            SessionEvent::ModelChanged { model } => {
+                self.apply_model_value(&serde_json::to_value(model).unwrap_or(Value::Null));
+                self.context_dirty = true;
+                self.dirty = true;
             }
             SessionEvent::SessionInfoChanged { name } => {
                 self.sidebar_dirty = true;

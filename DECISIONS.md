@@ -1425,3 +1425,8 @@
 ## 2027-01-02 Explicit workspace name clearing
 
 - Clearing `workspaceName` requires an explicit `name: null`, `""`, or `"-"`; omitting `name` or sending a non-string is a validation error so accidental clears fail loudly.
+
+
+## 2027-01-02 Model changes are derived-state updates
+
+- Treat model selection like cwd/resource changes: rebuild and persist the system prompt after updating the model, and emit `ModelChanged { model }` so view-model snapshots/patches and TUI local meta stay consistent.

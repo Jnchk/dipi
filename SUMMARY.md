@@ -1304,3 +1304,8 @@
 ## 2027-01-02 Audit fix: workspace-name RPC validation
 
 - Workspace-name RPC calls without a string/`null` `name` are rejected instead of silently clearing the label.
+
+
+## 2027-01-02 Audit fix: model change system prompt and shared view meta
+
+- Model changes refresh the stored system prompt and broadcast updated model metadata so shared TUI clients and new sessions use the new model.
