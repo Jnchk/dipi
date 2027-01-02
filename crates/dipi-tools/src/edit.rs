@@ -29,20 +29,6 @@ fn line_endings(text: &str) -> Vec<&'static str> {
     endings
 }
 
-fn restore_line_endings(original: &str, new_normalized: &str) -> String {
-    let endings = line_endings(original);
-    let default = endings.first().copied().unwrap_or("\n");
-    let segments: Vec<&str> = new_normalized.split('\n').collect();
-    let mut out = String::new();
-    for (idx, segment) in segments.iter().enumerate() {
-        out.push_str(segment);
-        if idx + 1 < segments.len() {
-            out.push_str(endings.get(idx).copied().unwrap_or(default));
-        }
-    }
-    out
-}
-
 pub fn normalize_to_lf(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
@@ -255,23 +241,31 @@ struct MatchedEdit {
     new_text: String,
 }
 
-fn apply_edits(normalized_content: &str, edits: &[Edit], path: &str) -> Result<String, String> {
-    let normalized_edits: Vec<Edit> = edits
+fn normalized_edits(edits: &[Edit], path: &str) -> Result<Vec<Edit>, String> {
+    let normalized: Vec<Edit> = edits
         .iter()
         .map(|e| Edit {
             old_text: normalize_to_lf(&e.old_text),
             new_text: normalize_to_lf(&e.new_text),
         })
         .collect();
-    for (i, e) in normalized_edits.iter().enumerate() {
+    for (i, e) in normalized.iter().enumerate() {
         if e.old_text.is_empty() {
-            return Err(if normalized_edits.len() == 1 {
+            return Err(if normalized.len() == 1 {
                 format!("oldText must not be empty in {path}.")
             } else {
                 format!("edits[{i}].oldText must not be empty in {path}.")
             });
         }
     }
+    Ok(normalized)
+}
+
+fn match_edits(
+    normalized_content: &str,
+    normalized_edits: &[Edit],
+    path: &str,
+) -> Result<Vec<MatchedEdit>, String> {
     let chars: Vec<char> = normalized_content.chars().collect();
     let mut matched = Vec::new();
     for (i, edit) in normalized_edits.iter().enumerate() {
@@ -301,22 +295,102 @@ fn apply_edits(normalized_content: &str, edits: &[Edit], path: &str) -> Result<S
             ));
         }
     }
-    let mut result_chars = chars;
+    Ok(matched)
+}
+
+fn no_changes_error(path: &str, edit_count: usize) -> String {
+    if edit_count == 1 {
+        format!(
+            "No changes made to {path}. The replacement produced identical content. This might indicate an issue with special characters or the text not existing as expected."
+        )
+    } else {
+        format!("No changes made to {path}. The replacements produced identical content.")
+    }
+}
+
+#[cfg(test)]
+fn apply_edits(normalized_content: &str, edits: &[Edit], path: &str) -> Result<String, String> {
+    let normalized_edits = normalized_edits(edits, path)?;
+    let matched = match_edits(normalized_content, &normalized_edits, path)?;
+    let mut result_chars: Vec<char> = normalized_content.chars().collect();
     for m in matched.iter().rev() {
         let replacement: Vec<char> = m.new_text.chars().collect();
         result_chars.splice(m.match_start..m.match_end, replacement);
     }
     let result: String = result_chars.into_iter().collect();
     if result == normalized_content {
-        return Err(if normalized_edits.len() == 1 {
-            format!(
-                "No changes made to {path}. The replacement produced identical content. This might indicate an issue with special characters or the text not existing as expected."
-            )
-        } else {
-            format!("No changes made to {path}. The replacements produced identical content.")
-        });
+        return Err(no_changes_error(path, normalized_edits.len()));
     }
     Ok(result)
+}
+
+/// Apply edits while preserving the original file's line terminators for
+/// untouched newlines and matching terminators through replaced spans.
+fn apply_edits_preserving_line_endings(
+    original: &str,
+    normalized_content: &str,
+    edits: &[Edit],
+    path: &str,
+) -> Result<(String, String), String> {
+    let normalized_edits = normalized_edits(edits, path)?;
+    let matched = match_edits(normalized_content, &normalized_edits, path)?;
+    let mut chars: Vec<char> = normalized_content.chars().collect();
+    let input_endings = line_endings(original);
+    let mut mates: Vec<Option<&'static str>> = vec![None; chars.len()];
+    let mut ending_idx = 0usize;
+    for (idx, c) in chars.iter().enumerate() {
+        if *c == '\n' {
+            if let Some(ending) = input_endings.get(ending_idx).copied() {
+                mates[idx] = Some(ending);
+            }
+            ending_idx += 1;
+        }
+    }
+    for m in matched.iter().rev() {
+        let old_endings: Vec<&'static str> = mates[m.match_start..m.match_end]
+            .iter()
+            .filter_map(|e| *e)
+            .collect();
+        let replacement: Vec<char> = m.new_text.chars().collect();
+        let mut replacement_mates = Vec::with_capacity(replacement.len());
+        let mut old_ending_idx = 0usize;
+        for c in &replacement {
+            if *c == '\n' {
+                if let Some(ending) = old_endings.get(old_ending_idx).copied() {
+                    replacement_mates.push(Some(ending));
+                    old_ending_idx += 1;
+                } else {
+                    replacement_mates.push(None);
+                }
+            } else {
+                replacement_mates.push(None);
+            }
+        }
+        chars.splice(m.match_start..m.match_end, replacement);
+        mates.splice(m.match_start..m.match_end, replacement_mates);
+    }
+    let normalized_result: String = chars.iter().collect();
+    if normalized_result == normalized_content {
+        return Err(no_changes_error(path, normalized_edits.len()));
+    }
+    let default_ending = input_endings.first().copied().unwrap_or("\n");
+    let mut final_content = String::new();
+    let mut last_ending: Option<&'static str> = None;
+    for (c, mate) in chars.iter().zip(mates.iter()) {
+        if *c == '\n' {
+            let ending = match mate {
+                Some(ending) => {
+                    last_ending = Some(*ending);
+                    *ending
+                }
+                None => last_ending.unwrap_or(default_ending),
+            };
+            final_content.push_str(ending);
+        } else {
+            final_content.push(*c);
+        }
+    }
+    Ok((normalized_result, final_content))
 }
 
 fn split_lines_keep(content: &str) -> Vec<&str> {
@@ -528,10 +602,14 @@ impl crate::Tool for EditTool {
         let raw_str = String::from_utf8(raw)
             .map_err(|_| format!("Could not edit file: {path}. File is not valid UTF-8."))?;
         let (bom, text) = split_bom(&raw_str);
+        if cancel.is_cancelled() {
+            return Err("Operation aborted".into());
+        }
         let normalized = normalize_to_lf(text);
-        let new_normalized = apply_edits(&normalized, &edits, &path)?;
+        let (new_normalized, restored_content) =
+            apply_edits_preserving_line_endings(text, &normalized, &edits, &path)?;
         // Preserve each line's original terminator (including mixed endings).
-        let final_content = format!("{bom}{}", restore_line_endings(text, &new_normalized));
+        let final_content = format!("{bom}{restored_content}");
         let (diff, patch, first_changed_line) =
             generate_details(&path, &normalized, &new_normalized);
         if cancel.is_cancelled() {
@@ -723,13 +801,32 @@ mod mixed_line_ending_tests {
             old_text: "a".into(),
             new_text: "A".into(),
         }];
-        let original = "a\nb\r\nc\r\n";
+        let original = "a\r\nb\nc\r\n";
         let normalized = normalize_to_lf(original);
-        let result = apply_edits(&normalized, &edits, "mixed.txt").unwrap();
-        let restored = restore_line_endings(original, &result);
-        assert_eq!(restored, "A\nb\r\nc\r\n");
-        let crlf = restore_line_endings("a\r\nb\r\n", "A\nb\n");
-        assert_eq!(crlf, "A\r\nb\r\n");
+        let (_, restored) =
+            apply_edits_preserving_line_endings(original, &normalized, &edits, "mixed.txt")
+                .unwrap();
+        assert_eq!(restored, "A\r\nb\nc\r\n");
+
+        // Deleting a line must not shift later terminators.
+        let delete_b = vec![Edit {
+            old_text: "b\n".into(),
+            new_text: String::new(),
+        }];
+        let (_, restored) =
+            apply_edits_preserving_line_endings(original, &normalized, &delete_b, "mixed.txt")
+                .unwrap();
+        assert_eq!(restored, "a\r\nc\r\n");
+
+        // Inserting a line keeps later original terminators intact.
+        let insert = vec![Edit {
+            old_text: "a".into(),
+            new_text: "a\nnew".into(),
+        }];
+        let (_, restored) =
+            apply_edits_preserving_line_endings(original, &normalized, &insert, "mixed.txt")
+                .unwrap();
+        assert_eq!(restored, "a\r\nnew\r\nb\nc\r\n");
     }
 
     #[cfg(unix)]

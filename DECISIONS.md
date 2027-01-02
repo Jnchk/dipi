@@ -2260,3 +2260,7 @@
 ## 2027-01-02 Do not chmod existing directories; clamp tilde paths
 
 - Directory privacy is applied only on creation, avoiding EPERM or surprise permission changes on existing shared roots; tilde expansion strips all leading separators before joining to home.
+
+## 2027-01-02 Track line terminators through edit spans
+
+- Each normalized newline carries its original terminator; replacements consume covered old terminators in order and inserted newlines inherit the previous/default ending.

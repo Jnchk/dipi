@@ -2740,3 +2740,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Eleventh audit fix: path helpers preserve existing directories and home-relative paths
 
 - `ensure_private_dir` now leaves existing directories' permissions untouched (only newly created directories become 0700), and tilde expansion strips repeated separators so `~//etc/passwd` resolves under home; added util regressions and synced docs.
+
+## 2027-01-02 Eleventh audit fix: edit preserves mixed line endings across insertions/deletions
+
+- Edit now maps each original newline's terminator through matched edit spans so deleting/inserting lines no longer shifts later CRLF/LF/CR endings (new newlines inherit neighboring/default terminator); added mixed-ending regressions and synced docs.

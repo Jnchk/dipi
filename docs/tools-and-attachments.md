@@ -74,3 +74,5 @@ mode first exits that mode) always ends with `✎ Other (type your own answer)`.
 tool result is `User answered: <answer>` or `Question cancelled by user`, and pending
 questions persist in `LiveState` across reload/attach via the
 `QuestionAsked`/`QuestionAnswered` events and `answer_question` RPC command.
+
+`edit` preserves each original newline's terminator (CRLF, LF, or CR) even across insertions/deletions in mixed-ending files; newly inserted newlines inherit the preceding/default terminator.

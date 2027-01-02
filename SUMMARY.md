@@ -2032,3 +2032,7 @@
 ## 2027-01-02 Eleventh audit fix: path helper safety
 
 - Existing directory permissions are preserved, and double-separator tilde paths stay under the home directory.
+
+## 2027-01-02 Eleventh audit fix: edit mixed line endings
+
+- Insertions and deletions in mixed-ending files now preserve all untouched original line terminators.
