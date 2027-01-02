@@ -2416,3 +2416,7 @@
 ## 2027-01-02 Empty runtime API key is absent
 
 - A runtime key only overrides configured credentials when it has non-whitespace content, keeping `has_auth` and actual provider auth consistent.
+
+## 2027-01-02 Modals own mouse input
+
+- While a modal is open, only mouse-up activates modal controls through `handle_click`; all other mouse events are swallowed so overlay state cannot mutate transcript selection or layout drags behind it.

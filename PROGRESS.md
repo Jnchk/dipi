@@ -2921,3 +2921,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Twelfth audit fix: ignore blank runtime API keys
 
 - `ModelRegistry::provider_api_key` now treats empty/whitespace-only runtime API keys as absent so auth lookup falls back to `auth.json`/models/environment instead of reporting authentication with an unusable empty key; added registry regression and synced docs.
+
+## 2027-01-02 Twelfth audit fix: isolate TUI modal mouse input
+
+- TUI modal key handling now consumes mouse down/drag/move/wheel events while a delete/question modal is open and routes mouse-up to modal click handling, preventing transcript selection, scrollbar drags, or divider resizes underneath the modal; added modal mouse regression and synced docs.

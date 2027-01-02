@@ -2,30 +2,33 @@ use super::*;
 
 impl TuiApp {
     pub(crate) fn handle_key(&mut self, key: Key) {
+        if self.delete_confirm_modal.is_some() || self.question_modal.is_some() {
+            match key {
+                Key::MouseUp { x, y } => {
+                    let raw = clamp_screen_pos(x, y);
+                    self.handle_click(raw.col, raw.row);
+                }
+                Key::MouseDown { .. }
+                | Key::MouseDrag { .. }
+                | Key::MouseMove { .. }
+                | Key::WheelUp { .. }
+                | Key::WheelDown { .. } => {}
+                other => {
+                    if self.delete_confirm_modal.is_some() {
+                        self.handle_delete_confirm_key(other);
+                    } else {
+                        self.handle_question_key(other);
+                    }
+                }
+            }
+            return;
+        }
         if let Key::MouseMove { x, y } = key {
             let raw = clamp_screen_pos(x, y);
             self.update_hover(raw.col, raw.row);
             return;
         }
         self.dirty = true;
-        if self.delete_confirm_modal.is_some()
-            && !matches!(
-                key,
-                Key::MouseDown { .. } | Key::MouseDrag { .. } | Key::MouseUp { .. }
-            )
-        {
-            self.handle_delete_confirm_key(key);
-            return;
-        }
-        if self.question_modal.is_some()
-            && !matches!(
-                key,
-                Key::MouseDown { .. } | Key::MouseDrag { .. } | Key::MouseUp { .. }
-            )
-        {
-            self.handle_question_key(key);
-            return;
-        }
         if self.keyboard_selecting {
             self.handle_keyboard_selection_key(key);
             return;

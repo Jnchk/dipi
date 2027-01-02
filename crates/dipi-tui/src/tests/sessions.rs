@@ -1869,6 +1869,51 @@ fn delete_confirm_modal_hit_columns_are_main_pane_absolute() {
 }
 
 #[test]
+fn modal_consumes_mouse_events_without_underlying_selection_or_drag() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (client, _server) = tokio::io::duplex(64);
+    let remote = {
+        let _guard = rt.enter();
+        dipi_client::backend::RemoteSession::from_stream(client)
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = TuiApp::new(
+        SessionBackend::Remote(remote),
+        PathBuf::from("/tmp"),
+        dir.path().to_path_buf(),
+    );
+    app.current_session_id = "s1".into();
+    app.layout_prefs.sidebar_width = Some(24);
+    app.delete_confirm_modal = Some(DeleteConfirmModal {
+        path: PathBuf::from("/tmp/sessions/example.jsonl"),
+        label: "My session".into(),
+        selected: 0,
+    });
+    app.render(&mut String::new());
+    app.handle_key(Key::MouseDown { x: 40, y: 6 });
+    assert!(app.selection.is_none(), "modal must block selection start");
+    app.handle_key(Key::MouseDrag { x: 48, y: 8 });
+    assert!(app.selection.is_none(), "modal must block selection drag");
+    assert!(app.resize_drag.is_none(), "modal must block divider drag");
+
+    let (row, start, end, _idx) = app
+        .delete_confirm_hit_rows
+        .iter()
+        .copied()
+        .find(|(_, _, _, idx)| *idx == 0)
+        .expect("cancel hit");
+    app.handle_key(Key::MouseUp {
+        x: (start + end) / 2,
+        y: row,
+    });
+    assert!(app.delete_confirm_modal.is_none());
+    assert!(app.pending_delete_session.is_none());
+}
+
+#[test]
 fn zero_session_index_is_rejected_for_resume_and_delete() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
