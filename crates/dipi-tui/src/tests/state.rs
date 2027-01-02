@@ -372,3 +372,54 @@ fn session_draft_restore_keeps_editor_lines_and_cursor() {
     assert_eq!(editor.text(), "");
     assert_eq!((editor.row, editor.col), (0, 0));
 }
+
+#[test]
+fn tui_state_saves_atomically_and_is_owner_private() {
+    let dir = std::env::temp_dir().join(format!(
+        "dipi-tui-state-atomic-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let path = dir.join("tui-state.json");
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+    let mut handles = Vec::new();
+    for i in 0..4u64 {
+        let barrier = barrier.clone();
+        let path = path.clone();
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            for round in 0..25 {
+                let mut state = TuiState::default();
+                state.layout.sidebar_width = Some((i * 100 + round) as usize);
+                save_tui_state_to(&path, &state).expect("concurrent save");
+            }
+        }));
+    }
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    let loaded = load_tui_state_from(&path);
+    assert!(loaded.layout.sidebar_width.is_some());
+    let leftovers: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1764,3 +1764,8 @@
 ## 2027-01-02 Audit fix: failed TUI prompts keep attachments
 
 - Prompt RPC failures restore attached files/images and the editor draft instead of dropping them.
+
+
+## 2027-01-02 Audit fix: TUI state saves are atomic and private
+
+- Concurrent TUI instances can no longer race a fixed temp file or create world-readable state; no leftover temp files remain.

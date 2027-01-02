@@ -1806,3 +1806,5 @@ changes in this repository unless the user explicitly overrides them.
 - **TUI optimistic prompt reconciliation with attachments (2027-01-02 ninth audit)**: optimistic user entries must be tracked by the exact prompt message text sent (including pending text-file `<file>` blocks) and removed by their indexed op id when the authoritative view item arrives, so attachment prompts are not shown twice.
 
 - **TUI failed prompt attachment restoration (2027-01-02 ninth audit)**: when a background prompt RPC fails (normal, steer, or queue), restore its drained pending images/text files to the current draft (merging before any newly added attachments) and restore the raw editor text when empty; drop backups on success/stale results.
+
+- **TUI state atomic private saves (2027-01-02 ninth audit)**: `tui-state.json` writes must use unique same-directory temp files with fsync/rename (`write_private_file_atomic`, 0600) and create a missing state directory owner-private (0700), so concurrent TUI instances cannot corrupt or clobber a shared fixed `.tmp`.

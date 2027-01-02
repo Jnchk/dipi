@@ -2438,3 +2438,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: restore TUI prompt attachments on failure
 
 - Failed TUI prompt RPCs now restore drained pending images/text files (merging ahead of newly added pending attachments) and restore raw editor text; backups are dropped on success and stale-session results. Added a failure-restoration regression; docs synced.
+
+
+## 2027-01-02 Audit fix: TUI state uses unique private atomic saves
+
+- `save_tui_state_to` now writes via `write_private_file_atomic` (0600) and creates missing parent dirs 0700. Added concurrent multi-thread writer regression checking valid load, no temp leftovers, and private permissions; docs synced.

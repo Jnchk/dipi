@@ -1977,3 +1977,8 @@
 ## 2027-01-02 Restore drained TUI attachments on prompt failure
 
 - Add `PromptDraftBackup` keyed by prompt op id in `TuiApp`; `spawn_prompt` stores drained pending images/text files, failure results restore them (appending newer pending attachments after restored ones) and restore editor text if empty, while success/stale handlers remove the backup.
+
+
+## 2027-01-02 Save TUI state with unique private atomic writes
+
+- Replace the fixed `.json.tmp` write/rename with `ensure_private_dir` for newly created parents and `dipi_ai::util::write_private_file_atomic` (unique temp, fsync, rename, 0600).

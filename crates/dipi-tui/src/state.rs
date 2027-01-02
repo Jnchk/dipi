@@ -62,26 +62,16 @@ pub(crate) fn load_tui_state_from(path: &Path) -> TuiState {
 }
 
 pub(crate) fn save_tui_state_to(path: &Path, state: &TuiState) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && !parent.exists()
+    {
+        dipi_ai::util::ensure_private_dir(parent)
+            .map_err(|e| format!("create {}: {e}", parent.display()))?;
     }
     let raw = serde_json::to_string_pretty(state).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, raw).map_err(|e| format!("write {}: {e}", tmp.display()))?;
-    match std::fs::rename(&tmp, path) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            // Windows may refuse rename-over-existing in some filesystems;
-            // fall back to replacing the file non-atomically.
-            if path.exists() {
-                let _ = std::fs::remove_file(path);
-                if std::fs::rename(&tmp, path).is_ok() {
-                    return Ok(());
-                }
-            }
-            Err(format!("rename {}: {e}", path.display()))
-        }
-    }
+    dipi_ai::util::write_private_file_atomic(path, raw.as_bytes())
+        .map_err(|e| format!("write {}: {e}", path.display()))
 }
 
 pub(crate) fn load_tui_state_in(agent_dir: &Path) -> TuiState {
