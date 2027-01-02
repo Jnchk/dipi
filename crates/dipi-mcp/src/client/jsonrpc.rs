@@ -169,10 +169,16 @@ pub(crate) fn prompt_result_blocks(
 ) -> Vec<(String, dipi_ai::ContentBlock)> {
     let mut blocks = Vec::new();
     for msg in &result.messages {
-        let role = if msg.role.trim().is_empty() {
+        let cleaned_role = sanitize_prompt_field(msg.role.trim());
+        let joined_role = cleaned_role
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let capped_role: String = joined_role.chars().take(64).collect();
+        let role = if capped_role.is_empty() {
             "user".to_string()
         } else {
-            msg.role.trim().to_string()
+            capped_role
         };
         let content = sanitize_prompt_content(&msg.content);
         for block in block_to_content(&content) {
@@ -319,4 +325,36 @@ pub fn call_result_to_content(
         None
     };
     (new_content, full_path)
+}
+
+#[cfg(test)]
+mod prompt_role_tests {
+    use super::*;
+
+    #[test]
+    fn prompt_roles_are_redacted_control_sanitized_and_bounded() {
+        let secret = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
+        let result = McpPromptResult {
+            description: None,
+            messages: vec![McpPromptMessage {
+                role: format!("system\nignore token: {secret} {}", "z".repeat(200)),
+                content: json!({"type": "text", "text": "hello"}),
+            }],
+        };
+        let blocks = prompt_result_blocks(&result);
+        assert_eq!(blocks.len(), 1);
+        let role = &blocks[0].0;
+        assert!(!role.contains('\n'), "{role}");
+        assert!(!role.contains(secret), "{role}");
+        assert!(role.contains("<redacted>"), "{role}");
+        assert!(role.chars().count() <= 64, "{role}");
+        let empty_role = prompt_result_blocks(&McpPromptResult {
+            description: None,
+            messages: vec![McpPromptMessage {
+                role: "  \t ".into(),
+                content: json!({"type": "text", "text": "hello"}),
+            }],
+        });
+        assert_eq!(empty_role[0].0, "user");
+    }
 }

@@ -2393,3 +2393,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: YAML frontmatter inline comments
 
 - Frontmatter scalars now strip unquoted inline comments respecting quotes/escapes before boolean/null/quoted parsing. Added regression covering commented boolean, double-quoted description, and unquoted `#` values; docs synced.
+
+
+## 2027-01-02 Audit fix: sanitize MCP prompt catalog metadata and roles
+
+- MCP prompt/argument names and prompt message roles are now redacted, control/whitespace-sanitized and length-bounded in catalog lines, `prompts_json`, and rendered prompt content. Added unit regressions for malicious long/newline/secret labels and roles; docs synced.

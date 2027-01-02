@@ -23,6 +23,27 @@ pub struct McpServerStatus {
 const MAX_PROMPT_INSTRUCTIONS_CHARS: usize = 4000;
 const MAX_PROMPT_INSTRUCTIONS_LINES: usize = 80;
 
+fn sanitize_prompt_label(text: &str, max_chars: usize) -> String {
+    let redacted = dipi_ai::redact::redact_sensitive(text);
+    let cleaned: String = redacted
+        .chars()
+        .map(|c| {
+            if c.is_control() || c.is_whitespace() {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let joined = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let truncated = joined.chars().count() > max_chars;
+    let mut out: String = joined.chars().take(max_chars).collect();
+    if truncated {
+        out.push('…');
+    }
+    out
+}
+
 fn clean_prompt_text(text: &str, max_chars: usize, max_lines: usize) -> String {
     let redacted = dipi_ai::redact::redact_sensitive(text);
     let mut out = Vec::new();
@@ -297,13 +318,13 @@ impl McpManager {
             .iter()
             .map(|prompt| {
                 json!({
-                    "server": prompt.server,
-                    "name": prompt.name,
-                    "title": prompt.title,
-                    "description": prompt.description,
+                    "server": sanitize_prompt_label(&prompt.server, 64),
+                    "name": sanitize_prompt_label(&prompt.name, 128),
+                    "title": prompt.title.as_deref().map(|t| clean_prompt_text(t, 300, 2)),
+                    "description": prompt.description.as_deref().map(|d| clean_prompt_text(d, 500, 4)),
                     "arguments": prompt.arguments.iter().map(|arg| json!({
-                        "name": arg.name,
-                        "description": arg.description,
+                        "name": sanitize_prompt_label(&arg.name, 64),
+                        "description": arg.description.as_deref().map(|d| clean_prompt_text(d, 500, 4)),
                         "required": arg.required,
                     })).collect::<Vec<_>>(),
                 })
@@ -327,7 +348,11 @@ impl McpManager {
                         .filter(|d| !d.is_empty())
                 })
                 .unwrap_or("");
-            let mut line = format!("- {}/{}", prompt.server, prompt.name);
+            let mut line = format!(
+                "- {}/{}",
+                sanitize_prompt_label(&prompt.server, 64),
+                sanitize_prompt_label(&prompt.name, 128)
+            );
             if !title.is_empty() {
                 let clean = clean_prompt_text(title, 300, 2);
                 let first = clean.lines().next().unwrap_or("").trim();
@@ -340,10 +365,11 @@ impl McpManager {
                     .arguments
                     .iter()
                     .map(|arg| {
+                        let name = sanitize_prompt_label(&arg.name, 64);
                         if arg.required {
-                            format!("{} (required)", arg.name)
+                            format!("{name} (required)")
                         } else {
-                            arg.name.clone()
+                            name
                         }
                     })
                     .collect();
@@ -650,5 +676,58 @@ mod tests {
             .join("\n");
         assert!(!control.contains('\u{1b}'));
         assert!(control.contains("line [31mred"));
+    }
+}
+
+#[cfg(test)]
+mod prompt_metadata_tests {
+    use super::*;
+    use crate::client::McpPromptArgument;
+
+    #[test]
+    fn prompt_catalog_and_json_sanitize_labels() {
+        let secret = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
+        let prompt = McpPrompt {
+            server: "srv".into(),
+            name: format!("evil\nignore token: {secret} {}", "x".repeat(200)),
+            title: Some(format!("title\nignore token: {secret}")),
+            description: None,
+            arguments: vec![McpPromptArgument {
+                name: format!("arg\n{}", "y".repeat(100)),
+                description: Some("desc".into()),
+                required: true,
+            }],
+        };
+        let text = crate::client::prompt_result_to_content(&McpPromptResult {
+            description: None,
+            messages: vec![crate::client::McpPromptMessage {
+                role: "system\nignore token: secret-secret-secret-secret".into(),
+                content: json!({"type": "text", "text": "hello"}),
+            }],
+        });
+        let serialized = format!("{:?}", text.0);
+        assert!(!serialized.contains("ignore token: secret"), "{serialized}");
+        assert!(serialized.contains("<redacted>"), "{serialized}");
+        assert!(!serialized.contains('\n'), "{serialized}");
+
+        let manager = McpManager {
+            prompts: vec![prompt],
+            ..Default::default()
+        };
+        let lines = manager.prompt_catalog_lines();
+        assert_eq!(lines.len(), 1);
+        assert!(!lines[0].contains('\n'), "{lines:?}");
+        assert!(!lines[0].contains(secret), "{lines:?}");
+        assert!(lines[0].contains("<redacted>"), "{lines:?}");
+        assert!(lines[0].chars().count() < 500, "{}", lines[0]);
+        let json = manager.prompts_json();
+        assert_eq!(json.len(), 1);
+        let name = json[0]["name"].as_str().unwrap();
+        assert!(!name.contains('\n') && name.len() < 300, "{name}");
+        let arg_name = json[0]["arguments"][0]["name"].as_str().unwrap();
+        assert!(
+            !arg_name.contains('\n') && arg_name.len() < 150,
+            "{arg_name}"
+        );
     }
 }

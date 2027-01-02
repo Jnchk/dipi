@@ -1932,3 +1932,8 @@
 ## 2027-01-02 Strip YAML inline comments before scalar parsing
 
 - Add quote-aware `strip_yaml_comment`; apply before empty-value detection and inside `parse_yaml_scalar`, so `true # comment` is boolean true and `"text" # comment` yields unquoted text.
+
+
+## 2027-01-02 Sanitize and bound MCP prompt metadata
+
+- Add `sanitize_prompt_label` for server/prompt/argument labels in catalog lines and `prompts_json` (redaction, whitespace collapse, char cap), use bounded `clean_prompt_text` for titles/descriptions, and sanitize/collapse/cap prompt message roles to 64 chars in `prompt_result_blocks`.

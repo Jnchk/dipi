@@ -1719,3 +1719,8 @@
 ## 2027-01-02 Audit fix: YAML frontmatter comments parse correctly
 
 - `disable-model-invocation: true # note` and quoted values with trailing comments parse as intended.
+
+
+## 2027-01-02 Audit fix: MCP prompt metadata is sanitized
+
+- Malicious MCP prompt names/argument names/roles are redacted, bounded, and cannot inject newlines/control text into system prompts or transcripts.
