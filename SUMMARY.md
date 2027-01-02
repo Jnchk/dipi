@@ -2156,3 +2156,5 @@
 - 2027-01-02 twelfth audit fix completed: MCP temp output pruning keeps newest 64 files.
 
 - 2027-01-02 twelfth audit fix completed: wait/ask RPC cancellation propagates and cleans up ephemeral asks.
+
+- 2027-01-02 twelfth audit fix completed: serve rejects malformed Content-Length headers.

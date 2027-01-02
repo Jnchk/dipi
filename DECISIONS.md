@@ -2400,3 +2400,7 @@
 ## 2027-01-02 Bridge connection cancellation into control waits/asks
 
 - RPC control handlers convert `CancelToken` into the watch receiver expected by `SessionControl::wait/ask`; serve keeps worker futures alive briefly after connection cancel so cleanup runs (bash kill, wait terminal status, ephemeral ask cancellation).
+
+## 2027-01-02 Fail malformed Content-Length explicitly
+
+- Missing Content-Length still means zero for bodyless requests, but a present header that does not parse as `usize` is an error so callers cannot silently ignore malformed request framing.

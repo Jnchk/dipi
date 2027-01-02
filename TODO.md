@@ -224,3 +224,5 @@ The agent core exposes `dipi_core::extensions::ExtensionHost` with `before_tool_
 - 2027-01-02 twelfth audit fix completed: MCP temp prune order.
 
 - 2027-01-02 twelfth audit fix completed: wait/ask RPC cancellation propagation.
+
+- 2027-01-02 twelfth audit fix completed: malformed Content-Length rejection.

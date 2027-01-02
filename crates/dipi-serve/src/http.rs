@@ -143,11 +143,13 @@ pub(crate) async fn read_http_body(
     req: &HttpRequest,
     limit: usize,
 ) -> Result<Vec<u8>, String> {
-    let len = req
-        .headers
-        .get("content-length")
-        .and_then(|v| v.trim().parse::<usize>().ok())
-        .unwrap_or(0);
+    let len = match req.headers.get("content-length") {
+        None => 0,
+        Some(raw) => raw
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| "invalid Content-Length header".to_string())?,
+    };
     if len > limit {
         return Err("request body too large".into());
     }
@@ -531,6 +533,24 @@ mod eleventh_request_validation_tests {
             .to_vec();
         let err = request(raw).await.err().unwrap();
         assert!(err.contains("duplicate Content-Length"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn malformed_content_length_is_rejected() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let req = read_http_request(&mut stream).await.unwrap();
+            read_http_body(&mut stream, &req, 1024).await
+        });
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        client
+            .write_all(b"POST /auth/login HTTP/1.1\r\nHost: x\r\nContent-Length: nope\r\n\r\n")
+            .await
+            .unwrap();
+        let err = server.await.unwrap().unwrap_err();
+        assert!(err.contains("Content-Length"), "{err}");
     }
 
     #[tokio::test]

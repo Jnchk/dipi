@@ -2905,3 +2905,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Twelfth audit fix: propagate RPC cancellation to wait and ask
 
 - Hub `session_wait`/`session_ask` RPC dispatch now bridges the connection cancellation token into the control watch channel, and serve waits briefly for their cancellation cleanup before dropping workers; ephemeral asks are finalized cancelled and waits return promptly; added hub cancellation/cleanup regression and synced docs.
+
+## 2027-01-02 Twelfth audit fix: reject malformed HTTP Content-Length
+
+- Serve HTTP body reading now rejects present-but-non-numeric/negative `Content-Length` headers instead of defaulting to zero, so malformed login/WS request bodies return a 400 rather than being silently treated as empty; added serve regression and synced docs.
