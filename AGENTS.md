@@ -1814,3 +1814,5 @@ changes in this repository unless the user explicitly overrides them.
 - **Immediate abort after submit (2027-01-02 ninth audit)**: install the run's fresh `CancelToken` in `abort_slot` while holding `dispatch_lock` before spawning/running the loop (submit, send_with_mode, try_start_if_idle, prompt, compaction resume), and pass it into the loop, so aborts right after acceptance cannot be lost.
 
 - **Standalone bash session identity (2027-01-02 ninth audit)**: `run_bash_with_cancel` must capture the starting session id/file and only append the `BashExecutionMessage` when the active `SessionManager` identity still matches, preventing old-command output leaking into switched/new/forked sessions.
+
+- **Compaction credential failure error sequence (2027-01-02 ninth audit)**: `run_compaction_internal_marked` credential-resolution failure must increment `error_seq` before emitting/persisting the error, matching other compaction failures for wait/watch baselines.

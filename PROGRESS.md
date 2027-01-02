@@ -2458,3 +2458,8 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: standalone bash output stays with its session
 
 - Standalone/RPC bash now persists its `BashExecutionMessage` only if the active session id/file still matches the captured starting identity. Added an async switch test verifying old command output is absent from the new session; docs synced.
+
+
+## 2027-01-02 Audit fix: compaction credential failure advances error_seq
+
+- Compaction credential resolution failures now increment `error_seq` like other compaction errors. Added a unit regression with a missing-api-key provider; docs synced.

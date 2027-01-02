@@ -1784,3 +1784,8 @@
 ## 2027-01-02 Audit fix: standalone bash does not leak across sessions
 
 - Bash results started before a session switch are no longer appended to the new session.
+
+
+## 2027-01-02 Audit fix: compaction credential errors count as errors
+
+- Wait/watch baselines now detect compaction failures caused by missing/unresolvable credentials.

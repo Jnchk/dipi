@@ -128,6 +128,7 @@ impl AgentSession {
                     "Compaction failed: {}",
                     dipi_ai::redact::redact_sensitive(&e.message)
                 );
+                self.error_seq.fetch_add(1, Ordering::SeqCst);
                 self.emit(SessionEvent::CompactionEnd {
                     reason: reason.to_string(),
                     result: None,

@@ -3158,3 +3158,77 @@ mod bash_session_identity_tests {
         assert!(!second_content.contains("OLD_BASH"), "{second_content}");
     }
 }
+
+#[cfg(test)]
+mod compaction_error_seq_tests {
+    use super::*;
+    use crate::config::RetrySettings;
+    use crate::context::ResourceLoaderOptions;
+    use crate::extensions::NoopExtensionHost;
+
+    #[tokio::test]
+    async fn compaction_credential_failure_increments_error_seq() {
+        let root = tempfile::tempdir().unwrap();
+        let agent_dir = root.path().join("agent");
+        let cwd = root.path().join("cwd");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        let settings = Settings {
+            retry: Some(RetrySettings {
+                enabled: Some(false),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let registry = Arc::new(ModelRegistry::load(&agent_dir, None));
+        let model: Model = serde_json::from_value(json!({
+            "id": "no-key-model",
+            "name": "No Key",
+            "api": "openai-completions",
+            "provider": "missing-provider",
+            "baseUrl": "http://127.0.0.1:1/v1"
+        }))
+        .unwrap();
+        let session = SessionManager::create(&cwd, &agent_dir, None, false, None, None).unwrap();
+        let resources = ResourceLoader::new(ResourceLoaderOptions {
+            cwd: cwd.clone(),
+            agent_dir,
+            ..Default::default()
+        });
+        let agent = AgentSession::new(AgentSessionConfig {
+            paths: AppPaths {
+                agent_dir: root.path().join("agent"),
+                cwd,
+                session_dir: None,
+                no_session: true,
+            },
+            settings,
+            registry,
+            resources,
+            session,
+            model,
+            thinking_level: ThinkingLevel::Off,
+            mcp: Arc::new(McpManager::default()),
+            selection: ToolSelection::default(),
+            events: EventBus::default(),
+            extensions: Arc::new(NoopExtensionHost),
+            cli_tools: None,
+            exclude_tools: None,
+            no_builtin_tools: true,
+            no_tools: true,
+            no_mcp: true,
+        })
+        .await;
+        let before = agent.error_seq.load(Ordering::SeqCst);
+        let err = agent
+            .run_compaction_internal("manual", None, true)
+            .await
+            .unwrap_err();
+        assert!(err.contains("No API key"), "{err}");
+        assert_eq!(
+            agent.error_seq.load(Ordering::SeqCst),
+            before + 1,
+            "credential failure must advance error_seq"
+        );
+    }
+}

@@ -1997,3 +1997,8 @@
 ## 2027-01-02 Guard standalone bash persistence by session identity
 
 - Capture `session_id` and `session_file` before executing bash and skip appending its result when either changed while the command ran.
+
+
+## 2027-01-02 Count compaction credential failures in error_seq
+
+- Increment `error_seq` in the early `resolve_for_stream` error branch of compaction so observers see the failed compaction.
