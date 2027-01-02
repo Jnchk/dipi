@@ -1459,3 +1459,5 @@ changes in this repository unless the user explicitly overrides them.
 - `edit` uniqueness checks must count overlapping occurrences; `oldText` must identify exactly one region even when matches overlap.
 
 - `grep` must clamp model-supplied `context` (100 lines) and `limit` (10,000 matches) values before buffering or scanning.
+
+- Bash tail previews / `truncate_tail` must stay linear (use `VecDeque::push_front` or reverse once), never quadratic front insertion.

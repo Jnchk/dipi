@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 
 pub const DEFAULT_MAX_LINES: usize = 2000;
 pub const DEFAULT_MAX_BYTES: usize = 50 * 1024;
@@ -157,7 +158,7 @@ pub fn truncate_tail(
             max_bytes,
         };
     }
-    let mut arr: Vec<String> = Vec::new();
+    let mut arr: VecDeque<String> = VecDeque::new();
     let mut output_bytes_count = 0usize;
     let mut truncated_by = "lines";
     let mut last_line_partial = false;
@@ -168,25 +169,29 @@ pub fn truncate_tail(
         let line_bytes = line.len() + if !arr.is_empty() { 1 } else { 0 };
         if output_bytes_count + line_bytes > max_bytes {
             truncated_by = "bytes";
-            let sep = if !arr.is_empty() { 1 } else { 0 };
+            let sep = usize::from(!arr.is_empty());
             let remaining = max_bytes.saturating_sub(output_bytes_count + sep);
             if arr.is_empty()
                 || (!is_blank(line) && arr.iter().all(|l| is_blank(l)) && remaining > 0)
             {
                 let truncated_line = truncate_string_to_bytes_from_end(line, remaining);
                 output_bytes_count += truncated_line.len();
-                arr.insert(0, truncated_line);
+                arr.push_front(truncated_line);
                 last_line_partial = true;
             }
             break;
         }
-        arr.insert(0, line.to_string());
+        arr.push_front(line.to_string());
         output_bytes_count += line_bytes;
     }
     if arr.len() >= max_lines && output_bytes_count <= max_bytes {
         truncated_by = "lines";
     }
-    let output_content = arr.join("\n");
+    let output_content = arr
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join("\n");
     let final_output_bytes = output_content.len();
     TruncationResult {
         content: output_content,

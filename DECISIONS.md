@@ -1203,3 +1203,7 @@
 ## 2027-01-02 Grep argument bounds
 
 - `grep` clamps model-supplied `context` (max 100 lines) and `limit` (max 10,000) instead of trusting arbitrary numeric values.
+
+## 2027-01-02 Linear tail truncation
+
+- `truncate_tail` collects lines into a `VecDeque` with `push_front` so 2,000-line previews stay linear and cheap during streaming.

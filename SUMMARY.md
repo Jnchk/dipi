@@ -1078,3 +1078,7 @@
 ## 2027-01-02 Audit fix: clamp grep context and limit
 
 - `grep` bounds `context` and `limit` arguments.
+
+## 2027-01-02 Audit fix: linear tail truncation
+
+- Tail truncation no longer shifts the whole output vector per line.

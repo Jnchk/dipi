@@ -1642,3 +1642,7 @@ Manual/PTY smoke tests performed:
 ## 2027-01-02 Audit fix: clamp grep context and limit
 
 - `grep` now clamps `context` to 100 lines and `limit` to 10,000 matches so model-supplied arguments cannot force unbounded buffering or traversal. Added a functional clamp regression.
+
+## 2027-01-02 Audit fix: linear tail truncation
+
+- `truncate_tail` uses a `VecDeque` instead of inserting at index 0, removing quadratic vector shifts from bash preview updates. Added an ordering regression.

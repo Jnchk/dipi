@@ -105,6 +105,23 @@ mod tests {
     }
 
     #[test]
+    fn tail_truncation_preserves_order_for_large_inputs() {
+        let text = (1..=5000)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let tail = truncate_tail(&text, None, None);
+        assert!(tail.truncated);
+        assert_eq!(tail.output_lines, 2000);
+        assert!(
+            tail.content.starts_with("line 3001\nline 3002"),
+            "{}",
+            &tail.content[..40]
+        );
+        assert!(tail.content.ends_with("line 5000"));
+    }
+
+    #[test]
     fn read_write_edit_roundtrip() {
         run_async(async {
             let dir = temp_dir("rw");
